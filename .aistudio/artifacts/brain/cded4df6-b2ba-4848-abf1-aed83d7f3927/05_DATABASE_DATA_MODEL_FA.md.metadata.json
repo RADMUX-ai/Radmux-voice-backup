@@ -1,0 +1,5 @@
+{
+  "summary": "Updated 05_DATABASE_DATA_MODEL_FA.md separating the 52 conceptual core tables, the 5 proposed ingestion/campaign/job tables, and the 0 currently migrated tables, plus explicit outbox_events vs. outbox_jobs and sales_campaigns vs. source_facts rules.",
+  "updatedAt": "2026-11-03T07:45:44.334550348Z",
+  "userFacing": true
+}

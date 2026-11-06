@@ -1,0 +1,45 @@
+{
+  "manifest_name": "RADMUX Batch 6 Original Source Materials SHA-256 Manifest",
+  "generated_at": "2026-11-03",
+  "method": "SHA-256 computed over raw file bytes in the current preparation environment",
+  "files": [
+    {
+      "file": "Kamel-064-2.pdf",
+      "sha256": "d2b9eec962d4bb9986215da9247f934f647367ddd6455143c242bdad83c1fadf",
+      "pages": 1
+    },
+    {
+      "file": "Saipa-081-2.pdf",
+      "sha256": "5ccf49629fc06c77690bdc10dd0a7c95327275462ffe69b471e15e0c99a8b9ed",
+      "pages": 1
+    },
+    {
+      "file": "Shayan-061-2 (1).pdf",
+      "sha256": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380",
+      "pages": 1
+    },
+    {
+      "file": "Shayan-061-2 (2).pdf",
+      "sha256": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380",
+      "pages": 1,
+      "duplicate_of": "Shayan-061-2 (1).pdf"
+    },
+    {
+      "file": "مـعـرفـی_گــروه_خـودرویـی_آراسـب (1).docx",
+      "sha256": "f395bcdbc9c465c1ddb42f8c826a31a5910a6633e0a998ba2642d48bd23219e8",
+      "pages": 6,
+      "page_count_basis": "reported in Batch 6 visual review after PDF rendering"
+    }
+  ],
+  "duplicate_groups": [
+    {
+      "canonical_file": "Shayan-061-2 (1).pdf",
+      "aliases": [
+        "Shayan-061-2 (2).pdf"
+      ],
+      "identical_sha256": true,
+      "sha256": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380"
+    }
+  ],
+  "caution": "وجود فایل و Hash در محیط فعلی تضمین نمی‌کند که Gemini همه این فایل‌ها را در Batch 6 دریافت کرده باشد. این Manifest، نتیجه کنترل محلی باینری است."
+}

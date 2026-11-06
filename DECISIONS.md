@@ -1,0 +1,84 @@
+# DECISIONS.md — Architecture & Governance Decision Register
+
+**Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
+**Last Updated (UTC):** `2026-11-04T20:42:00Z`  
+**Current Phase:** `Phase 0`
+
+---
+
+## Part 1 — Non-Negotiable Core Architectural Decisions (Baseline Reference)
+
+The following core architectural decisions are established in `00_PROJECT_CONTEXT_FA.md`, `02_ARCHITECTURE_FA.md`, `04_REPOSITORY_STRUCTURE_FA.md`, and `14_ENVIRONMENT_AND_DEPLOYMENT_FA.md` and remain strictly binding across all phases unless superseded by an owner-approved ADR:
+
+| ID | Date | Area | Decision Summary | Status | Owner |
+|---|---|---|---|---|---|
+| **ADR-0001** | Baseline | Identity & DB Integration | **Firebase Authentication** is the primary identity provider (email/password & Google sign-in; NO Phone/SMS Auth in MVP). **Supabase PostgreSQL** accepts Firebase JWTs via official Third-Party Auth integration (`role: authenticated` claim). Internal `app_users.id` (UUID) maps uniquely to `app_users.firebase_uid` (`TEXT`). | `APPROVED` | Project Owner |
+| **ADR-0002** | Baseline | Firebase Product Allowlist | Only Firebase Auth, optional App Check, optional FCM, and optional non-PII Google Analytics are permitted. **Firestore, Firebase Realtime DB, Firebase Storage, Firebase Cloud Functions, Firebase Hosting, Firebase App Hosting, and Firebase Phone Auth are strictly prohibited as product persistence/compute.** Never silently enable Blaze billing. | `APPROVED` | Project Owner |
+| **ADR-0003** | Baseline | Compute & Hosting Topology | **Vercel** hosts the static React/Vite frontend (`dist/`) and **Stateless Node.js Serverless Functions** (`/api/**`). Permanent `app.listen()` Express servers, persistent Node processes, in-memory job queues, and stateful workers are prohibited. | `APPROVED` | Project Owner |
+| **ADR-0004** | Baseline | System of Record & Storage | **Supabase PostgreSQL** is the single source of truth for all relational domain data, events, outbox jobs, and `pgvector` embeddings. **Supabase Storage** (private buckets + RLS) stores files, documents, and recordings. | `APPROVED` | Project Owner |
+| **ADR-0005** | Baseline | Multi-Tenant Isolation & RLS | Every business table is scoped by `tenant_id`. Authorization is enforced both in server-side use cases and in Supabase RLS comparing validated JWT `sub` (`auth.jwt()->>'sub'`) to `app_users.firebase_uid` (`TEXT`, never cast to UUID). Never trust `tenant_id` or role from the client. | `APPROVED` | Project Owner |
+| **ADR-0006** | Baseline | AI & Gemini Live Architecture | Server-side Gemini APIs for RAG/orchestration. For Voice, prefer direct Gemini Live connection using server-issued ephemeral credentials (or controlled Vercel WebSocket relay only after plan/limit verification). Permanent `GEMINI_API_KEY` must never reach the browser bundle. | `APPROVED` | Project Owner |
+| **ADR-0007** | Baseline | Background Jobs & Outbox | Domain mutations and outbox records are written in a single Supabase transaction. Vercel Cron invokes protected `/api/internal/cron/dispatch` (`CRON_SECRET`) claiming bounded batches with leases (`FOR UPDATE SKIP LOCKED`), retries, and idempotency keys. | `APPROVED` | Project Owner |
+| **ADR-0008** | Mission 002/003 | Commercial Price Disclosure (`AUTH-DIR-ARASB-002`) | Official circulars `KAM-064` (`DOC-001`), `SAI-081` (`DOC-002`), and `SHA-061` (`DOC-003`) are owner-authorized (`approved_for_customer_display`) for circular-scoped price disclosure with mandatory Circular Date, Circular ID, Currency (`ریال`), Value Type, and Non-Binding Inventory/Validity Disclaimer. | `APPROVED` | Project Owner |
+
+---
+
+## Part 2 — Phase 0 Engineering & Governance Decisions
+
+### ADR-P0-001 — Preserve AI Studio React 19 + Vite 8 + Tailwind v4 Scaffold Without Framework Replacement
+- **Date:** `2026-11-04`
+- **Status:** `ACCEPTED`
+- **Context:**
+  Loop A discovery confirmed that the workspace uses React `^19.0.1`, Vite `^8.3.0`, Tailwind CSS `^4.3.3` (`@tailwindcss/vite`), and TypeScript `^7.0.2` with `bun.lock`. `02_ARCHITECTURE_FA.md` and `04_REPOSITORY_STRUCTURE_FA.md` explicitly state: *"Prefer React + TypeScript/Vite frontend with root `/api` Vercel Functions if that is the generated scaffold."*
+- **Decision:**
+  Preserve the existing React + TypeScript + Vite scaffold and `bun.lock` without modifying `package.json` dependencies or replacing the framework. Build static frontend assets to `dist/` and place stateless Node.js Serverless Functions under root `/api/**`.
+- **Consequences:**
+  - Zero dependency drift or destructive scaffold churn.
+  - Full compatibility with Vercel's native Vite framework preset (`dist/` static output + `/api/**` Node.js Serverless Functions).
+
+### ADR-P0-002 — Stateless `/api/health.ts` Contract & Local Vite Dev/Preview Middleware Delegation
+- **Date:** `2026-11-04`
+- **Status:** `ACCEPTED`
+- **Context:**
+  Phase 0 requires a minimal Vercel Node.js Serverless Function at `GET /api/health` that reports process liveness (`ok: true`), rejects non-`GET` methods with HTTP `405` (`Allow: GET`), sets `Cache-Control: no-store`, and leaks zero secrets or environment variables. Additionally, in local Vite development (`vite --port=3000`), unknown paths fall back to `index.html` (SPA fallback) unless `/api/health` is routed to the function handler.
+- **Decision:**
+  1. Implement `/api/health.ts` as a zero-dependency, stateless Node.js Serverless Function exporting both pure testable functions (`buildHealthPayload`, `evaluateHealthRequest`) and a default `(req, res)` handler supporting both standard Node `IncomingMessage`/`ServerResponse` and Vercel helper methods (`res.status().json()`).
+  2. Include `"scope": "liveness-only"` in the `200` response body and explicitly avoid any `ready: true` or external integration claims in Phase 0.
+  3. Register a lightweight Vite plugin (`radmuxLocalApiHealthPlugin`) in `vite.config.ts` (`configureServer` and `configurePreviewServer`) that delegates `/api/health` requests directly to `./api/health.ts` during local dev/preview, ensuring `/api/health` returns JSON (`200` / `405`) instead of SPA HTML fallback while never introducing a persistent `app.listen()` server.
+- **Consequences:**
+  - Identical behavior between Vercel `/api/health` serverless routing and local AI Studio preview on port 3000.
+  - Deterministic unit testing via `./node_modules/.bin/tsx api/health.test.ts` and live HTTP verification via `curl` and Playwright.
+
+### ADR-P0-003 — Strict Deferral of Phase 1 Identity, Database, and Domain Modules
+- **Date:** `2026-11-04`
+- **Status:** `ACCEPTED`
+- **Context:**
+  `PHASE_0_EXECUTION_PROMPT_FA_v2.0.md` (Section 0) explicitly clarifies the boundary between Phase 0 and Phase 1: Firebase Authentication, Firebase Admin, Supabase Third-Party Auth, RBAC, Tenant Membership, Base Domain Schema, RLS, Migrations, and Identity Bootstrap belong strictly to **Phase 1**.
+- **Decision:**
+  Do not install or initialize Firebase or Supabase SDKs, do not create database migrations, and do not add mock authentication or domain screens in Phase 0.
+- **Consequences:**
+  - Clean, auditable Phase 0 baseline with zero premature or unverified infrastructure code.
+
+### ADR-P0-004 — Governance of Owner-Requested Firebase Provisioning (`gen-lang-client-0822250250`) and Non-Use of Provisioned Firestore Instance
+- **Date:** `2026-11-04`
+- **Status:** `ACCEPTED`
+- **Context:**
+  Following initial Phase 0 completion, the project owner accepted Firebase terms in the AI Studio UI (`user_confirmed_in_ui: true`) and explicitly requested connecting the workspace to Firebase project `gen-lang-client-0822250250` (`region: us-east1`). Executing AI Studio's `fax.ProvisionFirebase` RPC provisioned/bound Web App configuration and a Cloud Firestore database instance (`"firestoreDatabaseId": "ai-studio-radmuxaisupports-cded4df6-b2ba-4848-abf1-aed83d7f3927"`) in project `gen-lang-client-0822250250` and wrote `/firebase-applet-config.json`.
+- **Decision:**
+  1. Explicitly distinguish four separate states in all project documentation:
+     - **Firebase Project / Web App Configuration:** Provisioned in `/firebase-applet-config.json` (`projectId: "gen-lang-client-0822250250"`).
+     - **Firebase Authentication Service Activation:** `oAuthClientId` is recorded in `/firebase-applet-config.json`, while exact provider settings (Email/Password, Google Sign-In, authorized domains) in Firebase Console are `NOT VERIFIED — OWNER CONSOLE CONFIRMATION REQUIRED`. Zero Firebase Auth SDK code is initialized in Phase 0.
+     - **Firestore Database Provisioning (Cloud Resource Level):** Database `ai-studio-radmuxaisupports-cded4df6-b2ba-4848-abf1-aed83d7f3927` was provisioned by AI Studio's `ProvisionFirebase` tool (`us-east1`); its live console configuration/rules/quotas are `NOT VERIFIED — OWNER CONSOLE CONFIRMATION REQUIRED`. Do not modify or delete any cloud resource from the workspace.
+     - **Application-Level Firestore Usage:** Strictly `0` Firestore imports, clients, or queries exist in RADMUX code. Per **ADR-0002** and **ADR-0004**, **Supabase PostgreSQL** remains the primary domain database, and Firestore must **not** be used as RADMUX product persistence without a new explicit owner decision.
+- **Consequences:**
+  - Full audit honesty regarding the cloud provisioning side-effect of AI Studio's `ProvisionFirebase` tool while preserving RADMUX's non-negotiable architecture (`Firebase Auth` + `Supabase PostgreSQL` + `Vercel Serverless`).
+
+### ADR-P0-005 — Commented Deferred Variables in `.env.example` During Phase 0
+- **Date:** `2026-11-04`
+- **Status:** `ACCEPTED`
+- **Context:**
+  Google AI Studio scans uncommented `KEY=` lines in `.env.example` and prompts the user in an Environment Variables dialog. In Phase 0, zero external integration credentials are required to build or run the app.
+- **Decision:**
+  Keep the full architectural environment variable contract (`VITE_FIREBASE_*`, `VITE_SUPABASE_*`, `FIREBASE_*`, `SUPABASE_*`, `GEMINI_*`, `CRON_SECRET`, `JOB_SIGNING_SECRET`, `SESSION_ENCRYPTION_KEY`) documented in `.env.example` and `ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md`, but comment out (`# KEY=`) all Phase 1+ and Optional future variables during Phase 0 so AI Studio does not prompt for unused credentials.
+- **Consequences:**
+  - Phase 0 builds and runs cleanly without spurious credential dialogs, while preserving the complete environment contract for Phase 1+.

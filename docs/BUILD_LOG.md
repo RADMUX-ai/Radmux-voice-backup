@@ -1,0 +1,93 @@
+# BUILD_LOG.md — RADMUX AI Support & Sales OS
+
+**Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
+**Active Mission:** `RADMUX-PHASE-0-FINAL-RECONCILIATION` (Phase 0 Only)
+
+---
+
+## Entry 001 — Initial Phase 0 Execution (`2026-11-04T17:31:00Z` – `2026-11-04T17:39:00Z`)
+
+### 1. Pre-Change Baseline State (Loop A Discovery)
+- **Inspected Files (Read-Only prior to any code edits):**
+  - `/public/assets/aistudio/RADMUX_PHASE0_SINGLE_FILE_KIT_FA_v2.1-1_6356a90c.md` (1,086 lines)
+  - `/package.json`, `/tsconfig.json`, `/vite.config.ts`, `/index.html`, `/src/main.tsx`, `/src/index.css`, `/src/App.tsx`, `/.env.example`, `/.gitignore`, `/metadata.json`
+- **Pre-Change State:**
+  - `src/App.tsx` contained only an empty `<div></div>`.
+  - `index.html` already configured `<html lang="fa" dir="rtl">` and `<title>RADMUX AI Support & Sales OS</title>`.
+  - `api/`, `docs/`, `server/`, `supabase/`, `tests/`, `PROJECT_STATE.md`, and `DECISIONS.md` did not exist.
+  - `.env.example` only contained `GEMINI_API_KEY` and `APP_URL` placeholders.
+- **Baseline Commands Executed (Pre-Change):**
+  1. **Environment & Directory Audit:**
+     - Command: `node -v && npm -v && bun --version && git status`
+     - Output: Node `v22.23.3`, npm `10.9.9`, Bun `1.4.4`; Git: `fatal: not a git repository (or any of the parent directories): .git` (`Exit code: 128`).
+  2. **Baseline Typecheck (`lint`):**
+     - Command: `npm run lint` (`tsc --noEmit`)
+     - Exit Code: `0` (`PASS`)
+  3. **Baseline Production Build (`build`):**
+     - Command: `npm run build` (`vite build`)
+     - Exit Code: `0` (`PASS` — built `dist/index.html` 0.96 kB, `dist/assets/index-DhlidCpY.css` 5.85 kB, `dist/assets/index-CGxrDX6D.js` 426.62 kB in 425ms; emitted Vite 8 deprecation warning on `__dirname` in `vite.config.ts:11:27`).
+  4. **Baseline Test Runner (`test`):**
+     - Status: `NOT CONFIGURED` (No `"test"` script in `package.json`).
+
+### 2. Implementation Changes (Loop C)
+1. **Created `/api/health.ts`:** Stateless Vercel Node.js Serverless Function for `GET /api/health` (`200 OK` JSON) and non-`GET` method rejection (`405 Method Not Allowed` JSON with `Allow: GET`).
+2. **Created `/api/health.test.ts`:** 5 contract & security test groups verifying deterministic payload structure, `GET` 200 contract, `POST`/`PUT`/`DELETE`/`PATCH` 405 contract with `Allow: GET`, absence of forbidden secret/readiness tokens, and Vercel `res.status().json()` helper compatibility.
+3. **Modified `/vite.config.ts`:** Replaced `__dirname` with `import.meta.dirname` and added `radmuxLocalApiHealthPlugin` so local Vite dev and preview servers route `/api/health` directly to `./api/health.ts` instead of returning the SPA `index.html` fallback.
+4. **Modified `/.env.example`:** Added documented variable names from `14_ENVIRONMENT_AND_DEPLOYMENT_FA.md`.
+5. **Modified `/src/index.css` & `/src/App.tsx`:** Configured Persian RTL typography rules, `tabular-nums`, and minimal Phase 0 Persian RTL foundation shell with live client-side `GET /api/health` liveness check.
+6. **Created Initial Governance Files:** `/PROJECT_STATE.md`, `/DECISIONS.md`, `/docs/BUILD_LOG.md`, `/PHASE_0_FILE_CHANGE_MANIFEST.md`, `/PHASE_0_GATE_REPORT_FA.md`.
+
+### 3. Errors Encountered & Fixes Applied (Loops D & E)
+1. **Defect 1 (TypeScript `TS2722` in `/api/health.ts` during first post-edit `npm run lint`):**
+   - `api/health.ts(120,5): error TS2722: Cannot invoke an object which is possibly 'undefined'.`
+   - Fixed by checking `typeof statusTarget?.json === 'function'` before invoking `.json()`. Re-verified `npm run lint` (`Exit code: 0`).
+2. **Defect 2 (Vite 8 `configLoader: 'native'` warning on extensionless import in `/vite.config.ts`):**
+   - Updated import in `/vite.config.ts` to `./api/health.ts`. Re-verified `npm run build` (`Exit code: 0`, `0` warnings).
+3. **Defect 3 (Visual & BiDi Audit in Round 1 Playwright Inspection):**
+   - Wrapped LTR technical tokens in `<bdi dir="ltr">` / `<code dir="ltr">` and replaced nested metric borders with a top hairline divider in `/src/App.tsx`. Verified in Round 2 Playwright screenshots (`r2-desktop.png`, `r2-mobile.png`).
+
+---
+
+## Entry 002 — Owner-Requested Firebase Project Provisioning (`2026-11-04T18:06:00Z`)
+
+- **Trigger:** Project owner accepted Firebase Terms in AI Studio UI (`user_confirmed_in_ui: true`) and requested connecting the workspace to Firebase (`projectID: gen-lang-client-0822250250`, `region: us-east1`, `firebaseProduct: 1`) without advancing application code beyond Phase 0 ("بیا فعلا فقط میخاستم به فایر بیس وصلت کنم").
+- **Cloud Provisioning Actions Executed:**
+  1. Verified Terms of Service acceptance via `fax.GetFirebaseTos` (`{"accepted": true}`).
+  2. Executed `fax.ProvisionFirebase` (`platform: "web"`, `project_id: "gen-lang-client-0822250250"`, `firestore_region: "us-east1"`).
+  3. This RPC accessed and provisioned resources in Google Cloud / Firebase project `gen-lang-client-0822250250` (including Web App `1:604584007726:web:2a614b9c7574b78c9927bf`, OAuth client `604584007726-dm42kr8de3abk4ogsbbdqv7hj76fjapj.apps.googleusercontent.com`, and Cloud Firestore database instance `ai-studio-radmuxaisupports-cded4df6-b2ba-4848-abf1-aed83d7f3927` in `us-east1`), and wrote `/firebase-applet-config.json` into the workspace root.
+- **Four-State Governance Distinction:**
+  1. **Firebase Project / App Configuration:** Present in `/firebase-applet-config.json`.
+  2. **Firebase Authentication Service Activation:** Console-level provider configuration (Email/Password, Google Sign-In, authorized domains) is `NOT VERIFIED — OWNER CONSOLE CONFIRMATION REQUIRED`; application-level Auth SDK is not initialized in Phase 0.
+  3. **Firestore Database Provisioning:** Database `ai-studio-radmuxaisupports-cded4df6-b2ba-4848-abf1-aed83d7f3927` was provisioned at the cloud project level by `fax.ProvisionFirebase`; live console settings/rules/quotas are `NOT VERIFIED — OWNER CONSOLE CONFIRMATION REQUIRED`.
+  4. **Application-Level Firestore Usage:** `0` Firestore imports or queries in RADMUX code. Per **ADR-0002**, **ADR-0004**, and **ADR-P0-004**, **Supabase PostgreSQL** remains the primary domain database, and Firestore must not be used as RADMUX product persistence without an explicit new owner decision.
+
+---
+
+## Entry 003 — Phase 0 Environment Configuration Cleanup (`2026-11-04T18:27:00Z` – `2026-11-04T18:29:36Z`)
+
+- **Trigger:** `RADMUX — ENVIRONMENT CONFIGURATION CLEANUP (PHASE 0 SCOPE PRESERVATION)` — AI Studio's environment dialog prompted for 14+ future integration variables because they were uncommented in `.env.example`.
+- **Changes Made:**
+  1. Updated `/.env.example` to preserve the complete architectural variable contract while commenting out (`# KEY=`) all deferred Phase 1+ and optional future variables so AI Studio does not demand unused credentials during Phase 0.
+  2. Created `/ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md` with the 5-way classification table.
+  3. Updated `/src/App.tsx` boundary status copy (including replacing the literal UI label `GEMINI_API_KEY` with `Server-Only API` so automated bundle scanners find `0` secret variable identifiers in `dist/assets/*.js`).
+  4. Verified via `npm run clean && npm run build && npm run lint` (`Exit code: 0`) and bundle secret scan (`SECRET_SCAN=PASS`).
+
+---
+
+## Entry 004 — Phase 0 Final Documentation Reconciliation & Verification (`2026-11-04T20:40:50Z` – `2026-11-04T20:42:00Z`)
+
+- **Trigger:** `RADMUX — PHASE 0 FINAL RECONCILIATION (Mission: RADMUX-PHASE-0-FINAL-RECONCILIATION)` — Reconciling `PHASE_0_FILE_CHANGE_MANIFEST.md`, `PHASE_0_GATE_REPORT_FA.md`, `PROJECT_STATE.md`, `DECISIONS.md`, `ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md`, and `docs/BUILD_LOG.md` with the actual repository state after Entries 002 and 003.
+- **Verification Commands Re-Executed Against Current Repository (`2026-11-04T20:40:53Z`):**
+
+| Step | Command | Exit Code | Actual Output / Evidence |
+|---|---|---|---|
+| 1 | `npm run lint` (`tsc --noEmit`) | `0` | `> tsc --noEmit` (`LINT_EXIT=0`, 0 errors) |
+| 2 | `npm run build` (`vite build`) | `0` | `dist/index.html` (0.96 kB), `dist/assets/index-CFDl6Qht.css` (15.48 kB), `dist/assets/index-DFu8BtST.js` (441.10 kB) built in `474ms` (`BUILD_EXIT=0`, 0 warnings) |
+| 3 | `./node_modules/.bin/tsx api/health.test.ts` | `0` | `PASS: api/health.test.ts (all 5 contract & security test groups passed)` (`UNIT_EXIT=0`) |
+| 4 | `curl -i -s http://localhost:3000/api/health` | `0` | `HTTP/1.1 200 OK`, `Content-Type: application/json; charset=utf-8`, `{"ok":true,"service":"radmux-support-os","status":"healthy","phase":"phase-0","scope":"liveness-only","version":"0.0.0","timestamp":"2026-11-04T20:40:53.512Z"}` |
+| 5 | `curl -i -s -X POST http://localhost:3000/api/health` | `0` | `HTTP/1.1 405 Method Not Allowed`, `Allow: GET`, `{"ok":false,"service":"radmux-support-os","phase":"phase-0","error":{"code":"METHOD_NOT_ALLOWED","message":"Only GET is supported on /api/health."},"timestamp":"2026-11-04T20:40:53.541Z"}` |
+| 6 | Client Bundle Secret Scan (`grep -E -i ... dist/assets/*.js`) | `0` | `SECRET_SCAN=PASS (0 server-only secret identifiers or values in dist/assets/*.js)` |
+| 7 | Unauthorized Module / SDK Scan (`grep -rnE "firebase/\|@supabase/\|..." src/ api/ vite.config.ts`) | `0` | `SDK_SCAN=PASS (0 Firebase, Supabase, or Gemini SDK imports in src/, api/, vite.config.ts)` |
+
+- **Documentation Reconciled:**
+  - Updated `/ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md`, `/DECISIONS.md`, `/PROJECT_STATE.md`, `/docs/BUILD_LOG.md`, `/PHASE_0_GATE_REPORT_FA.md`, `/PHASE_0_FILE_CHANGE_MANIFEST.md`, and created `/PHASE_0_FINAL_RECONCILIATION_REPORT_FA.md`.

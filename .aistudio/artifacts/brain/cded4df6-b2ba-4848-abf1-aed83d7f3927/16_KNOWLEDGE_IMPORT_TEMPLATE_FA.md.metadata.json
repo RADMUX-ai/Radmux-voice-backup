@@ -1,0 +1,5 @@
+{
+  "summary": "Updated 16_KNOWLEDGE_IMPORT_TEMPLATE_FA.md separating verification_status from approval_status, listed_price_irr from approved_price_irr, GVW from payload, and aligning FAQ/Fact status enums.",
+  "updatedAt": "2026-11-03T07:45:57.665849360Z",
+  "userFacing": true
+}

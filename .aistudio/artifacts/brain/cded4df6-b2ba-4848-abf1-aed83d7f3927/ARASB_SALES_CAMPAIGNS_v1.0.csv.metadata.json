@@ -1,0 +1,5 @@
+{
+  "summary": "Updated Sales Campaigns CSV (ARASB_SALES_CAMPAIGNS_v1.0.csv) incorporating Mission 002 Owner-Authorized Price Disclosure for KAM-064, SAI-081, and SHA-061, complete provenance fields, normalized IRR and Toman amounts, and four-dimensional governance columns (verification_status, business_approval_status, owner_authorization_evidence, current_offer_validity_status, stock_verification_status, last_observed_or_verified_timestamp).",
+  "updatedAt": "2026-11-03T19:23:57.702283245Z",
+  "userFacing": true
+}

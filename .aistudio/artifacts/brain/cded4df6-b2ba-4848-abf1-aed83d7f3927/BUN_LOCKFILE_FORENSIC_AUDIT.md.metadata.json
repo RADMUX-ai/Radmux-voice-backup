@@ -1,0 +1,5 @@
+{
+  "summary": "Read-only forensic audit report investigating the SHA-256 mismatch in bun.lock between 2026-11-04 (b68bdcc6...) and 2026-11-05 (3c6967e1...), documenting container boot regeneration, confirmed Vite 8.3.5 -> 8.3.6 caret resolution drift, 100% package.json/node_modules consistency, and reproducibility recommendations.",
+  "updatedAt": "2026-11-05T21:52:51.945306114Z",
+  "userFacing": true
+}

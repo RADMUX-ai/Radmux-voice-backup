@@ -1,0 +1,6 @@
+{
+  "name": "RADMUX AI Support & Sales OS",
+  "description": "سیستم عامل هوشمند پشتیبانی و فروش چندمستأجری فارسی (Multi-tenant AI Support & Sales OS)",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

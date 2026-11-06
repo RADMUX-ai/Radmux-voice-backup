@@ -1,0 +1,5 @@
+{
+  "summary": "Updated 24_WEBSITE_CRAWL_AND_INGESTION_SPEC_FA.md with three decoupled lifecycles (Source Capture, Fact Verification/Approval, and Commercial Campaign Publication), entity-specific enums, and strict separation of verification_status vs. approval_status.",
+  "updatedAt": "2026-11-03T07:47:58.285861796Z",
+  "userFacing": true
+}

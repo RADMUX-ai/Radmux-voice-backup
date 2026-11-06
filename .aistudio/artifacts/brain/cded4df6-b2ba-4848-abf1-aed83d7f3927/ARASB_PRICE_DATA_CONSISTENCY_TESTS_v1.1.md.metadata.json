@@ -1,0 +1,5 @@
+{
+  "summary": "Canonical Price Data Consistency & Simulated Response Test Suite v1.1 (ARASB_PRICE_DATA_CONSISTENCY_TESTS_v1.1.md) fixing CMP-ROW-002..009 cross-references, documenting the before/after row-ID reconciliation, and explicitly separating static source consistency checks (9/9 PASS), dataset integrity checks (9/9 PASS), simulated response evaluations (9/9 PASS), and runtime application execution (0/9 NOT_EXECUTED).",
+  "updatedAt": "2026-11-03T21:42:44.847237434Z",
+  "userFacing": true
+}

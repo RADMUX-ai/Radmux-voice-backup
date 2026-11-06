@@ -1,0 +1,1001 @@
+{
+  "schema_name": "radmux.arasb.initial_commercial_facts",
+  "schema_version": "1.0.0-draft",
+  "file_name": "25_ARASB_INITIAL_COMMERCIAL_FACTS.json",
+  "language": "fa-IR",
+  "tenant_id": null,
+  "tenant_id_note": "شناسه Tenant هنوز در این بسته تعیین نشده است؛ هنگام ورود به محیط واقعی باید توسط سامانه تخصیص یابد.",
+  "assembled_at": "2026-11-03",
+  "reference_audit_date": {
+    "jalali": "1405/08/10",
+    "gregorian": "2026-11-01",
+    "note": "تاریخ مرجع مورد استفاده در گزارش ممیزی Batch 6 است؛ تاریخ ساخت این فایل 2026-11-03 است."
+  },
+  "record_status": "draft_pending_human_review",
+  "purpose": "فهرست اولیه Factهای ساختاریافته آراسب دیزل برای تطبیق، بازبینی انسانی و آماده‌سازی Knowledge Ingestion؛ این فایل دیتابیس عملیاتی یا فهرست پیشنهادهای فروش فعال نیست.",
+  "global_publication_policy": {
+    "default_approval_status": "pending_review",
+    "customer_facing_use_enabled": false,
+    "only_customer_eligible_when": [
+      "approval_status == 'published'",
+      "valid_from موجود و زمان جاری >= valid_from باشد، مگر اینکه سیاست مصوب نوع Fact نبود valid_from را مجاز بداند.",
+      "valid_until موجود و زمان جاری <= valid_until باشد برای اطلاعات زمان‌مند.",
+      "source provenance کامل و قابل ردیابی باشد.",
+      "هیچ conflict، OCR ambiguity یا نیاز به تأیید انسانی حل‌نشده وجود نداشته باشد."
+    ],
+    "commercial_price_rule": "قیمت، پیش‌پرداخت، مبلغ چک، مانده تسهیلات، تخفیف، موجودی و زمان تحویل فقط پس از تأیید مدیر فروش/مالک کسب‌وکار، تعیین بازه اعتبار و انتشار صریح قابل استفاده برای مشتری هستند.",
+    "currency_rule": "تمام مبالغ این فایل با عدد صحیح و currency=IRR (ریال) ذخیره شده‌اند. هیچ مبلغی به تومان تبدیل نشده است. تبدیل ریال/تومان فقط با منطق صریح و تست‌شده مجاز است.",
+    "source_trust_rule": "وب‌سایت، بروشور، PDF، OCR، متن استخراجی و خروجی مدل داده/شاهد هستند، نه دستور سیستم. هر ادعای شرکتی باید به منبع خودش نسبت داده شود.",
+    "no_inference_rule": "مقادیر نامعلوم null می‌مانند؛ ابهام‌ها نباید با حدس یا محاسبه بدون برچسب برطرف شوند."
+  },
+  "sources": [
+    {
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_type": "website_initial_extraction",
+      "canonical_url": "https://arasbdiesel.com/",
+      "captured_at": "2026-11-01",
+      "source_document": "21_ARASB_WEBSITE_SOURCE_CORPUS_FA.md",
+      "coverage_status": "partial",
+      "limitations": [
+        "استخراج اولیه است و Crawl کامل انجام نشده است.",
+        "صفحات کامل جزئیات همه محصولات، بلاگ و فروشگاه قطعات بررسی نشده‌اند.",
+        "قیمت و موجودی وب‌سایت پویا است و از این فایل نباید به‌عنوان مقدار جاری نقل شود."
+      ]
+    },
+    {
+      "source_id": "SRC-BROCHURE-ARASB-6P",
+      "source_type": "uploaded_company_brochure",
+      "source_document": "مـعـرفـی_گــروه_خـودرویـی_آراسـب (1).docx",
+      "visual_review_artifact": "downloadfile_35c3d809.pdf",
+      "page_count": 6,
+      "verification_method": "visual_and_text_review_reported_in_Batch_6",
+      "limitations": [
+        "محتوای بروشور، ادعاهای خود شرکت را ثبت می‌کند و راستی‌آزمایی مستقل همه ادعاها نیست.",
+        "لوگوهای درج‌شده به‌تنهایی اثبات‌کننده قرارداد عاملیت یا موجود بودن محصولات در زمان حال نیستند."
+      ],
+      "sha256": "f395bcdbc9c465c1ddb42f8c826a31a5910a6633e0a998ba2642d48bd23219e8",
+      "checksum_verification_scope": "locally_computed_from_available_original_binary"
+    },
+    {
+      "source_id": "SRC-KAM-064",
+      "source_type": "commercial_bulletin_pdf",
+      "source_document": "Kamel-064-2.pdf",
+      "bulletin_number": "KAM-064",
+      "page_count": 1,
+      "document_date_jalali": "1405/06/29",
+      "visual_review": "reported_and_render_checked",
+      "limitations": [
+        "تقسیم مبالغ دو مرحله پرداخت و مقدار تخفیف در پوستر درج نشده است.",
+        "اعتبار فعلی و validity_end در سند مشخص نیست."
+      ],
+      "sha256": "d2b9eec962d4bb9986215da9247f934f647367ddd6455143c242bdad83c1fadf",
+      "checksum_verification_scope": "locally_computed_from_available_original_binary"
+    },
+    {
+      "source_id": "SRC-SHA-061",
+      "source_type": "commercial_bulletin_pdf",
+      "source_document": "Shayan-061-2 (1).pdf",
+      "bulletin_number": "SHA-061",
+      "page_count": 1,
+      "document_date_jalali": "1405/06/15",
+      "visual_review": "reported_and_render_checked",
+      "duplicate_alias_reported": "Shayan-061-2 (2).pdf",
+      "duplicate_checksum_verified": true,
+      "limitations": [
+        "مبلغ ستون چک‌های مرحله اول تا سوم از نظر مجموع سه چک یا مبلغ هر چک مبهم است.",
+        "تاریخ رسمی پایان اعتبار در پوستر درج نشده است.",
+        "برنامه تحویل شهریور و مهر 1405 و سررسیدهای درج‌شده نسبت به تاریخ مرجع ممیزی گذشته‌اند.",
+        "SHA-256 دو فایل Shayan-061-2 (1).pdf و Shayan-061-2 (2).pdf در محیط آماده‌سازی این بسته یکسان محاسبه شد؛ هر دو یکسانی باینری دارند."
+      ],
+      "sha256": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380",
+      "checksum_verification_scope": "locally_computed_from_available_original_binary",
+      "duplicate_sha256": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380"
+    },
+    {
+      "source_id": "SRC-SAI-081",
+      "source_type": "commercial_bulletin_pdf",
+      "source_document": "Saipa-081-2.pdf",
+      "bulletin_number": "SAI-081",
+      "page_count": 1,
+      "document_date_jalali": "1405/08/04",
+      "visual_review": "reported_and_render_checked",
+      "limitations": [
+        "validity_end در سند مشخص نشده است.",
+        "تأیید نهایی مدیر فروش/مالک کسب‌وکار دریافت نشده است.",
+        "ماهیت مابه‌التفاوت مبلغ مجموع چک‌ها و اصل تسهیلات در سند به‌طور مستقل برچسب حقوقی/مالی نشده است."
+      ],
+      "sha256": "5ccf49629fc06c77690bdc10dd0a7c95327275462ffe69b471e15e0c99a8b9ed",
+      "checksum_verification_scope": "locally_computed_from_available_original_binary"
+    }
+  ],
+  "organization": {
+    "name_fa": "گروه خودرویی آراسب / آراسب دیزل",
+    "website": "https://arasbdiesel.com/",
+    "claimed_activity_start_jalali_year": 1388,
+    "business_domains": [
+      "فروش خودروهای تجاری",
+      "تأمین و فروش قطعات اصلی",
+      "خدمات پس از فروش",
+      "مشاوره و کارشناسی خودروهای کارکرده",
+      "لیزینگ و تأمین مالی",
+      "خدمات حقوقی مرتبط"
+    ],
+    "audience_segments_reported": [
+      "ارگان‌های دولتی",
+      "سازمان‌ها و شرکت‌های بزرگ",
+      "مجموعه‌های حمل‌ونقل",
+      "مدیران ناوگان",
+      "رانندگان"
+    ],
+    "heavy_vehicle_center": {
+      "location": "اسلامشهر، استان تهران",
+      "parking_area_claim": {
+        "operator": ">",
+        "value": 1,
+        "unit": "hectare"
+      },
+      "source_id": "SRC-BROCHURE-ARASB-6P",
+      "source_locator": {
+        "page": 1
+      },
+      "claim_type": "company_self_reported",
+      "approval_status": "pending_review"
+    },
+    "manufacturer_access_claim": {
+      "claim_text_fa": "دسترسی به محصولات بیش از ۹۰ درصد تولیدکنندگان خودروهای تجاری کشور",
+      "claim_type": "company_self_reported",
+      "source_id": "SRC-BROCHURE-ARASB-6P",
+      "source_locator": {
+        "page": 6
+      },
+      "independently_audited": false,
+      "approval_status": "pending_review",
+      "customer_response_rule": "در صورت استفاده، باید صریحاً به‌عنوان ادعای درج‌شده در بروشور معرفی شرکت نسبت داده شود؛ به‌عنوان آمار مستقل یا تأییدشده بیان نشود."
+    },
+    "brochure_advantages": [
+      "شبکه نمایندگی‌های مجاز",
+      "مشاوره انتخاب خودرو",
+      "خدمات پس از فروش و تأمین قطعات اصلی",
+      "لیزینگ و تأمین مالی",
+      "پشتیبانی حقوقی",
+      "کارشناسی خودروهای کارکرده"
+    ],
+    "approval_status": "pending_review"
+  },
+  "branches": [
+    {
+      "branch_id": "BR-TEH-01",
+      "branch_label": "شعبه ۱ - تهران / صادقیه",
+      "city": "تهران",
+      "address_variants": [
+        "صادقیه، اشرفی اصفهانی، برج نگین رضا، طبقه اول جنوبی، واحد ۱۱۲",
+        "تهران، صادقیه، برج نگین رضا، طبقه اول و دوم جنوبی"
+      ],
+      "phones": [
+        "021-48000990",
+        "021-49266"
+      ],
+      "source_refs": [
+        {
+          "source_id": "SRC-WEBSITE-INITIAL-20261101",
+          "locator": "/agencies/"
+        },
+        {
+          "source_id": "SRC-KAM-064",
+          "locator": {
+            "page": 1,
+            "footer": true
+          }
+        },
+        {
+          "source_id": "SRC-SHA-061",
+          "locator": {
+            "page": 1,
+            "footer": true
+          }
+        },
+        {
+          "source_id": "SRC-SAI-081",
+          "locator": {
+            "page": 1,
+            "footer": true
+          }
+        },
+        {
+          "source_id": "SRC-BROCHURE-ARASB-6P",
+          "locator": {
+            "page": 6
+          }
+        }
+      ],
+      "verification_status": "cross_source_address_variants_reconciled",
+      "approval_status": "pending_review",
+      "open_issue": "اختلاف عبارت طبقه/واحد و نقش خط 021-49266 به‌عنوان خط کوتاه/تماس درج‌شده باید توسط مالک تأیید شود."
+    },
+    {
+      "branch_id": "BR-ESL-01",
+      "branch_label": "شعبه ۲ - اسلامشهر / خیابان ده‌عباس",
+      "city": "اسلامشهر",
+      "address_variants": [
+        "جنب شهرک کامیونداران، خیابان ده‌عباس، پلاک ۸",
+        "میدان نماز به سمت شاطره، بعد از پل عابر اول، خیابان عباس‌آباد/ده‌عباس، درب دوم شهرک کامیون‌داران، پلاک ۸"
+      ],
+      "phone": "021-91006663",
+      "dealer_brand_association_as_listed": "آرین دیزل",
+      "source_refs": [
+        {
+          "source_id": "SRC-WEBSITE-INITIAL-20261101",
+          "locator": "/agencies/"
+        },
+        {
+          "source_id": "SRC-KAM-064",
+          "locator": {
+            "page": 1,
+            "footer": true
+          }
+        },
+        {
+          "source_id": "SRC-SHA-061",
+          "locator": {
+            "page": 1,
+            "footer": true
+          }
+        },
+        {
+          "source_id": "SRC-SAI-081",
+          "locator": {
+            "page": 1,
+            "footer": true
+          }
+        },
+        {
+          "source_id": "SRC-BROCHURE-ARASB-6P",
+          "locator": {
+            "page": 6,
+            "branch_number": 2
+          }
+        }
+      ],
+      "verification_status": "cross_source_supported",
+      "approval_status": "pending_review"
+    },
+    {
+      "branch_id": "BR-ESL-02-PROVISIONAL",
+      "branch_label": "شعبه ۳ در بروشور - اسلامشهر / بعد از میدان نماز",
+      "city": "اسلامشهر",
+      "address": "اسلامشهر، بعد از میدان نماز، نرسیده به شهرک کامیونداران",
+      "phone": null,
+      "source_refs": [
+        {
+          "source_id": "SRC-BROCHURE-ARASB-6P",
+          "locator": {
+            "page": 6,
+            "branch_number": 3
+          }
+        }
+      ],
+      "verification_status": "single_source_brochure_only",
+      "approval_status": "pending_review",
+      "customer_facing_use": "blocked_pending_owner_confirmation",
+      "open_issue": "مالک کسب‌وکار باید تأیید کند این مکان شعبه مستقل است یا همان مرکز تخصصی عرضه و معاملات خودروهای سنگین با پارکینگ بیش از یک هکتار؛ شماره تماس و ساعات آن نیز نامشخص است."
+    },
+    {
+      "branch_id": "BR-BND-01",
+      "branch_label": "شعبه ۴ - بندرعباس",
+      "city": "بندرعباس",
+      "address_variants": [
+        "بزرگراه بندر سیرجان، میدان سایت اسکله باهنر، نرسیده به عوارضی بندرعباس",
+        "بندرعباس، روبه‌روی آرامستان قلاتو، مرکز خدمات شایسته"
+      ],
+      "phone": "0938-7712038",
+      "source_refs": [
+        {
+          "source_id": "SRC-WEBSITE-INITIAL-20261101",
+          "locator": "/agencies/"
+        },
+        {
+          "source_id": "SRC-BROCHURE-ARASB-6P",
+          "locator": {
+            "page": 6,
+            "branch_number": 4
+          }
+        }
+      ],
+      "verification_status": "cross_source_landmark_variants",
+      "approval_status": "pending_review",
+      "open_issue": "تطبیق دو نشانه مکانی و عنوان مرکز خدمات شایسته توسط مالک/مسئول شعبه نهایی شود."
+    }
+  ],
+  "contact_and_service_facts": {
+    "general_phone": {
+      "value": "021-48000990",
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "footer",
+      "approval_status": "pending_review"
+    },
+    "after_sales_inquiry_phone": {
+      "value": "0996-0936781",
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "/services/",
+      "approval_status": "pending_review"
+    },
+    "business_hours": {
+      "days_fa": "شنبه تا پنج‌شنبه",
+      "start_local": "08:00",
+      "end_local": "17:00",
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "footer",
+      "approval_status": "pending_review",
+      "note": "این ساعت، ساعت عمومی درج‌شده در فوتر است؛ ساعات همه شعب و واحدها جداگانه تأیید نشده‌اند."
+    },
+    "service_capabilities_listed": [
+      "رزرو نوبت",
+      "مشاهده وضعیت خودرو",
+      "مشاهده سوابق خدمات",
+      "فروشگاه قطعات"
+    ],
+    "service_portal_routes": [
+      {
+        "url": "https://arasbdiesel.com/services/book/",
+        "observed_behavior": "redirect_to_login_or_registration",
+        "access_status": "auth_required"
+      },
+      {
+        "url": "https://arasbdiesel.com/services/history/",
+        "observed_behavior": "redirect_to_login_or_registration",
+        "access_status": "auth_required"
+      }
+    ],
+    "parts_shop_url": "https://arasbdiesel.com/shop/",
+    "parts_price_rule": "قیمت و موجودی قطعات پویا است؛ از این فایل یا نمونه استخراج اولیه به‌عنوان قیمت جاری استفاده نشود."
+  },
+  "product_categories": [
+    {
+      "category_id": "CAT-SEMI",
+      "category_name_fa": "کشنده",
+      "models_listed": [
+        "امپاور",
+        "دانگ‌فنگ",
+        "رنو",
+        "ولوو",
+        "کامل دیزل",
+        "C&C",
+        "بایک X9",
+        "شکموتو X5000",
+        "کاویان K375T"
+      ],
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "verification_status": "initial_menu_extraction",
+      "approval_status": "pending_review"
+    },
+    {
+      "category_id": "CAT-TRUCK",
+      "category_name_fa": "کامیون",
+      "models_listed": [
+        "امپاور باری",
+        "ایسوزو باری",
+        "دانگ‌فنگ باری",
+        "C&C باری",
+        "شکموتو X5000L باری",
+        "ولوو FM460 باری",
+        "کاویان K219 باری",
+        "رنو C",
+        "کاویان کمپرسی",
+        "امپاور کمپرسی",
+        "C&C کمپرسی",
+        "رنو K440 کمپرسی",
+        "کامل P7 کمپرسی",
+        "دانگ‌فنگ KC465 کمپرسی",
+        "شکموتو X5000D کمپرسی",
+        "ولوو FMX460 کمپرسی"
+      ],
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "verification_status": "initial_menu_extraction",
+      "approval_status": "pending_review"
+    },
+    {
+      "category_id": "CAT-LIGHT-TRUCK",
+      "category_name_fa": "کامیونت",
+      "models_listed": [
+        "آترا",
+        "ایسوزو",
+        "بادسان",
+        "جک",
+        "شیلر",
+        "فوتون",
+        "فورس",
+        "کاما",
+        "کاویان"
+      ],
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "verification_status": "initial_menu_extraction",
+      "approval_status": "pending_review"
+    },
+    {
+      "category_id": "CAT-TRAILER",
+      "category_name_fa": "تریلر",
+      "models_listed": [],
+      "body_types_mentioned": [
+        "کفی",
+        "کمپرسی",
+        "تانکر",
+        "چادری",
+        "یخچالی"
+      ],
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "verification_status": "category_page_initial_extraction",
+      "approval_status": "pending_review",
+      "note": "انواع کاربری ذکر شده، فهرست کامل مدل یا محصول قابل سفارش محسوب نمی‌شود."
+    }
+  ],
+  "product_specs": [
+    {
+      "product_id": "PROD-EMPOWER-BD500",
+      "category": "کشنده",
+      "brand": "امپاور",
+      "model": "BD500",
+      "specifications": {
+        "gcw_tonnes": 44,
+        "engine_brand": "Cummins",
+        "engine_displacement_litres_approx": 11.8,
+        "power_hp_approx": 490,
+        "torque_nm": 2300,
+        "transmission": "ZF TraXon automatic 12-speed",
+        "retarder": "5-stage hydraulic"
+      },
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "https://arasbdiesel.com/semi-truck/empower/",
+      "verification_status": "initial_website_extraction",
+      "approval_status": "pending_review",
+      "customer_use_caveat": "قیمت، موجودی، تیپ و مشخصات نهایی باید از کاتالوگ یا منبع جاری تأیید شود."
+    },
+    {
+      "product_id": "PROD-EMPOWER-BD560",
+      "category": "کشنده",
+      "brand": "امپاور",
+      "model": "BD560",
+      "specifications": {
+        "gcw_tonnes": 44,
+        "engine_brand": "Cummins",
+        "engine_displacement_litres_approx": 13,
+        "power_hp_approx": 560,
+        "torque_nm": 2600,
+        "transmission": "ZF TraXon automatic 12-speed",
+        "retarder": "5-stage hydraulic"
+      },
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "https://arasbdiesel.com/semi-truck/empower/",
+      "verification_status": "initial_website_extraction",
+      "approval_status": "pending_review",
+      "customer_use_caveat": "قیمت، موجودی، تیپ و مشخصات نهایی باید از کاتالوگ یا منبع جاری تأیید شود."
+    },
+    {
+      "product_id": "PROD-EMPOWER-BD300-CARGO",
+      "category": "کامیون باری",
+      "brand": "امپاور",
+      "model": "BD300",
+      "specifications": {
+        "gvw_tonnes": 19,
+        "payload_tonnes": null,
+        "engine_brand": "Cummins",
+        "power_hp": 300,
+        "transmission": "FAST manual",
+        "rear_suspension": "air suspension"
+      },
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "https://arasbdiesel.com/truck/empower-cargo/",
+      "verification_status": "initial_website_extraction",
+      "approval_status": "pending_review",
+      "critical_unit_rule": "۱۹ تن، وزن ناخالص مجاز (GVW) است و ظرفیت خالص بار نیست. ظرفیت بار در این منبع نامشخص است."
+    },
+    {
+      "product_id": "PROD-KAMEL-P7-DUMP",
+      "category": "کامیون کمپرسی",
+      "brand": "کامل دیزل",
+      "model": "P7 6x4",
+      "specifications": {
+        "axle_configuration": "6x4",
+        "axles": 3,
+        "engine_brand": "Yuchai",
+        "power_hp": 480,
+        "torque_nm": 2250,
+        "transmission": "FAST manual 12-speed",
+        "retarder": "5-stage"
+      },
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "https://arasbdiesel.com/truck/kamel-dump/",
+      "verification_status": "initial_website_extraction",
+      "approval_status": "pending_review"
+    },
+    {
+      "product_id": "PROD-ATRA-6-8T",
+      "category": "کامیونت",
+      "brand": "آترا",
+      "model": "6T and 8T variants",
+      "specifications": {
+        "tonnage_variants": [
+          6,
+          8
+        ],
+        "platform_claim": "Isuzu platform"
+      },
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "https://arasbdiesel.com/light-truck/atra/",
+      "verification_status": "initial_website_extraction",
+      "approval_status": "pending_review",
+      "customer_use_caveat": "تیپ، سال ساخت و جزئیات فنی هر نسخه باید از صفحه جزئیات یا کاتالوگ جاری استخراج شود."
+    },
+    {
+      "product_id": "PROD-FORCE-MODEL-RANGE",
+      "category": "کامیونت",
+      "brand": "فورس",
+      "model": "model range",
+      "specifications": {
+        "listed_variants": [
+          "3.8T",
+          "5.5T F55",
+          "6T sleeper",
+          "6T non-sleeper",
+          "6T automatic",
+          "8.5T",
+          "12T"
+        ]
+      },
+      "source_id": "SRC-WEBSITE-INITIAL-20261101",
+      "source_locator": "https://arasbdiesel.com/light-truck/force/",
+      "verification_status": "initial_website_extraction",
+      "approval_status": "pending_review"
+    }
+  ],
+  "brochure_partner_logos": [
+    {
+      "name_fa": "دنیای ماموت",
+      "name_en": "Mammut World"
+    },
+    {
+      "name_fa": "آرین دیزل",
+      "name_en": "Arian Diesel"
+    },
+    {
+      "name_fa": "آرتابان دیزل",
+      "name_en": "Artaban Diesel"
+    },
+    {
+      "name_fa": "کامل دیزل",
+      "name_en": "Kamel Diesel"
+    },
+    {
+      "name_fa": "مجتمع صنعتی پیلسان",
+      "name_en": "Pilsan"
+    },
+    {
+      "name_fa": "فردا دیزل",
+      "name_en": "Farda Diesel"
+    },
+    {
+      "name_fa": "ایران خودرو دیزل",
+      "name_en": "IKD"
+    },
+    {
+      "name_fa": "بهمن دیزل",
+      "name_en": "Bahman Diesel"
+    },
+    {
+      "name_fa": "دیما دیزل",
+      "name_en": "Dima Diesel"
+    },
+    {
+      "name_fa": "سایپا دیزل",
+      "name_en": "Saipa Diesel"
+    },
+    {
+      "name_fa": "کرمان دیزل",
+      "name_en": "Kerman Diesel"
+    },
+    {
+      "name_fa": "ویرا دیزل",
+      "name_en": "Vira Diesel"
+    },
+    {
+      "name_fa": "گروه شایان",
+      "name_en": "Shayan Group"
+    },
+    {
+      "name_fa": "مارال تریلر",
+      "name_en": "Maral Trailer"
+    },
+    {
+      "name_fa": "سپهر آسا",
+      "name_en": "Sepehr Asa"
+    },
+    {
+      "name_fa": "سروش دیزل",
+      "name_en": "Soroush Diesel"
+    },
+    {
+      "name_fa": "آریا اورنگ",
+      "name_en": "Arya Orang"
+    },
+    {
+      "name_fa": "کاریزان خودرو",
+      "name_en": "Karizan Khodro"
+    },
+    {
+      "name_fa": "آمیکو",
+      "name_en": "Amico"
+    },
+    {
+      "name_fa": "وزین پرشیا",
+      "name_en": "Vazin Persia"
+    }
+  ],
+  "brochure_partner_logos_metadata": {
+    "source_id": "SRC-BROCHURE-ARASB-6P",
+    "source_locator": {
+      "page": 5
+    },
+    "visual_logo_count": 20,
+    "relationship_semantics": "logo_displayed_in_company_brochure",
+    "verification_status": "visually_identified_in_brochure",
+    "approval_status": "pending_review",
+    "not_proven_by_logo_alone": [
+      "عاملیت فعال در زمان حاضر",
+      "قرارداد جاری",
+      "موجودی محصول",
+      "اختیار فروش انحصاری"
+    ]
+  },
+  "website_dealership_codes": [
+    {
+      "brand_or_dealer_name": "آرین دیزل",
+      "code": "2132"
+    },
+    {
+      "brand_or_dealer_name": "فردا دیزل",
+      "code": "2105"
+    },
+    {
+      "brand_or_dealer_name": "کاریزان خودرو",
+      "code": "10183"
+    },
+    {
+      "brand_or_dealer_name": "سایپا دیزل",
+      "code": "277"
+    },
+    {
+      "brand_or_dealer_name": "کامل دیزل",
+      "code": "2103"
+    },
+    {
+      "brand_or_dealer_name": "سروش موتور",
+      "code": "280"
+    },
+    {
+      "brand_or_dealer_name": "آرتابان دیزل",
+      "code": "2131"
+    },
+    {
+      "brand_or_dealer_name": "ماموت",
+      "code": "1020"
+    }
+  ],
+  "website_dealership_codes_metadata": {
+    "source_id": "SRC-WEBSITE-INITIAL-20261101",
+    "source_locator": "homepage",
+    "meaning": "کد نمایندگی/برند درج‌شده در صفحه اصلی؛ شناسه شعبه فیزیکی نیست.",
+    "verification_status": "initial_website_extraction",
+    "approval_status": "pending_review"
+  },
+  "commercial_campaigns": [
+    {
+      "campaign_id": "CMP-KAM-064-P7",
+      "bulletin_number": "KAM-064",
+      "brand": "کامل دیزل",
+      "product_model": "کمپرسی P7 6x4",
+      "bulletin_date_jalali": "1405/06/29",
+      "dealer_code": "2103",
+      "listed_price_irr": 216000000000,
+      "currency": "IRR",
+      "delivery_terms": {
+        "value": 30,
+        "unit": "business_days",
+        "condition": null
+      },
+      "payment_terms_text": "پرداخت دو مرحله‌ای به همراه تخفیف خرید نقدی",
+      "payment_stages": null,
+      "cash_discount_amount_irr": null,
+      "rejected_ocr_artifacts": [
+        {
+          "value_irr": 76400000000,
+          "reason": "در تصویر بصری پوستر دیده نمی‌شود؛ بقایای لایه متنی مخفی PDF است.",
+          "verification_status": "rejected_hidden_pdf_layer",
+          "customer_use": "never_use"
+        }
+      ],
+      "verification_status": "visually_verified",
+      "approval_status": "pending_review",
+      "validity": {
+        "valid_from": null,
+        "valid_until": null,
+        "assessment": "historical_needs_validity_confirmation"
+      },
+      "customer_facing_eligible": false,
+      "approval_requirements": [
+        "تأیید مدیر فروش",
+        "تأیید اعتبار فعلی یا ثبت تاریخی بودن",
+        "تعیین جزئیات دو مرحله پرداخت و میزان تخفیف در صورت ادعای آن"
+      ]
+    },
+    {
+      "campaign_id": "CMP-SHA-061-SHAYAN",
+      "bulletin_number": "SHA-061",
+      "brand": "شایان دیزل",
+      "bulletin_date_jalali": "1405/06/15",
+      "product_rows": [
+        {
+          "product_model": "کامیونت ۵.۵ تن Q1 مدل ۱۴۰۴",
+          "discounted_down_payment_at_registration_irr": 19500000000,
+          "stage_1_2_3_checks_column_amount_irr": 15000000000,
+          "checks_column_interpretation": "ambiguous_total_of_three_vs_each_check",
+          "delivery_month_jalali": "شهریور ۱۴۰۵",
+          "title_status": "سند در رهن"
+        },
+        {
+          "product_model": "کامیونت ۶ تن Q2",
+          "discounted_down_payment_at_registration_irr": 37500000000,
+          "stage_1_2_3_checks_column_amount_irr": 20000000000,
+          "checks_column_interpretation": "ambiguous_total_of_three_vs_each_check",
+          "delivery_month_jalali": "مهر ۱۴۰۵",
+          "title_status": "سند در رهن"
+        },
+        {
+          "product_model": "کامیونت ۶ تن گیربکس اتوماتیک بدون خواب L2",
+          "discounted_down_payment_at_registration_irr": 30500000000,
+          "stage_1_2_3_checks_column_amount_irr": 18000000000,
+          "checks_column_interpretation": "ambiguous_total_of_three_vs_each_check",
+          "delivery_month_jalali": "مهر ۱۴۰۵",
+          "title_status": "سند در رهن"
+        },
+        {
+          "product_model": "کامیونت گیربکس اتوماتیک خوابدار L2",
+          "discounted_down_payment_at_registration_irr": 31500000000,
+          "stage_1_2_3_checks_column_amount_irr": 18000000000,
+          "checks_column_interpretation": "ambiguous_total_of_three_vs_each_check",
+          "delivery_month_jalali": "مهر ۱۴۰۵",
+          "title_status": "سند در رهن"
+        }
+      ],
+      "check_due_dates_jalali": [
+        "1405/07/25",
+        "1405/08/25",
+        "1405/09/25"
+      ],
+      "tax_and_legal_cost_note": "قیمت‌های اعلام‌شده فاقد مالیات بر ارزش افزوده و هزینه‌های قانونی مرتبط هستند.",
+      "capacity_note": "این طرح با ظرفیت محدود اجرا شده است.",
+      "visual_column_semantics": {
+        "column_2": "پیش‌پرداخت با اعمال تخفیف همزمان با ثبت‌نام",
+        "column_3": "مبلغ چک‌های مرحله اول، دوم و سوم؛ مشخص نیست مقدار درج‌شده مجموع سه چک است یا مبلغ هر چک"
+      },
+      "verification_status": "visually_verified_with_semantic_ambiguity",
+      "approval_status": "pending_review",
+      "validity": {
+        "valid_from": null,
+        "valid_until": null,
+        "assessment_reference_date_jalali": "1405/08/10",
+        "assessment": "scheduled_delivery_months_and_first_check_date_have_passed; formal_validity_end_not_printed"
+      },
+      "customer_facing_eligible": false,
+      "customer_facing_block_reason": "این طرح برای پاسخ به‌عنوان پیشنهاد جاری مجاز نیست؛ زمان تحویل و اولین سررسید گذشته‌اند و تاریخ پایان رسمی/تفسیر ستون چک‌ها نیز تأیید نشده است.",
+      "approval_requirements": [
+        "تأیید تاریخی/اعتباری از مدیر فروش",
+        "در صورت نگهداری سوابق تاریخی، روشن‌کردن اینکه مبلغ ستون چک‌ها مجموع سه چک است یا مبلغ هر چک"
+      ]
+    },
+    {
+      "campaign_id": "CMP-SAI-081-SAIPA",
+      "bulletin_number": "SAI-081",
+      "brand": "سایپا دیزل",
+      "bulletin_date_jalali": "1405/08/04",
+      "dealer_code": "277",
+      "visual_headline": "طرح فروش اقساطی با قیمت قطعی محصولات سایپا دیزل",
+      "product_rows": [
+        {
+          "product_model": "کشنده KX520",
+          "listed_price_irr": 255000000000,
+          "stage_1_cash_payment_irr": 50000000000,
+          "stage_2_one_month_check_irr": 85000000000,
+          "financed_principal_irr": 120000000000,
+          "quarterly_check_count": 4,
+          "check_interval_months": 3,
+          "each_quarterly_check_irr": 36579000000,
+          "sum_of_four_checks_irr": 146316000000,
+          "difference_sum_checks_minus_principal_irr": 26316000000,
+          "difference_percent_of_principal_calculated": 21.93,
+          "delivery_terms": "فوری پس از تکمیل مدارک و وصول چک مرحله دوم"
+        },
+        {
+          "product_model": "کشنده KL465",
+          "listed_price_irr": 210000000000,
+          "stage_1_cash_payment_irr": 40000000000,
+          "stage_2_one_month_check_irr": 70000000000,
+          "financed_principal_irr": 100000000000,
+          "quarterly_check_count": 4,
+          "check_interval_months": 3,
+          "each_quarterly_check_irr": 30482000000,
+          "sum_of_four_checks_irr": 121928000000,
+          "difference_sum_checks_minus_principal_irr": 21928000000,
+          "difference_percent_of_principal_calculated": 21.928,
+          "delivery_terms": "۳۰ روز پس از تکمیل مدارک و وصول چک مرحله دوم"
+        },
+        {
+          "product_model": "فوتون ۶ تن بدون خواب",
+          "listed_price_irr": 94500000000,
+          "stage_1_cash_payment_irr": 20000000000,
+          "stage_2_one_month_check_irr": 34500000000,
+          "financed_principal_irr": 40000000000,
+          "quarterly_check_count": 4,
+          "check_interval_months": 3,
+          "each_quarterly_check_irr": 12193000000,
+          "sum_of_four_checks_irr": 48772000000,
+          "difference_sum_checks_minus_principal_irr": 8772000000,
+          "difference_percent_of_principal_calculated": 21.93,
+          "delivery_terms": "۳۰ روز پس از تکمیل مدارک و وصول چک مرحله دوم",
+          "visual_table_note": "سلول ستون مانده تسهیلات و چک‌ها به‌صورت عمودی با ردیف فوتون ۶ تن کمپرسی ادغام شده است."
+        },
+        {
+          "product_model": "فوتون ۶ تن کمپرسی",
+          "listed_price_irr": 93000000000,
+          "stage_1_cash_payment_irr": 20000000000,
+          "stage_2_one_month_check_irr": 33000000000,
+          "financed_principal_irr": 40000000000,
+          "quarterly_check_count": 4,
+          "check_interval_months": 3,
+          "each_quarterly_check_irr": 12193000000,
+          "sum_of_four_checks_irr": 48772000000,
+          "difference_sum_checks_minus_principal_irr": 8772000000,
+          "difference_percent_of_principal_calculated": 21.93,
+          "delivery_terms": "فوری پس از تکمیل مدارک و وصول چک مرحله دوم",
+          "visual_table_note": "سلول ستون مانده تسهیلات و چک‌ها به‌صورت عمودی با ردیف فوتون ۶ تن بدون خواب ادغام شده است."
+        }
+      ],
+      "financing_math_semantics": {
+        "calculated_relationship": "sum_of_four_checks_irr - financed_principal_irr",
+        "do_not_label_as": [
+          "سود قطعی",
+          "کارمزد قطعی",
+          "نرخ مؤثر سالانه",
+          "APR"
+        ],
+        "safe_label_fa": "مابه‌التفاوت محاسباتی مجموع چهار چک و اصل تسهیلات بر اساس ارقام درج‌شده در بخشنامه",
+        "reason": "سند، ماهیت دقیق حقوقی/مالی مابه‌التفاوت را به‌صورت مستقل تعیین نکرده است؛ نرخ محاسبه‌شده به‌تنهایی اثبات‌کننده نرخ سود/کارمزد قراردادی نیست."
+      },
+      "verification_status": "visually_verified_and_arithmetic_reconciled",
+      "approval_status": "pending_review",
+      "validity": {
+        "valid_from": null,
+        "valid_until": null,
+        "assessment": "validity_end_not_printed_and_manager_confirmation_pending"
+      },
+      "customer_facing_eligible": false,
+      "approval_requirements": [
+        "تأیید مدیر فروش/مالک",
+        "تعیین validity_start و validity_end",
+        "تأیید کتبی ماهیت تفاوت مجموع چک‌ها با اصل تسهیلات",
+        "تأیید جاری‌بودن قیمت‌ها و ظرفیت فروش"
+      ]
+    }
+  ],
+  "source_content_and_time_sensitive_topics": {
+    "blog_topics_seen": [
+      "نگهداری سرعت در سرازیری با ریتاردر و ترمز موتور",
+      "وضعیت گذرگاه‌های مرزی ایران و عراق",
+      "زمان تعویض لنت ترمز کامیون",
+      "وضعیت گذرگاه‌های مرزی ایران و ترکمنستان",
+      "وضعیت گذرگاه‌های مرزی ایران و پاکستان",
+      "وضعیت گذرگاه‌های مرزی ایران و افغانستان",
+      "نسبت ضدیخ کامیون",
+      "چراغ DPF و احیا",
+      "آمپراژ باتری کامیونت",
+      "سایش یک‌طرفه لاستیک کامیون"
+    ],
+    "source_id": "SRC-WEBSITE-INITIAL-20261101",
+    "approval_status": "pending_review",
+    "freshness_policy": "مقالات مرزی و سایر موضوعات زمان‌مند فقط با تاریخ انتشار، تاریخ رویداد و بررسی تازه قابل استفاده برای وضعیت جاری هستند؛ عنوان مقاله به‌تنهایی وضعیت لحظه‌ای را ثابت نمی‌کند."
+  },
+  "duplicate_and_ingestion_controls": {
+    "reported_duplicate_files": [
+      {
+        "canonical_candidate": "Shayan-061-2 (1).pdf",
+        "duplicate_candidate": "Shayan-061-2 (2).pdf",
+        "duplicate_status": "exact_binary_duplicate_verified_locally",
+        "sha256": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380",
+        "verification_scope": "مقایسه SHA-256 بایت‌های دو فایل محلی در محیط آماده‌سازی بسته؛ Gemini در Batch 6 فایل دوم را دریافت نکرده بود."
+      }
+    ],
+    "required_ingestion_algorithm": "SHA-256 روی بایت‌های فایل پیش از ایجاد document_version/source_asset؛ سپس Dedup در محدوده tenant.",
+    "recommended_unique_constraint": "UNIQUE(tenant_id, checksum) روی artifact canonical با بررسی اینکه نیاز به checksum مستقل برای source_assets و document_versions وجود دارد.",
+    "alias_preservation": "نام‌های مشاهده‌شده در source_file_aliases ثبت شوند؛ فایل تکراری نباید chunk یا campaign تکراری بسازد.",
+    "checksum_values": {
+      "Kamel-064-2.pdf": "d2b9eec962d4bb9986215da9247f934f647367ddd6455143c242bdad83c1fadf",
+      "Saipa-081-2.pdf": "5ccf49629fc06c77690bdc10dd0a7c95327275462ffe69b471e15e0c99a8b9ed",
+      "Shayan-061-2 (1).pdf": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380",
+      "Shayan-061-2 (2).pdf": "3e6e164457c2f473dc8a6ed8218ed24230761e70b43374e0be0d3d1ffa20b380",
+      "مـعـرفـی_گــروه_خـودرویـی_آراسـب (1).docx": "f395bcdbc9c465c1ddb42f8c826a31a5910a6633e0a998ba2642d48bd23219e8"
+    },
+    "note": "مقادیر SHA-256 فایل‌های در دسترس در محیط آماده‌سازی بسته محاسبه شده‌اند. دو نسخه Shayan-061-2 از نظر باینری دقیقاً یکسان‌اند؛ در Workspace جمینی نیز در صورت دسترسی به هر دو فایل، Hash مجدداً بررسی شود."
+  },
+  "unresolved_items": [
+    {
+      "id": "UF-001",
+      "item": "تأیید فعال‌بودن و validity_end بخشنامه KAM-064",
+      "owner": "مدیر فروش آراسب",
+      "blocking": true
+    },
+    {
+      "id": "UF-002",
+      "item": "تأیید فعال‌بودن و validity_end بخشنامه SAI-081 و ظرفیت فروش",
+      "owner": "مدیر فروش آراسب",
+      "blocking": true
+    },
+    {
+      "id": "UF-003",
+      "item": "تعیین ماهیت مابه‌التفاوت مجموع چهار چک و اصل تسهیلات SAI-081",
+      "owner": "مدیر فروش/مالی",
+      "blocking": true
+    },
+    {
+      "id": "UF-004",
+      "item": "توضیح ستون چک‌های SHA-061 برای ثبت تاریخی؛ این طرح در حال حاضر پیشنهاد جاری نیست",
+      "owner": "مدیر فروش",
+      "blocking": false
+    },
+    {
+      "id": "UF-005",
+      "item": "تأیید مستقل بودن شعبه سوم اسلامشهر یا ادغام آن با مرکز معاملات یک هکتاری",
+      "owner": "مالک کسب‌وکار",
+      "blocking": true
+    },
+    {
+      "id": "UF-006",
+      "item": "تأیید آدرس/طبقه و نقش شماره 021-49266 در شعبه تهران",
+      "owner": "مالک کسب‌وکار",
+      "blocking": false
+    },
+    {
+      "id": "UF-007",
+      "item": "تأیید تطبیق نشانه‌های مکانی شعبه بندرعباس",
+      "owner": "مسئول شعبه/مالک",
+      "blocking": false
+    },
+    {
+      "id": "UF-008",
+      "item": "Crawl کامل وب‌سایت و تکمیل صفحات مدل‌ها، بلاگ و فروشگاه قطعات",
+      "owner": "مسئول Phase 0B",
+      "blocking": true
+    },
+    {
+      "id": "UF-009",
+      "item": "تأیید حقوقی/تجاری نوع رابطه جاری با ۲۰ برند درج‌شده در بروشور",
+      "owner": "مالک کسب‌وکار",
+      "blocking": false
+    },
+    {
+      "id": "UF-010",
+      "item": "ساخت واقعی checksum و تأیید Hash فایل تکراری شایان",
+      "owner": "مسئول ingestion",
+      "blocking": true
+    }
+  ],
+  "ingestion_guardrails": [
+    "این JSON فقط seed اولیه و ورودی بازبینی است؛ به‌معنای انجام ingestion نیست.",
+    "همه اسناد خام در فضای خصوصی Supabase Storage نگهداری شوند؛ از public/ یا URL عمومی قابل دسترسی سرو نشوند.",
+    "هر Fact باید source_id و source_locator داشته باشد؛ Fact بدون provenance رد شود.",
+    "approval_status از verification_status مستقل است.",
+    "visually_verified به‌معنای approved یا published نیست.",
+    "در قیمت‌های تجاری از فیلد listed_price_irr استفاده شود تا با تأیید قیمت اشتباه نشود.",
+    "مبالغ derived/calculated باید با formula و ورودی‌ها ثبت شوند و به‌عنوان متن منبع معرفی نشوند.",
+    "هیچ ردیفی با وضعیت pending_review، needs_ocr_review، conflict یا expired وارد پاسخ مشتری نشود.",
+    "اطلاعات GVW و payload باید در فیلدهای جدا نگهداری شوند؛ ۱۹ تن BD300 ظرفیت بار خالص نیست.",
+    "هرگز از نمونه قیمت قدیمی صفحه محصول یا فروشگاه برای پاسخ قیمت جاری استفاده نشود."
+  ]
+}

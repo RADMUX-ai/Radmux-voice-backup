@@ -1,0 +1,48 @@
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+import {defineConfig, type Plugin} from 'vite';
+import healthHandler, {type NodeRequestLike, type NodeResponseLike} from './api/health.ts';
+
+function radmuxLocalApiHealthPlugin(): Plugin {
+  const attachMiddleware = (middlewares: {
+    use: (fn: (req: NodeRequestLike, res: NodeResponseLike, next: () => void) => void) => void;
+  }) => {
+    middlewares.use((req, res, next) => {
+      const requestPath = (req.url ?? '').split('?')[0];
+      if (requestPath === '/api/health' || requestPath === '/api/health/') {
+        healthHandler(req, res);
+        return;
+      }
+      next();
+    });
+  };
+
+  return {
+    name: 'radmux-local-api-health',
+    configureServer(server) {
+      attachMiddleware(server.middlewares);
+    },
+    configurePreviewServer(previewServer) {
+      attachMiddleware(previewServer.middlewares);
+    },
+  };
+}
+
+export default defineConfig(() => {
+  return {
+    plugins: [react(), tailwindcss(), radmuxLocalApiHealthPlugin()],
+    resolve: {
+      alias: {
+        '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    server: {
+      // HMR is disabled in AI Studio via DISABLE_HMR env var.
+      // Do not modify—file watching is disabled to prevent flickering during agent edits.
+      hmr: process.env.DISABLE_HMR !== 'true',
+      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
+      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+  };
+});

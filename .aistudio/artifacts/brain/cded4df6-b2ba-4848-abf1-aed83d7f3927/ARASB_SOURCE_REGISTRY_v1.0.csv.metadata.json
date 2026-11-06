@@ -1,0 +1,5 @@
+{
+  "summary": "Updated Source Registry CSV (ARASB_SOURCE_REGISTRY_v1.0.csv) incorporating Mission 002 Owner Authorization Directive (AUTH-DIR-ARASB-002), exact verified SHA-256 hashes from BATCH_6_SOURCE_MATERIALS_SHA256_MANIFEST.json, and four-dimensional governance status columns.",
+  "updatedAt": "2026-11-03T19:24:43.865181148Z",
+  "userFacing": true
+}
