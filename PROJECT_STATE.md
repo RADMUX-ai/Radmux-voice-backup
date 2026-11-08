@@ -1,84 +1,96 @@
-## 0. Superseding Operational Status — 2026-11-09
+# RADMUX AI Support & Sales OS — Current Project State
+**Operational snapshot:** 2026-11-09  
+**Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
+**Working branch:** `fix/u0-2-schema-security-remediation`  
+**Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN, DRAFT, NOT MERGED  
+**Current branch HEAD:** `19090805536200a76109ebfbbbda4ebc439ccdfd`
 
-The historical Sections 3–5 below describe the earlier U0-2 implementation snapshot and are superseded for current gate decisions by this status and `docs/U0_2_SCHEMA_RECONCILIATION_AND_SECURITY_REMEDIATION_FA.md`.
+> This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
 
-- Live Supabase schema: canonical nine-table U0-1 foundation; migrations 0001, 0002, and 0003 are recorded.
-- Live PostgreSQL: post-hardening RLS/ACL integration test and service-role trigger smoke test passed; all nine tables have RLS and FORCE RLS; anon has no SELECT; private helper execution is authenticated-only.
-- Supabase Security Advisor: 0 findings. Health Advisor: 0 findings. Performance Advisor: 10 `unused_index` INFO observations on the new database; no unindexed-FK warning remains.
-- U0-2 application source: corrected in branch `fix/u0-2-schema-security-remediation`; local TypeScript/build/runtime results for this corrected branch are not yet verified.
-- CI dependency gate: `bun.lock` is absent from the GitHub tree. The repository contains archived snapshot ZIPs; AI Studio must restore the canonical lockfile and verify SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` before `bun install --frozen-lockfile`.
-- Firebase Authentication / Supabase Third-Party Auth and Vercel deployment linkage for this repository are not yet verified. The only discovered Vercel project, `radmux-office`, is a separate Next.js project and was not deployed or modified.
+## 1. Current gate
 
-# PROJECT_STATE.md — RADMUX AI Support & Sales OS × ARASB DIESEL
+<badge>U0-1 database: PASS</badge> <badge>U0-2 code CI: PASS</badge> <badge>U0-2 external integration: OPEN</badge>
 
-## 1. Execution Metadata
-- **Report Timestamp (UTC):** `2026-11-09T00:30:00Z`
-- **Mission ID:** `RADMUX-MASTER-EXECUTION-CONTRACT-v4.0 — UNIT U0-2 (Phase 0 Closure: Identity, Tenant Resolution, RBAC & Bootstrap/Me APIs)`
-- **Governing Specification:** `MASTER ENGINEERING CONTEXT — EXECUTION CONTRACT v4.0`, `18_PHASE_OPERATOR_PROMPTS_FA.md` (`v1.1`), `05_DATABASE_DATA_MODEL_FA.md`, `20_VERCEL_SERVERLESS_BACKEND_PATTERN_FA.md` (`v1.1`), `PHASE_0_SCOPE_RECONCILIATION_FA.md`, `PHASE_0B_ARCHITECTURE_CONTRACT_v1.0.md`, `PHASE_0B_IMPLEMENTATION_SEQUENCE_FA.md`
-- **Workspace / Git Status:** Remediation code is committed to GitHub branch `fix/u0-2-schema-security-remediation`. AI Studio `/app/applet` synchronization with that branch is not yet verified.
-- **Current Phase:** `Phase 0 Closure — U0-1 live; U0-2 schema/security remediation committed; application verification pending`
-- **Gate Status:** `PARTIAL` (All local repository code, SQL migration `U0-1` + remediation, server-side `U0-2` identity/tenant/RBAC modules, `/api/health`, `/api/v1/identity/bootstrap`, `/api/v1/identity/me`, TypeScript typecheck `tsc --noEmit`, Vite production build, bundle secret scan, and automated test suites **PASSED** locally; live PostgreSQL/Supabase migration execution, remote Vercel Preview deployment, and remote Firebase Console inspection remain **BLOCKED / NOT RUN** pending external credentials/console confirmation).
-- **Next Authorized Unit / Phase:** `U0-2 application verification in AI Studio; U0B-1 remains blocked pending U0-2 gate and explicit authorization`
-- **Next Phase Authorization Status:** `STOPPED AT GATE — AWAITING OWNER AUTHORIZATION`
+U0-2's schema reconciliation, application typecheck, production build, browser-bundle secret scan, automated unit/contract suites, and live Supabase security remediation are verified. **The next unit U0B-1 is still STOPPED** until Firebase identity bridging, first-owner provisioning, and Vercel linkage are deliberately completed and approved.
 
----
+### CI evidence
 
-## 2. Discovered Scaffold, Runtime Environment & Dependency Governance Status
-| Property | Verified Evidence |
-|---|---|
-| **Framework** | React `^19.0.0` (resolved `19.3.1`) + React DOM `^19.0.0` (`@vitejs/plugin-react` `^6.0.0`, resolved `6.2.1`) |
-| **Build Tool & Output** | Vite `^8.3.0` (resolved `8.3.6` in canonical `bun.lock`), static build output directory `dist/` |
-| **Language & Typecheck** | TypeScript `~5.8.2` (resolved `7.0.2`), `tsc --noEmit` (`npm run lint`) |
-| **Styling & RTL** | Tailwind CSS v4 (`tailwindcss` `^4.0.0`, `@tailwindcss/vite` `^4.0.0`, resolved `4.3.4`), root `<html lang="fa" dir="rtl">` in `index.html` |
-| **Node.js Runtime** | `v22.23.3` |
-| **Package Manager & Lockfile** | `bun.lock` (`bun 1.4.4`, `npm 10.9.9` also installed in container) |
-| **`package.json` Governance Status** | **UNCHANGED** — SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e` |
-| **`bun.lock` Canonical Governance Status (`ADR-P0-006`)** | **CANONICAL & OWNER-APPROVED (`2026-11-06`)** — Approved Canonical SHA-256: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` (preserved byte-for-byte in `/RADMUX_PHASE0_FINAL_AUDIT.zip`). External CI/Vercel must enforce `bun install --frozen-lockfile`. |
-| **Serverless API Layout** | Root `/api/**` Vercel Node.js Serverless Functions (`/api/health.ts`, `/api/v1/identity/bootstrap.ts`, `/api/v1/identity/me.ts`) + shared server-only logic under `/server/**` |
+- Full successful GitHub Actions run: [42533634298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533634298), commit `cae42b56c6ad9cc71e97482454cf345281d427e7`.
+- Passed steps: canonical snapshot lock restoration + hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, browser bundle/server-boundary scan, U0-1 static suite, U0-2 identity/RBAC suite, REST repository contract tests, Firebase App Check cryptographic tests, and API health tests.
+- The only difference between that fully tested commit and current HEAD `19090805536200a76109ebfbbbda4ebc439ccdfd` is the restored `bun.lock` file. The current file's SHA-256 was independently checked against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
+- `package.json` is unchanged and retains the approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
+- A later bot-triggered workflow event has conclusion `action_required` and no job execution; it did not run a second test suite. This does not invalidate the successful full CI run on the identical application source tree.
 
----
+## 2. Architecture and non-negotiable constraints
 
-## 3. Capabilities Actually Present in the Repository
+- Frontend: React 19, Vite 8, Tailwind CSS v4, TypeScript, Persian RTL.
+- Backend: stateless Node.js serverless functions under `/api/**` for Vercel.
+- Primary database and system of record: Supabase PostgreSQL.
+- Firebase: Authentication, App Check, and only explicitly approved Firebase services.
+- Firestore, Realtime Database, Firebase Storage, Firebase Functions, and Firebase billing escalation are not part of this architecture.
+- Never expose `SUPABASE_SERVICE_ROLE_KEY`, Supabase secret keys, Firebase service-account private keys, or signing secrets to browser code.
+- Preserve the existing Arasb Diesel knowledge corpus and source artifacts. Do not regenerate or overwrite them.
+- Work is sequential by unit. Do not implement U0B-1 in parallel with the open integration gates below.
 
-1. **Persian RTL Foundation Shell (`index.html`, `src/index.css`, `src/App.tsx`):**
-   - Document-level `lang="fa"` and `dir="rtl"` with bidirectional (`<bdi dir="ltr">` / `<code dir="ltr">`) isolation for technical identifiers.
-   - Displays product identity (`RADMUX AI Support & Sales OS`), live client-side `/api/health` liveness inspector, and honest architectural boundary summary.
-   - Strictly zero fake KPIs, zero fabricated metrics, zero mock login/CRM/chat/ticket/voice UI, and zero embedded commercial datasets.
-2. **Stateless Vercel Node.js Health Function (`api/health.ts` & `api/health.test.ts`):**
-   - `GET /api/health` returns HTTP `200` JSON (`scope: "liveness-only"`). Non-`GET` methods return HTTP `405` with `Allow: GET`.
-3. **Unit `U0-1` — Phase 0 Foundation Schema, RLS & Audit Remediation (`supabase/migrations/0001_phase0_foundation_rbac_events.sql`):**
-   - Implements the 9 canonical tables (`tenants`, `tenant_settings`, `app_users`, `roles`, `permissions`, `role_permissions`, `memberships`, `audit_logs`, `events`) plus compatibility views (`user_profiles`, `tenant_memberships` with `security_invoker = true`).
-   - Enforces opaque `TEXT` `app_users.firebase_uid` (`1..128` chars, never cast to UUID), non-overridable `public.expected_firebase_project_id()`, strict `public.is_expected_firebase_project()` (`exp > now()` mandatory), `public.is_jwt_authenticated_context()`, type-guarded `public.jsonb_contains_sensitive_keys(JSONB)`, append-only `audit_logs`/`events` triggers, and least-privilege RLS (`tenant.read` on `tenant_settings`, `roles.read` on `roles`/`role_permissions`, anti-self-escalation on `memberships`).
-   - Verified by `/supabase/tests/0001_phase0_foundation_rls_isolation_test.sql` and `/supabase/tests/0001_phase0_foundation_rbac_events.test.ts` (`6/6` test groups `PASS`).
-4. **Unit `U0-2` — Server-Side Firebase Token Verification, Tenant Context Resolution, RBAC Guard, Audit Redaction & Identity Endpoints (`server/**` & `api/v1/identity/**`):**
-   - `/server/types/foundation.ts`: Canonical TypeScript domain types for all 9 `U0-1` tables, 6 system roles, and 17 permissions.
-   - `/server/audit/audit-logger.ts`: TypeScript parity with `U0-1` `jsonb_contains_sensitive_keys(JSONB)` (`containsSensitiveKeys`, `redactSensitiveMetadata`, `buildAuditLogRecord`).
-   - `/server/auth/firebase-admin.ts` & `/server/auth/verify-token.ts`: Cryptographic RS256 JWT verification via Web Crypto (`crypto.subtle`) against Google SecureToken JWKs (`GoogleSecureTokenJwksProvider`) and deterministic `StaticJwksProvider`, enforcing opaque `TEXT` `sub` (`1..128` chars, never cast to UUID), `iss`, `aud`, numeric future `exp`, and `{ role: 'authenticated' }` custom-claim discipline (`assertSafeCustomClaims`).
-   - `/server/auth/verify-app-check.ts`: Configurable Firebase App Check header verifier (`X-Firebase-AppCheck`).
-   - `/server/supabase/admin-client.ts` & `/server/supabase/user-client.ts`: `FoundationRepositoryPort` with `SupabaseAdminRestRepository` (server-only `SUPABASE_SERVICE_ROLE_KEY`), `InMemoryFoundationRepository` (seeded with `arasb-diesel` and all 6 system roles + 17 permissions), and `createUserScopedRestHeaders` (forwarding verified Firebase JWT for PostgreSQL RLS enforcement).
-   - `/server/auth/authorize-tenant.ts`: Enforces `resolveAuthenticatedIdentity`, `resolveTenantContext`, `requireTenantPermission`, `requireMinimumRoleHierarchy`, and `assertMembershipGrantAllowed` (rejecting cross-tenant access, self-escalation, non-owner `tenant_owner` grants, and unheld-permission grants).
-   - `/api/v1/identity/bootstrap.ts` (`POST /api/v1/identity/bootstrap`) & `/api/v1/identity/me.ts` (`GET /api/v1/identity/me`): Stateless Vercel Serverless Functions with local Vite dev/preview routing in `/vite.config.ts` and full positive/negative test coverage in `/server/auth/u0_2_identity_rbac.test.ts`.
-5. **Frozen Arasb Diesel Business Knowledge Assets (`/.aistudio/artifacts/brain/cded4df6-b2ba-4848-abf1-aed83d7f3927/`):**
-   - Preserved intact (`21`, `22`, `24`, `25 v1.2`, catalogs `v1.1`, `ARASB_PRICE_DISCLOSURE_POLICY_FA_v1.1.md`, `ARASB_CANONICAL_ARTIFACT_MANIFEST_v1.0.json`).
+## 3. Live Supabase foundation and security state
 
----
+**Project:** `radmux-platform`  
+**Project ref:** `elsnfkftiyxutdcsswee`  
+**Region:** `us-east-1`  
+**URL:** `https://elsnfkftiyxutdcsswee.supabase.co`
 
-## 4. Verification & Test Status Summary (`2026-11-08T21:42:00Z`)
-| Verification Check | Command Executed | Exit Code | Status |
-|---|---|---|---|
-| TypeScript Typecheck (`lint`) | `npm run lint` (`tsc --noEmit`) | `0` | **PASS** |
-| Production Frontend Build | `npm run build` (`vite build`) | `0` | **PASS** (0 warnings) |
-| `/api/health` Contract Tests | `./node_modules/.bin/tsx api/health.test.ts` | `0` | **PASS** (5/5 test groups) |
-| `U0-1` Foundation Schema & RLS Simulator Tests | `./node_modules/.bin/tsx --test supabase/tests/0001_phase0_foundation_rbac_events.test.ts` | `0` | **PASS** (6/6 subtests) |
-| `U0-2` Server Identity, Tenant Isolation, RBAC & Bootstrap/Me Tests | `./node_modules/.bin/tsx server/auth/u0_2_identity_rbac.test.ts` | `0` | **PASS** (4/4 test groups) |
-| Client Bundle Secret & Server-Import Scan | `grep` scan on `dist/assets/*.js` and `src/**` | `0` | **PASS** (`0` secrets or `server/` imports in browser code) |
-| Live PostgreSQL Migration Execution | Not executed (no `psql` / live Supabase DB in container) | N/A | **BLOCKED / NOT RUN** |
-| Remote Vercel Preview Deployment | Not executed (no linked external Vercel project) | N/A | **NOT RUN** |
-| Remote Firebase Console Inspection | Not accessible from container environment | N/A | **NOT VERIFIED — OWNER CONSOLE CONFIRMATION REQUIRED** |
+Live applied migrations:
+1. `0001_phase0_foundation_rbac_events`
+2. `0002_u0_2_identity_security_hardening`
+3. `0003_u0_2_service_role_rpc_lockdown`
 
----
+Verified database state:
+- Nine canonical U0-1 tables remain deployed.
+- All nine tables have RLS enabled and FORCE RLS.
+- Anonymous SELECT is revoked on all nine foundation tables.
+- The five SECURITY DEFINER RLS helpers are in the non-exposed `private` schema; only `authenticated` can execute them for RLS evaluation.
+- Direct execution of the six SECURITY DEFINER trigger entrypoints is revoked from `anon`, `authenticated`, and `service_role`.
+- `service_role` cannot access the private schema or invoke its helpers.
+- Post-hardening SQL RLS/ACL integration test passed in a transaction and rolled back.
+- Service-role smoke test exercised tenant bootstrap, user insert, role/membership setup, and append-only audit enforcement; it passed and rolled back.
+- Supabase Security Advisor: 0 findings. Health Advisor: 0 findings.
+- Performance Advisor: 10 `unused_index` INFO findings on the new/low-traffic database; no unindexed-FK finding remains. No unused index was dropped.
 
-## 5. Explicit Stop State
-- **Completed Units:** `Phase 0 Foundation`, `EXECUTION ENTRY 01 (Scope Reconciliation & Phase 0B Contract)`, `U0-1 (Foundation Schema & Remediation)`, `U0-2 (Server-Side Identity, Tenant Context, RBAC & Bootstrap/Me APIs)`.
-- **Next Single Highest-Priority Deliverable:** `Unit U0B-1` (`supabase/migrations/0002_phase0b_reliability_primitives.sql` + `server/reliability/types.ts` implementing the 4 distinct `B7-01` reliability tables: `outbox_events`, `outbox_jobs`, `cron_leases`, `idempotency_keys`).
-- **Next Phase Authorization Status:** `STOPPED AT GATE — WAIT FOR OWNER APPROVAL`.
+Current seed counts: one tenant, six system roles, seventeen permissions, seventy-one role-permission bindings. There are currently zero `app_users`, zero `memberships`, zero audit records, and zero domain events.
+
+## 4. U0-2 application contract now aligned to live Schema
+
+- `server/types/foundation.ts`: row interfaces match the exact nine-table U0-1 schema; the permission type is the actual 17-key catalog.
+- `server/supabase/admin-client.ts`: uses `memberships.app_user_id`, `roles.name`, `role_permissions → permissions.key`, and valid audit ledger columns. It does not query or write the former assumed columns.
+- `server/auth/authorize-tenant.ts`: membership and permission decisions use actual `memberships.manage` and held-permission subset checks. There is no reliance on nonexistent `hierarchy_level` or `is_default`; the default active membership is chosen deterministically by oldest `created_at`.
+- `server/audit/audit-logger.ts`: uses `actor_id`, `resource_type`, `resource_id`, and `metadata_redacted`, with sensitive-key/value rules aligned to the SQL constraint.
+- `api/v1/identity/bootstrap.ts` and `api/v1/identity/me.ts`: map to the deployed user schema; Firebase claims are returned only after cryptographic token verification.
+- `server/auth/verify-token.ts` and `server/auth/firebase-admin.ts`: verify Firebase SecureToken RS256 signatures and apply bounded JWKS caching.
+- `server/auth/verify-app-check.ts`: verifies Firebase App Check RS256/JWKS, issuer, audience, expiration and configured app ID. `iat` is validated when present. App Check enforcement remains intentionally disabled until frontend token integration is ready.
+- Added REST adapter contract tests and App Check cryptographic tests. Full application suites passed in the CI run above.
+
+## 5. External integration and operational gates still OPEN
+
+### Firebase → Supabase Third-Party Auth
+`buildSupabaseBridgeCustomClaims()` only constructs the allowed payload `{ role: 'authenticated' }`; the repository does **not** perform the actual Firebase Admin `setCustomUserClaims` operation. The Supabase Third-Party Auth provider/JWT configuration is not verified in the Firebase/Supabase consoles.
+
+Consequently, direct `user-client.ts` requests that forward Firebase ID tokens for Supabase RLS are not yet ready. Do not simulate the role claim, trust client-provided permissions, or place a service-account credential in the frontend. A trusted server-side provisioning/claim assignment flow and token refresh must be implemented and tested before enabling that path.
+
+### First tenant owner
+The live foundation has one tenant and its system roles, but no user or membership rows. The initial `tenant_owner` still needs a trusted, explicit server/admin provisioning operation after the first Firebase Auth identity exists. Bootstrap must not grant its caller the owner role and must never enable self-promotion.
+
+### App Check and Vercel
+- `FIREBASE_APP_CHECK_ENFORCED=false` remains the safe state until the website client emits genuine App Check tokens and server environment variables are configured.
+- No Vercel deployment was attempted. The discovered project `radmux-office` is a separate Next.js project and is not linked to this Vite repository. Create/link the correct Vite project only after environment and integration setup are validated.
+- No service-role or private key has been copied into Vite `VITE_*` variables.
+
+## 6. Immediate next sequence for Google AI Studio
+
+1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `19090805536200a76109ebfbbbda4ebc439ccdfd`.
+2. Verify `bun.lock` SHA-256 and `package.json` SHA-256 again; run the same frozen install, lint, build, scan, and test commands locally.
+3. Review the Firebase custom-claim and first-owner provisioning gaps with the existing architecture sources. Propose the secure integration design; do not invent credentials or implement public self-service role escalation.
+4. Verify Firebase Auth and Supabase Third-Party Auth console configuration, then test an actual refreshed Firebase ID token against Supabase RLS.
+5. Define the first tenant-owner provisioning operation with the actual Firebase UID and explicit admin authority.
+6. Link/deploy the correct Vercel Vite project only after these gates pass.
+
+**Stop:** Do not start U0B-1, merge PR #1, enable App Check enforcement, change database migrations, or deploy to Vercel until the open integrations above are resolved and separately authorized.
