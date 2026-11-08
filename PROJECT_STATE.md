@@ -3,7 +3,7 @@
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Working branch:** `fix/u0-2-schema-security-remediation`  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN, DRAFT, NOT MERGED  
-**Current branch HEAD:** `19090805536200a76109ebfbbbda4ebc439ccdfd`
+**Current branch HEAD:** `2c67bca18148d24f5c973ff25dcb745b2383d0b4`
 
 > This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
 
@@ -15,11 +15,11 @@ U0-2's schema reconciliation, application typecheck, production build, browser-b
 
 ### CI evidence
 
-- Full successful GitHub Actions run: [42533634298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533634298), commit `cae42b56c6ad9cc71e97482454cf345281d427e7`.
+- Latest full successful GitHub Actions runs on current HEAD: [push run 42533970460](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533970460) and [PR run 42533975065](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533975065), both on commit `2c67bca18148d24f5c973ff25dcb745b2383d0b4`.
 - Passed steps: canonical snapshot lock restoration + hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, browser bundle/server-boundary scan, U0-1 static suite, U0-2 identity/RBAC suite, REST repository contract tests, Firebase App Check cryptographic tests, and API health tests.
-- The only difference between that fully tested commit and current HEAD `19090805536200a76109ebfbbbda4ebc439ccdfd` is the restored `bun.lock` file. The current file's SHA-256 was independently checked against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
+- The current HEAD itself passed both full CI runs above. The tracked `bun.lock` file's SHA-256 was checked by CI against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
 - `package.json` is unchanged and retains the approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
-- A later bot-triggered workflow event has conclusion `action_required` and no job execution; it did not run a second test suite. This does not invalidate the successful full CI run on the identical application source tree.
+- The latest push and pull-request workflow runs both completed with conclusion `success`; all required jobs and steps passed.
 
 ## 2. Architecture and non-negotiable constraints
 
@@ -86,7 +86,7 @@ The live foundation has one tenant and its system roles, but no user or membersh
 
 ## 6. Immediate next sequence for Google AI Studio
 
-1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `19090805536200a76109ebfbbbda4ebc439ccdfd`.
+1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `2c67bca18148d24f5c973ff25dcb745b2383d0b4`.
 2. Verify `bun.lock` SHA-256 and `package.json` SHA-256 again; run the same frozen install, lint, build, scan, and test commands locally.
 3. Review the Firebase custom-claim and first-owner provisioning gaps with the existing architecture sources. Propose the secure integration design; do not invent credentials or implement public self-service role escalation.
 4. Verify Firebase Auth and Supabase Third-Party Auth console configuration, then test an actual refreshed Firebase ID token against Supabase RLS.
