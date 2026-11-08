@@ -71,12 +71,13 @@ async function run(): Promise<void> {
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
-    if (url === 'https://identitytoolkit.googleapis.com/v1/accounts:update') {
+    if (url === 'https://identitytoolkit.googleapis.com/v1/projects/gen-lang-client-0822250250/accounts:update') {
       updateCalls += 1;
       assert(headers.get('authorization') === 'Bearer test-service-access-token', 'Identity Toolkit request uses OAuth bearer');
       const payload = JSON.parse(body) as Record<string, unknown>;
       assert(payload.localId === 'opaque-firebase-uid-01', 'opaque UID passed as localId');
-      assert(payload.targetProjectId === env.FIREBASE_PROJECT_ID, 'project ID is pinned');
+      assert(!('targetProjectId' in payload), 'project ID is carried only in the endpoint path');
+      assert(Object.keys(payload).sort().join(',') === 'customAttributes,localId', 'admin payload contains only supported fields');
       assert(payload.customAttributes === JSON.stringify({ role: 'authenticated' }), 'only authenticated bridge claim is set');
       return new Response(JSON.stringify({ localId: payload.localId }), {
         status: 200,
@@ -95,6 +96,8 @@ async function run(): Promise<void> {
     assert(oauthCalls === 1, 'service account access token cached between requests');
     assert(updateCalls === 2, 'claim update executed for both explicit requests');
 
+    const identityToolkitCall = calls.find((call) => call.url === 'https://identitytoolkit.googleapis.com/v1/projects/gen-lang-client-0822250250/accounts:update');
+    assert(Boolean(identityToolkitCall), 'project-scoped Identity Toolkit update endpoint is used');
     const oauthRequest = calls.find((call) => call.url === 'https://oauth2.googleapis.com/token');
     assert(Boolean(oauthRequest), 'OAuth token exchange was issued');
     const oauthBody = new URLSearchParams(oauthRequest!.body);
