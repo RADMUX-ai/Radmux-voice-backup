@@ -3,7 +3,7 @@
 **تاریخ:** 2026-11-09  
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Branch:** `fix/u0-2-schema-security-remediation`  
-**Latest fully validated application commit:** `856343cbfceebc01bd554f75bdfeb107d34e870b` (subsequent changes are state/report documentation only; synchronize the live branch tip rather than a copied SHA).  
+**Latest fully validated branch HEAD:** `96a84345909c8a8bfb3695edc6b7b6eb7f3146b9`. Read the live branch ref before syncing; do not use a stale snapshot.  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN / DRAFT / NOT MERGED
 
 ## 1. نتیجهٔ اجرایی
@@ -118,10 +118,10 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 
 آخرین اجرای کامل CI پیش از این به‌روزرسانی مستندات روی شاخهٔ اصلاحی:
 
-- Push: [42535087623](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535087623) — PASS
-- Pull Request: [42535091326](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535091326) — PASS
+- Push: [42535224634](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535224634) — PASS
+- Pull Request: [42535229514](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535229514) — PASS
 
-هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning با Endpoint پروژه‌محور، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. برای Sync در AI Studio، HEAD جاری را از خود GitHub branch ref بخوانید؛ SHA داخل گزارش عمداً hardcode نشده تا با Commit مستندات منسوخ نشود.
+هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning با Endpoint پروژه‌محور، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. هر دو روی HEAD کامل همین شاخه اجرا شده‌اند و همهٔ مراحل PASS است. این شامل بررسی اثر `customAttributes` نیست؛ این مورد به بررسی Claims واقعی پروژه وابسته است. برای Sync در AI Studio، SHA جاری را از GitHub branch ref بخوانید.
 
 ## 7. وضعیت Vercel و گیت بعدی
 
