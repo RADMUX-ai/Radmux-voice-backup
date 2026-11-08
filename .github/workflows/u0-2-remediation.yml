@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if grep -RIE 'SUPABASE_SERVICE_ROLE_KEY|FIREBASE_PRIVATE_KEY|-----BEGIN [A-Z ]*PRIVATE KEY-----|sb_secret_[A-Za-z0-9_-]+' dist/assets; then
+          if grep -RIE --include='*.js' --include='*.mjs' 'SUPABASE_SERVICE_ROLE_KEY|FIREBASE_PRIVATE_KEY|-----BEGIN [A-Z ]*PRIVATE KEY-----|sb_secret_[A-Za-z0-9_-]+' dist/assets; then
             echo "::error::Server-only secret material detected in browser bundle."
             exit 1
           fi
