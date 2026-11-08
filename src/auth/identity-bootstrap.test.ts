@@ -73,7 +73,7 @@ async function run(): Promise<void> {
     const user = fakeUser(['already-bridged-token'], tokenCalls);
     const result = await bootstrapIdentityWithClaimRefresh(user, {
       fetcher: async (input, init) => {
-        requests.push(new Request(input, init));
+        requests.push(new Request(new URL(String(input), 'https://radmux.test'), init));
         return response(200, successPayload());
       },
     });
@@ -99,7 +99,7 @@ async function run(): Promise<void> {
     const result = await bootstrapIdentityWithClaimRefresh(user, {
       fetcher: async (input, init) => {
         requestCount += 1;
-        const request = new Request(input, init);
+        const request = new Request(new URL(String(input), 'https://radmux.test'), init);
         authHeaders.push(request.headers.get('authorization') ?? '');
         bodies.push(await request.text());
         return requestCount === 1

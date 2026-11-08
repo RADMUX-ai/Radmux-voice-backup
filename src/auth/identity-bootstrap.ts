@@ -27,15 +27,6 @@ export interface IdentityBootstrapSuccessPayload {
   [key: string]: unknown;
 }
 
-interface IdentityBootstrapErrorPayload {
-  ok: false;
-  error?: {
-    code?: string;
-    message?: string;
-  };
-  [key: string]: unknown;
-}
-
 export interface IdentityBootstrapOptions {
   endpoint?: string;
   fetcher?: typeof fetch;
