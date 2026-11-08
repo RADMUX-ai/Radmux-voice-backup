@@ -4,7 +4,8 @@
  * Uses a service-account JWT assertion and the Identity Toolkit Admin REST API.
  * No Firebase Admin SDK dependency is introduced; private key material stays server-only.
  *
- * The only permitted developer custom claim is { role: "authenticated" }.
+ * Adds only the generic bridge claim { role: "authenticated" }, preserving unrelated existing
+ * developer claims. A conflicting role or unreadable claim document fails closed.
  */
 
 import {

@@ -80,7 +80,7 @@ Migrationهای ثبت‌شده و فعال:
 1. Firebase ID Token از نظر امضای RS256، issuer، audience، UID و زمان اعتبارسنجی می‌شود.
 2. اگر claim مجاز `role: "authenticated"` وجود نداشته باشد، Provisioner سمت سرور با Service Account OAuth JWT به Endpoint رسمی پروژه‌محور Identity Toolkit درخواست می‌فرستد:
    `POST /v1/projects/{projectId}/accounts:update`
-3. فقط `localId` و `customAttributes: {"role":"authenticated"}` ارسال می‌شوند.
+3. ابتدا با `accounts:lookup` و `localId: [firebaseUid]` Claims فعلی خوانده می‌شوند؛ سپس `accounts:update` فقط در صورت نبود Claim bridge، JSON ادغام‌شدهٔ حفظ‌کنندهٔ Claimهای قبلی را می‌فرستد.
 4. پاسخ Firebase باید همان UID مورد انتظار را تأیید کند.
 5. Bootstrap با `409 AUTH_CLAIMS_REFRESH_REQUIRED` خاتمه می‌یابد.
 6. کلاینت باید `currentUser.getIdToken(true)` را اجرا و درخواست Bootstrap را دقیقاً یک‌بار دیگر تکرار کند.
@@ -91,12 +91,12 @@ Migrationهای ثبت‌شده و فعال:
 
 **محدودیت شواهد:** تست Provisioner از RSA key تولیدشده در تست و Mock Google OAuth/Identity Toolkit استفاده می‌کند. این تست ثابت می‌کند JWT و payload مطابق قرارداد کد ساخته می‌شوند؛ اما جایگزین اجرای واقعی با Service Account پروژهٔ Firebase نیست.
 
-نکتهٔ حساس: فیلد Identity Toolkit به نام `customAttributes` کل مجموعهٔ Developer Custom Claims کاربر را جایگزین می‌کند؛ این پیاده‌سازی عمداً تنها Claim مجاز RADMUX یعنی `role: authenticated` را نگه می‌دارد. پیش از اجرای واقعی باید مطمئن شوید این Firebase project به Claim سفارشی دیگری وابسته نیست.
+نکتهٔ حساس: فیلد Identity Toolkit به نام `customAttributes` کل مجموعهٔ Developer Custom Claims کاربر را جایگزین می‌کند. برای جلوگیری از حذف Claimهای سرویس‌های دیگر، Provisioner اکنون ابتدا `accounts:lookup` را اجرا می‌کند، شیء موجود را Parse و با `{ role: authenticated }` Merge می‌کند، Claimهای دیگر را حفظ می‌کند و در صورت وجود `role` متعارض، JSON خراب، حساب نامنطبق یا عبور از سقف ۱۰۰۰ بایت، بدون Update متوقف می‌شود. چون این مسیر read/modify/write اتمیک یا compare-and-swap نیست، برای هر Firebase UID باید تنها یک نویسندهٔ هماهنگ Custom Claim وجود داشته باشد.
 
 برای اجرای واقعی نیاز است:
 
 - در Firebase، Identity Toolkit API فعال باشد.
-- Service Account دارای مجوز IAM `firebaseauth.users.update` روی پروژهٔ `gen-lang-client-0822250250` باشد.
+- Service Account دارای مجوز IAM `firebaseauth.users.get` و `firebaseauth.users.update` روی پروژهٔ `gen-lang-client-0822250250` باشد.
 - متغیرهای `FIREBASE_CLIENT_EMAIL` و `FIREBASE_PRIVATE_KEY` فقط در Server Environment پروژهٔ Vercel قرار گیرند.
 - در Supabase Dashboard → Authentication → Third-Party Auth، پروژهٔ Firebase با Project ID `gen-lang-client-0822250250` اضافه و فعال شود.
 

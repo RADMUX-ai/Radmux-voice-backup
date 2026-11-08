@@ -53,8 +53,13 @@ async function run(): Promise<void> {
   };
   const calls: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
   let oauthCalls = 0;
+  let lookupCalls = 0;
   let updateCalls = 0;
   let returnWrongLocalId = false;
+  let currentCustomAttributes: string | undefined = JSON.stringify({
+    billing_tier: 'gold',
+    external_service_access: true,
+  });
 
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
@@ -72,14 +77,36 @@ async function run(): Promise<void> {
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
+    if (url === 'https://identitytoolkit.googleapis.com/v1/projects/gen-lang-client-0822250250/accounts:lookup') {
+      lookupCalls += 1;
+      assert(headers.get('authorization') === 'Bearer test-service-access-token', 'account lookup uses OAuth bearer');
+      const payload = JSON.parse(body) as Record<string, unknown>;
+      assert(JSON.stringify(payload.localId) === JSON.stringify(['opaque-firebase-uid-01']), 'lookup is scoped to the verified Firebase UID');
+      assert(!('targetProjectId' in payload), 'project ID is carried only in the endpoint path');
+      return new Response(JSON.stringify({
+        users: [{
+          localId: 'opaque-firebase-uid-01',
+          customAttributes: currentCustomAttributes,
+        }],
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
     if (url === 'https://identitytoolkit.googleapis.com/v1/projects/gen-lang-client-0822250250/accounts:update') {
       updateCalls += 1;
-      assert(headers.get('authorization') === 'Bearer test-service-access-token', 'Identity Toolkit request uses OAuth bearer');
+      assert(headers.get('authorization') === 'Bearer test-service-access-token', 'Identity Toolkit update uses OAuth bearer');
       const payload = JSON.parse(body) as Record<string, unknown>;
       assert(payload.localId === 'opaque-firebase-uid-01', 'opaque UID passed as localId');
       assert(!('targetProjectId' in payload), 'project ID is carried only in the endpoint path');
       assert(Object.keys(payload).sort().join(',') === 'customAttributes,localId', 'admin payload contains only supported fields');
-      assert(payload.customAttributes === JSON.stringify({ role: 'authenticated' }), 'only authenticated bridge claim is set');
+      assert(typeof payload.customAttributes === 'string', 'merged custom claim JSON is serialized');
+      const merged = JSON.parse(payload.customAttributes) as Record<string, unknown>;
+      assert(merged.role === 'authenticated', 'generic authenticated bridge claim is added');
+      assert(merged.billing_tier === 'gold', 'pre-existing billing claim is preserved');
+      assert(merged.external_service_access === true, 'pre-existing external service claim is preserved');
+      currentCustomAttributes = payload.customAttributes;
       return new Response(JSON.stringify({ localId: returnWrongLocalId ? 'unexpected-uid' : payload.localId }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -95,8 +122,11 @@ async function run(): Promise<void> {
     await provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01');
 
     assert(oauthCalls === 1, 'service account access token cached between requests');
-    assert(updateCalls === 2, 'claim update executed for both explicit requests');
+    assert(lookupCalls === 2, 'existing developer claims are read before each provisioning attempt');
+    assert(updateCalls === 1, 'second attempt is idempotent because the bridge claim already exists');
 
+    const lookupCall = calls.find((call) => call.url === 'https://identitytoolkit.googleapis.com/v1/projects/gen-lang-client-0822250250/accounts:lookup');
+    assert(Boolean(lookupCall), 'project-scoped Identity Toolkit account lookup endpoint is used');
     const identityToolkitCall = calls.find((call) => call.url === 'https://identitytoolkit.googleapis.com/v1/projects/gen-lang-client-0822250250/accounts:update');
     assert(Boolean(identityToolkitCall), 'project-scoped Identity Toolkit update endpoint is used');
     const oauthRequest = calls.find((call) => call.url === 'https://oauth2.googleapis.com/token');
@@ -122,6 +152,29 @@ async function run(): Promise<void> {
     assert(validSignature, 'service-account assertion signature validates against test public key');
     assert(!calls.some((call) => call.body.includes(privateKey)), 'private key is never sent in request body');
 
+    currentCustomAttributes = JSON.stringify({ role: 'tenant_owner', billing_tier: 'gold' });
+    const updatesBeforeConflict = updateCalls;
+    await expectError(
+      () => provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01'),
+      FirebaseCustomClaimsProvisioningError,
+    );
+    assert(updateCalls === updatesBeforeConflict, 'conflicting role claim aborts before update');
+
+    currentCustomAttributes = '{not-json';
+    await expectError(
+      () => provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01'),
+      FirebaseCustomClaimsProvisioningError,
+    );
+    assert(updateCalls === updatesBeforeConflict, 'malformed existing claims are never overwritten');
+
+    currentCustomAttributes = JSON.stringify({ large_other_claim: 'x'.repeat(1100) });
+    await expectError(
+      () => provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01'),
+      FirebaseCustomClaimsProvisioningError,
+    );
+    assert(updateCalls === updatesBeforeConflict, 'oversized merged claims are not sent');
+
+    currentCustomAttributes = JSON.stringify({ billing_tier: 'gold' });
     returnWrongLocalId = true;
     await expectError(
       () => provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01'),
