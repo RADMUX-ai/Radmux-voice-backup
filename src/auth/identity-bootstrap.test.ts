@@ -43,7 +43,7 @@ function fakeUser(tokens: string[], calls: Array<boolean | undefined>): Firebase
     async getIdToken(forceRefresh?: boolean): Promise<string> {
       calls.push(forceRefresh);
       const token = tokens.shift();
-      if (!token) throw new Error('No test token available.');
+      if (token === undefined) throw new Error('No test token available.');
       return token;
     },
   };
