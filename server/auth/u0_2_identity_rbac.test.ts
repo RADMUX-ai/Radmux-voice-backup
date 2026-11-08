@@ -435,7 +435,6 @@ async function runAllTests(): Promise<void> {
       await repo.upsertAppUserOnBootstrap({
         firebaseUid: 'fb_uid_admin_a_non_uuid',
         email: 'admin@arasbdiesel.ir',
-        emailVerified: true,
         now: FIXED_NOW,
       })
     ).user;
@@ -443,7 +442,6 @@ async function runAllTests(): Promise<void> {
       await repo.upsertAppUserOnBootstrap({
         firebaseUid: 'fb_uid_agent_a_non_uuid',
         email: 'agent@arasbdiesel.ir',
-        emailVerified: true,
         now: FIXED_NOW,
       })
     ).user;
@@ -451,7 +449,6 @@ async function runAllTests(): Promise<void> {
       await repo.upsertAppUserOnBootstrap({
         firebaseUid: 'fb_uid_user_b_non_uuid',
         email: 'owner@tenantb.ir',
-        emailVerified: true,
         now: FIXED_NOW,
       })
     ).user;
@@ -695,9 +692,6 @@ async function runAllTests(): Promise<void> {
       app_user_id: createdUser.id,
       role_id: ARASB_SYSTEM_ROLE_IDS.sales_manager,
       status: 'active',
-      is_default: true,
-      invited_by_user_id: null,
-      joined_at: FIXED_NOW.toISOString(),
       created_at: FIXED_NOW.toISOString(),
       updated_at: FIXED_NOW.toISOString(),
     });
