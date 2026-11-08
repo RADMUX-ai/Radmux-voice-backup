@@ -156,18 +156,19 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
       response = await globalThis.fetch(
         `${IDENTITY_TOOLKIT_UPDATE_URL}/${encodeURIComponent(config.projectId)}/accounts:update`,
         {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            localId: firebaseUid,
+            customAttributes: JSON.stringify({ role: 'authenticated' }),
+          }),
+          signal: AbortSignal.timeout(10_000),
         },
-        body: JSON.stringify({
-          localId: firebaseUid,
-          customAttributes: JSON.stringify({ role: 'authenticated' }),
-        }),
-        signal: AbortSignal.timeout(10_000),
-      });
+      );
     } catch {
       throw new FirebaseCustomClaimsProvisioningError('Firebase Identity Toolkit request failed.');
     }
@@ -187,7 +188,7 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
         'Firebase Identity Toolkit returned an unreadable account-update response.',
       );
     }
-    if (updatedAccount.localId !== firebaseUid) {
+    if (!updatedAccount || typeof updatedAccount !== 'object' || updatedAccount.localId !== firebaseUid) {
       throw new FirebaseCustomClaimsProvisioningError(
         'Firebase Identity Toolkit response did not confirm the requested Firebase UID.',
       );
@@ -230,6 +231,7 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
 
       const body = (await response.json()) as OAuthTokenResponse;
       if (typeof body.access_token !== 'string' || !body.access_token
+        || body.token_type !== 'Bearer'
         || typeof body.expires_in !== 'number' || !Number.isFinite(body.expires_in)
         || body.expires_in <= 60) {
         throw new FirebaseCustomClaimsProvisioningError('Google OAuth returned an invalid service-account access token response.');
