@@ -1,0 +1,38 @@
+name: U0-2 identity and schema remediation
+
+on:
+  push:
+    branches:
+      - fix/u0-2-schema-security-remediation
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies (without mutating repository lockfiles)
+        run: npm install --no-package-lock
+      - name: TypeScript contract check
+        run: npm run lint
+      - name: Production build
+        run: npm run build
+      - name: Foundation U0-1 static contract tests
+        run: npx tsx supabase/tests/0001_phase0_foundation_rbac_events.test.ts
+      - name: U0-2 identity and RBAC test suite
+        run: npx tsx server/auth/u0_2_identity_rbac.test.ts
+      - name: Firebase App Check cryptographic tests
+        run: npx tsx server/auth/verify-app-check.test.ts
+      - name: API liveness test
+        run: npx tsx api/health.test.ts
