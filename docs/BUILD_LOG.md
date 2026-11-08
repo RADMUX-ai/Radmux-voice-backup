@@ -1,7 +1,7 @@
 # BUILD_LOG.md — RADMUX AI Support & Sales OS
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Active Mission:** `RADMUX-PHASE-0-FINAL-RECONCILIATION` (Phase 0 Only)
+**Active Mission:** `RADMUX-PHASE-0-LOCKFILE-GOVERNANCE-001` (Phase 0 Only — Documentation & Lockfile Governance Reconciliation)
 
 ---
 
@@ -91,3 +91,20 @@
 
 - **Documentation Reconciled:**
   - Updated `/ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md`, `/DECISIONS.md`, `/PROJECT_STATE.md`, `/docs/BUILD_LOG.md`, `/PHASE_0_GATE_REPORT_FA.md`, `/PHASE_0_FILE_CHANGE_MANIFEST.md`, and created `/PHASE_0_FINAL_RECONCILIATION_REPORT_FA.md`.
+
+---
+
+## Entry 005 — Snapshot Export, Forensic Lockfile Audit & Owner Canonical Lockfile Governance (`2026-11-05T21:42:00Z` – `2026-11-06T11:15:00Z`)
+
+- **Triggers:**
+  1. `RADMUX — FINAL PHASE 0 AUDIT SNAPSHOT`: Created `/RADMUX_PHASE0_FINAL_AUDIT.zip` and `/FINAL_SNAPSHOT_INTEGRITY_REPORT.md`, which identified that `bun.lock` had SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` on `2026-11-05` compared to the `2026-11-04` historical hash `b68bdcc6120e10afbd142154b5232245d50cb05419612c990889364255d8be83`.
+  2. `RADMUX — BUN LOCKFILE FORENSIC AUDIT`: Performed a strictly read-only forensic investigation and produced `/BUN_LOCKFILE_FORENSIC_AUDIT.md`, confirming that:
+     - `package.json` remained unchanged (`1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`).
+     - The historical `2026-11-04` `bun.lock` bytes (`b68bdcc6...`) are unavailable in the container (`NOT VERIFIED — BASELINE LOCKFILE REQUIRED`).
+     - `vite` resolved from `8.3.5` (`2026-11-04`) to `8.3.6` (`2026-11-05`) under `"vite": "^8.3.0"` after the AI Studio container boot lifecycle.
+  3. `RADMUX — CANONICAL LOCKFILE ACCEPTANCE & DOCUMENTATION RECONCILIATION (Mission ID: RADMUX-PHASE-0-LOCKFILE-GOVERNANCE-001)`:
+     - **Owner Decision:** The project owner explicitly approved `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` as the canonical Phase 0 `bun.lock` baseline (with `b68bdcc6120e10afbd142154b5232245d50cb05419612c990889364255d8be83` retained as the historical traceability hash).
+     - **Container Cold-Boot Observation on `2026-11-06T11:13:02Z`:** Prior to this turn (`11:13:26Z`), the AI Studio container cold-booted at `2026-11-06T11:12:58Z` and regenerated live `/app/applet/bun.lock` at `11:13:02Z` (`39a3626859fb5aa95fe096e9092f8d836e480c28f34255d0b02a2355f15b9d72`, updating transitive `caniuse-lite` `1.0.30001822` → `1.0.30001823` and `electron-to-chromium` `1.5.477` → `1.5.478`), while the exact owner-approved canonical `bun.lock` (`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`) remains intact inside `/RADMUX_PHASE0_FINAL_AUDIT.zip`.
+     - **Documentation Reconciled:** Updated `/PHASE_0_FILE_CHANGE_MANIFEST.md`, `/BUN_LOCKFILE_FORENSIC_AUDIT.md`, `/DECISIONS.md` (added `ADR-P0-006`), `/PROJECT_STATE.md`, `/docs/BUILD_LOG.md` (`Entry 005`), `/PHASE_0_GATE_REPORT_FA.md`, and created `/PHASE_0_LOCKFILE_GOVERNANCE_UPDATE_REPORT_FA.md`.
+     - **Zero Code / Dependency Mutation:** Confirmed that zero source-code, runtime configuration, `package.json`, or `bun.lock` modifications or dependency installation commands (`bun install`, `bun update`, `npm install`) were executed by the agent.
+

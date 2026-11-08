@@ -1,7 +1,7 @@
 # DECISIONS.md — Architecture & Governance Decision Register
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Last Updated (UTC):** `2026-11-04T20:42:00Z`  
+**Last Updated (UTC):** `2026-11-06T11:15:00Z`  
 **Current Phase:** `Phase 0`
 
 ---
@@ -82,3 +82,21 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
   Keep the full architectural environment variable contract (`VITE_FIREBASE_*`, `VITE_SUPABASE_*`, `FIREBASE_*`, `SUPABASE_*`, `GEMINI_*`, `CRON_SECRET`, `JOB_SIGNING_SECRET`, `SESSION_ENCRYPTION_KEY`) documented in `.env.example` and `ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md`, but comment out (`# KEY=`) all Phase 1+ and Optional future variables during Phase 0 so AI Studio does not prompt for unused credentials.
 - **Consequences:**
   - Phase 0 builds and runs cleanly without spurious credential dialogs, while preserving the complete environment contract for Phase 1+.
+
+### ADR-P0-006 — Canonical Phase 0 Lockfile Governance (`bun.lock`) & Frozen-Lockfile Enforcement
+- **Date:** `2026-11-06` (Owner Approved in Mission `RADMUX-PHASE-0-LOCKFILE-GOVERNANCE-001`)
+- **Status:** `APPROVED` (Project Owner)
+- **Context:**
+  During the Phase 0 Final Snapshot (`2026-11-05`), `bun.lock` was observed with SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` after the AI Studio container boot lifecycle, compared to the initial `2026-11-04` historical hash `b68bdcc6120e10afbd142154b5232245d50cb05419612c990889364255d8be83` (while `package.json` remained unchanged at `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`). Forensic analysis (`BUN_LOCKFILE_FORENSIC_AUDIT.md`) confirmed that the original `2026-11-04` lockfile bytes are unavailable in the container for a complete byte-level diff (`NOT VERIFIED — BASELINE LOCKFILE REQUIRED`), confirmed `vite` resolved from `8.3.5` to `8.3.6` under `"vite": "^8.3.0"`, and verified 100% compatibility between `package.json` and the `3c6967e1...` lockfile archived in `/RADMUX_PHASE0_FINAL_AUDIT.zip`.
+- **Decision:**
+  1. **Approved Canonical Lockfile SHA-256:** Accept `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` as the authoritative, owner-approved canonical Phase 0 `bun.lock` baseline for the repository snapshot.
+  2. **Historical Traceability Hash:** Retain `b68bdcc6120e10afbd142154b5232245d50cb05419612c990889364255d8be83` in governance documentation strictly for historical traceability; do not attempt to restore or fabricate the unavailable historical lockfile.
+  3. **Reason for Acceptance:** The `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` lockfile is 100% compatible with the unchanged `package.json`, passed all Phase 0 build, lint, unit test, and runtime checks, and is preserved intact inside `/RADMUX_PHASE0_FINAL_AUDIT.zip`.
+  4. **Restriction Against Unreviewed Dependency Resolution Changes:** Any unreviewed dependency resolution changes, unauthorized `bun install` / `bun update` / `npm install` executions, or unapproved dependency upgrades/downgrades are prohibited.
+  5. **Mandatory CI & Deployment Requirement:** All future CI/CD workflows and Vercel deployment pipelines must enforce deterministic dependency installation using:
+     ```bash
+     bun install --frozen-lockfile
+     ```
+- **Consequences:**
+  - Establishes an auditable, owner-approved lockfile baseline (`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`) while protecting external Git/CI builds from container cold-boot caret drift via `bun install --frozen-lockfile`.
+

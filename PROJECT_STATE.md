@@ -1,26 +1,29 @@
 # PROJECT_STATE.md — RADMUX AI Support & Sales OS × ARASB DIESEL
 
 ## 1. Execution Metadata
-- **Report Timestamp (UTC):** `2026-11-04T20:42:00Z`
-- **Mission ID:** `RADMUX-PHASE-0-FINAL-RECONCILIATION` (Reconciling `RADMUX-PHASE-0-DISCOVERY-VERCEL-FOUNDATION`, Owner-Requested Firebase Provisioning, and Environment Configuration Cleanup)
+- **Report Timestamp (UTC):** `2026-11-06T11:15:00Z`
+- **Mission ID:** `RADMUX-PHASE-0-LOCKFILE-GOVERNANCE-001` (Canonical Lockfile Acceptance & Documentation Reconciliation)
 - **Governing Specification:** `RADMUX_PHASE0_SINGLE_FILE_KIT_FA_v2.1.md` (`PHASE_0_EXECUTION_PROMPT_FA_v2.0.md`)
 - **Workspace / Git Status:** AI Studio Applet Workspace (`/app/applet`); Git repository (`.git`) is **NOT INITIALIZED** in container (`fatal: not a git repository (or any of the parent directories): .git`).
 - **Current Phase:** `Phase 0 — Discovery and Vercel-Compatible Foundation`
-- **Gate Status:** `PARTIAL` (All local build, typecheck, unit test, HTTP `/api/health` 200/405, client bundle secret scan, unauthorized SDK scan, and Playwright RTL browser checks **PASSED**; `Remote Vercel Preview Deployment` is **NOT RUN** because no external Vercel account/project is linked in the container; remote Firebase Console state for Auth providers and the AI Studio-provisioned Firestore instance is **NOT VERIFIED — OWNER CONSOLE CONFIRMATION REQUIRED**).
+- **Gate Status:** `PARTIAL` (All local build, typecheck, unit test, HTTP `/api/health` 200/405, client bundle secret scan, unauthorized SDK scan, and Playwright RTL browser checks **PASSED**; `Remote Vercel Preview Deployment` is **NOT RUN** because no external Vercel account/project is linked in the container; remote Firebase Console state for Auth providers and the AI Studio-provisioned Firestore instance is **NOT VERIFIED — OWNER CONSOLE CONFIRMATION REQUIRED**; **Phase 0 acceptance remains a separate owner decision**).
 - **Next Phase:** `Phase 1 — Firebase Auth + Supabase Third-Party Integration + Tenancy`
 - **Next Phase Authorization Status:** `NOT AUTHORIZED — WAIT FOR OWNER APPROVAL`
 
 ---
 
-## 2. Discovered Scaffold & Runtime Environment
+## 2. Discovered Scaffold, Runtime Environment & Dependency Governance Status
 | Property | Verified Evidence |
 |---|---|
-| **Framework** | React `^19.0.1` + React DOM `^19.0.1` (`@vitejs/plugin-react` `^6.1.1`) |
-| **Build Tool & Output** | Vite `^8.3.0` (resolved `v8.3.5`), static build output directory `dist/` |
-| **Language & Typecheck** | TypeScript `^7.0.2`, `tsc --noEmit` (`npm run lint`) |
-| **Styling & RTL** | Tailwind CSS v4 (`tailwindcss` `^4.3.3`, `@tailwindcss/vite` `^4.3.3`), root `<html lang="fa" dir="rtl">` in `index.html` |
+| **Framework** | React `^19.0.0` (resolved `19.3.1`) + React DOM `^19.0.0` (`@vitejs/plugin-react` `^6.0.0`, resolved `6.2.1`) |
+| **Build Tool & Output** | Vite `^8.3.0` (resolved `8.3.6` in canonical `bun.lock`; historical `2026-11-04` resolved `8.3.5`), static build output directory `dist/` |
+| **Language & Typecheck** | TypeScript `~5.8.2` (resolved `7.0.2`), `tsc --noEmit` (`npm run lint`) |
+| **Styling & RTL** | Tailwind CSS v4 (`tailwindcss` `^4.0.0`, `@tailwindcss/vite` `^4.0.0`, resolved `4.3.4`), root `<html lang="fa" dir="rtl">` in `index.html` |
 | **Node.js Runtime** | `v22.23.3` |
 | **Package Manager & Lockfile** | `bun.lock` (`bun 1.4.4`, `npm 10.9.9` also installed in container) |
+| **`package.json` Governance Status** | **UNCHANGED** — SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e` |
+| **`bun.lock` Canonical Governance Status (`ADR-P0-006`)** | **CANONICAL & OWNER-APPROVED (`2026-11-06`)** — Approved Canonical SHA-256: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` (archived in `/RADMUX_PHASE0_FINAL_AUDIT.zip`). Historical `2026-11-04` SHA-256 recorded for traceability: `b68bdcc6120e10afbd142154b5232245d50cb05419612c990889364255d8be83` (raw bytes unavailable in container: `NOT VERIFIED — BASELINE LOCKFILE REQUIRED`). Note: On `2026-11-06T11:13:02Z` (prior to Mission `001`), the AI Studio container wake lifecycle regenerated live `/app/applet/bun.lock` (`39a3626859fb5aa95fe096e9092f8d836e480c28f34255d0b02a2355f15b9d72`); per strict mission boundary, the agent did not modify `bun.lock` or run any dependency installation/upgrade commands. External CI/Vercel must enforce `bun install --frozen-lockfile`. |
+| **Mission `RADMUX-PHASE-0-LOCKFILE-GOVERNANCE-001` Boundary** | Dependency installation and upgrade operations were **NOT AUTHORIZED** and **NOT EXECUTED**. Application implementation changes were **NOT AUTHORIZED** and **NOT EXECUTED**. |
 | **Configured `package.json` Scripts** | `dev` (`vite --port=3000 --host=0.0.0.0`), `build` (`vite build`), `preview` (`vite preview`), `clean` (`rm -rf dist server.js`), `lint` (`tsc --noEmit`). Note: `test` and `typecheck` scripts were not pre-configured as separate named scripts (`lint` runs `tsc --noEmit`). |
 | **Serverless API Layout** | Root `/api/**` Vercel Node.js Serverless Function convention (`/api/health.ts`) |
 
@@ -45,33 +48,22 @@
 
 ---
 
-## 4. Complete Repository File Change Inventory Across Phase 0 Stages
-| # | Path | Status | Stage Introduced / Updated | Summary |
-|---|---|---|---|---|
-| 1 | `/api/health.ts` | Created | Stage 1 (Initial Phase 0) | Stateless Vercel Node.js Serverless Function for `GET /api/health` (200 JSON) and non-GET rejection (405 JSON + `Allow: GET`). |
-| 2 | `/api/health.test.ts` | Created | Stage 1 (Initial Phase 0) | Automated contract and security unit test suite executed via `./node_modules/.bin/tsx api/health.test.ts`. |
-| 3 | `/vite.config.ts` | Modified | Stage 1 (Initial Phase 0) | Replaced deprecated `__dirname` with `import.meta.dirname` and added `radmuxLocalApiHealthPlugin` middleware so `/api/health` returns JSON locally instead of SPA HTML fallback. |
-| 4 | `/src/index.css` | Modified | Stage 1 (Initial Phase 0) | Added base RTL direction, Persian system font stack fallback, and `tabular-nums` utility support. |
-| 5 | `/src/App.tsx` | Modified | Stage 1 & Stage 3 | Minimal Persian RTL Phase 0 foundation shell with live `/api/health` liveness check and honest boundary status. |
-| 6 | `/firebase-applet-config.json` | Created (Generated) | Stage 2 (Owner Firebase Request) | Generated by AI Studio `fax.ProvisionFirebase` (`projectId: "gen-lang-client-0822250250"`, `firestoreDatabaseId: "ai-studio-radmuxaisupports-cded4df6-b2ba-4848-abf1-aed83d7f3927"`). |
-| 7 | `/.env.example` | Modified | Stage 1 & Stage 3 | Preserves full future variable contract while commenting out deferred Phase 1+ and optional variables during Phase 0. |
-| 8 | `/ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md` | Created & Updated | Stage 3 & Stage 4 | Comprehensive Phase 0 audit of environment variables, source imports, and `firebase-applet-config.json` 4-state distinction. |
-| 9 | `/PROJECT_STATE.md` | Created & Updated | Stage 1, 2, 3 & 4 | Canonical repository state record for Phase 0. |
-| 10 | `/DECISIONS.md` | Created & Updated | Stage 1 & Stage 4 | Canonical ADR register (`ADR-0001`–`ADR-0008` and `ADR-P0-001`–`ADR-P0-005`). |
-| 11 | `/docs/BUILD_LOG.md` | Created & Updated | Stage 1, 2, 3 & 4 | Chronological engineering build log (`Entry 001` through `Entry 004`). |
-| 12 | `/PHASE_0_FILE_CHANGE_MANIFEST.md` | Created & Updated | Stage 1 & Stage 4 | Reconciled file change manifest with current byte-accurate SHA-256 hashes. |
-| 13 | `/PHASE_0_GATE_REPORT_FA.md` | Created & Updated | Stage 1 & Stage 4 | Reconciled Phase 0 Gate Report (Sections A–J) reflecting all 4 stages. |
-| 14 | `/PHASE_0_FINAL_RECONCILIATION_REPORT_FA.md` | Created | Stage 4 (Final Reconciliation) | Complete Phase 0 final reconciliation, file inventory, SHA-256 manifest, and acceptance readiness report. |
+## 4. Complete Repository File Change Inventory Across Phase 0 Stages (24 Tracked Repository Files)
+- **Files Created:** `12` files (`/api/health.ts`, `/api/health.test.ts`, `/ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md`, `/PROJECT_STATE.md`, `/DECISIONS.md`, `/docs/BUILD_LOG.md`, `/PHASE_0_GATE_REPORT_FA.md`, `/PHASE_0_FILE_CHANGE_MANIFEST.md`, `/PHASE_0_FINAL_RECONCILIATION_REPORT_FA.md`, `/FINAL_SNAPSHOT_INTEGRITY_REPORT.md`, `/BUN_LOCKFILE_FORENSIC_AUDIT.md`, `/PHASE_0_LOCKFILE_GOVERNANCE_UPDATE_REPORT_FA.md`) + `1` ZIP snapshot export (`/RADMUX_PHASE0_FINAL_AUDIT.zip`).
+- **Files Modified:** `5` files (`/vite.config.ts`, `/src/index.css`, `/src/App.tsx`, `/.env.example`, `/bun.lock`).
+- **Platform-Generated Artifacts:** `1` file (`/firebase-applet-config.json`).
+- **Files Unchanged (Baseline Scaffold):** `6` files (`/package.json`, `/tsconfig.json`, `/index.html`, `/metadata.json`, `/.gitignore`, `/src/main.tsx`).
+- Full details and SHA-256 digests are recorded in `/PHASE_0_FILE_CHANGE_MANIFEST.md`.
 
 ---
 
-## 5. Verification & Test Status Summary (Re-Verified at `2026-11-04T20:40:53Z`)
+## 5. Verification & Test Status Summary
 | Verification Check | Command Executed | Exit Code | Status |
 |---|---|---|---|
 | Baseline Typecheck (`lint`) | `npm run lint` (`tsc --noEmit`) | `0` | **PASS** |
 | Baseline Frontend Build | `npm run build` (`vite build`) | `0` | **PASS** |
 | Re-Verified Typecheck (`lint`) | `npm run lint` (`tsc --noEmit`) | `0` | **PASS** |
-| Re-Verified Production Build | `npm run build` (`vite build`) | `0` | **PASS** (0 warnings, `474ms`) |
+| Re-Verified Production Build | `npm run build` (`vite build`) | `0` | **PASS** (0 warnings) |
 | Direct `/api/health` Contract Tests | `./node_modules/.bin/tsx api/health.test.ts` | `0` | **PASS** (5/5 test groups) |
 | Live HTTP `GET /api/health` | `curl -i -s http://localhost:3000/api/health` | `0` | **PASS** (`HTTP/1.1 200 OK`, JSON) |
 | Live HTTP `POST /api/health` | `curl -i -s -X POST http://localhost:3000/api/health` | `0` | **PASS** (`HTTP/1.1 405 Method Not Allowed`, `Allow: GET`, JSON) |
@@ -99,6 +91,6 @@
 ---
 
 ## 7. Explicit Stop State
-- **Current Phase:** `Phase 0` (Reconciled and verified locally; Gate status: `PARTIAL`).
+- **Current Phase:** `Phase 0` (Reconciled and verified locally; Gate status: `PARTIAL`; Phase 0 acceptance remains a separate owner decision).
 - **Next Authorized Action:** `WAIT FOR OWNER APPROVAL` (`Next authorized phase: NONE`).
-- **Actions Explicitly Forbidden Until Authorized:** Implementing Phase 0B or Phase 1, initializing Firebase Auth or Firestore clients, connecting Supabase, creating migrations/tables/RLS, modifying/deleting Firebase cloud resources, or deploying to production.
+- **Actions Explicitly Forbidden Until Authorized:** Implementing Phase 0B or Phase 1, modifying `bun.lock` or `package.json`, running dependency install/upgrade commands, initializing Firebase Auth or Firestore clients, connecting Supabase, creating migrations/tables/RLS, modifying/deleting Firebase cloud resources, or deploying to production.
