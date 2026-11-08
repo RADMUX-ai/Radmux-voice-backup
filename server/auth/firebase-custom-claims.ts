@@ -8,7 +8,6 @@
  */
 
 import {
-  FirebaseAuthConfigError,
   getServerEnv,
   resolveFirebaseServerConfig,
   type ServerEnvironmentMap,
