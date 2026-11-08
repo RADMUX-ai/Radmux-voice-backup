@@ -30,6 +30,7 @@ DECLARE
   v_owner_role_id UUID;
   v_existing_membership_id UUID;
   v_existing_role_name TEXT;
+  v_existing_membership_status TEXT;
   v_membership_id UUID;
 BEGIN
   IF v_firebase_uid LIKE 'REPLACE_WITH_%'
@@ -65,8 +66,8 @@ BEGIN
     AND r.name = 'tenant_owner'
     AND r.is_system = true;
 
-  SELECT m.id, r.name
-    INTO v_existing_membership_id, v_existing_role_name
+  SELECT m.id, r.name, m.status
+    INTO v_existing_membership_id, v_existing_role_name, v_existing_membership_status
   FROM public.memberships m
   INNER JOIN public.roles r
     ON r.tenant_id = m.tenant_id
@@ -82,11 +83,13 @@ BEGIN
         v_existing_role_name;
     END IF;
 
-    UPDATE public.memberships
-       SET status = 'active',
-           updated_at = now()
-     WHERE id = v_existing_membership_id
-     RETURNING id INTO v_membership_id;
+    IF v_existing_membership_status <> 'active' THEN
+      RAISE EXCEPTION
+        'STOP: existing tenant_owner membership is %, do not reactivate it through the initial-owner runbook.',
+        v_existing_membership_status;
+    END IF;
+
+    v_membership_id := v_existing_membership_id;
   ELSE
     INSERT INTO public.memberships (
       tenant_id,
@@ -103,31 +106,40 @@ BEGIN
     RETURNING id INTO v_membership_id;
   END IF;
 
-  INSERT INTO public.audit_logs (
-    tenant_id,
-    actor_type,
-    actor_id,
-    action,
-    resource_type,
-    resource_id,
-    request_id,
-    metadata_redacted
-  )
-  VALUES (
-    v_tenant_id,
-    'system',
-    NULL,
-    'tenant.owner.initial_provision',
-    'memberships',
-    v_membership_id::TEXT,
-    'manual-first-owner-' || left(replace(gen_random_uuid()::TEXT, '-', ''), 16),
-    jsonb_build_object(
-      'provisioning_method', 'privileged_sql_runbook',
-      'firebase_uid_verified', true,
-      'owner_email_verified', true,
-      'role', 'tenant_owner'
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.audit_logs a
+    WHERE a.tenant_id = v_tenant_id
+      AND a.action = 'tenant.owner.initial_provision'
+      AND a.resource_type = 'memberships'
+      AND a.resource_id = v_membership_id::TEXT
+  ) THEN
+    INSERT INTO public.audit_logs (
+      tenant_id,
+      actor_type,
+      actor_id,
+      action,
+      resource_type,
+      resource_id,
+      request_id,
+      metadata_redacted
     )
-  );
+    VALUES (
+      v_tenant_id,
+      'system',
+      NULL,
+      'tenant.owner.initial_provision',
+      'memberships',
+      v_membership_id::TEXT,
+      'manual-first-owner-' || left(replace(gen_random_uuid()::TEXT, '-', ''), 16),
+      jsonb_build_object(
+        'provisioning_method', 'privileged_sql_runbook',
+        'firebase_uid_verified', true,
+        'owner_email_verified', true,
+        'role', 'tenant_owner'
+      )
+    );
+  END IF;
 
   RAISE NOTICE
     'First owner provisioned: tenant_id=%, app_user_id=%, membership_id=%',
