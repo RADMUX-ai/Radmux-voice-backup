@@ -37,6 +37,18 @@ jobs:
         run: bun run lint
       - name: Production build
         run: bun run build
+      - name: Browser bundle and server-boundary scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -RIE 'SUPABASE_SERVICE_ROLE_KEY|FIREBASE_PRIVATE_KEY|-----BEGIN [A-Z ]*PRIVATE KEY-----|sb_secret_[A-Za-z0-9_-]+' dist/assets; then
+            echo "::error::Server-only secret material detected in browser bundle."
+            exit 1
+          fi
+          if grep -RInE "from ['\"]([^'\"]*/)?server/|from ['\"]@/server/" src; then
+            echo "::error::Browser source imports server-only modules."
+            exit 1
+          fi
       - name: Foundation U0-1 static contract tests
         run: bun run supabase/tests/0001_phase0_foundation_rbac_events.test.ts
       - name: U0-2 identity and RBAC test suite
