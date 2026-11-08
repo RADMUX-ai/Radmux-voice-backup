@@ -249,6 +249,17 @@ export async function verifyAppCheckHeader(
   const skew = options.clockSkewSeconds ?? 60;
   const issuer = `https://firebaseappcheck.googleapis.com/${projectNumber}`;
   const audience = payload.aud;
+  const issuedAt = payload.iat;
+
+  // Firebase's custom-backend verification contract requires exp but does not require iat.
+  // Validate iat when present without rejecting otherwise valid provider-issued tokens.
+  if (issuedAt !== undefined && (
+    typeof issuedAt !== 'number'
+    || !Number.isFinite(issuedAt)
+    || issuedAt <= 0
+    || issuedAt > nowSeconds + skew
+  )) invalidToken();
+
   if (payload.iss !== issuer
     || !Array.isArray(audience)
     || !audience.every((value) => typeof value === 'string')
@@ -258,11 +269,7 @@ export async function verifyAppCheckHeader(
     || typeof payload.exp !== 'number'
     || !Number.isFinite(payload.exp)
     || payload.exp <= nowSeconds
-    || typeof payload.iat !== 'number'
-    || !Number.isFinite(payload.iat)
-    || payload.iat > nowSeconds + skew
-    || payload.iat <= 0
-    || payload.exp <= payload.iat) invalidToken();
+    || (typeof issuedAt === 'number' && payload.exp <= issuedAt)) invalidToken();
 
   if (payload.sub !== expectedAppId) invalidToken();
 
