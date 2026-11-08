@@ -139,6 +139,7 @@ export class GoogleSecureTokenJwksProvider implements JwksProviderPort {
   }
 
   public async getPublicJwkByKid(kid: string): Promise<JsonWebKeyWithKid | null> {
+    if (this.inFlight) await this.inFlight;
     const nowMs = Date.now();
     if (nowMs >= this.cacheExpiresAtMs) {
       await this.refresh();
