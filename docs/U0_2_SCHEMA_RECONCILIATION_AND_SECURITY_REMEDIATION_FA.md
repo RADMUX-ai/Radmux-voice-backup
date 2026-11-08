@@ -3,7 +3,7 @@
 **تاریخ:** 2026-11-09  
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Branch:** `fix/u0-2-schema-security-remediation`  
-**Current HEAD:** `10de7fa83051ecaddf13d9be901c8f89812d711d`  
+**Latest fully validated application commit:** `856343cbfceebc01bd554f75bdfeb107d34e870b` (subsequent changes are state/report documentation only; synchronize the live branch tip rather than a copied SHA).  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN / DRAFT / NOT MERGED
 
 ## 1. نتیجهٔ اجرایی
@@ -102,7 +102,7 @@ Runbook کنترل‌شده و idempotent در مسیر زیر ثبت شده ا�
 
 `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`
 
-Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UID و ایمیل و ایجاد `app_users` فعال قابل اجراست. با دسترسی مدیر دیتابیس، عضویت `tenant_owner` را برای همان کاربر ایجاد می‌کند، Audit ثبت می‌کند، در صورت عضویت متعارض متوقف می‌شود و Membership لغوشده را خودکار احیا نمی‌کند.
+Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UID و ایمیل و ایجاد `app_users` فعال قابل اجراست. با دسترسی مدیر دیتابیس، ردیف Tenant را قفل می‌کند، شمار مالک‌های فعال را بررسی می‌کند، فقط در صورت نبود مالک قبلی عضویت `tenant_owner` را ایجاد می‌کند، Audit را idempotent ثبت می‌کند، در صورت عضویت متعارض متوقف می‌شود و Membership لغوشده را خودکار احیا نمی‌کند.
 
 این Runbook با UID و ایمیل ساختگی فقط برای آزمون منطق، دو بار در یک تراکنش Rollback-only روی PostgreSQL زنده اجرا شد. اجرای اول دقیقاً یک Membership فعال مالک و یک Audit ساخت؛ اجرای دوم بدون ساخت Membership یا Audit تکراری موفق شد. پس از Rollback شمارش‌های `app_users`، `memberships` و `audit_logs` همچنان صفر بود. Runbook با UID و ایمیل واقعی هنوز اجرا نشده است؛ Bootstrap هرگز نباید خودش نقش مالک را به کاربر اعطا کند.
 
@@ -118,10 +118,10 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 
 `10de7fa83051ecaddf13d9be901c8f89812d711d`
 
-دو اجرای کامل و موفق روی همین HEAD:
+دو اجرای کامل و موفق روی آخرین commit تأییدشدهٔ کد و وضعیت همین شاخه:
 
-- Push: [42534619157](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534619157)
-- Pull Request: [42534624135](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534624135)
+- Push: [42534926265](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534926265)
+- Pull Request: [42534930240](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534930240)
 
 هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning با Endpoint پروژه‌محور، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند.
 
@@ -134,7 +134,7 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 
 برای ادامه در AI Studio:
 1. شاخهٔ دقیق `fix/u0-2-schema-security-remediation` را Sync و HEAD را با مقدار بالا مقایسه کنید.
-2. Flow کلاینت را کامل کنید: Bootstrap، مدیریت `409 AUTH_CLAIMS_REFRESH_REQUIRED)، Refresh اجباری ID Token و Retry فقط یک‌بار.
+2. Flow کلاینت را کامل کنید: Bootstrap، مدیریت `409 AUTH_CLAIMS_REFRESH_REQUIRED`، Refresh اجباری ID Token و Retry فقط یک‌بار.
 3. Firebase Auth و Supabase Third-Party Auth را در Console تنظیم و با کاربر واقعی تست کنید.
 4. Service Account و IAM را در Vercel server environment تنظیم کنید؛ Secretها را به Browser یا GitHub اضافه نکنید.
 5. بعد از ایجاد اولین User واقعی، Runbook First Owner را با UID و ایمیل تأییدشده اجرا و Membership را از مسیر `/me` بررسی کنید.
