@@ -41,6 +41,8 @@ jobs:
         run: bun run supabase/tests/0001_phase0_foundation_rbac_events.test.ts
       - name: U0-2 identity and RBAC test suite
         run: bun run server/auth/u0_2_identity_rbac.test.ts
+      - name: Supabase REST repository schema contract tests
+        run: bun run server/supabase/admin-client.test.ts
       - name: Firebase App Check cryptographic tests
         run: bun run server/auth/verify-app-check.test.ts
       - name: API liveness test
