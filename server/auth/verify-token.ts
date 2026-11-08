@@ -306,11 +306,33 @@ export async function verifyFirebaseIdToken(
     }
   }
 
+  // Firebase developer custom claims are deliberately restricted to the one Supabase
+  // bridge claim. Firebase's documented standard ID-token claims remain allowed.
+  const standardFirebaseClaims = new Set([
+    'iss', 'aud', 'auth_time', 'user_id', 'sub', 'iat', 'exp',
+    'email', 'email_verified', 'name', 'picture', 'phone_number',
+    'firebase', 'tenant_id', 'role',
+  ]);
+  const unexpectedCustomClaims = Object.keys(payload).filter((key) => !standardFirebaseClaims.has(key));
+  if (unexpectedCustomClaims.length > 0) {
+    throw new FirebaseTokenVerificationError(
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Firebase developer custom claims are restricted to the single Supabase bridge claim.',
+    );
+  }
+
   // Claim 7: `role` claim validation (for Supabase Third-Party Auth bridge).
   if (payload.role !== undefined && typeof payload.role !== 'string') {
     throw new FirebaseTokenVerificationError(
       'TOKEN_INVALID_ROLE_CLAIM',
       'JWT "role" claim must be a string when present.',
+    );
+  }
+
+  if (payload.role !== undefined && payload.role !== 'authenticated') {
+    throw new FirebaseTokenVerificationError(
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'JWT "role" claim may only equal "authenticated" for the Supabase Third-Party Auth bridge.',
     );
   }
 
