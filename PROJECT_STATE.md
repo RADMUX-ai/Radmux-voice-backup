@@ -17,7 +17,7 @@ U0-2's schema reconciliation, application typecheck, production build, browser-b
 
 - Latest full successful GitHub Actions runs on current branch HEAD `9217b564f79bc43d980f6ab28381dea5b8b34843`: [push run 42535087623](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535087623) and [PR run 42535091326](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535091326), both completed with conclusion `success`. The latest source-code validation commit is `856343cbfceebc01bd554f75bdfeb107d34e870b`; commits after that on current HEAD are documentation/governance updates only.
 - Passed steps on current HEAD: canonical lock snapshot hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, executable-browser-bundle secret scan/server-boundary scan, U0-1 SQL-model test suite, U0-2 identity/RBAC suite including first-login claim-refresh case, REST repository contract tests, Firebase custom-claim provisioning crypto/REST-mapping tests, App Check cryptographic tests, and API health tests.
-- The current HEAD itself passed both full CI runs above. The tracked `bun.lock` file's SHA-256 was checked by CI against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
+- The tested source at that branch tip passed both complete CI runs above. Subsequent project-state edits are documentation-only; each push/PR still runs the same CI gate. The tracked `bun.lock` file's SHA-256 was checked by CI against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
 - `package.json` is unchanged and retains the approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
 - The latest push and pull-request workflow runs both completed with conclusion `success`; all required jobs and steps passed.
 
@@ -75,7 +75,7 @@ Current seed counts: one tenant, six system roles, seventeen permissions, sevent
 
 **Code path implemented:** `server/auth/firebase-custom-claims.ts` provisions the single permitted Firebase developer claim `{ role: 'authenticated' }` using a Google service-account OAuth JWT assertion and the documented project-scoped Identity Toolkit endpoint `/v1/projects/{targetProjectId}/accounts:update`; it validates the returned `localId` against the verified Firebase UID. Bootstrap returns `409 AUTH_CLAIMS_REFRESH_REQUIRED` after successfully provisioning the claim; the website client must call `currentUser.getIdToken(true)` and retry the bootstrap exactly once. The provisioner validates the returned Firebase UID and never puts service-account credentials in the browser.
 
-**Real Firebase execution is not yet verified.** Before this first bootstrap can work against the real Firebase project, configure these server-only variables in the eventual Vercel Vite project:
+**Real Firebase execution is not yet verified.** Before this first bootstrap can work against the real Firebase project, verify that the project has no other required developer custom claims: setting Identity Toolkit `customAttributes` replaces the user's full developer-claim map, and RADMUX intentionally reserves that map for the single `{ role: 'authenticated' }` bridge claim. Configure these server-only variables in the eventual Vercel Vite project:
 - `FIREBASE_PROJECT_ID=gen-lang-client-0822250250`
 - `FIREBASE_CLIENT_EMAIL=<service-account email>`
 - `FIREBASE_PRIVATE_KEY=<PKCS#8 service-account private key>`
@@ -97,7 +97,7 @@ The live foundation has one tenant and its six system roles, but currently zero 
 
 ## 6. Immediate next sequence for Google AI Studio
 
-1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `0d94e962e00bfe1d0f11964890ae6aba87856077`. Do not use a stale snapshot or cherry-pick only part of the remediation.
+1. Synchronize the live branch ref `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; read and record the current remote SHA after sync. Do not use a stale snapshot or cherry-pick only part of the remediation.
 2. Verify `bun.lock` SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` and `package.json` SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`; run the same frozen install, lint, build, scan, and tests locally.
 3. Implement the website Firebase Auth client integration without introducing Firestore: after sign-in, call `POST /api/v1/identity/bootstrap`; when it returns `409 AUTH_CLAIMS_REFRESH_REQUIRED`, force-refresh via `currentUser.getIdToken(true)` and retry exactly once; never create an infinite retry loop or trust browser role/tenant claims.
 4. In Firebase Console, verify Auth providers and enable Identity Toolkit API; give the selected service account `firebaseauth.users.update`. Put its credentials only in Vercel server environment variables. In Supabase Dashboard → Authentication → Third-Party Auth, add Firebase project `gen-lang-client-0822250250`.
