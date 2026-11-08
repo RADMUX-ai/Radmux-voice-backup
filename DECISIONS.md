@@ -124,4 +124,17 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
 - **Consequences:**
   - Delivers the complete `U0-2` vertical slice under `/server/**` and `/api/v1/identity/**` with zero dependency or lockfile churn and 100% compatibility with `tsc --noEmit` (`npm run lint`).
 
-
+### ADR-P0-009 — Canonical U0-1 Schema Reconciliation, Private RLS Helpers & Service-Role RPC Lockdown
+- **Date:** `2026-11-09`
+- **Status:** `ACCEPTED — REMEDIATION IMPLEMENTED; APPLICATION VERIFICATION PENDING`
+- **Context:**
+  Live inspection of Supabase project `radmux-platform` confirmed the deployed U0-1 nine-table schema differs materially from the initial U0-2 TypeScript assumptions. In particular, `memberships.app_user_id`, `roles.name`, `role_permissions.permission_id`, `audit_logs.actor_id/resource_type/metadata_redacted`, and the exact 17-key permission catalog are canonical. The initial code referenced nonexistent fields such as `email_verified`, `avatar_url`, `memberships.user_id`, `is_default`, `hierarchy_level`, and `role_permissions.permission_key`.
+- **Decision:**
+  1. Treat `supabase/migrations/0001_phase0_foundation_rbac_events.sql` as the deployed source of truth. Align U0-2 row types, REST projections, writes, DTOs, audit records, and RBAC checks to it; do not expand the foundation schema simply to preserve unsupported U0-2 fields.
+  2. Select the default active tenant deterministically by oldest active membership because U0-1 does not persist an `is_default` flag. Role-grant privilege containment uses held-permission subset checks; no `hierarchy_level` is assumed.
+  3. Move row-dependent `SECURITY DEFINER` helpers to the non-exposed `private` schema; permit only `authenticated` to execute the helpers required by RLS. Revoke direct execution on trigger functions from `anon`, `authenticated`, and `service_role`.
+  4. Keep `service_role` out of the private schema and revoke direct helper/trigger execution from it. PostgreSQL trigger invocation is validated separately under `SET ROLE service_role`.
+  5. Implement actual Firebase App Check token verification (Google JWKS, RS256, issuer/audience/exp/iat and configured App ID); enforcement remains opt-in via server environment flags.
+  6. Do not advance to U0B-1 until the corrected application code passes frozen-lockfile installation, typecheck, production build, REST adapter tests, identity/RBAC tests, App Check tests, and bundle scanning.
+- **Consequences:**
+  Live migrations `0002_u0_2_identity_security_hardening` and `0003_u0_2_service_role_rpc_lockdown` are applied; post-hardening SQL and trigger smoke tests pass; Security and Health Advisors report zero findings. Application typecheck/build/CI remain a separate open gate until AI Studio restores the canonical `bun.lock` and runs the full suite.
