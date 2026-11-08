@@ -1,135 +1,144 @@
-# گزارش اصلاح قرارداد Schema و سخت‌سازی امنیت U0-2
+# گزارش نهایی اصلاح قرارداد Schema، امنیت دیتابیس و آماده‌سازی U0-2
 
-## وضعیت نهایی تکمیلی — 2026-11-09
-
-<badge>PASS — latest CI</badge>
-
-Latest branch HEAD at the time of this report: `2c67bca18148d24f5c973ff25dcb745b2383d0b4`.
-
-Two full GitHub Actions workflows passed on that exact HEAD:
-- Push workflow: [42533970460](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533970460)
-- Pull request workflow: [42533975065](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533975065)
-
-Both runs completed with `success` for the complete job sequence: restore and hash-check canonical `bun.lock`, frozen dependency installation, TypeScript `lint`, Vite production build, browser bundle/server-boundary scan, U0-1 static test, U0-2 identity/RBAC test, Supabase REST repository contract test, Firebase App Check cryptographic test, and API health test.
-
-The repository now tracks `bun.lock`; its Git blob identifier is not the SHA-256, but the CI `sha256sum --check` verified its exact content hash:
-`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
-The `package.json` SHA-256 is also verified unchanged:
-`1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
-
-The identity endpoints now call `verifyFirebaseIdToken(..., { requireAuthenticatedRoleClaim: true })`; the U0-2 test suite includes negative cases for a missing or invalid `role: "authenticated"` claim. This closes the claim-acceptance validation requirement at code level. It does **not** provision that custom claim on a Firebase user: the repository still lacks a trusted Firebase Admin `setCustomUserClaims` operation and no current server-only service-account credential has been configured. The Supabase Third-Party Auth Console configuration also remains unverified.
-
-The current integration gates therefore remain: implement the trusted server-side custom-claim provisioning flow, configure/verify Firebase Auth and Supabase Third-Party Auth, create the first tenant-owner membership through an authorized admin provisioning process, and link the correct Vercel Vite project. The live database currently has zero app users and memberships. Do not advance to U0B-1 before these gates are resolved and explicitly authorized.
-
----
-
-> **افزودهٔ وضعیت نهایی — 2026-11-09:** این بخش، وضعیت فعلی را supersede می‌کند؛ بخش‌های تاریخی پایین‌تر، وضعیت قبل از اجرای موفق CI را ثبت می‌کنند.
-
-## وضعیت نهایی U0-2
-
-<badge>PASS — CI و کد</badge> <badge>PASS — دیتابیس زنده</badge> <badge>OPEN — یکپارچه‌سازی خارجی</badge>
-
-- اجرای کامل موفق GitHub Actions: [Run 42533634298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533634298)، روی commit `cae42b56c6ad9cc71e97482454cf345281d427e7`.
-- همه مراحل CI موفق: بازیابی و hash-check کردن Lockfile canonical، `bun install --frozen-lockfile`، `bun run lint`، `bun run build`، اسکن bundle/server boundary، تست U0-1، تست Identity/RBAC، تست REST adapter، تست App Check و تست health.
-- HEAD فعلی `19090805536200a76109ebfbbbda4ebc439ccdfd` فقط در `bun.lock` با commit کاملاً تست‌شده تفاوت دارد؛ مقایسهٔ Git tree نشان داد هیچ فایل برنامه‌ای تغییر نکرده است.
-- SHA-256 فعلی `bun.lock`: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` (مطابق canonical). SHA-256 `package.json` نیز unchanged و برابر `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e` است.
-- یک اجرای بعدی توسط `github-actions[bot]` با وضعیت `action_required` و بدون Job متوقف شد؛ اجرای کامل موفق قبلی، همان کد برنامه را پوشش می‌دهد و تفاوت HEAD فقط افزودن Lockfile تأییدشده است.
-- PR #1 همچنان Draft و Merge نشده است. هیچ U0B-1 یا Production Deployment انجام نشده است.
-
-### گیت‌های خارجی باقی‌مانده
-
-1. Claim مجاز `{ role: 'authenticated' }` صرفاً در کد ساخته می‌شود؛ Firebase Admin `setCustomUserClaims` و تنظیم Supabase Third-Party Auth هنوز پیاده‌سازی/تأیید نشده‌اند. مسیر مستقیم `user-client.ts` برای RLS تا آن زمان آمادهٔ Production نیست.
-2. دیتابیس یک Tenant، شش Role، ۱۷ Permission و ۷۱ binding دارد، اما `app_users` و `memberships` خالی‌اند. اولین `tenant_owner` باید پس از ایجاد Firebase Auth user و با مجوز صریح از مسیر server/admin مورد اعتماد provision شود؛ bootstrap حق خودارتقایی ندارد.
-3. App Check verifier پیاده‌سازی و تست شده، اما Enforcement عمداً خاموش است تا وب‌کلاینت توکن واقعی App Check ارسال کند.
-4. Vercel project متصل به این Vite repository وجود ندارد؛ پروژهٔ `radmux-office` یک برنامهٔ Next.js جداست. لینک‌کردن و Preview deploy هنوز انجام نشده است.
-
-### ترتیب ادامه
-
-AI Studio باید branch `fix/u0-2-schema-security-remediation` و HEAD فعلی را به `/app/applet` همگام کند، Frozen Install/Typecheck/Build/Tests را محلی تأیید کند، سپس یکپارچه‌سازی Firebase/first-owner و Vercel را بر اساس منابع پروژه تکمیل کند. U0B-1 تا پایان این گیت‌ها متوقف می‌ماند.
-
----
 **تاریخ:** 2026-11-09  
-**شاخه:** `fix/u0-2-schema-security-remediation`  
-**پروژه Supabase:** `radmux-platform` / `elsnfkftiyxutdcsswee` / `us-east-1`
+**Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
+**Branch:** `fix/u0-2-schema-security-remediation`  
+**Current HEAD:** `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`  
+**Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN / DRAFT / NOT MERGED
 
-## 1. جمع‌بندی اجرایی
+## 1. نتیجهٔ اجرایی
 
-در ممیزی زنده مشخص شد که U0-2 اولیه با Schema واقعی Migration شماره 0001 تطابق نداشت؛ در نتیجه استفاده از Repository و Endpointها می‌توانست به خطاهای PostgREST و شکست Bootstrap منجر شود. قرارداد برنامه اکنون بر اساس Schema واقعی U0-1 اصلاح شده است؛ Migration اصلی 0001 و داده‌های موجود تغییر نکرده‌اند.
+گیت پیاده‌سازی و تست‌های U0-2 بسته شده است: کد با Schema واقعی U0-1 منطبق شده، Migrationهای امنیتی روی Supabase واقعی اعمال شده‌اند، تست‌های SQL زنده موفق بوده‌اند و CI روی آخرین HEAD هم برای Push و هم Pull Request موفق است.
 
-دو Migration امنیتی جدید نیز ایجاد و روی دیتابیس واقعی اعمال شده‌اند:
+اما گیت اتصال واقعی سرویس‌های خارجی هنوز باز است. Provisioning Claim در کد پیاده‌سازی و به‌صورت رمزنگاری‌شده/Mocked تست شده، ولی هنوز با Service Account واقعی Firebase اجرا نشده؛ Supabase Third-Party Auth در Dashboard تأیید نشده؛ اولین مالک واقعی آراسب دیزل هنوز UID ندارد؛ و Vercel Vite project متصل نشده است. به همین علت PR عمداً Draft و U0B-1 متوقف باقی می‌ماند.
 
-- `0002_u0_2_identity_security_hardening`: انتقال Helperهای دارای `SECURITY DEFINER` به Schema غیرقابل‌دسترسی از Data API، بستن دسترسی anon به جدول‌های بنیادین، تنظیم ACLهای توابع و افزودن ایندکس `audit_logs.actor_id`.
-- `0003_u0_2_service_role_rpc_lockdown`: حذف EXECUTE و USAGE غیرضروری برای `service_role` روی Helperهای خصوصی و توابع Trigger.
+## 2. اصلاح قرارداد داده و کد U0-2
 
-## 2. اصلاحات کد U0-2
+کد بر اساس Migration مستقرشدهٔ `0001_phase0_foundation_rbac_events.sql` بازنویسی شد؛ نه بر اساس مدل دادهٔ فرضی قبلی.
 
-| فایل | تغییر |
+| فایل | اصلاح اصلی |
 |---|---|
-| `server/types/foundation.ts` | Row types واقعی ۹ جدول؛ حذف فیلدهای فرضی و فهرست دقیق ۱۷ Permission |
-| `server/supabase/admin-client.ts` | اصلاح projectionها، فیلتر `app_user_id`، join واقعی `role_permissions → permissions.key`، Bootstrap با `display_name` اجباری |
-| `server/audit/audit-logger.ts` | تطبیق با `actor_id/resource_type/resource_id/metadata_redacted` و پاریتی redaction با SQL |
-| `server/auth/authorize-tenant.ts` | استفاده از `memberships.manage`، حذف hierarchy فرضی و جلوگیری از خودارتقایی و اعطای Permission ناموجود |
-| `api/v1/identity/bootstrap.ts` | حذف نوشتن ستون‌های ناموجود و بازگشت دادهٔ پروفایل از Firebase claims تأییدشده |
-| `api/v1/identity/me.ts` | حذف اتکا به `is_default` و فیلدهای ناموجود؛ انتخاب Membership فعال قدیمی‌تر به‌صورت قطعی |
-| `server/auth/verify-app-check.ts` | اعتبارسنجی رمزنگاری‌شده RS256، JWKS گوگل، issuer، audience، iat/exp و Firebase App ID |
-| `server/auth/u0_2_identity_rbac.test.ts` | بازنویسی سناریوها بر اساس Permissionها و ستون‌های واقعی U0-1 |
-| `server/supabase/admin-client.test.ts` | تست قرارداد REST adapter و Payloadهای Persist شده |
-| `server/auth/verify-app-check.test.ts` | تست مثبت/منفی اعتبارسنجی امضای App Check |
+| `server/types/foundation.ts` | Row typeهای دقیق ۹ جدول و کاتالوگ دقیق ۱۷ Permission |
+| `server/supabase/admin-client.ts` | فیلتر `memberships.app_user_id`، نقش از `roles.name`، Join واقعی `role_permissions → permissions.key`، Bootstrap فقط با ستون‌های واقعی |
+| `server/audit/audit-logger.ts` | انطباق با `actor_id`, `resource_type`, `resource_id`, `metadata_redacted` و قواعد حساسیت SQL |
+| `server/auth/authorize-tenant.ts` | RBAC مبتنی بر `memberships.manage` و subset مجوزهای واقعی؛ بدون `hierarchy_level` و `is_default` |
+| `api/v1/identity/bootstrap.ts` و `me.ts` | DTOها و Queryها مطابق Schema؛ کنترل Claim و جریان اولین ورود |
+| `server/auth/verify-token.ts` | اعتبارسنجی رمزنگاری‌شدهٔ Firebase SecureToken RS256 و محدودکردن custom claimها به `role: authenticated` |
+| `server/auth/verify-app-check.ts` | اعتبارسنجی امضای Firebase App Check با Google JWKS، issuer، audience، زمان و Firebase App ID |
+| `server/auth/firebase-custom-claims.ts` | تبادل JWT امضاشدهٔ Service Account با Google OAuth و ثبت Claim مجاز از مسیر پروژه‌محور Identity Toolkit |
+| `server/auth/u0_2_identity_rbac.test.ts` | تست Identity/RBAC، اولین ورود، عدم خودارتقایی و الزام Refresh توکن |
+| `server/supabase/admin-client.test.ts` | تست قرارداد Query/REST و نام ستون‌های معتبر |
+| `server/auth/firebase-custom-claims.test.ts` | تست Service Account JWT، امضا، Scope، Endpoint پروژه‌محور، payload و caching |
+| `server/auth/verify-app-check.test.ts` | تست رمزنگاری و سناریوهای نامعتبر App Check |
 
-### نکات مدل داده
+### نکات قطعی Schema
 
-- `email_verified` در `app_users` ذخیره نمی‌شود؛ از claim تأییدشده Firebase در پاسخ API مشتق می‌شود.
-- `avatar_url` و `locale` ستون `app_users` نیستند؛ `avatar_path` تنها فیلد تصویری قابل ذخیره در جدول فعلی است. Locale از `tenant_settings.locale` می‌آید.
-- `roles.name` شناسهٔ نقش است؛ ستون `hierarchy_level` در Schema وجود ندارد.
-- `memberships.app_user_id` ستون معتبر است؛ `is_default` و `joined_at` وجود ندارند.
-- Permissionها از مسیر Foreign Key واقعی `role_permissions.permission_id → permissions.id` خوانده می‌شوند.
-- Audit فقط با ستون‌های واقعی دفترکل Append-only نوشته می‌شود.
+- `email_verified` در جدول `app_users` ذخیره نمی‌شود؛ از claim تأییدشده Firebase در پاسخ API مشتق می‌شود.
+- `avatar_url` و `locale` ستون‌های `app_users` نیستند.
+- `memberships.app_user_id` ستون درست است؛ `is_default` و `joined_at` در Schema وجود ندارند.
+- `roles.name` شناسهٔ نقش است؛ ستون `hierarchy_level` وجود ندارد.
+- Permissionها از Foreign Key واقعی `role_permissions.permission_id → permissions.id` به `permissions.key` خوانده می‌شوند.
+- نقش‌ها و مجوزها در Firebase custom claim قرار نمی‌گیرند؛ تنها Claim عمومی Supabase bridge برابر `{ role: "authenticated" }` است.
 
-## 3. وضعیت اجرای زنده Supabase
+## 3. سخت‌سازی و آزمون زنده Supabase
 
-| کنترل | نتیجه |
+پروژهٔ واقعی:
+
+- Name: `radmux-platform`
+- Project ref: `elsnfkftiyxutdcsswee`
+- Region: `us-east-1`
+- URL: `https://elsnfkftiyxutdcsswee.supabase.co`
+
+Migrationهای ثبت‌شده و فعال:
+
+1. `0001_phase0_foundation_rbac_events`
+2. `0002_u0_2_identity_security_hardening`
+3. `0003_u0_2_service_role_rpc_lockdown`
+
+| کنترل زنده | نتیجه |
 |---|---|
-| Migration 0001 | ثبت‌شده و فعال |
-| Migration 0002 | ثبت‌شده و اعمال‌شده |
-| Migration 0003 | ثبت‌شده و اعمال‌شده |
-| تعداد جدول بنیادین | ۹ |
-| RLS و FORCE RLS | هر ۹ جدول فعال |
-| دسترسی SELECT برای anon | برای هر ۹ جدول بسته |
-| دسترسی Helperهای خصوصی | فقط authenticated |
-| دسترسی مستقیم Triggerها | برای anon/authenticated/service_role بسته |
-| تست SQL پس از سخت‌سازی | PASS؛ تراکنش تست Rollback شده |
-| تست Trigger با service_role | PASS؛ عملیات آزمایشی Rollback شده |
+| جداول بنیادین | ۹ جدول |
+| RLS و FORCE RLS | فعال روی هر ۹ جدول |
+| SELECT برای anon | مسدود روی هر ۹ جدول |
+| Helperهای SECURITY DEFINER وابسته به RLS | در Schema خصوصی `private` |
+| اجرای Helperهای خصوصی | فقط برای `authenticated` |
+| دسترسی مستقیم Triggerهای امنیتی | برای anon، authenticated و service_role مسدود |
+| USAGE روی Schema خصوصی | برای anon و service_role مسدود |
+| تست SQL RLS/ACL پس از سخت‌سازی | PASS؛ تراکنش Rollback شد |
+| تست Trigger تحت SET ROLE service_role | PASS؛ تراکنش Rollback شد |
 | Supabase Security Advisor | صفر Finding |
 | Supabase Health Advisor | صفر Finding |
-| Supabase Performance Advisor | ۱۰ مشاهده INFO از نوع unused_index؛ ایندکس‌ها حذف نشده‌اند |
+| Performance Advisor | ۱۰ مشاهدهٔ INFO از نوع `unused_index`؛ بدون هشدار unindexed FK |
 
-داده‌های اولیه پس از تست‌ها بدون ردیف آزمایشی باقی مانده‌اند: یک Tenant، شش Role، هفده Permission، هفتاد و یک Role-Permission Binding و صفر App User / Membership / Audit Log / Event.
+دادهٔ واقعی پس از Rollback تست‌ها: یک Tenant، شش Role، هفده Permission، هفتاد و یک Role-Permission Binding؛ صفر `app_users`، صفر `memberships`، صفر Audit Log و صفر Event. هیچ کاربر یا عضویت آزمایشی در دیتابیس باقی نمانده است.
 
-## 4. آزمون‌های برنامه و CI
+## 4. جریان واقعی First Login و Firebase Bridge
 
-تست‌های جدید در شاخه قرار گرفته‌اند، اما **هنوز نتیجهٔ اجرای TypeScript، Vite Build و تست‌های Node/Bun روی نسخهٔ اصلاح‌شده دریافت نشده است**. Workflow در GitHub اجرا شد (Run ID: `42532895716`) و فقط در کنترل وجود `bun.lock` متوقف شد؛ مرحله‌های نصب، TypeScript، Build و تست‌ها به همین دلیل Skip شدند. این خطا، نتیجهٔ شکست تست برنامه نیست؛ برنامه هنوز در CI اجرا نشده است.
+کد اکنون مسیر زیر را پیاده می‌کند:
 
-یک مورد حاکمیتی پیش از CI باید حل شود: فایل `bun.lock` در درخت GitHub فعلی حاضر نیست، در حالی که ADR-P0-006 هش canonical آن را ثبت کرده است. دو Snapshot ZIP در همین Repository موجودند؛ AI Studio باید فایل را از Snapshot اصلی استخراج و SHA-256 آن را با مقدار زیر تطبیق دهد:
+1. Firebase ID Token از نظر امضای RS256، issuer، audience، UID و زمان اعتبارسنجی می‌شود.
+2. اگر claim مجاز `role: "authenticated"` وجود نداشته باشد، Provisioner سمت سرور با Service Account OAuth JWT به Endpoint رسمی پروژه‌محور Identity Toolkit درخواست می‌فرستد:
+   `POST /v1/projects/{projectId}/accounts:update`
+3. فقط `localId` و `customAttributes: {"role":"authenticated"}` ارسال می‌شوند.
+4. پاسخ Firebase باید همان UID مورد انتظار را تأیید کند.
+5. Bootstrap با `409 AUTH_CLAIMS_REFRESH_REQUIRED` خاتمه می‌یابد.
+6. کلاینت باید `currentUser.getIdToken(true)` را اجرا و درخواست Bootstrap را دقیقاً یک‌بار دیگر تکرار کند.
+7. با توکن تازه و claim معتبر، Bootstrap کاربر را در `app_users` upsert می‌کند، عضویت‌ها را می‌خواند و Audit ثبت می‌کند.
 
-`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`
+**محدودیت شواهد:** تست Provisioner از RSA key تولیدشده در تست و Mock Google OAuth/Identity Toolkit استفاده می‌کند. این تست ثابت می‌کند JWT و payload مطابق قرارداد کد ساخته می‌شوند؛ اما جایگزین اجرای واقعی با Service Account پروژهٔ Firebase نیست.
 
-پس از بازیابی، CI با `bun install --frozen-lockfile` اجرا می‌شود. `package.json` باید بدون تغییر بماند و هیچ lockfile جدیدی از روی وابستگی‌های شناور تولید نشود.
+برای اجرای واقعی نیاز است:
 
-## 5. وضعیت سرویس‌های بیرونی
+- در Firebase، Identity Toolkit API فعال باشد.
+- Service Account دارای مجوز IAM `firebaseauth.users.update` روی پروژهٔ `gen-lang-client-0822250250` باشد.
+- متغیرهای `FIREBASE_CLIENT_EMAIL` و `FIREBASE_PRIVATE_KEY` فقط در Server Environment پروژهٔ Vercel قرار گیرند.
+- در Supabase Dashboard → Authentication → Third-Party Auth، پروژهٔ Firebase با Project ID `gen-lang-client-0822250250` اضافه و فعال شود.
 
-- شناسه Firebase Project و App ID در `firebase-applet-config.json` موجود است.
-- App Check در کد بر اساس دستورالعمل Firebase برای custom backend، با JWK گوگل، امضای RS256، issuer/audience، exp و App ID بررسی می‌شود؛ `iat` در صورت حضور اعتبارسنجی می‌شود. Enforcement به‌صورت پیش‌فرض خاموش است و فقط با متغیرهای سرور فعال می‌شود.
-- `buildSupabaseBridgeCustomClaims()` فقط payload مجاز `{ role: 'authenticated' }` را می‌سازد؛ در کد فعلی عملیات واقعی `setCustomUserClaims` برای Firebase انجام نمی‌شود. برای استفاده از `user-client.ts` و RLS مستقیم Supabase، این Claim باید از مسیر امن Firebase Admin برای کاربران ثبت شود و Third-Party Auth در Supabase نیز تنظیم/تأیید شود.
-- وضعیت Firebase Authentication providers و Supabase Third-Party Auth در Console هنوز تأیید نشده است.
-- Vercel project موجودی که جست‌وجو شد `radmux-office` و از نوع Next.js بود؛ با این Repository که Vite است تطبیق نداشت. هیچ Deployment یا تغییری در آن انجام نشد.
+هیچ‌کدام از این مقادیر خصوصی نباید در کد مرورگر، `VITE_*`، GitHub یا متن چت قرار گیرند.
 
-## 6. گیت ادامه کار
+## 5. First Owner آراسب دیزل
 
-U0-2 از نظر دیتابیس و ACLهای امنیتی در وضعیت PASS زنده قرار دارد؛ از نظر Application Build Gate هنوز **PARTIAL** است. ادامه به U0B-1 مجاز نیست تا زمانی که AI Studio:
+Runbook کنترل‌شده و idempotent در مسیر زیر ثبت شده است:
 
-1. شاخهٔ اصلاحی را دریافت کند.
-2. Snapshot و `bun.lock` canonical را بازیابی و Hash را تأیید کند.
-3. Typecheck، Build، تست‌های U0-1/U0-2، تست REST adapter، App Check و bundle scan را اجرا کند.
-4. نتایج واقعی و هر اصلاح باقی‌مانده را گزارش کند.
+`docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`
 
-هیچ Migration یا عملیات U0B-1 در این مرحله شروع نشده است.
+Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UID و ایمیل و ایجاد `app_users` فعال قابل اجراست. با دسترسی مدیر دیتابیس، عضویت `tenant_owner` را برای همان کاربر ایجاد می‌کند، Audit ثبت می‌کند، در صورت عضویت متعارض متوقف می‌شود و Membership لغوشده را خودکار احیا نمی‌کند.
+
+این Runbook هنوز اجرا نشده است؛ چون دیتابیس فعلاً صفر User و صفر Membership دارد و UID واقعی Firebase ارائه/ایجاد نشده است. Bootstrap هرگز نباید خودش نقش مالک را به کاربر اعطا کند.
+
+## 6. Lockfile و CI
+
+- فایل canonical `bun.lock` از Snapshot مالک‌تأییدشده بازیابی و در شاخه ثبت شده است.
+- SHA-256 آن: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
+- `package.json` بدون تغییر مانده و SHA-256 آن: `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
+- CI از `bun install --frozen-lockfile` استفاده می‌کند و GitHub token مجوز فقط‌خواندنی `contents: read` دارد.
+- اسکن Secret به JavaScript اجرایی مرورگر محدود است؛ مستندات static knowledge که در `dist/assets` کپی می‌شوند False Positive ایجاد نمی‌کنند.
+
+آخرین HEAD:
+
+`2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`
+
+دو اجرای کامل و موفق روی همین HEAD:
+
+- Push: [42534516908](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534516908)
+- Pull Request: [42534521051](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534521051)
+
+هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند.
+
+## 7. وضعیت Vercel و گیت بعدی
+
+تنها پروژهٔ کشف‌شده در Vercel با نام `radmux-office` یک Next.js project مستقل است و به Repository فعلی Vite متصل نیست؛ هیچ Deployment یا تغییری در آن انجام نشده است.
+
+<badge>U0-2 database and code CI: PASS</badge>  
+<badge>Firebase/Supabase/Vercel integration: OPEN</badge>
+
+برای ادامه در AI Studio:
+1. شاخهٔ دقیق `fix/u0-2-schema-security-remediation` را Sync و HEAD را با مقدار بالا مقایسه کنید.
+2. Flow کلاینت را کامل کنید: Bootstrap، مدیریت `409 AUTH_CLAIMS_REFRESH_REQUIRED)، Refresh اجباری ID Token و Retry فقط یک‌بار.
+3. Firebase Auth و Supabase Third-Party Auth را در Console تنظیم و با کاربر واقعی تست کنید.
+4. Service Account و IAM را در Vercel server environment تنظیم کنید؛ Secretها را به Browser یا GitHub اضافه نکنید.
+5. بعد از ایجاد اولین User واقعی، Runbook First Owner را با UID و ایمیل تأییدشده اجرا و Membership را از مسیر `/me` بررسی کنید.
+6. Vercel Vite project مستقل را بسازید/متصل کنید و ابتدا Preview را تست کنید.
+7. فقط پس از این گیت‌ها، با مجوز جداگانه، به U0B-1 بروید.
+
+**توقف:** PR #1 Draft و Merge نشده باقی بماند؛ U0B-1 شروع نشود؛ App Check Enforcement روشن نشود؛ Production deploy انجام نشود تا گیت‌های بیرونی واقعاً PASS شوند.
