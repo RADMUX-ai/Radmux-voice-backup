@@ -139,3 +139,24 @@
   9. Updated `/vite.config.ts`: Added local dev/preview routing for `/api/v1/identity/bootstrap` and `/api/v1/identity/me`.
   10. Created `/server/auth/u0_2_identity_rbac.test.ts`: Comprehensive 4-group security and contract test suite.
   11. Updated `/DECISIONS.md` (`ADR-P0-007`, `ADR-P0-008`), `/PROJECT_STATE.md`, and `/docs/BUILD_LOG.md`.
+
+## Entry 008 — U0-2 Canonical Schema Reconciliation & Live Database Security Hardening (`2026-11-09`)
+
+- **Trigger:** Live Supabase audit found that the original U0-2 application models and PostgREST projections used columns and permission keys that are not part of the deployed U0-1 schema.
+- **Application remediation committed to `fix/u0-2-schema-security-remediation`:**
+  1. Replaced `server/types/foundation.ts` row contracts with the actual U0-1 table shapes and exact 17-key permission catalog.
+  2. Reworked `server/supabase/admin-client.ts` to use `app_user_id`, `roles.name`, and `role_permissions → permissions.key`; bootstrap writes only existing `app_users` fields; audit writes only actual ledger columns.
+  3. Reworked `server/audit/audit-logger.ts` and `server/auth/authorize-tenant.ts` to mirror the real SQL redaction/permission contract and remove fictitious hierarchy/default-membership fields.
+  4. Updated identity bootstrap/me DTOs and tests; added mocked PostgREST repository contract tests.
+  5. Replaced presence-only App Check validation with RS256/JWKS verification, bounded key caching, issuer/audience/expiry/App-ID validation, and dedicated cryptographic tests.
+  6. Added CI workflow that requires the owner-approved Bun lockfile and frozen install before build/tests.
+- **Live Supabase actions completed:**
+  - Applied `0002_u0_2_identity_security_hardening` and `0003_u0_2_service_role_rpc_lockdown` to `elsnfkftiyxutdcsswee`.
+  - Moved U0-1 SECURITY DEFINER row lookup helpers to non-exposed `private`; revoked API-role execution on internal trigger entrypoints; added `idx_audit_logs_actor_id`.
+  - Executed `supabase/tests/0002_u0_2_security_and_rls_test.sql` successfully after both migrations; the test transaction rolled back.
+  - Executed a separate `SET LOCAL ROLE service_role` smoke test that inserted tenant/user/membership/audit rows and verified the append-only audit trigger still blocks updates after direct EXECUTE revocation; transaction rolled back.
+  - Rechecked all 9 public tables: RLS + FORCE RLS enabled; anon SELECT false; authenticated/service_role SELECT true.
+  - Rechecked all SECURITY DEFINER ACLs: anon cannot execute any; service_role cannot access private schema/helpers or execute trigger functions; authenticated retains only private helpers needed by RLS.
+  - Supabase Security Advisor: 0 findings. Health Advisor: 0 findings. Performance Advisor: 10 unused_index INFO observations on the low-traffic new database; no unindexed-FK finding remains.
+- **Open verification gate:** The corrected application code has not yet been run through `tsc`, Vite build, or the committed TypeScript test suites. The GitHub tree lacks `bun.lock` despite the canonical SHA being recorded in ADR-P0-006 and archived snapshot ZIPs being present. AI Studio must restore the exact canonical lockfile, verify its hash, then run CI with `bun install --frozen-lockfile`. Firebase Auth / Supabase Third-Party Auth console setup and Vercel project linkage remain unverified.
+- **Stop:** Do not begin U0B-1 until the application verification gate passes and the owner authorizes the next unit.
