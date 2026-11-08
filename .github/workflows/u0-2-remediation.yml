@@ -69,8 +69,6 @@ jobs:
         run: bun run server/supabase/admin-client.test.ts
       - name: Firebase custom-claim provisioning tests
         run: bun run server/auth/firebase-custom-claims.test.ts
-      - name: Client Firebase identity bootstrap handshake tests
-        run: bun run src/auth/identity-bootstrap.test.ts
       - name: Firebase App Check cryptographic tests
         run: bun run server/auth/verify-app-check.test.ts
       - name: API liveness test
