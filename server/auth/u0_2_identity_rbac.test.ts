@@ -359,7 +359,7 @@ async function runAllTests(): Promise<void> {
       nested: {
         authorization: 'Bearer secret-jwt',
         safe_count: 3,
-        raw_jwt_in_safe_key: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl',
+        raw_token_in_safe_key: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl',
       },
     };
     const redacted = redactSensitiveMetadata(dirtyMetadata);
@@ -369,7 +369,7 @@ async function runAllTests(): Promise<void> {
       'Redacted metadata passes containsSensitiveKeys check',
     );
     assertEqual(
-      (redacted.nested as Record<string, unknown>).raw_jwt_in_safe_key,
+      (redacted.nested as Record<string, unknown>).raw_token_in_safe_key,
       REDACTED_PLACEHOLDER,
       'Raw JWT string in safe key is replaced with REDACTED_PLACEHOLDER',
     );
