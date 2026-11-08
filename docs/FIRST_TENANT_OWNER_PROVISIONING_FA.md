@@ -50,7 +50,8 @@ BEGIN
     INTO STRICT v_tenant_id
   FROM public.tenants t
   WHERE t.slug = v_tenant_slug
-    AND t.status = 'active';
+    AND t.status = 'active'
+  FOR UPDATE;
 
   SELECT u.id
     INTO STRICT v_user_id
@@ -171,6 +172,7 @@ JOIN public.roles r
   ON r.tenant_id = m.tenant_id
  AND r.id = m.role_id
 WHERE t.slug = 'arasb-diesel'
+  AND u.firebase_uid = 'REPLACE_WITH_VERIFIED_FIREBASE_UID'
   AND r.name = 'tenant_owner'
   AND m.status = 'active';
 ```
@@ -183,5 +185,6 @@ Then sign in again / force-refresh the Firebase ID token, call `GET /api/v1/iden
 - Never accept `tenant_id`, `role`, or `permissions` from the browser as authority.
 - Never add tenant role names or permission lists to Firebase custom claims.
 - Never grant the first owner through the public identity bootstrap endpoint.
-- If the SQL detects an existing non-owner membership, stop and investigate rather than upgrading it automatically.
+- If the SQL detects an existing non-owner, suspended or revoked membership, stop and investigate rather than upgrading or reactivating it. If any other active owner already exists, stop; this is strictly a first-owner operation.
+- The script locks the tenant row to serialize concurrent initial-owner attempts, is idempotent for the same already-active owner, and writes an audit record only when it actually creates the membership.
 - Keep the audit log row; do not update or delete the append-only audit entry.
