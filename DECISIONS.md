@@ -126,7 +126,7 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
 
 ### ADR-P0-009 — Canonical U0-1 Schema Reconciliation, Private RLS Helpers & Service-Role RPC Lockdown
 - **Date:** `2026-11-09`
-- **Status:** `ACCEPTED — REMEDIATION IMPLEMENTED; APPLICATION VERIFICATION PENDING`
+- **Status:** `ACCEPTED — DATABASE SECURITY AND APPLICATION CI VERIFIED; EXTERNAL INTEGRATION GATES OPEN`
 - **Context:**
   Live inspection of Supabase project `radmux-platform` confirmed the deployed U0-1 nine-table schema differs materially from the initial U0-2 TypeScript assumptions. In particular, `memberships.app_user_id`, `roles.name`, `role_permissions.permission_id`, `audit_logs.actor_id/resource_type/metadata_redacted`, and the exact 17-key permission catalog are canonical. The initial code referenced nonexistent fields such as `email_verified`, `avatar_url`, `memberships.user_id`, `is_default`, `hierarchy_level`, and `role_permissions.permission_key`.
 - **Decision:**
@@ -137,4 +137,4 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
   5. Implement actual Firebase App Check token verification (Google JWKS, RS256, issuer/audience/exp/iat and configured App ID); enforcement remains opt-in via server environment flags.
   6. Do not advance to U0B-1 until the corrected application code passes frozen-lockfile installation, typecheck, production build, REST adapter tests, identity/RBAC tests, App Check tests, and bundle scanning.
 - **Consequences:**
-  Live migrations `0002_u0_2_identity_security_hardening` and `0003_u0_2_service_role_rpc_lockdown` are applied; post-hardening SQL and trigger smoke tests pass; Security and Health Advisors report zero findings. Application typecheck/build/CI remain a separate open gate until AI Studio restores the canonical `bun.lock` and runs the full suite.
+  Live migrations `0002_u0_2_identity_security_hardening` and `0003_u0_2_service_role_rpc_lockdown` are applied; post-hardening SQL and trigger smoke tests pass; Security and Health Advisors report zero findings. The canonical `bun.lock` has been restored and verified byte-for-byte. Full GitHub CI on the corrected application source passed Run `42533975065`, including frozen install, `tsc --noEmit`, Vite production build, browser bundle/server-boundary scans, U0-1/U0-2 suites, REST adapter contract tests, App Check cryptographic tests, and API health tests. Firebase custom-claim provisioning, Supabase Third-Party Auth console setup, first tenant-owner provisioning, and correct Vercel project linkage remain open before U0B-1.
