@@ -14,7 +14,7 @@ import {
 } from './firebase-admin.ts';
 
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const IDENTITY_TOOLKIT_UPDATE_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:update';
+const IDENTITY_TOOLKIT_UPDATE_URL = 'https://identitytoolkit.googleapis.com/v1/projects';
 const IDENTITY_TOOLKIT_SCOPE = 'https://www.googleapis.com/auth/identitytoolkit';
 
 export class FirebaseCustomClaimsConfigError extends Error {
@@ -153,7 +153,9 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
     const accessToken = await this.getAccessToken(clientEmail, privateKeyPem);
     let response: Response;
     try {
-      response = await globalThis.fetch(IDENTITY_TOOLKIT_UPDATE_URL, {
+      response = await globalThis.fetch(
+        `${IDENTITY_TOOLKIT_UPDATE_URL}/${encodeURIComponent(config.projectId)}/accounts:update`,
+        {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -163,7 +165,6 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
         body: JSON.stringify({
           localId: firebaseUid,
           customAttributes: JSON.stringify({ role: 'authenticated' }),
-          targetProjectId: config.projectId,
         }),
         signal: AbortSignal.timeout(10_000),
       });
@@ -175,6 +176,20 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
       // Do not expose upstream response bodies or account information to the caller.
       throw new FirebaseCustomClaimsProvisioningError(
         `Firebase Identity Toolkit rejected custom-claim provisioning (HTTP ${response.status}). Verify the service account has firebaseauth.users.update on the target project.`,
+      );
+    }
+
+    let updatedAccount: { localId?: unknown };
+    try {
+      updatedAccount = await response.json() as { localId?: unknown };
+    } catch {
+      throw new FirebaseCustomClaimsProvisioningError(
+        'Firebase Identity Toolkit returned an unreadable account-update response.',
+      );
+    }
+    if (updatedAccount.localId !== firebaseUid) {
+      throw new FirebaseCustomClaimsProvisioningError(
+        'Firebase Identity Toolkit response did not confirm the requested Firebase UID.',
       );
     }
   }
