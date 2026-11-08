@@ -1,0 +1,68 @@
+# Google AI Studio Handoff — RADMUX U0-2 Remediation
+
+**Purpose:** Continue the existing RADMUX AI Support & Sales OS project from its verified GitHub state. Do not recreate the foundation or repeat completed work.
+
+## 1. Canonical source to synchronize
+
+- Repository: `radmehrk1380-rgb/Radmux-voice-backup`
+- Branch: `fix/u0-2-schema-security-remediation`
+- Expected branch HEAD at handoff creation: `4c22c7bd6ca7a579ec2fcadd9c69404a55dfa3e2`
+- Pull Request: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1
+- PR state: OPEN / DRAFT / NOT MERGED
+- Main must remain unmerged and production must remain undeployed.
+
+**First action:** synchronize the complete branch above into the AI Studio workspace `/app/applet`. Read the live branch HEAD before making changes. If it differs from the expected SHA, report the newer SHA and inspect the intervening commits; never reset, force-push, or overwrite newer work. Do not start from an old ZIP or rebuild the repository from scratch.
+
+## 2. Work already completed — do not redo
+
+### U0-1 / Supabase
+- Supabase project `radmux-platform`, ref `elsnfkftiyxutdcsswee`, region `us-east-1`.
+- Migrations `0001`, `0002`, and `0003` are already applied to the live database.
+- The nine foundation tables have RLS + FORCE RLS; anonymous SELECT is blocked.
+- Private RLS helper functions and least-privilege execution grants are in place.
+- Post-hardening RLS/ACL test and service-role trigger smoke test passed and rolled back.
+- Security Advisor: zero findings. Health Advisor: zero findings. Ten unused-index INFO observations remain on this new, low-traffic schema; do not drop those indexes without workload evidence.
+- Canonical business seed: one tenant, six roles, 17 permissions, 71 role-permission bindings. Zero app users and memberships.
+
+### U0-2 application
+- TypeScript row contracts and Supabase PostgREST adapter now match the deployed U0-1 schema.
+- Identity bootstrap/Me, tenant resolution, RBAC and audit ledger are reconciled to actual columns and permission keys.
+- Firebase ID-token verification enforces the generic bridge claim `role: authenticated` and rejects forged top-level `tenant_id`.
+- Firebase App Check cryptographic verification is implemented; enforcement remains disabled until genuine client App Check tokens are configured.
+- Server-side bridge-claim provisioning uses a service-account JWT/OAuth exchange and the project-scoped Identity Toolkit route `POST /v1/projects/{projectId}/accounts:update`.
+- The SDK-neutral client helper `src/auth/identity-bootstrap.ts` now sends only an empty JSON body plus Firebase ID token; only exact `409 AUTH_CLAIMS_REFRESH_REQUIRED` triggers `getIdToken(true)` and one retry. Tests cover success, refresh, unrelated 409, repeated 409 and empty token.
+- The helper is deliberately not wired into `src/App.tsx`: the existing UI is the Phase 0 foundation shell, not an Auth UI. Do not add Firebase SDK or login UX unless the next phase explicitly authorizes it.
+
+### Validation
+- Canonical `bun.lock` SHA-256: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
+- `package.json` SHA-256: `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
+- Push CI: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536292228 — PASS.
+- PR CI: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536296190 — PASS.
+- Both runs were executed on branch commit `4c22c7bd6ca7a579ec2fcadd9c69404a55dfa3e2` and passed frozen install, TypeScript, Vite build, bundle/server boundary scan, U0-1 tests, U0-2 identity/RBAC tests, Supabase adapter tests, Firebase custom-claim tests, client bootstrap handshake tests, App Check cryptographic tests, and API health tests.
+
+## 3. Critical external gates — still open
+
+1. **Firebase custom claims are replace-not-merge.** Firebase documents that `setCustomUserClaims` replaces a user's complete developer custom-claims object. The current provisioner intentionally writes only `{ role: "authenticated" }`. Before any live call, inspect whether the Firebase project `gen-lang-client-0822250250` already has custom claims required by other services. Do not assume the account has none. Do not execute a destructive replacement without explicit owner approval. Official reference: https://firebase.google.com/docs/auth/admin/custom-claims?hl=en
+2. Verify Firebase Auth providers and enable Identity Toolkit API on the intended Firebase project.
+3. Provision a dedicated server-only service account with the minimum required IAM permissions (`firebaseauth.users.update`; add `firebaseauth.users.get` only if a reviewed read-before-write strategy is approved). Store `FIREBASE_CLIENT_EMAIL` and PKCS#8 `FIREBASE_PRIVATE_KEY` only in Vercel server environment variables. Never place service credentials in AI Studio prompts, Git, browser source, or `VITE_*` variables.
+4. Configure Supabase Dashboard → Authentication → Third-Party Auth for the Firebase project; validate a real refreshed Firebase ID token against Supabase RLS.
+5. Integrate `src/auth/identity-bootstrap.ts` into the approved sign-in flow only after Firebase SDK/client Auth work is authorized; enforce the exactly-once 409 → force-refresh → retry sequence.
+6. After a real user signs in and an active `app_users` row exists, use the privileged runbook `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` with the verified UID/email. Never grant `tenant_owner` from public bootstrap.
+7. Link a dedicated Vite project to Vercel and configure server/public environment variables. The existing `radmux-office` Vercel project is a separate Next.js project and must not be reused. Preview only first; no Production deployment in this task.
+
+## 4. Required AI Studio actions now
+
+1. Sync the full branch and report the actual local Git/remote status and HEAD. Do not overwrite or rebase any unexpected work silently.
+2. Verify the canonical lockfile and package hashes listed above, run `bun install --frozen-lockfile`, then execute the same CI checks. Do not regenerate the lockfile or change `package.json`.
+3. Review the current source tree for accidental duplicate implementations, stale TODOs, missing imports and inconsistent documentation. Fix only demonstrable defects; preserve the deployed Schema and ADR decisions.
+4. Inspect Firebase configuration and current existing custom claims using an approved, read-only Admin path before deciding how to preserve them. Do not write claims to the real project in this step.
+5. Verify the client helper contract and document the exact integration point for the later Auth UI. Do not invent a login page or alter the Phase 0 shell unless the owner authorizes Phase 1.
+6. Return an evidence-based report with exact commands, test outputs, changed files and any blocker. A claim of PASS requires actual command output.
+
+## 5. Hard stop rules
+
+- Do not apply new database migrations or change the nine-table foundation.
+- Do not run first-owner SQL with placeholders, synthetic or unverified real identities.
+- Do not modify real Firebase custom claims before checking existing claims and receiving explicit approval.
+- Do not enable App Check enforcement.
+- Do not merge PR #1, deploy Production, start U0B-1, add a new Firebase SDK, or change the dependency lockfile without explicit phase authorization.
