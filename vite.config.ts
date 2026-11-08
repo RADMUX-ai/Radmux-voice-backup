@@ -3,15 +3,36 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import healthHandler, {type NodeRequestLike, type NodeResponseLike} from './api/health.ts';
+import identityBootstrapHandler, {
+  type NodeRequestWithBodyLike,
+} from './api/v1/identity/bootstrap.ts';
+import identityMeHandler from './api/v1/identity/me.ts';
 
 function radmuxLocalApiHealthPlugin(): Plugin {
   const attachMiddleware = (middlewares: {
-    use: (fn: (req: NodeRequestLike, res: NodeResponseLike, next: () => void) => void) => void;
+    use: (
+      fn: (
+        req: NodeRequestLike & NodeRequestWithBodyLike,
+        res: NodeResponseLike,
+        next: () => void,
+      ) => void,
+    ) => void;
   }) => {
     middlewares.use((req, res, next) => {
       const requestPath = (req.url ?? '').split('?')[0];
       if (requestPath === '/api/health' || requestPath === '/api/health/') {
         healthHandler(req, res);
+        return;
+      }
+      if (
+        requestPath === '/api/v1/identity/bootstrap' ||
+        requestPath === '/api/v1/identity/bootstrap/'
+      ) {
+        void identityBootstrapHandler(req, res);
+        return;
+      }
+      if (requestPath === '/api/v1/identity/me' || requestPath === '/api/v1/identity/me/') {
+        void identityMeHandler(req, res);
         return;
       }
       next();

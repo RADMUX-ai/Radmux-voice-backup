@@ -1,8 +1,8 @@
 # DECISIONS.md — Architecture & Governance Decision Register
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Last Updated (UTC):** `2026-11-06T11:15:00Z`  
-**Current Phase:** `Phase 0`
+**Last Updated (UTC):** `2026-11-08T21:40:00Z`  
+**Current Phase:** `Phase 0 Closure (U0-1 & U0-2 Completed — Ready for Gate 0 Verification / Phase 0B)`
 
 ---
 
@@ -99,4 +99,29 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
      ```
 - **Consequences:**
   - Establishes an auditable, owner-approved lockfile baseline (`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`) while protecting external Git/CI builds from container cold-boot caret drift via `bun install --frozen-lockfile`.
+
+### ADR-P0-007 — Phase 0 Closure Foundation Schema (`U0-1`) & Independent Audit Remediation
+- **Date:** `2026-11-08`
+- **Status:** `ACCEPTED`
+- **Context:**
+  Reconciliation in `PHASE_0_SCOPE_RECONCILIATION_FA.md` (`CONF-ARCH-01`, `CONF-ARCH-02`) confirmed that `Phase 0B` reliability tables (`outbox_events`, `outbox_jobs`, `cron_leases`, `idempotency_keys`) require foreign keys and RLS helper functions from the Phase 0 foundation schema (`tenants`, `tenant_settings`, `app_users`, `roles`, `permissions`, `role_permissions`, `memberships`, `audit_logs`, `events`). Following owner authorization for `U0-1` and subsequent independent audit remediation, `/supabase/migrations/0001_phase0_foundation_rbac_events.sql` was implemented and hardened.
+- **Decision:**
+  1. Adopt the canonical 9-table foundation schema in `/supabase/migrations/0001_phase0_foundation_rbac_events.sql` with composite `(tenant_id, id)` uniqueness and foreign keys, opaque `TEXT` `app_users.firebase_uid` (`1..128` chars, never cast to UUID), and read-only compatibility views `user_profiles` and `tenant_memberships` (`security_invoker = true`).
+  2. Enforce strict non-overridable Firebase project verification (`public.expected_firebase_project_id()` reading `pg_catalog.pg_db_role_setting`, `public.is_expected_firebase_project()` requiring numeric future `exp > now()` and string `sub`/`iss`/`aud`/`role`), explicit JWT vs. `service_role` context checks (`public.is_jwt_authenticated_context()`), and type-guarded recursive secret detection (`public.jsonb_contains_sensitive_keys(JSONB)`).
+  3. Enforce least-privilege RLS (`tenant.read` required for `tenant_settings`, `roles.read` required for `roles`/`role_permissions`, self-escalation and unheld-permission checks on `memberships`).
+- **Consequences:**
+  - Satisfies all database schema and RLS prerequisites for `U0-2` and `Phase 0B` with `6/6` automated validation suites passing.
+
+### ADR-P0-008 — Zero-Lockfile-Churn Server-Side Identity, Tenant Context, RBAC & Bootstrap/Me Implementation (`U0-2`)
+- **Date:** `2026-11-08`
+- **Status:** `ACCEPTED`
+- **Context:**
+  Unit `U0-2` requires server-side Firebase ID token verification (`server/auth/verify-token.ts`, `server/auth/firebase-admin.ts`), optional App Check verification (`server/auth/verify-app-check.ts`), user-scoped and service-role Supabase repository adapters (`server/supabase/user-client.ts`, `server/supabase/admin-client.ts`), multi-tenant RBAC & anti-self-escalation guards (`server/auth/authorize-tenant.ts`), recursive audit redaction (`server/audit/audit-logger.ts`), and stateless Vercel Serverless Functions `POST /api/v1/identity/bootstrap` and `GET /api/v1/identity/me` (`20_VERCEL_SERVERLESS_BACKEND_PATTERN_FA.md` §2–§4), while preserving `package.json` (`1dde28ec...`) and `bun.lock` (`3c6967e1...`) per Section 19 of Master Execution Contract v4.0.
+- **Decision:**
+  1. Implement cryptographic RS256 JWT verification in `/server/auth/verify-token.ts` using standard Web Crypto (`globalThis.crypto.subtle`) against Google SecureToken JWKs (`GoogleSecureTokenJwksProvider`) and injectable `JwksProviderPort` (`StaticJwksProvider`), validating `alg === 'RS256'`, `kid`, RS256 signature, opaque `TEXT` `sub` (`1..128` chars, never cast to UUID), `iss`, `aud`, numeric future `exp`, and `iat`/`auth_time`.
+  2. Implement `FoundationRepositoryPort` with both `SupabaseAdminRestRepository` (native `fetch` PostgREST adapter reading server-only `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`) and `InMemoryFoundationRepository` (pre-seeded with the `U0-1` `arasb-diesel` tenant shell, 6 system roles, and 17 permissions) alongside `createUserScopedRestHeaders` forwarding verified Firebase ID tokens for RLS enforcement.
+  3. Implement stateless Vercel Serverless Functions at `/api/v1/identity/bootstrap.ts` (`POST`) and `/api/v1/identity/me.ts` (`GET`) with strict rejection of client-supplied identity/privilege fields (`403 CLIENT_IDENTITY_SPOOFING_REJECTED`), cross-tenant access (`403 TENANT_ACCESS_DENIED`), and self-escalation (`403 SELF_ESCALATION_FORBIDDEN`).
+- **Consequences:**
+  - Delivers the complete `U0-2` vertical slice under `/server/**` and `/api/v1/identity/**` with zero dependency or lockfile churn and 100% compatibility with `tsc --noEmit` (`npm run lint`).
+
 

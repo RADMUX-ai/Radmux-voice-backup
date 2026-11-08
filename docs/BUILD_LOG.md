@@ -1,7 +1,7 @@
 # BUILD_LOG.md — RADMUX AI Support & Sales OS
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Active Mission:** `RADMUX-PHASE-0-LOCKFILE-GOVERNANCE-001` (Phase 0 Only — Documentation & Lockfile Governance Reconciliation)
+**Active Mission:** `RADMUX-MASTER-EXECUTION-CONTRACT-v4.0 — UNIT U0-2 (Phase 0 Closure: Server-Side Identity, Tenant Resolution, RBAC & Bootstrap/Me APIs)`
 
 ---
 
@@ -108,3 +108,34 @@
      - **Documentation Reconciled:** Updated `/PHASE_0_FILE_CHANGE_MANIFEST.md`, `/BUN_LOCKFILE_FORENSIC_AUDIT.md`, `/DECISIONS.md` (added `ADR-P0-006`), `/PROJECT_STATE.md`, `/docs/BUILD_LOG.md` (`Entry 005`), `/PHASE_0_GATE_REPORT_FA.md`, and created `/PHASE_0_LOCKFILE_GOVERNANCE_UPDATE_REPORT_FA.md`.
      - **Zero Code / Dependency Mutation:** Confirmed that zero source-code, runtime configuration, `package.json`, or `bun.lock` modifications or dependency installation commands (`bun install`, `bun update`, `npm install`) were executed by the agent.
 
+---
+
+## Entry 006 — Execution Entry 01 Reconciliation, Unit `U0-1` Foundation Schema & Independent Audit Remediation (`2026-11-08T15:30:00Z` – `2026-11-08T21:15:00Z`)
+
+- **Triggers:**
+  1. `RADMUX — EXECUTION ENTRY 01 (Phase 0 Closure & Phase 0B Implementation Readiness)`: Reconciled repository state against `18_PHASE_OPERATOR_PROMPTS_FA.md` (`v1.1`), `PROJECT_KNOWLEDGE_REGISTER_v0.7_FA.md`, `BATCH_7_DECISION_AND_CHANGELOG_FA.md` (`B7-01`), and Documents `05`, `19`, `20`. Produced `/PHASE_0_SCOPE_RECONCILIATION_FA.md`, `/PHASE_0_GATE_GAP_MATRIX_FA.md`, `/PHASE_0B_ARCHITECTURE_CONTRACT_v1.0.md`, and `/PHASE_0B_IMPLEMENTATION_SEQUENCE_FA.md`.
+  2. `OWNER AUTHORIZATION — U0-1 ONLY` & `RADMUX — U0-1 REMEDIATION MISSION`:
+     - Created and remediated `/supabase/migrations/0001_phase0_foundation_rbac_events.sql` (`58,690` bytes, SHA-256: `b037fe8c7d4686cfb50a487b7b36543e4438c54dee3326c02a3706059895a5ed`).
+     - Created and updated `/supabase/tests/0001_phase0_foundation_rls_isolation_test.sql` (`19,691` bytes, SHA-256: `ee0cac1bdbf39f70b7752902ff43ec3e22262b3d5b50f004f2d88cdd6e5e51ba`).
+     - Created and updated `/supabase/tests/0001_phase0_foundation_rbac_events.test.ts` (`25,617` bytes, SHA-256: `80ed7dfdb2cd85619e85087360b9e1cf3c04b8c05f1f6817b6d1b50d6f85c5c8`) — `6/6` subtests `PASS`.
+     - Created and updated `/U0_1_FOUNDATION_SCHEMA_VALIDATION_REPORT_FA.md` (`17,354` bytes, SHA-256: `713087a8ab06797470d614b7007243a8d1a76b37899ffa7f21ef7172d83267ba`).
+  3. `RADMUX — U0-1 REMEDIATION HANDOFF EXPORT`:
+     - Exported `/RADMUX_U0_1_REMEDIATION_HANDOFF.zip` (`32,153` bytes, SHA-256: `a8cced94589d6465dc9a696ecd0c0c6667f632335155f334040cbd0d1c1a893c`), `/U0_1_HANDOFF_SHA256_MANIFEST.txt`, and `/HANDOFF_STATUS.md`.
+
+---
+
+## Entry 007 — Unit `U0-2` Server-Side Identity, Tenant Resolution, RBAC Guard & Bootstrap/Me APIs (`2026-11-08T21:30:00Z` – `2026-11-08T21:45:00Z`)
+
+- **Trigger:** `RADMUX AI SUPPORT & SALES OS — MASTER ENGINEERING CONTEXT — EXECUTION CONTRACT v4.0` (Section 23 Immediate Execution Directive).
+- **Files Created / Updated:**
+  1. Created `/server/types/foundation.ts`: Canonical TypeScript types for all 9 `U0-1` tables, 6 system roles, and 17 permissions.
+  2. Created `/server/audit/audit-logger.ts`: Recursive `containsSensitiveKeys()`, `redactSensitiveMetadata()`, and `buildAuditLogRecord()` matching `U0-1`'s `public.jsonb_contains_sensitive_keys(JSONB)`.
+  3. Created `/server/auth/firebase-admin.ts`: Server configuration resolver (`resolveFirebaseServerConfig`), `GoogleSecureTokenJwksProvider`, `StaticJwksProvider`, and custom-claim guard (`assertSafeCustomClaims`).
+  4. Created `/server/auth/verify-token.ts`: Cryptographic RS256 Firebase ID Token verifier (`verifyFirebaseIdToken`) enforcing opaque `TEXT` `sub` (`1..128` chars, never cast to UUID), `iss`, `aud`, numeric future `exp`, and `iat`/`auth_time`.
+  5. Created `/server/auth/verify-app-check.ts`: Configurable Firebase App Check header verifier (`verifyAppCheckHeader`).
+  6. Created `/server/supabase/admin-client.ts` & `/server/supabase/user-client.ts`: `FoundationRepositoryPort`, `SupabaseAdminRestRepository`, `InMemoryFoundationRepository` (seeded with `arasb-diesel` and 6 system roles + 17 permissions), and `createUserScopedRestHeaders`.
+  7. Created `/server/auth/authorize-tenant.ts`: `resolveAuthenticatedIdentity`, `resolveTenantContext`, `requireTenantPermission`, `requireMinimumRoleHierarchy`, and `assertMembershipGrantAllowed`.
+  8. Created `/api/v1/identity/bootstrap.ts` (`POST /api/v1/identity/bootstrap`) and `/api/v1/identity/me.ts` (`GET /api/v1/identity/me`).
+  9. Updated `/vite.config.ts`: Added local dev/preview routing for `/api/v1/identity/bootstrap` and `/api/v1/identity/me`.
+  10. Created `/server/auth/u0_2_identity_rbac.test.ts`: Comprehensive 4-group security and contract test suite.
+  11. Updated `/DECISIONS.md` (`ADR-P0-007`, `ADR-P0-008`), `/PROJECT_STATE.md`, and `/docs/BUILD_LOG.md`.
