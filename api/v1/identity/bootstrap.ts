@@ -28,6 +28,13 @@ import {
   verifyAppCheckHeader,
 } from '../../../server/auth/verify-app-check.ts';
 import {
+  FirebaseCustomClaimsConfigError,
+  FirebaseCustomClaimsProvisioningError,
+  FirebaseCustomClaimsRefreshRequiredError,
+  getFirebaseCustomClaimsProvisioner,
+  type FirebaseCustomClaimsProvisionerPort,
+} from '../../../server/auth/firebase-custom-claims.ts';
+import {
   FirebaseTokenVerificationError,
   extractBearerToken,
   verifyFirebaseIdToken,
@@ -83,7 +90,7 @@ export type IdentityBootstrapPayload =
   | IdentityApiErrorPayload;
 
 export interface IdentityBootstrapHttpOutcome {
-  statusCode: 200 | 400 | 401 | 403 | 405 | 503;
+  statusCode: 200 | 400 | 401 | 403 | 405 | 409 | 503;
   headers: Record<string, string>;
   body: IdentityBootstrapPayload;
 }
@@ -96,6 +103,7 @@ export interface EvaluateBootstrapRequestInput {
   now?: Date;
   env?: ServerEnvironmentMap;
   jwksProvider?: JwksProviderPort;
+  customClaimsProvisioner?: FirebaseCustomClaimsProvisionerPort;
   repository?: FoundationRepositoryPort;
 }
 
@@ -253,8 +261,19 @@ export async function evaluateBootstrapRequest(
       env: input.env,
       jwksProvider: input.jwksProvider,
       now,
-      requireAuthenticatedRoleClaim: true,
     });
+
+    if (verifiedClaims.role !== 'authenticated') {
+      if (verifiedClaims.role !== undefined) {
+        throw new FirebaseTokenVerificationError(
+          'TOKEN_INVALID_ROLE_CLAIM',
+          'Firebase custom claim role must equal "authenticated" for Supabase access.',
+        );
+      }
+      const claimsProvisioner = input.customClaimsProvisioner ?? getFirebaseCustomClaimsProvisioner();
+      await claimsProvisioner.ensureSupabaseBridgeClaim(verifiedClaims.sub);
+      throw new FirebaseCustomClaimsRefreshRequiredError();
+    }
 
     const sanitizedBody = validateBootstrapBody(input.body);
     const repository =
@@ -355,7 +374,9 @@ export async function evaluateBootstrapRequest(
     if (
       err instanceof FirebaseAuthConfigError ||
       err instanceof SupabaseConfigError ||
-      err instanceof AppCheckConfigError
+      err instanceof AppCheckConfigError ||
+      err instanceof FirebaseCustomClaimsConfigError ||
+      err instanceof FirebaseCustomClaimsProvisioningError
     ) {
       return {
         statusCode: 503,
@@ -375,6 +396,23 @@ export async function evaluateBootstrapRequest(
 
     const customCode = (err as { code?: string })?.code;
     const customStatus = (err as { statusCode?: number })?.statusCode;
+    if (err instanceof FirebaseCustomClaimsRefreshRequiredError) {
+      return {
+        statusCode: 409,
+        headers,
+        body: {
+          ok: false,
+          service: 'radmux-support-os',
+          requestId,
+          error: {
+            code: err.code,
+            message: err.message,
+          },
+          timestamp: now.toISOString(),
+        },
+      };
+    }
+
     if (customCode && (customStatus === 400 || customStatus === 403)) {
       return {
         statusCode: customStatus,
