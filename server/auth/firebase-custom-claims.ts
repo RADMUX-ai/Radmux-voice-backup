@@ -4,8 +4,7 @@
  * Uses a service-account JWT assertion and the Identity Toolkit Admin REST API.
  * No Firebase Admin SDK dependency is introduced; private key material stays server-only.
  *
- * Adds only the generic bridge claim { role: "authenticated" }, preserving unrelated existing
- * developer claims. A conflicting role or unreadable claim document fails closed.
+ * The only permitted developer custom claim is { role: "authenticated" }.
  */
 
 import {
@@ -15,7 +14,7 @@ import {
 } from './firebase-admin.ts';
 
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const IDENTITY_TOOLKIT_UPDATE_URL = 'https://identitytoolkit.googleapis.com/v1/projects';
+const IDENTITY_TOOLKIT_PROJECT_URL = 'https://identitytoolkit.googleapis.com/v1/projects';
 const IDENTITY_TOOLKIT_SCOPE = 'https://www.googleapis.com/auth/identitytoolkit';
 
 export class FirebaseCustomClaimsConfigError extends Error {
@@ -53,6 +52,63 @@ interface OAuthTokenResponse {
   access_token?: string;
   expires_in?: number;
   token_type?: string;
+}
+
+interface FirebaseAccountLookupResponse {
+  users?: Array<{
+    localId?: unknown;
+    customAttributes?: unknown;
+  }>;
+}
+
+function parseExistingDeveloperClaims(value: unknown): Record<string, unknown> {
+  if (value === undefined || value === null || value === '') return {};
+  if (typeof value !== 'string') {
+    throw new FirebaseCustomClaimsProvisioningError(
+      'Firebase returned customAttributes in an unsupported format; refusing to overwrite existing claims.',
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value) as unknown;
+  } catch {
+    throw new FirebaseCustomClaimsProvisioningError(
+      'Firebase returned malformed customAttributes JSON; refusing to overwrite existing claims.',
+    );
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new FirebaseCustomClaimsProvisioningError(
+      'Firebase customAttributes must be a JSON object; refusing to overwrite existing claims.',
+    );
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function mergeSupabaseBridgeClaim(existing: Record<string, unknown>): {
+  serialized: string;
+  alreadyPresent: boolean;
+} {
+  if (Object.prototype.hasOwnProperty.call(existing, 'role')
+    && existing.role !== 'authenticated') {
+    throw new FirebaseCustomClaimsProvisioningError(
+      'Firebase user already has a conflicting developer role claim; manual review is required.',
+    );
+  }
+
+  const merged = { ...existing, role: 'authenticated' as const };
+  const serialized = JSON.stringify(merged);
+  if (new TextEncoder().encode(serialized).byteLength > 1000) {
+    throw new FirebaseCustomClaimsProvisioningError(
+      'Merged Firebase custom claims exceed the 1000-byte limit; manual review is required.',
+    );
+  }
+
+  return {
+    serialized,
+    alreadyPresent: existing.role === 'authenticated',
+  };
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -152,10 +208,62 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
     }
 
     const accessToken = await this.getAccessToken(clientEmail, privateKeyPem);
+
+    // Identity Toolkit customAttributes replaces the entire claims object.
+    // Read first and merge so unrelated service claims are preserved.
+    let lookupResponse: Response;
+    try {
+      lookupResponse = await globalThis.fetch(
+        `${IDENTITY_TOOLKIT_PROJECT_URL}/${encodeURIComponent(config.projectId)}/accounts:lookup`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ localId: [firebaseUid] }),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+    } catch {
+      throw new FirebaseCustomClaimsProvisioningError('Firebase Identity Toolkit account lookup failed.');
+    }
+
+    if (!lookupResponse.ok) {
+      throw new FirebaseCustomClaimsProvisioningError(
+        `Firebase Identity Toolkit account lookup failed (HTTP ${lookupResponse.status}). Verify the service account has firebaseauth.users.get on the target project.`,
+      );
+    }
+
+    let lookup: FirebaseAccountLookupResponse;
+    try {
+      lookup = await lookupResponse.json() as FirebaseAccountLookupResponse;
+    } catch {
+      throw new FirebaseCustomClaimsProvisioningError(
+        'Firebase Identity Toolkit returned an unreadable account-lookup response.',
+      );
+    }
+
+    if (!lookup || typeof lookup !== 'object'
+      || !Array.isArray(lookup.users)
+      || lookup.users.length !== 1
+      || !lookup.users[0]
+      || lookup.users[0].localId !== firebaseUid) {
+      throw new FirebaseCustomClaimsProvisioningError(
+        'Firebase Identity Toolkit account lookup did not return exactly the requested UID.',
+      );
+    }
+
+    const merged = mergeSupabaseBridgeClaim(
+      parseExistingDeveloperClaims(lookup.users[0].customAttributes),
+    );
+    if (merged.alreadyPresent) return;
+
     let response: Response;
     try {
       response = await globalThis.fetch(
-        `${IDENTITY_TOOLKIT_UPDATE_URL}/${encodeURIComponent(config.projectId)}/accounts:update`,
+        `${IDENTITY_TOOLKIT_PROJECT_URL}/${encodeURIComponent(config.projectId)}/accounts:update`,
         {
           method: 'POST',
           headers: {
@@ -165,13 +273,13 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
           },
           body: JSON.stringify({
             localId: firebaseUid,
-            customAttributes: JSON.stringify({ role: 'authenticated' }),
+            customAttributes: merged.serialized,
           }),
           signal: AbortSignal.timeout(10_000),
         },
       );
     } catch {
-      throw new FirebaseCustomClaimsProvisioningError('Firebase Identity Toolkit request failed.');
+      throw new FirebaseCustomClaimsProvisioningError('Firebase Identity Toolkit custom-claim update failed.');
     }
 
     if (!response.ok) {
