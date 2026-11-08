@@ -9,7 +9,7 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -21,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Install pinned Bun runtime
@@ -73,19 +73,3 @@ jobs:
         run: bun run server/auth/verify-app-check.test.ts
       - name: API liveness test
         run: bun run api/health.test.ts
-
-      - name: Commit restored canonical lockfile after all checks pass
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/fix/u0-2-schema-security-remediation'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if ! git ls-files --error-unmatch bun.lock >/dev/null 2>&1; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add bun.lock
-            git commit -m "Restore owner-approved canonical Bun lockfile"
-            AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            git -c "http.extraheader=AUTHORIZATION: basic $AUTH" push origin HEAD:fix/u0-2-schema-security-remediation
-          fi
