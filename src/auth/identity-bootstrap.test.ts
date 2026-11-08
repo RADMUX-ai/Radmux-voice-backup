@@ -1,0 +1,181 @@
+import {
+  bootstrapIdentityWithClaimRefresh,
+  IdentityBootstrapHttpError,
+  type FirebaseIdTokenUserPort,
+} from './identity-bootstrap.ts';
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(`IDENTITY_BOOTSTRAP_CLIENT_TEST_FAILED: ${message}`);
+}
+
+function response(status: number, payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function successPayload(): Record<string, unknown> {
+  return {
+    ok: true,
+    service: 'radmux-support-os',
+    requestId: 'req-client-test-01',
+    bootstrapped: true,
+    created: true,
+    memberships: [],
+  };
+}
+
+function refreshRequiredPayload(): Record<string, unknown> {
+  return {
+    ok: false,
+    service: 'radmux-support-os',
+    requestId: 'req-client-test-409',
+    error: {
+      code: 'AUTH_CLAIMS_REFRESH_REQUIRED',
+      message: 'Refresh the Firebase ID token and retry bootstrap.',
+    },
+  };
+}
+
+function fakeUser(tokens: string[], calls: Array<boolean | undefined>): FirebaseIdTokenUserPort {
+  return {
+    async getIdToken(forceRefresh?: boolean): Promise<string> {
+      calls.push(forceRefresh);
+      const token = tokens.shift();
+      if (!token) throw new Error('No test token available.');
+      return token;
+    },
+  };
+}
+
+async function expectBootstrapError(
+  operation: () => Promise<unknown>,
+  status: number,
+  code: string,
+): Promise<IdentityBootstrapHttpError> {
+  try {
+    await operation();
+  } catch (error) {
+    assert(error instanceof IdentityBootstrapHttpError, 'expected typed bootstrap HTTP error');
+    assert(error.httpStatus === status, 'HTTP status preserved');
+    assert(error.apiCode === code, 'API error code preserved');
+    return error;
+  }
+  throw new Error('IDENTITY_BOOTSTRAP_CLIENT_TEST_FAILED: expected bootstrap error');
+}
+
+async function run(): Promise<void> {
+  // 1) An already-bridged user bootstraps without an unnecessary forced refresh.
+  {
+    const tokenCalls: Array<boolean | undefined> = [];
+    const requests: Request[] = [];
+    const user = fakeUser(['already-bridged-token'], tokenCalls);
+    const result = await bootstrapIdentityWithClaimRefresh(user, {
+      fetcher: async (input, init) => {
+        requests.push(new Request(new URL(String(input), 'https://radmux.test'), init));
+        return response(200, successPayload());
+      },
+    });
+
+    assert(result.ok === true && result.created === true, 'success payload returned');
+    assert(tokenCalls.length === 1 && tokenCalls[0] === undefined, 'only ordinary token requested');
+    assert(requests.length === 1, 'one HTTP request for already-bridged user');
+    assert(requests[0].method === 'POST', 'bootstrap uses POST');
+    assert(requests[0].url.endsWith('/api/v1/identity/bootstrap'), 'default endpoint used');
+    assert(await requests[0].text() === '{}', 'no client identity or privilege fields are sent');
+    assert(requests[0].headers.get('authorization') === 'Bearer already-bridged-token', 'Firebase ID token sent as bearer');
+    assert(requests[0].cache === 'no-store', 'response caching disabled');
+  }
+
+  // 2) Exact 409 provisions no client role: force-refresh once and retry once.
+  {
+    const tokenCalls: Array<boolean | undefined> = [];
+    const authHeaders: string[] = [];
+    const bodies: string[] = [];
+    let requestCount = 0;
+    const user = fakeUser(['old-id-token', 'new-id-token-with-bridge-claim'], tokenCalls);
+
+    const result = await bootstrapIdentityWithClaimRefresh(user, {
+      fetcher: async (input, init) => {
+        requestCount += 1;
+        const request = new Request(input, init);
+        authHeaders.push(request.headers.get('authorization') ?? '');
+        bodies.push(await request.text());
+        return requestCount === 1
+          ? response(409, refreshRequiredPayload())
+          : response(200, successPayload());
+      },
+    });
+
+    assert(result.ok === true, 'retry success returned');
+    assert(requestCount === 2, 'exactly two HTTP attempts made');
+    assert(tokenCalls.length === 2 && tokenCalls[0] === undefined && tokenCalls[1] === true, 'one forced token refresh');
+    assert(authHeaders[0] === 'Bearer old-id-token', 'first token used for first attempt');
+    assert(authHeaders[1] === 'Bearer new-id-token-with-bridge-claim', 'fresh token used for retry');
+    assert(bodies.every((body) => body === '{}'), 'identity and role never originate from request body');
+  }
+
+  // 3) A different 409 response must not trigger a token refresh.
+  {
+    const tokenCalls: Array<boolean | undefined> = [];
+    const user = fakeUser(['one-token'], tokenCalls);
+    let requestCount = 0;
+    await expectBootstrapError(
+      () => bootstrapIdentityWithClaimRefresh(user, {
+        fetcher: async () => {
+          requestCount += 1;
+          return response(409, {
+            ok: false,
+            error: { code: 'MEMBERSHIP_CONFLICT', message: 'Different conflict.' },
+          });
+        },
+      }),
+      409,
+      'MEMBERSHIP_CONFLICT',
+    );
+    assert(requestCount === 1, 'unrelated 409 does not retry');
+    assert(tokenCalls.length === 1, 'unrelated 409 does not force-refresh');
+  }
+
+  // 4) A repeated bridge 409 after the forced refresh must fail closed without a third attempt.
+  {
+    const tokenCalls: Array<boolean | undefined> = [];
+    const user = fakeUser(['old-token', 'fresh-token'], tokenCalls);
+    let requestCount = 0;
+    await expectBootstrapError(
+      () => bootstrapIdentityWithClaimRefresh(user, {
+        fetcher: async () => {
+          requestCount += 1;
+          return response(409, refreshRequiredPayload());
+        },
+      }),
+      409,
+      'AUTH_CLAIMS_REFRESH_REQUIRED',
+    );
+    assert(requestCount === 2, 'no third attempt after repeated 409');
+    assert(tokenCalls.length === 2 && tokenCalls[1] === true, 'only one forced refresh allowed');
+  }
+
+  // 5) Missing token fails before any HTTP request.
+  {
+    const tokenCalls: Array<boolean | undefined> = [];
+    const user = fakeUser([''], tokenCalls);
+    let requestCount = 0;
+    await expectBootstrapError(
+      () => bootstrapIdentityWithClaimRefresh(user, {
+        fetcher: async () => {
+          requestCount += 1;
+          return response(200, successPayload());
+        },
+      }),
+      401,
+      'FIREBASE_ID_TOKEN_MISSING',
+    );
+    assert(requestCount === 0, 'no API request without an ID token');
+  }
+
+  console.log('PASS: client Firebase → identity bootstrap bridge (success, exact 409 refresh, bounded retry, and fail-closed handling).');
+}
+
+void run();
