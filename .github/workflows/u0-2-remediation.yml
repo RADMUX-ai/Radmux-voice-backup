@@ -62,7 +62,7 @@ jobs:
             exit 1
           fi
       - name: Foundation U0-1 static contract tests
-        run: bun run supabase/tests/0001_phase0_foundation_rbac_events.test.ts
+        run: bun test supabase/tests/0001_phase0_foundation_rbac_events.test.ts
       - name: U0-2 identity and RBAC test suite
         run: bun run server/auth/u0_2_identity_rbac.test.ts
       - name: Supabase REST repository schema contract tests
