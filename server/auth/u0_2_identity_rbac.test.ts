@@ -185,6 +185,51 @@ async function runAllTests(): Promise<void> {
     assertEqual(verified.aud, EXPECTED_PROJECT_ID, 'Audience verified');
     assertEqual(verified.role, 'authenticated', 'Supabase bridge role verified');
 
+    const missingBridgeRoleToken = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: nonUuidFirebaseUid,
+        iat: FIXED_NOW_SEC - 60,
+        exp: FIXED_NOW_SEC + 3600,
+      },
+    );
+    await assertRejectsWithCode(
+      () => verifyFirebaseIdToken(missingBridgeRoleToken, {
+        env: testEnv,
+        jwksProvider,
+        now: FIXED_NOW,
+        requireAuthenticatedRoleClaim: true,
+      }),
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Missing Supabase authenticated bridge claim rejected',
+    );
+
+    const wrongBridgeRoleToken = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: nonUuidFirebaseUid,
+        iat: FIXED_NOW_SEC - 60,
+        exp: FIXED_NOW_SEC + 3600,
+        role: 'admin',
+      },
+    );
+    await assertRejectsWithCode(
+      () => verifyFirebaseIdToken(wrongBridgeRoleToken, {
+        env: testEnv,
+        jwksProvider,
+        now: FIXED_NOW,
+        requireAuthenticatedRoleClaim: true,
+      }),
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Wrong Supabase bridge role rejected',
+    );
+
     // Forged signature with attacker RSA key using same kid
     const forgedSignatureToken = await signTestJwt(
       attackerKey.privateKey,
