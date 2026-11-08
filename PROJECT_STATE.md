@@ -3,7 +3,7 @@
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Working branch:** `fix/u0-2-schema-security-remediation`  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN, DRAFT, NOT MERGED  
-**Current branch HEAD:** `2c67bca18148d24f5c973ff25dcb745b2383d0b4`
+**Current branch HEAD:** `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`
 
 > This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
 
@@ -15,8 +15,8 @@ U0-2's schema reconciliation, application typecheck, production build, browser-b
 
 ### CI evidence
 
-- Latest full successful GitHub Actions runs on current HEAD: [push run 42533970460](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533970460) and [PR run 42533975065](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533975065), both on commit `2c67bca18148d24f5c973ff25dcb745b2383d0b4`.
-- Passed steps: canonical snapshot lock restoration + hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, browser bundle/server-boundary scan, U0-1 static suite, U0-2 identity/RBAC suite, REST repository contract tests, Firebase App Check cryptographic tests, and API health tests.
+- Latest full successful GitHub Actions runs on current HEAD `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`: [push run 42534516908](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534516908) and [PR run 42534521051](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534521051), both completed with conclusion `success`.
+- Passed steps on current HEAD: canonical lock snapshot hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, executable-browser-bundle secret scan/server-boundary scan, U0-1 SQL-model test suite, U0-2 identity/RBAC suite including first-login claim-refresh case, REST repository contract tests, Firebase custom-claim provisioning crypto/REST-mapping tests, App Check cryptographic tests, and API health tests.
 - The current HEAD itself passed both full CI runs above. The tracked `bun.lock` file's SHA-256 was checked by CI against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
 - `package.json` is unchanged and retains the approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
 - The latest push and pull-request workflow runs both completed with conclusion `success`; all required jobs and steps passed.
@@ -64,33 +64,45 @@ Current seed counts: one tenant, six system roles, seventeen permissions, sevent
 - `server/supabase/admin-client.ts`: uses `memberships.app_user_id`, `roles.name`, `role_permissions → permissions.key`, and valid audit ledger columns. It does not query or write the former assumed columns.
 - `server/auth/authorize-tenant.ts`: membership and permission decisions use actual `memberships.manage` and held-permission subset checks. There is no reliance on nonexistent `hierarchy_level` or `is_default`; the default active membership is chosen deterministically by oldest `created_at`.
 - `server/audit/audit-logger.ts`: uses `actor_id`, `resource_type`, `resource_id`, and `metadata_redacted`, with sensitive-key/value rules aligned to the SQL constraint.
-- `api/v1/identity/bootstrap.ts` and `api/v1/identity/me.ts`: map to the deployed user schema; Firebase claims are returned only after cryptographic token verification.
-- `server/auth/verify-token.ts` and `server/auth/firebase-admin.ts`: verify Firebase SecureToken RS256 signatures and apply bounded JWKS caching.
+- `api/v1/identity/bootstrap.ts` and `api/v1/identity/me.ts`: map to the deployed user schema; both require a cryptographically verified Firebase ID token with `role: authenticated`. On first bootstrap without that claim, a server-only Google service-account OAuth/Identity Toolkit flow writes only the generic bridge claim and returns `409 AUTH_CLAIMS_REFRESH_REQUIRED`; the client must force-refresh the ID token and retry.
+- `server/auth/verify-token.ts` and `server/auth/firebase-admin.ts`: verify Firebase SecureToken RS256 signatures, restrict Firebase developer custom claims to the generic `role: authenticated` bridge claim, and apply bounded JWKS caching.
 - `server/auth/verify-app-check.ts`: verifies Firebase App Check RS256/JWKS, issuer, audience, expiration and configured app ID. `iat` is validated when present. App Check enforcement remains intentionally disabled until frontend token integration is ready.
-- Added REST adapter contract tests and App Check cryptographic tests. Full application suites passed in the CI run above.
+- Added REST adapter contract tests, Firebase custom-claim provisioner tests, first-login refresh-flow tests, and App Check cryptographic tests. Tests use generated keys/mocked Google endpoints; they do not constitute a live Firebase-console integration test.
 
 ## 5. External integration and operational gates still OPEN
 
 ### Firebase → Supabase Third-Party Auth
-`buildSupabaseBridgeCustomClaims()` only constructs the allowed payload `{ role: 'authenticated' }`; the repository does **not** perform the actual Firebase Admin `setCustomUserClaims` operation. The Supabase Third-Party Auth provider/JWT configuration is not verified in the Firebase/Supabase consoles.
 
-Consequently, direct `user-client.ts` requests that forward Firebase ID tokens for Supabase RLS are not yet ready. Do not simulate the role claim, trust client-provided permissions, or place a service-account credential in the frontend. A trusted server-side provisioning/claim assignment flow and token refresh must be implemented and tested before enabling that path.
+**Code path implemented:** `server/auth/firebase-custom-claims.ts` provisions the single permitted Firebase developer claim `{ role: 'authenticated' }` using a Google service-account OAuth JWT assertion and the project-scoped Identity Toolkit endpoint. Bootstrap returns `409 AUTH_CLAIMS_REFRESH_REQUIRED` after successfully provisioning the claim; the website client must call `currentUser.getIdToken(true)` and retry the bootstrap exactly once. The provisioner validates the returned Firebase UID and never puts service-account credentials in the browser.
+
+**Real Firebase execution is not yet verified.** Before this first bootstrap can work against the real Firebase project, configure these server-only variables in the eventual Vercel Vite project:
+- `FIREBASE_PROJECT_ID=gen-lang-client-0822250250`
+- `FIREBASE_CLIENT_EMAIL=<service-account email>`
+- `FIREBASE_PRIVATE_KEY=<PKCS#8 service-account private key>`
+
+Enable Identity Toolkit API and grant the service account `firebaseauth.users.update` on the target Firebase project. Do not paste the private key into AI Studio chat, GitHub, `.env.example`, client variables, or any `VITE_*` value. The committed tests use generated RSA keys and mocked Google endpoints; they do not replace a live Firebase test.
+
+Supabase Firebase Third-Party Auth must also be added in the project Dashboard under Authentication → Third-Party Auth, with Firebase project ID `gen-lang-client-0822250250`. This configuration is not accessible through the currently connected Supabase tools and remains **OWNER CONSOLE ACTION REQUIRED**. After configuration, use a genuinely refreshed Firebase ID token and verify it is accepted by Supabase Data API under the `authenticated` Postgres role.
 
 ### First tenant owner
-The live foundation has one tenant and its system roles, but no user or membership rows. The initial `tenant_owner` still needs a trusted, explicit server/admin provisioning operation after the first Firebase Auth identity exists. Bootstrap must not grant its caller the owner role and must never enable self-promotion.
+
+The live foundation has one tenant and its six system roles, but currently zero `app_users` and zero `memberships`. The first user must sign in through Firebase, complete bridge-claim refresh, and be created by `POST /api/v1/identity/bootstrap`. Only after the real Firebase UID and verified email exist should the project owner execute the controlled, idempotent privileged SQL in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` to grant the first `tenant_owner` membership. The runbook deliberately refuses to reactivate an existing revoked/suspended membership or silently elevate a user with a conflicting role. It has not been executed because no real Firebase UID is available yet. Bootstrap must never grant its caller the owner role or allow self-promotion.
 
 ### App Check and Vercel
-- `FIREBASE_APP_CHECK_ENFORCED=false` remains the safe state until the website client emits genuine App Check tokens and server environment variables are configured.
-- No Vercel deployment was attempted. The discovered project `radmux-office` is a separate Next.js project and is not linked to this Vite repository. Create/link the correct Vite project only after environment and integration setup are validated.
-- No service-role or private key has been copied into Vite `VITE_*` variables.
+
+- `FIREBASE_APP_CHECK_ENFORCED=false` remains the safe state until the website client obtains and sends genuine Firebase App Check tokens and server environment variables are configured.
+- No matching Vite Vercel project is linked. The discovered project `radmux-office` is a separate Next.js application and was not modified or deployed.
+- Create/link a dedicated Vercel Vite project for this repository only after Firebase/Supabase integration is configured; then add server secrets to Vercel and use a Preview deployment first.
+- No service-role key, Firebase private key, or signing secret has been copied into client code or Vite `VITE_*` variables.
 
 ## 6. Immediate next sequence for Google AI Studio
 
-1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `2c67bca18148d24f5c973ff25dcb745b2383d0b4`.
-2. Verify `bun.lock` SHA-256 and `package.json` SHA-256 again; run the same frozen install, lint, build, scan, and test commands locally.
-3. Review the Firebase custom-claim and first-owner provisioning gaps with the existing architecture sources. Propose the secure integration design; do not invent credentials or implement public self-service role escalation.
-4. Verify Firebase Auth and Supabase Third-Party Auth console configuration, then test an actual refreshed Firebase ID token against Supabase RLS.
-5. Define the first tenant-owner provisioning operation with the actual Firebase UID and explicit admin authority.
-6. Link/deploy the correct Vercel Vite project only after these gates pass.
+1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`. Do not use a stale snapshot or cherry-pick only part of the remediation.
+2. Verify `bun.lock` SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` and `package.json` SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`; run the same frozen install, lint, build, scan, and tests locally.
+3. Implement the website Firebase Auth client integration without introducing Firestore: after sign-in, call `POST /api/v1/identity/bootstrap`; when it returns `409 AUTH_CLAIMS_REFRESH_REQUIRED`, force-refresh via `currentUser.getIdToken(true)` and retry exactly once; never create an infinite retry loop or trust browser role/tenant claims.
+4. In Firebase Console, verify Auth providers and enable Identity Toolkit API; give the selected service account `firebaseauth.users.update`. Put its credentials only in Vercel server environment variables. In Supabase Dashboard → Authentication → Third-Party Auth, add Firebase project `gen-lang-client-0822250250`.
+5. Test a real Firebase account end-to-end: first bootstrap → bridge claim provision → 409 → force token refresh → retry bootstrap → identity/me. Verify the token is accepted by Supabase as `authenticated`, and verify RLS against the real database.
+6. After a real verified Firebase UID and owner email exist, execute the controlled first-owner operation in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` from the privileged Supabase SQL Editor; verify the resulting active `tenant_owner` membership and audit event.
+7. Create/link the dedicated Vercel Vite project and add only the required server/public environment variables. Deploy Preview, run live identity/RLS tests, and do not promote to Production before all checks pass.
 
-**Stop:** Do not start U0B-1, merge PR #1, enable App Check enforcement, change database migrations, or deploy to Vercel until the open integrations above are resolved and separately authorized.
+**Stop:** Do not start U0B-1, merge PR #1, enable App Check enforcement, change database migrations, or deploy to Production until the Firebase/Supabase integration and first-owner provisioning above are verified and the next unit is separately authorized.
