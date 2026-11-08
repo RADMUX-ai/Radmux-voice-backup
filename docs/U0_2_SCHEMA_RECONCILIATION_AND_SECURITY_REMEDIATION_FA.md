@@ -87,6 +87,8 @@ Migrationهای ثبت‌شده و فعال:
 
 **محدودیت شواهد:** تست Provisioner از RSA key تولیدشده در تست و Mock Google OAuth/Identity Toolkit استفاده می‌کند. این تست ثابت می‌کند JWT و payload مطابق قرارداد کد ساخته می‌شوند؛ اما جایگزین اجرای واقعی با Service Account پروژهٔ Firebase نیست.
 
+نکتهٔ حساس: فیلد Identity Toolkit به نام `customAttributes` کل مجموعهٔ Developer Custom Claims کاربر را جایگزین می‌کند؛ این پیاده‌سازی عمداً تنها Claim مجاز RADMUX یعنی `role: authenticated` را نگه می‌دارد. پیش از اجرای واقعی باید مطمئن شوید این Firebase project به Claim سفارشی دیگری وابسته نیست.
+
 برای اجرای واقعی نیاز است:
 
 - در Firebase، Identity Toolkit API فعال باشد.
@@ -114,16 +116,12 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 - CI از `bun install --frozen-lockfile` استفاده می‌کند و GitHub token مجوز فقط‌خواندنی `contents: read` دارد.
 - اسکن Secret به JavaScript اجرایی مرورگر محدود است؛ مستندات static knowledge که در `dist/assets` کپی می‌شوند False Positive ایجاد نمی‌کنند.
 
-آخرین HEAD تأییدشده:
+آخرین اجرای کامل CI پیش از این به‌روزرسانی مستندات روی شاخهٔ اصلاحی:
 
-`10de7fa83051ecaddf13d9be901c8f89812d711d`
+- Push: [42535087623](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535087623) — PASS
+- Pull Request: [42535091326](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535091326) — PASS
 
-دو اجرای کامل و موفق روی آخرین commit تأییدشدهٔ کد و وضعیت همین شاخه:
-
-- Push: [42534926265](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534926265)
-- Pull Request: [42534930240](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534930240)
-
-هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning با Endpoint پروژه‌محور، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند.
+هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning با Endpoint پروژه‌محور، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. برای Sync در AI Studio، HEAD جاری را از خود GitHub branch ref بخوانید؛ SHA داخل گزارش عمداً hardcode نشده تا با Commit مستندات منسوخ نشود.
 
 ## 7. وضعیت Vercel و گیت بعدی
 
@@ -133,7 +131,7 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 <badge>Firebase/Supabase/Vercel integration: OPEN</badge>
 
 برای ادامه در AI Studio:
-1. شاخهٔ دقیق `fix/u0-2-schema-security-remediation` را Sync و HEAD را با مقدار بالا مقایسه کنید.
+1. شاخهٔ زندهٔ `fix/u0-2-schema-security-remediation` را Sync کنید و SHA فعلی remote را در گزارش AI Studio ثبت کنید؛ از Snapshot یا SHA قدیمی استفاده نکنید.
 2. Flow کلاینت را کامل کنید: Bootstrap، مدیریت `409 AUTH_CLAIMS_REFRESH_REQUIRED`، Refresh اجباری ID Token و Retry فقط یک‌بار.
 3. Firebase Auth و Supabase Third-Party Auth را در Console تنظیم و با کاربر واقعی تست کنید.
 4. Service Account و IAM را در Vercel server environment تنظیم کنید؛ Secretها را به Browser یا GitHub اضافه نکنید.
