@@ -1,5 +1,28 @@
 # گزارش اصلاح قرارداد Schema و سخت‌سازی امنیت U0-2
 
+## وضعیت نهایی تکمیلی — 2026-11-09
+
+<badge>PASS — latest CI</badge>
+
+Latest branch HEAD at the time of this report: `2c67bca18148d24f5c973ff25dcb745b2383d0b4`.
+
+Two full GitHub Actions workflows passed on that exact HEAD:
+- Push workflow: [42533970460](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533970460)
+- Pull request workflow: [42533975065](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533975065)
+
+Both runs completed with `success` for the complete job sequence: restore and hash-check canonical `bun.lock`, frozen dependency installation, TypeScript `lint`, Vite production build, browser bundle/server-boundary scan, U0-1 static test, U0-2 identity/RBAC test, Supabase REST repository contract test, Firebase App Check cryptographic test, and API health test.
+
+The repository now tracks `bun.lock`; its Git blob identifier is not the SHA-256, but the CI `sha256sum --check` verified its exact content hash:
+`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
+The `package.json` SHA-256 is also verified unchanged:
+`1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
+
+The identity endpoints now call `verifyFirebaseIdToken(..., { requireAuthenticatedRoleClaim: true })`; the U0-2 test suite includes negative cases for a missing or invalid `role: "authenticated"` claim. This closes the claim-acceptance validation requirement at code level. It does **not** provision that custom claim on a Firebase user: the repository still lacks a trusted Firebase Admin `setCustomUserClaims` operation and no current server-only service-account credential has been configured. The Supabase Third-Party Auth Console configuration also remains unverified.
+
+The current integration gates therefore remain: implement the trusted server-side custom-claim provisioning flow, configure/verify Firebase Auth and Supabase Third-Party Auth, create the first tenant-owner membership through an authorized admin provisioning process, and link the correct Vercel Vite project. The live database currently has zero app users and memberships. Do not advance to U0B-1 before these gates are resolved and explicitly authorized.
+
+---
+
 > **افزودهٔ وضعیت نهایی — 2026-11-09:** این بخش، وضعیت فعلی را supersede می‌کند؛ بخش‌های تاریخی پایین‌تر، وضعیت قبل از اجرای موفق CI را ثبت می‌کنند.
 
 ## وضعیت نهایی U0-2
