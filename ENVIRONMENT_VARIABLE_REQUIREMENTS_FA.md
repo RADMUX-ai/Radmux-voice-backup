@@ -117,3 +117,9 @@
    - `POST /api/health` پاسخ `HTTP 405 Method Not Allowed` با هدر `Allow: GET` برمی‌گرداند.
 4. **عدم نشت Secret در باندل کلاینت:** اسکن فایل‌های تولیدشده در `dist/assets/*.js` تأیید کرد که هیچ‌یک از اسرار سروری در باندل مرورگر وجود ندارند (`SECRET_SCAN=PASS`).
 5. **عدم ادعای اتصال کاذب:** نه در `/api/health` و نه در رابط کاربری `src/App.tsx` هیچ ادعایی مبنی بر اتصال یا آماده بودن (`ready: true`) سرویس‌های Firebase Auth، Supabase، Firestore یا Gemini وجود ندارد.
+
+## Firebase Supabase Bridge Claim Provisioning
+
+The first authenticated bootstrap request may receive `409 AUTH_CLAIMS_REFRESH_REQUIRED` when the Firebase ID token does not yet contain the single required custom claim `role: "authenticated"`. The server provisions this claim using a Google service-account JWT OAuth exchange and the Identity Toolkit Admin REST API, then the client must force-refresh its Firebase ID token and retry bootstrap.
+
+Required server-only variables: `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`. The service account needs the `firebaseauth.users.update` IAM permission on the Firebase project and the Identity Toolkit API must be enabled. Keep the private key in Vercel server environment only; never use a `VITE_` prefix or expose it to browser code. The provisioning code intentionally writes only `{ "role": "authenticated" }`; tenant roles and permissions remain exclusively in Supabase RBAC.
