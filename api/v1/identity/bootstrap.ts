@@ -253,6 +253,7 @@ export async function evaluateBootstrapRequest(
       env: input.env,
       jwksProvider: input.jwksProvider,
       now,
+      requireAuthenticatedRoleClaim: true,
     });
 
     const sanitizedBody = validateBootstrapBody(input.body);
