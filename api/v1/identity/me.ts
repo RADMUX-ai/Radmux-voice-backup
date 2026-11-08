@@ -26,6 +26,7 @@ import {
   type ServerEnvironmentMap,
 } from '../../../server/auth/firebase-admin.ts';
 import {
+  AppCheckConfigError,
   AppCheckVerificationError,
   verifyAppCheckHeader,
 } from '../../../server/auth/verify-app-check.ts';
@@ -290,7 +291,8 @@ export async function evaluateIdentityMeRequest(
 
     if (
       err instanceof FirebaseAuthConfigError ||
-      err instanceof SupabaseConfigError
+      err instanceof SupabaseConfigError ||
+      err instanceof AppCheckConfigError
     ) {
       return {
         statusCode: 503,
