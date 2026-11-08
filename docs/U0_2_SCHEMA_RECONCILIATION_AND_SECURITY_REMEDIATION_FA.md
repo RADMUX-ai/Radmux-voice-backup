@@ -58,7 +58,7 @@
 
 ## 4. آزمون‌های برنامه و CI
 
-تست‌های جدید در شاخه قرار گرفته‌اند، اما **هنوز نتیجهٔ اجرای TypeScript، Vite Build و تست‌های Node/Bun روی نسخهٔ اصلاح‌شده دریافت نشده است**.
+تست‌های جدید در شاخه قرار گرفته‌اند، اما **هنوز نتیجهٔ اجرای TypeScript، Vite Build و تست‌های Node/Bun روی نسخهٔ اصلاح‌شده دریافت نشده است**. Workflow در GitHub اجرا شد (Run ID: `42532895716`) و فقط در کنترل وجود `bun.lock` متوقف شد؛ مرحله‌های نصب، TypeScript، Build و تست‌ها به همین دلیل Skip شدند. این خطا، نتیجهٔ شکست تست برنامه نیست؛ برنامه هنوز در CI اجرا نشده است.
 
 یک مورد حاکمیتی پیش از CI باید حل شود: فایل `bun.lock` در درخت GitHub فعلی حاضر نیست، در حالی که ADR-P0-006 هش canonical آن را ثبت کرده است. دو Snapshot ZIP در همین Repository موجودند؛ AI Studio باید فایل را از Snapshot اصلی استخراج و SHA-256 آن را با مقدار زیر تطبیق دهد:
 
@@ -69,7 +69,8 @@
 ## 5. وضعیت سرویس‌های بیرونی
 
 - شناسه Firebase Project و App ID در `firebase-applet-config.json` موجود است.
-- App Check در کد به‌صورت fail-closed پیاده‌سازی شده، اما enforcement به‌صورت پیش‌فرض خاموش است و فقط با متغیرهای سرور فعال می‌شود.
+- App Check در کد بر اساس دستورالعمل Firebase برای custom backend، با JWK گوگل، امضای RS256، issuer/audience، exp و App ID بررسی می‌شود؛ `iat` در صورت حضور اعتبارسنجی می‌شود. Enforcement به‌صورت پیش‌فرض خاموش است و فقط با متغیرهای سرور فعال می‌شود.
+- `buildSupabaseBridgeCustomClaims()` فقط payload مجاز `{ role: 'authenticated' }` را می‌سازد؛ در کد فعلی عملیات واقعی `setCustomUserClaims` برای Firebase انجام نمی‌شود. برای استفاده از `user-client.ts` و RLS مستقیم Supabase، این Claim باید از مسیر امن Firebase Admin برای کاربران ثبت شود و Third-Party Auth در Supabase نیز تنظیم/تأیید شود.
 - وضعیت Firebase Authentication providers و Supabase Third-Party Auth در Console هنوز تأیید نشده است.
 - Vercel project موجودی که جست‌وجو شد `radmux-office` و از نوع Next.js بود؛ با این Repository که Vite است تطبیق نداشت. هیچ Deployment یا تغییری در آن انجام نشد.
 
