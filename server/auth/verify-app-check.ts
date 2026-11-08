@@ -46,6 +46,7 @@ export interface AppCheckJwksProviderPort {
 export class GoogleAppCheckJwksProvider implements AppCheckJwksProviderPort {
   private keys = new Map<string, JsonWebKeyWithKid>();
   private expiresAt = 0;
+  private lastUnknownKidRefreshAt = 0;
   private inFlight: Promise<void> | null = null;
 
   constructor(
@@ -54,7 +55,13 @@ export class GoogleAppCheckJwksProvider implements AppCheckJwksProviderPort {
   ) {}
 
   public async getPublicJwkByKid(kid: string): Promise<JsonWebKeyWithKid | null> {
-    if (Date.now() >= this.expiresAt || !this.keys.has(kid)) {
+    const now = Date.now();
+    if (now >= this.expiresAt) {
+      await this.refresh();
+    } else if (!this.keys.has(kid) && now - this.lastUnknownKidRefreshAt >= 60_000) {
+      // Refresh once per minute for unknown KIDs (key rotation) to avoid attacker-driven
+      // unbounded JWKS fetches with random kid values.
+      this.lastUnknownKidRefreshAt = now;
       await this.refresh();
     }
     return this.keys.get(kid) ?? null;
@@ -66,6 +73,7 @@ export class GoogleAppCheckJwksProvider implements AppCheckJwksProviderPort {
       const response = await globalThis.fetch(this.jwksUrl, {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) {
         throw new Error(`APP_CHECK_JWKS_FETCH_FAILED: HTTP ${response.status}.`);
@@ -196,6 +204,9 @@ export async function verifyAppCheckHeader(
   if (!/^\d{6,20}$/.test(projectNumber)) {
     throw new AppCheckConfigError('FIREBASE_PROJECT_NUMBER must be configured before App Check enforcement is enabled.');
   }
+  if (!expectedAppId || expectedAppId.length > 200) {
+    throw new AppCheckConfigError('FIREBASE_APP_ID must be configured before App Check enforcement is enabled.');
+  }
 
   const parts = token.split('.');
   if (parts.length !== 3 || parts.some((part) => !part)) invalidToken();
@@ -253,7 +264,7 @@ export async function verifyAppCheckHeader(
     || payload.iat <= 0
     || payload.exp <= payload.iat) invalidToken();
 
-  if (expectedAppId && payload.sub !== expectedAppId) invalidToken();
+  if (payload.sub !== expectedAppId) invalidToken();
 
   return {
     enforced: true,
