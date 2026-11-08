@@ -31,6 +31,7 @@ DECLARE
   v_existing_membership_id UUID;
   v_existing_role_name TEXT;
   v_existing_membership_status TEXT;
+  v_active_owner_count BIGINT := 0;
   v_membership_id UUID;
 BEGIN
   IF v_firebase_uid LIKE 'REPLACE_WITH_%'
@@ -77,7 +78,22 @@ BEGIN
     AND m.app_user_id = v_user_id
   FOR UPDATE OF m;
 
+  SELECT count(*)
+    INTO v_active_owner_count
+  FROM public.memberships m
+  INNER JOIN public.roles r
+    ON r.tenant_id = m.tenant_id
+   AND r.id = m.role_id
+  WHERE m.tenant_id = v_tenant_id
+    AND r.name = 'tenant_owner'
+    AND m.status = 'active';
+
   IF v_existing_membership_id IS NOT NULL THEN
+    IF v_active_owner_count <> 1 THEN
+      RAISE EXCEPTION
+        'STOP: tenant currently has % active tenant_owner memberships; investigate before continuing.',
+        v_active_owner_count;
+    END IF;
     IF v_existing_role_name <> 'tenant_owner' THEN
       RAISE EXCEPTION
         'STOP: this user already has role %, not tenant_owner. Do not silently elevate or overwrite an existing membership.',
@@ -92,6 +108,12 @@ BEGIN
 
     v_membership_id := v_existing_membership_id;
   ELSE
+    IF v_active_owner_count <> 0 THEN
+      RAISE EXCEPTION
+        'STOP: tenant already has % active tenant_owner membership(s). Do not create another initial owner.',
+        v_active_owner_count;
+    END IF;
+
     INSERT INTO public.memberships (
       tenant_id,
       app_user_id,
@@ -143,7 +165,7 @@ BEGIN
   END IF;
 
   RAISE NOTICE
-    'First owner provisioned: tenant_id=%, app_user_id=%, membership_id=%',
+    'First owner state verified: tenant_id=%, app_user_id=%, membership_id=%',
     v_tenant_id, v_user_id, v_membership_id;
 END;
 $first_owner$;
