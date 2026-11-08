@@ -1,8 +1,8 @@
 # DECISIONS.md — Architecture & Governance Decision Register
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Last Updated (UTC):** `2026-11-08T21:40:00Z`  
-**Current Phase:** `Phase 0 Closure (U0-1 & U0-2 Completed — Ready for Gate 0 Verification / Phase 0B)`
+**Last Updated (UTC):** `2026-11-09T00:00:00Z`  
+**Current Phase:** `U0-1 and U0-2 database/code verification PASS; Firebase/Supabase/Vercel external integration gates OPEN; U0B-1 STOPPED`
 
 ---
 
@@ -138,3 +138,20 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
   6. Do not advance to U0B-1 until the corrected application code passes frozen-lockfile installation, typecheck, production build, REST adapter tests, identity/RBAC tests, App Check tests, and bundle scanning.
 - **Consequences:**
   Live migrations `0002_u0_2_identity_security_hardening` and `0003_u0_2_service_role_rpc_lockdown` are applied; post-hardening SQL and trigger smoke tests pass; Security and Health Advisors report zero findings. The canonical `bun.lock` has been restored and verified byte-for-byte. Full GitHub CI on the corrected application source passed Run `42533975065`, including frozen install, `tsc --noEmit`, Vite production build, browser bundle/server-boundary scans, U0-1/U0-2 suites, REST adapter contract tests, App Check cryptographic tests, and API health tests. Firebase custom-claim provisioning, Supabase Third-Party Auth console setup, first tenant-owner provisioning, and correct Vercel project linkage remain open before U0B-1.
+
+
+### ADR-P0-010 — Firebase Supabase Bridge Claim Bootstrap & Controlled First Tenant Owner Provisioning
+- **Date:** `2026-11-09`
+- **Status:** `ACCEPTED — CODE AND MOCKED CRYPTOGRAPHIC TESTS PASS; LIVE FIREBASE/SUPABASE CONSOLE INTEGRATION REQUIRED`
+- **Context:**
+  U0-2 identity endpoints must forward Firebase ID tokens to Supabase PostgREST with the generic `role: authenticated` claim so Supabase assigns the `authenticated` Postgres role and evaluates RLS. Firebase ID tokens do not contain this claim by default. U0-1 intentionally stores tenant roles and permission grants only in Supabase, and the live `arasb-diesel` tenant currently has no app users or memberships.
+- **Decision:**
+  1. Implement first-login bridge claim provisioning only in server-side `server/auth/firebase-custom-claims.ts`, using a service-account JWT assertion, Google OAuth exchange, and the project-scoped Identity Toolkit `accounts:update` endpoint. The server writes exactly one developer custom claim: `{ role: 'authenticated' }`; no tenant ID, role name, or permission list is permitted in Firebase claims.
+  2. `POST /api/v1/identity/bootstrap` validates the incoming Firebase ID token signature and standard claims first. If the generic bridge role is absent, it provisions the claim and responds `409 AUTH_CLAIMS_REFRESH_REQUIRED`. The browser must force-refresh the Firebase ID token and retry the request exactly once. The server must never manufacture/accept a client-supplied role claim.
+  3. Both identity endpoints require the refreshed `role: authenticated` claim before processing identity/tenant authorization. Supabase RLS and server-side RBAC remain authoritative.
+  4. Keep `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` strictly server-only. The service account needs `firebaseauth.users.update` on Firebase project `gen-lang-client-0822250250`; Identity Toolkit API must be enabled. Supabase Dashboard must separately configure Authentication → Third-Party Auth for that Firebase project.
+  5. Do not grant `tenant_owner` from public Bootstrap or Firebase claims. The first owner is provisioned only after a real verified Firebase UID/email and a corresponding active `app_users` row exist, by an explicitly privileged operation documented in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`.
+  6. Keep App Check enforcement disabled until the web client emits genuine Firebase App Check tokens. Do not start U0B-1 or deploy Production until live Firebase/Supabase validation, first-owner provisioning, and correct Vercel Vite project linkage pass.
+- **Consequences:**
+  The code path, first-login retry protocol, custom-claim provisioning tests, and first-owner runbook are committed and covered by the successful latest CI runs. Real Firebase OAuth/Identity Toolkit execution, Console setup, real token refresh against Supabase RLS, first owner assignment, and Vercel Preview deployment remain operational gates requiring owner-controlled configuration and actual Firebase identity data.
+
