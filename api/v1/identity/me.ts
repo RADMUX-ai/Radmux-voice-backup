@@ -174,6 +174,7 @@ export async function evaluateIdentityMeRequest(
       env: input.env,
       jwksProvider: input.jwksProvider,
       now,
+      requireAuthenticatedRoleClaim: true,
     });
 
     const repository =
