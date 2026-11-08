@@ -1,13 +1,24 @@
+## 0. Superseding Operational Status — 2026-11-09
+
+The historical Sections 3–5 below describe the earlier U0-2 implementation snapshot and are superseded for current gate decisions by this status and `docs/U0_2_SCHEMA_RECONCILIATION_AND_SECURITY_REMEDIATION_FA.md`.
+
+- Live Supabase schema: canonical nine-table U0-1 foundation; migrations 0001, 0002, and 0003 are recorded.
+- Live PostgreSQL: post-hardening RLS/ACL integration test and service-role trigger smoke test passed; all nine tables have RLS and FORCE RLS; anon has no SELECT; private helper execution is authenticated-only.
+- Supabase Security Advisor: 0 findings. Health Advisor: 0 findings. Performance Advisor: 10 `unused_index` INFO observations on the new database; no unindexed-FK warning remains.
+- U0-2 application source: corrected in branch `fix/u0-2-schema-security-remediation`; local TypeScript/build/runtime results for this corrected branch are not yet verified.
+- CI dependency gate: `bun.lock` is absent from the GitHub tree. The repository contains archived snapshot ZIPs; AI Studio must restore the canonical lockfile and verify SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` before `bun install --frozen-lockfile`.
+- Firebase Authentication / Supabase Third-Party Auth and Vercel deployment linkage for this repository are not yet verified. The only discovered Vercel project, `radmux-office`, is a separate Next.js project and was not deployed or modified.
+
 # PROJECT_STATE.md — RADMUX AI Support & Sales OS × ARASB DIESEL
 
 ## 1. Execution Metadata
-- **Report Timestamp (UTC):** `2026-11-08T21:42:00Z`
+- **Report Timestamp (UTC):** `2026-11-09T00:30:00Z`
 - **Mission ID:** `RADMUX-MASTER-EXECUTION-CONTRACT-v4.0 — UNIT U0-2 (Phase 0 Closure: Identity, Tenant Resolution, RBAC & Bootstrap/Me APIs)`
 - **Governing Specification:** `MASTER ENGINEERING CONTEXT — EXECUTION CONTRACT v4.0`, `18_PHASE_OPERATOR_PROMPTS_FA.md` (`v1.1`), `05_DATABASE_DATA_MODEL_FA.md`, `20_VERCEL_SERVERLESS_BACKEND_PATTERN_FA.md` (`v1.1`), `PHASE_0_SCOPE_RECONCILIATION_FA.md`, `PHASE_0B_ARCHITECTURE_CONTRACT_v1.0.md`, `PHASE_0B_IMPLEMENTATION_SEQUENCE_FA.md`
-- **Workspace / Git Status:** AI Studio Applet Workspace (`/app/applet`); Git repository (`.git`) is **NOT INITIALIZED** in container (`fatal: not a git repository (or any of the parent directories): .git`).
-- **Current Phase:** `Phase 0 Closure (U0-1 Foundation Schema + U0-2 Server-Side Identity, Tenant Resolution & RBAC Completed)`
+- **Workspace / Git Status:** Remediation code is committed to GitHub branch `fix/u0-2-schema-security-remediation`. AI Studio `/app/applet` synchronization with that branch is not yet verified.
+- **Current Phase:** `Phase 0 Closure — U0-1 live; U0-2 schema/security remediation committed; application verification pending`
 - **Gate Status:** `PARTIAL` (All local repository code, SQL migration `U0-1` + remediation, server-side `U0-2` identity/tenant/RBAC modules, `/api/health`, `/api/v1/identity/bootstrap`, `/api/v1/identity/me`, TypeScript typecheck `tsc --noEmit`, Vite production build, bundle secret scan, and automated test suites **PASSED** locally; live PostgreSQL/Supabase migration execution, remote Vercel Preview deployment, and remote Firebase Console inspection remain **BLOCKED / NOT RUN** pending external credentials/console confirmation).
-- **Next Authorized Unit / Phase:** `Phase 0B — Unit U0B-1 (Serverless Backend Reliability Schema: outbox_events, outbox_jobs, cron_leases, idempotency_keys)`
+- **Next Authorized Unit / Phase:** `U0-2 application verification in AI Studio; U0B-1 remains blocked pending U0-2 gate and explicit authorization`
 - **Next Phase Authorization Status:** `STOPPED AT GATE — AWAITING OWNER AUTHORIZATION`
 
 ---
