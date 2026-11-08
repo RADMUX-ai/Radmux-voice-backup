@@ -289,13 +289,12 @@ export async function evaluateBootstrapRequest(
     for (const membership of memberships) {
       const auditEntry = buildAuditLogRecord({
         tenantId: membership.tenant_id,
-        actorUserId: user.id,
+        actorId: user.id,
         actorType: 'user',
         action: 'identity.bootstrap',
         resourceType: 'app_users',
         resourceId: user.id,
         requestId,
-        userAgentSummary: getHeaderCaseInsensitive(input.headers, 'user-agent') ?? null,
         metadata: {
           created,
           sign_in_provider: verifiedClaims.sign_in_provider ?? 'firebase',
