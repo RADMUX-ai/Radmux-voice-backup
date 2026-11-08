@@ -3,14 +3,14 @@
 **تاریخ:** 2026-11-09  
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Branch:** `fix/u0-2-schema-security-remediation`  
-**Latest fully validated branch HEAD:** `4c22c7bd6ca7a579ec2fcadd9c69404a55dfa3e2`. Read the live branch ref before syncing; do not use a stale snapshot.  
+**Latest fully validated branch HEAD:** `0054dc48d194d80b3158fcd6b11eb7e03a79cde5`. Read the live branch ref before syncing; do not use a stale snapshot.  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN / DRAFT / NOT MERGED
 
 ## 1. نتیجهٔ اجرایی
 
 گیت پیاده‌سازی و تست‌های U0-2 بسته شده است: کد با Schema واقعی U0-1 منطبق شده، Migrationهای امنیتی روی Supabase واقعی اعمال شده‌اند، تست‌های SQL زنده موفق بوده‌اند و CI روی آخرین HEAD هم برای Push و هم Pull Request موفق است.
 
-اما گیت اتصال واقعی سرویس‌های خارجی هنوز باز است. Provisioning Claim در کد پیاده‌سازی و به‌صورت رمزنگاری‌شده/Mocked تست شده، ولی هنوز با Service Account واقعی Firebase اجرا نشده؛ Supabase Third-Party Auth در Dashboard تأیید نشده؛ اولین مالک واقعی آراسب دیزل هنوز UID ندارد؛ و Vercel Vite project متصل نشده است. به همین علت PR عمداً Draft و U0B-1 متوقف باقی می‌ماند.
+اما گیت اتصال واقعی سرویس‌های خارجی هنوز باز است. Provisioning Claim در کد پیاده‌سازی شده؛ اکنون Claims قبلی را با `accounts:lookup` می‌خواند و حفظ می‌کند، و به‌صورت رمزنگاری‌شده/Mocked تست شده، ولی هنوز با Service Account واقعی Firebase اجرا نشده؛ Supabase Third-Party Auth در Dashboard تأیید نشده؛ اولین مالک واقعی آراسب دیزل هنوز UID ندارد؛ و Vercel Vite project متصل نشده است. به همین علت PR عمداً Draft و U0B-1 متوقف باقی می‌ماند.
 
 ## 2. اصلاح قرارداد داده و کد U0-2
 
@@ -25,10 +25,10 @@
 | `api/v1/identity/bootstrap.ts` و `me.ts` | DTOها و Queryها مطابق Schema؛ کنترل Claim و جریان اولین ورود |
 | `server/auth/verify-token.ts` | اعتبارسنجی رمزنگاری‌شدهٔ Firebase SecureToken RS256؛ رد هر Developer Claim غیرمجاز، ازجمله `tenant_id` سطح‌بالا؛ تنها Claim مجاز `role: authenticated` |
 | `server/auth/verify-app-check.ts` | اعتبارسنجی امضای Firebase App Check با Google JWKS، issuer، audience، زمان و Firebase App ID |
-| `server/auth/firebase-custom-claims.ts` | تبادل JWT امضاشدهٔ Service Account با Google OAuth و ثبت Claim مجاز از مسیر رسمی `/v1/projects/{targetProjectId}/accounts:update`؛ تطبیق `localId` پاسخ با Firebase UID |
+| `server/auth/firebase-custom-claims.ts` | خواندن Claims موجود از `accounts:lookup`، حفظ Claimهای غیرمرتبط، افزودن فقط `role=authenticated`، رد Role متعارض/JSON خراب/بیش از ۱۰۰۰ بایت، سپس Update و تطبیق `localId`؛ IAM لازم: `firebaseauth.users.get` و `firebaseauth.users.update` |
 | `server/auth/u0_2_identity_rbac.test.ts` | تست Identity/RBAC، اولین ورود، عدم خودارتقایی و الزام Refresh توکن |
 | `server/supabase/admin-client.test.ts` | تست قرارداد Query/REST و نام ستون‌های معتبر |
-| `server/auth/firebase-custom-claims.test.ts` | تست Service Account JWT، امضا، Scope، Endpoint پروژه‌محور، payload و caching |
+| `server/auth/firebase-custom-claims.test.ts` | تست Service Account JWT، OAuth، `accounts:lookup`، حفظ Claims موجود، idempotency، رد Role متعارض، JSON خراب/بزرگ، Endpoint Update و UID پاسخ |
 | `src/auth/identity-bootstrap.ts` و `.test.ts` | Helper کلاینت مستقل از SDK برای Bootstrap و Refresh اجباری Token در 409 مشخص؛ Retry حداکثر یک‌بار و بدون ارسال Role/Tenant از Browser |
 | `server/auth/verify-app-check.test.ts` | تست رمزنگاری و سناریوهای نامعتبر App Check |
 
@@ -120,12 +120,12 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 - CI از `bun install --frozen-lockfile` استفاده می‌کند و GitHub token مجوز فقط‌خواندنی `contents: read` دارد.
 - اسکن Secret به JavaScript اجرایی مرورگر محدود است؛ مستندات static knowledge که در `dist/assets` کپی می‌شوند False Positive ایجاد نمی‌کنند.
 
-آخرین اجرای کامل CI روی HEAD `4c22c7bd6ca7a579ec2fcadd9c69404a55dfa3e2`:
+آخرین اجرای کامل CI روی HEAD `0054dc48d194d80b3158fcd6b11eb7e03a79cde5`:
 
-- Push: [42536292228](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536292228) — PASS
-- Pull Request: [42536296190](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536296190) — PASS
+- Push: [42536907576](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536907576) — PASS
+- Pull Request: [42536911064](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536911064) — PASS
 
-هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning، تست Client Bootstrap Refresh، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. این CI موفقیت Helper را ثابت می‌کند، نه اتصال واقعی به Firebase SDK/Console یا تست توکن زنده.
+هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning شامل lookup/merge/preserve/conflict/size/idempotency، تست Client Bootstrap Refresh، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. این CI موفقیت Helper را ثابت می‌کند، نه اتصال واقعی به Firebase SDK/Console یا تست توکن زنده.
 
 ## 7. وضعیت Vercel و گیت بعدی
 
