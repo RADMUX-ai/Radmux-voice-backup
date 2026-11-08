@@ -3,7 +3,7 @@
 **تاریخ:** 2026-11-09  
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Branch:** `fix/u0-2-schema-security-remediation`  
-**Current HEAD:** `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`  
+**Current HEAD:** `10de7fa83051ecaddf13d9be901c8f89812d711d`  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN / DRAFT / NOT MERGED
 
 ## 1. نتیجهٔ اجرایی
@@ -23,9 +23,9 @@
 | `server/audit/audit-logger.ts` | انطباق با `actor_id`, `resource_type`, `resource_id`, `metadata_redacted` و قواعد حساسیت SQL |
 | `server/auth/authorize-tenant.ts` | RBAC مبتنی بر `memberships.manage` و subset مجوزهای واقعی؛ بدون `hierarchy_level` و `is_default` |
 | `api/v1/identity/bootstrap.ts` و `me.ts` | DTOها و Queryها مطابق Schema؛ کنترل Claim و جریان اولین ورود |
-| `server/auth/verify-token.ts` | اعتبارسنجی رمزنگاری‌شدهٔ Firebase SecureToken RS256 و محدودکردن custom claimها به `role: authenticated` |
+| `server/auth/verify-token.ts` | اعتبارسنجی رمزنگاری‌شدهٔ Firebase SecureToken RS256؛ رد هر Developer Claim غیرمجاز، ازجمله `tenant_id` سطح‌بالا؛ تنها Claim مجاز `role: authenticated` |
 | `server/auth/verify-app-check.ts` | اعتبارسنجی امضای Firebase App Check با Google JWKS، issuer، audience، زمان و Firebase App ID |
-| `server/auth/firebase-custom-claims.ts` | تبادل JWT امضاشدهٔ Service Account با Google OAuth و ثبت Claim مجاز از مسیر پروژه‌محور Identity Toolkit |
+| `server/auth/firebase-custom-claims.ts` | تبادل JWT امضاشدهٔ Service Account با Google OAuth و ثبت Claim مجاز از مسیر رسمی `/v1/projects/{targetProjectId}/accounts:update`؛ تطبیق `localId` پاسخ با Firebase UID |
 | `server/auth/u0_2_identity_rbac.test.ts` | تست Identity/RBAC، اولین ورود، عدم خودارتقایی و الزام Refresh توکن |
 | `server/supabase/admin-client.test.ts` | تست قرارداد Query/REST و نام ستون‌های معتبر |
 | `server/auth/firebase-custom-claims.test.ts` | تست Service Account JWT، امضا، Scope، Endpoint پروژه‌محور، payload و caching |
@@ -104,7 +104,7 @@ Runbook کنترل‌شده و idempotent در مسیر زیر ثبت شده ا�
 
 Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UID و ایمیل و ایجاد `app_users` فعال قابل اجراست. با دسترسی مدیر دیتابیس، عضویت `tenant_owner` را برای همان کاربر ایجاد می‌کند، Audit ثبت می‌کند، در صورت عضویت متعارض متوقف می‌شود و Membership لغوشده را خودکار احیا نمی‌کند.
 
-این Runbook هنوز اجرا نشده است؛ چون دیتابیس فعلاً صفر User و صفر Membership دارد و UID واقعی Firebase ارائه/ایجاد نشده است. Bootstrap هرگز نباید خودش نقش مالک را به کاربر اعطا کند.
+این Runbook با UID و ایمیل ساختگی فقط برای آزمون منطق، دو بار در یک تراکنش Rollback-only روی PostgreSQL زنده اجرا شد. اجرای اول دقیقاً یک Membership فعال مالک و یک Audit ساخت؛ اجرای دوم بدون ساخت Membership یا Audit تکراری موفق شد. پس از Rollback شمارش‌های `app_users`، `memberships` و `audit_logs` همچنان صفر بود. Runbook با UID و ایمیل واقعی هنوز اجرا نشده است؛ Bootstrap هرگز نباید خودش نقش مالک را به کاربر اعطا کند.
 
 ## 6. Lockfile و CI
 
@@ -114,16 +114,16 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 - CI از `bun install --frozen-lockfile` استفاده می‌کند و GitHub token مجوز فقط‌خواندنی `contents: read` دارد.
 - اسکن Secret به JavaScript اجرایی مرورگر محدود است؛ مستندات static knowledge که در `dist/assets` کپی می‌شوند False Positive ایجاد نمی‌کنند.
 
-آخرین HEAD:
+آخرین HEAD تأییدشده:
 
-`2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`
+`10de7fa83051ecaddf13d9be901c8f89812d711d`
 
 دو اجرای کامل و موفق روی همین HEAD:
 
-- Push: [42534516908](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534516908)
-- Pull Request: [42534521051](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534521051)
+- Push: [42534619157](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534619157)
+- Pull Request: [42534624135](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534624135)
 
-هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند.
+هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning با Endpoint پروژه‌محور، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند.
 
 ## 7. وضعیت Vercel و گیت بعدی
 
