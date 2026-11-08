@@ -55,6 +55,7 @@ export class GoogleAppCheckJwksProvider implements AppCheckJwksProviderPort {
   ) {}
 
   public async getPublicJwkByKid(kid: string): Promise<JsonWebKeyWithKid | null> {
+    if (this.inFlight) await this.inFlight;
     const now = Date.now();
     if (now >= this.expiresAt) {
       await this.refresh();
