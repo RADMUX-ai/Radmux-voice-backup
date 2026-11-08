@@ -54,6 +54,7 @@ async function run(): Promise<void> {
   const calls: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
   let oauthCalls = 0;
   let updateCalls = 0;
+  let returnWrongLocalId = false;
 
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
@@ -79,7 +80,7 @@ async function run(): Promise<void> {
       assert(!('targetProjectId' in payload), 'project ID is carried only in the endpoint path');
       assert(Object.keys(payload).sort().join(',') === 'customAttributes,localId', 'admin payload contains only supported fields');
       assert(payload.customAttributes === JSON.stringify({ role: 'authenticated' }), 'only authenticated bridge claim is set');
-      return new Response(JSON.stringify({ localId: payload.localId }), {
+      return new Response(JSON.stringify({ localId: returnWrongLocalId ? 'unexpected-uid' : payload.localId }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -120,6 +121,13 @@ async function run(): Promise<void> {
     );
     assert(validSignature, 'service-account assertion signature validates against test public key');
     assert(!calls.some((call) => call.body.includes(privateKey)), 'private key is never sent in request body');
+
+    returnWrongLocalId = true;
+    await expectError(
+      () => provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01'),
+      FirebaseCustomClaimsProvisioningError,
+    );
+    returnWrongLocalId = false;
 
     const missingConfig = new GoogleFirebaseCustomClaimsProvisioner({
       FIREBASE_PROJECT_ID: env.FIREBASE_PROJECT_ID,
