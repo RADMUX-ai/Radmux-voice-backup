@@ -3,7 +3,7 @@
 **تاریخ:** 2026-11-09  
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Branch:** `fix/u0-2-schema-security-remediation`  
-**Latest fully validated branch HEAD:** `96a84345909c8a8bfb3695edc6b7b6eb7f3146b9`. Read the live branch ref before syncing; do not use a stale snapshot.  
+**Latest fully validated branch HEAD:** `81a057d6f7b4e7d556a3f3a1317e34892f3ab8d6`. Read the live branch ref before syncing; do not use a stale snapshot.  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN / DRAFT / NOT MERGED
 
 ## 1. نتیجهٔ اجرایی
@@ -29,6 +29,7 @@
 | `server/auth/u0_2_identity_rbac.test.ts` | تست Identity/RBAC، اولین ورود، عدم خودارتقایی و الزام Refresh توکن |
 | `server/supabase/admin-client.test.ts` | تست قرارداد Query/REST و نام ستون‌های معتبر |
 | `server/auth/firebase-custom-claims.test.ts` | تست Service Account JWT، امضا، Scope، Endpoint پروژه‌محور، payload و caching |
+| `src/auth/identity-bootstrap.ts` و `.test.ts` | Helper کلاینت مستقل از SDK برای Bootstrap و Refresh اجباری Token در 409 مشخص؛ Retry حداکثر یک‌بار و بدون ارسال Role/Tenant از Browser |
 | `server/auth/verify-app-check.test.ts` | تست رمزنگاری و سناریوهای نامعتبر App Check |
 
 ### نکات قطعی Schema
@@ -83,7 +84,10 @@ Migrationهای ثبت‌شده و فعال:
 4. پاسخ Firebase باید همان UID مورد انتظار را تأیید کند.
 5. Bootstrap با `409 AUTH_CLAIMS_REFRESH_REQUIRED` خاتمه می‌یابد.
 6. کلاینت باید `currentUser.getIdToken(true)` را اجرا و درخواست Bootstrap را دقیقاً یک‌بار دیگر تکرار کند.
-7. با توکن تازه و claim معتبر، Bootstrap کاربر را در `app_users` upsert می‌کند، عضویت‌ها را می‌خواند و Audit ثبت می‌کند.
+7. Helper کلاینت `src/auth/identity-bootstrap.ts` تنها برای همین 409، `getIdToken(true)` را فراخوانی و درخواست را دقیقاً یک‌بار Retry می‌کند؛ تست‌های آن در CI اجرا می‌شوند.
+8. با توکن تازه و claim معتبر، Bootstrap کاربر را در `app_users` upsert می‌کند، عضویت‌ها را می‌خواند و Audit ثبت می‌کند.
+
+این Helper هنوز به صفحهٔ ورود واقعی یا Firebase Web SDK متصل نشده است؛ `src/App.tsx` همچنان پوستهٔ Phase 0 است و هیچ Dependency جدیدی به `package.json` یا `bun.lock` اضافه نشده است.
 
 **محدودیت شواهد:** تست Provisioner از RSA key تولیدشده در تست و Mock Google OAuth/Identity Toolkit استفاده می‌کند. این تست ثابت می‌کند JWT و payload مطابق قرارداد کد ساخته می‌شوند؛ اما جایگزین اجرای واقعی با Service Account پروژهٔ Firebase نیست.
 
@@ -116,12 +120,12 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 - CI از `bun install --frozen-lockfile` استفاده می‌کند و GitHub token مجوز فقط‌خواندنی `contents: read` دارد.
 - اسکن Secret به JavaScript اجرایی مرورگر محدود است؛ مستندات static knowledge که در `dist/assets` کپی می‌شوند False Positive ایجاد نمی‌کنند.
 
-آخرین اجرای کامل CI پیش از این به‌روزرسانی مستندات روی شاخهٔ اصلاحی:
+آخرین اجرای کامل CI روی HEAD `81a057d6f7b4e7d556a3f3a1317e34892f3ab8d6`:
 
-- Push: [42535224634](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535224634) — PASS
-- Pull Request: [42535229514](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535229514) — PASS
+- Push: [42536142456](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536142456) — PASS
+- Pull Request: [42536145899](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536145899) — PASS
 
-هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning با Endpoint پروژه‌محور، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. هر دو روی HEAD کامل همین شاخه اجرا شده‌اند و همهٔ مراحل PASS است. این شامل بررسی اثر `customAttributes` نیست؛ این مورد به بررسی Claims واقعی پروژه وابسته است. برای Sync در AI Studio، SHA جاری را از GitHub branch ref بخوانید.
+هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning، تست Client Bootstrap Refresh، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. این CI موفقیت Helper را ثابت می‌کند، نه اتصال واقعی به Firebase SDK/Console یا تست توکن زنده.
 
 ## 7. وضعیت Vercel و گیت بعدی
 
@@ -132,7 +136,7 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 
 برای ادامه در AI Studio:
 1. شاخهٔ زندهٔ `fix/u0-2-schema-security-remediation` را Sync کنید و SHA فعلی remote را در گزارش AI Studio ثبت کنید؛ از Snapshot یا SHA قدیمی استفاده نکنید.
-2. Flow کلاینت را کامل کنید: Bootstrap، مدیریت `409 AUTH_CLAIMS_REFRESH_REQUIRED`، Refresh اجباری ID Token و Retry فقط یک‌بار.
+2. Helper کلاینت `src/auth/identity-bootstrap.ts` آماده و CI-tested است؛ در فاز ورود، آن را به Firebase User واقعی متصل کنید. صفحهٔ ورود و Firebase SDK هنوز در Phase 0 اضافه نشده‌اند.
 3. Firebase Auth و Supabase Third-Party Auth را در Console تنظیم و با کاربر واقعی تست کنید.
 4. Service Account و IAM را در Vercel server environment تنظیم کنید؛ Secretها را به Browser یا GitHub اضافه نکنید.
 5. بعد از ایجاد اولین User واقعی، Runbook First Owner را با UID و ایمیل تأییدشده اجرا و Membership را از مسیر `/me` بررسی کنید.
