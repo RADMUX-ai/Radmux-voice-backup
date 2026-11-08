@@ -194,7 +194,7 @@ export class GoogleSecureTokenJwksProvider implements JwksProviderPort {
       }
 
       const cacheControl = response.headers.get('cache-control') ?? '';
-      const maxAgeMatch = /(?:^|,)\\s*max-age=(\\d+)/i.exec(cacheControl);
+      const maxAgeMatch = /(?:^|,)\s*max-age=(\d+)/i.exec(cacheControl);
       const advertisedMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : this.cacheTtlMs;
       const ttlMs = Number.isFinite(advertisedMs) && advertisedMs > 0
         ? Math.min(advertisedMs, 6 * 60 * 60 * 1000)
