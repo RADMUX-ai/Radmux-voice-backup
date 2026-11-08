@@ -14,7 +14,7 @@
 BEGIN;
 
 -- 0. Post-hardening ACL assertions (must run before the legacy test's temporary grants).
-DO $
+DO $u0_2$
 DECLARE
   v_table TEXT;
   v_tables TEXT[] := ARRAY[
@@ -72,7 +72,7 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: audit_logs.actor_id FK covering index is missing';
   END IF;
 END;
-$;
+$u0_2$;
 
 
 -- Ensure standard Supabase roles exist in standalone PostgreSQL test environments
