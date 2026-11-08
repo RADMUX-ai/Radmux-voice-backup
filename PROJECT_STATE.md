@@ -3,7 +3,7 @@
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Working branch:** `fix/u0-2-schema-security-remediation`  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN, DRAFT, NOT MERGED  
-**Current branch HEAD:** `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`
+**Current branch HEAD:** `10de7fa83051ecaddf13d9be901c8f89812d711d`
 
 > This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
 
@@ -15,7 +15,7 @@ U0-2's schema reconciliation, application typecheck, production build, browser-b
 
 ### CI evidence
 
-- Latest full successful GitHub Actions runs on current HEAD `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`: [push run 42534516908](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534516908) and [PR run 42534521051](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534521051), both completed with conclusion `success`.
+- Latest full successful GitHub Actions runs on current HEAD `10de7fa83051ecaddf13d9be901c8f89812d711d`: [push run 42534619157](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534619157) and [PR run 42534624135](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534624135), both completed with conclusion `success`.
 - Passed steps on current HEAD: canonical lock snapshot hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, executable-browser-bundle secret scan/server-boundary scan, U0-1 SQL-model test suite, U0-2 identity/RBAC suite including first-login claim-refresh case, REST repository contract tests, Firebase custom-claim provisioning crypto/REST-mapping tests, App Check cryptographic tests, and API health tests.
 - The current HEAD itself passed both full CI runs above. The tracked `bun.lock` file's SHA-256 was checked by CI against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
 - `package.json` is unchanged and retains the approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
@@ -73,7 +73,7 @@ Current seed counts: one tenant, six system roles, seventeen permissions, sevent
 
 ### Firebase → Supabase Third-Party Auth
 
-**Code path implemented:** `server/auth/firebase-custom-claims.ts` provisions the single permitted Firebase developer claim `{ role: 'authenticated' }` using a Google service-account OAuth JWT assertion and the project-scoped Identity Toolkit endpoint. Bootstrap returns `409 AUTH_CLAIMS_REFRESH_REQUIRED` after successfully provisioning the claim; the website client must call `currentUser.getIdToken(true)` and retry the bootstrap exactly once. The provisioner validates the returned Firebase UID and never puts service-account credentials in the browser.
+**Code path implemented:** `server/auth/firebase-custom-claims.ts` provisions the single permitted Firebase developer claim `{ role: 'authenticated' }` using a Google service-account OAuth JWT assertion and the documented project-scoped Identity Toolkit endpoint `/v1/projects/{targetProjectId}/accounts:update`; it validates the returned `localId` against the verified Firebase UID. Bootstrap returns `409 AUTH_CLAIMS_REFRESH_REQUIRED` after successfully provisioning the claim; the website client must call `currentUser.getIdToken(true)` and retry the bootstrap exactly once. The provisioner validates the returned Firebase UID and never puts service-account credentials in the browser.
 
 **Real Firebase execution is not yet verified.** Before this first bootstrap can work against the real Firebase project, configure these server-only variables in the eventual Vercel Vite project:
 - `FIREBASE_PROJECT_ID=gen-lang-client-0822250250`
@@ -86,7 +86,7 @@ Supabase Firebase Third-Party Auth must also be added in the project Dashboard u
 
 ### First tenant owner
 
-The live foundation has one tenant and its six system roles, but currently zero `app_users` and zero `memberships`. The first user must sign in through Firebase, complete bridge-claim refresh, and be created by `POST /api/v1/identity/bootstrap`. Only after the real Firebase UID and verified email exist should the project owner execute the controlled, idempotent privileged SQL in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` to grant the first `tenant_owner` membership. The runbook deliberately refuses to reactivate an existing revoked/suspended membership or silently elevate a user with a conflicting role. It has not been executed because no real Firebase UID is available yet. Bootstrap must never grant its caller the owner role or allow self-promotion.
+The live foundation has one tenant and its six system roles, but currently zero `app_users` and zero `memberships`. The first user must sign in through Firebase, complete bridge-claim refresh, and be created by `POST /api/v1/identity/bootstrap`. Only after the real Firebase UID and verified email exist should the project owner execute the controlled, idempotent privileged SQL in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` to grant the first `tenant_owner` membership. The runbook deliberately refuses to reactivate an existing revoked/suspended membership or silently elevate a user with a conflicting role. It has not been executed with a real owner because no real Firebase UID is available yet. The SQL was exercised twice in a rollback-only live PostgreSQL transaction with a synthetic test account: it produced exactly one owner membership and one audit row idempotently, and the post-rollback check confirmed zero app_users, memberships and audit rows. Bootstrap must never grant its caller the owner role or allow self-promotion.
 
 ### App Check and Vercel
 
@@ -97,7 +97,7 @@ The live foundation has one tenant and its six system roles, but currently zero 
 
 ## 6. Immediate next sequence for Google AI Studio
 
-1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `2b6d5ddd0f1d25c4169a88069df8462ae55cbe44`. Do not use a stale snapshot or cherry-pick only part of the remediation.
+1. Synchronize the exact branch `fix/u0-2-schema-security-remediation` / PR #1 into `/app/applet`; verify HEAD `10de7fa83051ecaddf13d9be901c8f89812d711d`. Do not use a stale snapshot or cherry-pick only part of the remediation.
 2. Verify `bun.lock` SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` and `package.json` SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`; run the same frozen install, lint, build, scan, and tests locally.
 3. Implement the website Firebase Auth client integration without introducing Firestore: after sign-in, call `POST /api/v1/identity/bootstrap`; when it returns `409 AUTH_CLAIMS_REFRESH_REQUIRED`, force-refresh via `currentUser.getIdToken(true)` and retry exactly once; never create an infinite retry loop or trust browser role/tenant claims.
 4. In Firebase Console, verify Auth providers and enable Identity Toolkit API; give the selected service account `firebaseauth.users.update`. Put its credentials only in Vercel server environment variables. In Supabase Dashboard → Authentication → Third-Party Auth, add Firebase project `gen-lang-client-0822250250`.
