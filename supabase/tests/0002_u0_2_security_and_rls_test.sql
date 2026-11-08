@@ -27,8 +27,10 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: expected Firebase project helper must not remain in public schema';
   END IF;
 
-  IF has_schema_privilege('anon', 'private', 'USAGE') THEN
-    RAISE EXCEPTION 'TEST_FAILURE: anon must not have USAGE on private schema';
+  IF has_schema_privilege('anon', 'private', 'USAGE')
+     OR has_schema_privilege('service_role', 'private', 'USAGE')
+  THEN
+    RAISE EXCEPTION 'TEST_FAILURE: public API roles must not have USAGE on private schema';
   END IF;
   IF NOT has_schema_privilege('authenticated', 'private', 'USAGE') THEN
     RAISE EXCEPTION 'TEST_FAILURE: authenticated needs USAGE to evaluate RLS helper functions';
@@ -49,8 +51,11 @@ BEGIN
   IF has_function_privilege('anon', 'private.expected_firebase_project_id()', 'EXECUTE')
      OR has_function_privilege('anon', 'private.current_app_user_id()', 'EXECUTE')
      OR has_function_privilege('anon', 'private.has_tenant_permission(uuid,text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'private.expected_firebase_project_id()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'private.current_app_user_id()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'private.has_tenant_permission(uuid,text)', 'EXECUTE')
   THEN
-    RAISE EXCEPTION 'TEST_FAILURE: anon must not execute private security-definer helpers';
+    RAISE EXCEPTION 'TEST_FAILURE: anon/service_role must not execute private security-definer helpers';
   END IF;
 
   IF NOT has_function_privilege('authenticated', 'private.expected_firebase_project_id()', 'EXECUTE')
@@ -62,8 +67,10 @@ BEGIN
 
   IF has_function_privilege('anon', 'public.bootstrap_new_tenant_defaults()', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.bootstrap_new_tenant_defaults()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.bootstrap_new_tenant_defaults()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.enforce_memberships_security()', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.enforce_memberships_security()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.enforce_memberships_security()', 'EXECUTE')
   THEN
     RAISE EXCEPTION 'TEST_FAILURE: trigger entrypoints must not be directly executable by API roles';
   END IF;
