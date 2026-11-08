@@ -87,6 +87,28 @@ async function run(): Promise<void> {
   });
   assert(outcome.enforced && outcome.verified && outcome.appId === appId, 'valid signed token accepted');
 
+  const validWithoutIat = await signToken(pair.privateKey, {
+    iss: `https://firebaseappcheck.googleapis.com/${projectNumber}`,
+    aud: [`projects/${projectNumber}`],
+    sub: appId,
+    exp: nowSeconds + 600,
+  });
+  const noIatOutcome = await verifyAppCheckHeader(validWithoutIat, {
+    env: projectEnv,
+    jwksProvider: provider,
+    now,
+  });
+  assert(noIatOutcome.verified, 'valid Firebase App Check token without optional iat is accepted');
+
+  const futureIat = await signToken(pair.privateKey, {
+    ...validPayload,
+    iat: nowSeconds + 600,
+  });
+  await expectCode(
+    () => verifyAppCheckHeader(futureIat, { env: projectEnv, jwksProvider: provider, now }),
+    'APP_CHECK_TOKEN_INVALID',
+  );
+
   await expectCode(
     () => verifyAppCheckHeader(undefined, {
       env: projectEnv,
