@@ -1,4 +1,30 @@
 # گزارش اصلاح قرارداد Schema و سخت‌سازی امنیت U0-2
+
+> **افزودهٔ وضعیت نهایی — 2026-11-09:** این بخش، وضعیت فعلی را supersede می‌کند؛ بخش‌های تاریخی پایین‌تر، وضعیت قبل از اجرای موفق CI را ثبت می‌کنند.
+
+## وضعیت نهایی U0-2
+
+<badge>PASS — CI و کد</badge> <badge>PASS — دیتابیس زنده</badge> <badge>OPEN — یکپارچه‌سازی خارجی</badge>
+
+- اجرای کامل موفق GitHub Actions: [Run 42533634298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42533634298)، روی commit `cae42b56c6ad9cc71e97482454cf345281d427e7`.
+- همه مراحل CI موفق: بازیابی و hash-check کردن Lockfile canonical، `bun install --frozen-lockfile`، `bun run lint`، `bun run build`، اسکن bundle/server boundary، تست U0-1، تست Identity/RBAC، تست REST adapter، تست App Check و تست health.
+- HEAD فعلی `19090805536200a76109ebfbbbda4ebc439ccdfd` فقط در `bun.lock` با commit کاملاً تست‌شده تفاوت دارد؛ مقایسهٔ Git tree نشان داد هیچ فایل برنامه‌ای تغییر نکرده است.
+- SHA-256 فعلی `bun.lock`: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90` (مطابق canonical). SHA-256 `package.json` نیز unchanged و برابر `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e` است.
+- یک اجرای بعدی توسط `github-actions[bot]` با وضعیت `action_required` و بدون Job متوقف شد؛ اجرای کامل موفق قبلی، همان کد برنامه را پوشش می‌دهد و تفاوت HEAD فقط افزودن Lockfile تأییدشده است.
+- PR #1 همچنان Draft و Merge نشده است. هیچ U0B-1 یا Production Deployment انجام نشده است.
+
+### گیت‌های خارجی باقی‌مانده
+
+1. Claim مجاز `{ role: 'authenticated' }` صرفاً در کد ساخته می‌شود؛ Firebase Admin `setCustomUserClaims` و تنظیم Supabase Third-Party Auth هنوز پیاده‌سازی/تأیید نشده‌اند. مسیر مستقیم `user-client.ts` برای RLS تا آن زمان آمادهٔ Production نیست.
+2. دیتابیس یک Tenant، شش Role، ۱۷ Permission و ۷۱ binding دارد، اما `app_users` و `memberships` خالی‌اند. اولین `tenant_owner` باید پس از ایجاد Firebase Auth user و با مجوز صریح از مسیر server/admin مورد اعتماد provision شود؛ bootstrap حق خودارتقایی ندارد.
+3. App Check verifier پیاده‌سازی و تست شده، اما Enforcement عمداً خاموش است تا وب‌کلاینت توکن واقعی App Check ارسال کند.
+4. Vercel project متصل به این Vite repository وجود ندارد؛ پروژهٔ `radmux-office` یک برنامهٔ Next.js جداست. لینک‌کردن و Preview deploy هنوز انجام نشده است.
+
+### ترتیب ادامه
+
+AI Studio باید branch `fix/u0-2-schema-security-remediation` و HEAD فعلی را به `/app/applet` همگام کند، Frozen Install/Typecheck/Build/Tests را محلی تأیید کند، سپس یکپارچه‌سازی Firebase/first-owner و Vercel را بر اساس منابع پروژه تکمیل کند. U0B-1 تا پایان این گیت‌ها متوقف می‌ماند.
+
+---
 **تاریخ:** 2026-11-09  
 **شاخه:** `fix/u0-2-schema-security-remediation`  
 **پروژه Supabase:** `radmux-platform` / `elsnfkftiyxutdcsswee` / `us-east-1`
