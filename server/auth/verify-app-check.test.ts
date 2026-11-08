@@ -155,7 +155,11 @@ async function run(): Promise<void> {
   assert(configError, 'missing expected app ID fails closed as a configuration error');
 
   let invalidSignature = false;
-  const tampered = `${validToken.slice(0, -1)}${validToken.endsWith('A') ? 'B' : 'A'}`;
+  const signatureOffset = validToken.lastIndexOf('.') + 1;
+  const firstSignatureChar = validToken[signatureOffset];
+  const tampered = validToken.slice(0, signatureOffset)
+    + (firstSignatureChar === 'A' ? 'B' : 'A')
+    + validToken.slice(signatureOffset + 1);
   try {
     await verifyAppCheckHeader(tampered, { env: projectEnv, jwksProvider: provider, now });
   } catch (error) {
