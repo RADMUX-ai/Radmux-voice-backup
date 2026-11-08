@@ -13,8 +13,8 @@
  * 7. `iat` MUST be a finite number not in the future (`iat <= nowSeconds + clockSkewSeconds`).
  * 8. `auth_time` (if present) MUST be a finite number (`auth_time <= nowSeconds + clockSkewSeconds`).
  * 9. If `role` claim is present, it MUST be a string (and when enforcing Supabase bridge claims,
- *    equal to `'authenticated'`). Any client-injected `tenant_id` or `permissions` claims are
- *    ignored and stripped.
+ *    equal to `'authenticated'`). Any developer claim other than the bridge `role` is rejected,
+ *    including client-injected `tenant_id` and `permissions` claims.
  */
 
 import type { VerifiedFirebaseTokenClaims } from '../types/foundation.ts';
@@ -311,7 +311,7 @@ export async function verifyFirebaseIdToken(
   const standardFirebaseClaims = new Set([
     'iss', 'aud', 'auth_time', 'user_id', 'sub', 'iat', 'exp',
     'email', 'email_verified', 'name', 'picture', 'phone_number',
-    'firebase', 'tenant_id', 'role',
+    'firebase', 'role',
   ]);
   const unexpectedCustomClaims = Object.keys(payload).filter((key) => !standardFirebaseClaims.has(key));
   if (unexpectedCustomClaims.length > 0) {
