@@ -9,7 +9,7 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   verify:
@@ -26,9 +26,21 @@ jobs:
           node-version: 22
       - name: Install pinned Bun runtime
         run: npm install --global bun@1.4.4
-      - name: Verify dependency governance artifacts
+      - name: Restore owner-approved canonical lockfile from snapshot
+        shell: bash
         run: |
-          test -f bun.lock || { echo "::error::Canonical bun.lock is missing. Restore it from RADMUX_PHASE0_FINAL_AUDIT.zip and verify its SHA-256 before running CI."; exit 1; }
+          set -euo pipefail
+          if [[ ! -f bun.lock ]]; then
+            archive="RADMUX_PHASE0_FINAL_AUDIT.zip"
+            test -s "$archive" || { echo "::error::Canonical audit snapshot is missing."; exit 1; }
+            mapfile -t matches < <(unzip -Z1 "$archive" | awk '$0 == "bun.lock" || $0 ~ /\/bun\.lock$/')
+            if [[ "${#matches[@]}" -ne 1 ]]; then
+              printf 'Expected exactly one bun.lock in snapshot, found %s\n' "${#matches[@]}"
+              printf '%s\n' "${matches[@]}"
+              exit 1
+            fi
+            unzip -p "$archive" "${matches[0]}" > bun.lock
+          fi
           printf '%s  %s\n' '3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90' 'bun.lock' | sha256sum --check -
           printf '%s  %s\n' '1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e' 'package.json' | sha256sum --check -
       - name: Install frozen dependencies
@@ -59,3 +71,19 @@ jobs:
         run: bun run server/auth/verify-app-check.test.ts
       - name: API liveness test
         run: bun run api/health.test.ts
+
+      - name: Commit restored canonical lockfile after all checks pass
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/fix/u0-2-schema-security-remediation'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! git ls-files --error-unmatch bun.lock >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add bun.lock
+            git commit -m "Restore owner-approved canonical Bun lockfile"
+            AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -c "http.extraheader=AUTHORIZATION: basic $AUTH" push origin HEAD:fix/u0-2-schema-security-remediation
+          fi
