@@ -1,0 +1,175 @@
+# First Tenant Owner Provisioning — Controlled One-Time Runbook
+
+**Scope:** Initial owner assignment for the pre-seeded `arasb-diesel` tenant only.  
+**Execution point:** After Firebase Auth is configured, the user has signed in, the first-login bridge-claim flow has returned `409 AUTH_CLAIMS_REFRESH_REQUIRED`, the client has force-refreshed its Firebase ID token, and `POST /api/v1/identity/bootstrap` has created the matching active `app_users` row.  
+**Authority:** Project owner / trusted database administrator only. Never expose this operation as a public endpoint or client action.
+
+## 1. Preconditions
+
+1. Verify the real Firebase UID (`sub`) from a cryptographically verified ID token issued by project `gen-lang-client-0822250250`.
+2. Verify the same Firebase user’s email out-of-band and confirm the email belongs to the intended first tenant owner.
+3. Confirm the app user exists in Supabase with `status = 'active'` and the same opaque `firebase_uid` and email.
+4. Confirm the `arasb-diesel` tenant is active and has the canonical `tenant_owner` system role.
+5. Use the Supabase SQL Editor / privileged database session. Do not run this from the browser or with a client-provided role field.
+
+## 2. One-time SQL
+
+Replace both placeholder values with the exact verified Firebase UID and email. Do not use a UUID-shaped guess for the Firebase UID; it is opaque TEXT.
+
+```sql
+BEGIN;
+
+DO $first_owner$
+DECLARE
+  v_tenant_slug CONSTANT TEXT := 'arasb-diesel';
+  v_firebase_uid CONSTANT TEXT := 'REPLACE_WITH_VERIFIED_FIREBASE_UID';
+  v_verified_email CONSTANT TEXT := 'REPLACE_WITH_VERIFIED_OWNER_EMAIL';
+
+  v_tenant_id UUID;
+  v_user_id UUID;
+  v_owner_role_id UUID;
+  v_existing_membership_id UUID;
+  v_existing_role_name TEXT;
+  v_membership_id UUID;
+BEGIN
+  IF v_firebase_uid LIKE 'REPLACE_WITH_%'
+     OR btrim(v_firebase_uid) = ''
+     OR char_length(v_firebase_uid) > 128
+  THEN
+    RAISE EXCEPTION 'STOP: replace the Firebase UID placeholder with the verified opaque UID (1..128 characters).';
+  END IF;
+
+  IF v_verified_email LIKE 'REPLACE_WITH_%'
+     OR position('@' IN v_verified_email) < 2
+  THEN
+    RAISE EXCEPTION 'STOP: replace the email placeholder with the verified owner email.';
+  END IF;
+
+  SELECT t.id
+    INTO STRICT v_tenant_id
+  FROM public.tenants t
+  WHERE t.slug = v_tenant_slug
+    AND t.status = 'active';
+
+  SELECT u.id
+    INTO STRICT v_user_id
+  FROM public.app_users u
+  WHERE u.firebase_uid = v_firebase_uid
+    AND lower(u.email) = lower(v_verified_email)
+    AND u.status = 'active';
+
+  SELECT r.id
+    INTO STRICT v_owner_role_id
+  FROM public.roles r
+  WHERE r.tenant_id = v_tenant_id
+    AND r.name = 'tenant_owner'
+    AND r.is_system = true;
+
+  SELECT m.id, r.name
+    INTO v_existing_membership_id, v_existing_role_name
+  FROM public.memberships m
+  INNER JOIN public.roles r
+    ON r.tenant_id = m.tenant_id
+   AND r.id = m.role_id
+  WHERE m.tenant_id = v_tenant_id
+    AND m.app_user_id = v_user_id
+  FOR UPDATE OF m;
+
+  IF v_existing_membership_id IS NOT NULL THEN
+    IF v_existing_role_name <> 'tenant_owner' THEN
+      RAISE EXCEPTION
+        'STOP: this user already has role %, not tenant_owner. Do not silently elevate or overwrite an existing membership.',
+        v_existing_role_name;
+    END IF;
+
+    UPDATE public.memberships
+       SET status = 'active',
+           updated_at = now()
+     WHERE id = v_existing_membership_id
+     RETURNING id INTO v_membership_id;
+  ELSE
+    INSERT INTO public.memberships (
+      tenant_id,
+      app_user_id,
+      role_id,
+      status
+    )
+    VALUES (
+      v_tenant_id,
+      v_user_id,
+      v_owner_role_id,
+      'active'
+    )
+    RETURNING id INTO v_membership_id;
+  END IF;
+
+  INSERT INTO public.audit_logs (
+    tenant_id,
+    actor_type,
+    actor_id,
+    action,
+    resource_type,
+    resource_id,
+    request_id,
+    metadata_redacted
+  )
+  VALUES (
+    v_tenant_id,
+    'system',
+    NULL,
+    'tenant.owner.initial_provision',
+    'memberships',
+    v_membership_id::TEXT,
+    'manual-first-owner-' || left(replace(gen_random_uuid()::TEXT, '-', ''), 16),
+    jsonb_build_object(
+      'provisioning_method', 'privileged_sql_runbook',
+      'firebase_uid_verified', true,
+      'owner_email_verified', true,
+      'role', 'tenant_owner'
+    )
+  );
+
+  RAISE NOTICE
+    'First owner provisioned: tenant_id=%, app_user_id=%, membership_id=%',
+    v_tenant_id, v_user_id, v_membership_id;
+END;
+$first_owner$;
+
+COMMIT;
+```
+
+## 3. Verification after commit
+
+Run this read-only query and confirm exactly one active owner membership for the intended user:
+
+```sql
+SELECT
+  t.slug AS tenant_slug,
+  u.firebase_uid,
+  u.email,
+  r.name AS role_name,
+  m.status AS membership_status,
+  m.created_at
+FROM public.memberships m
+JOIN public.tenants t
+  ON t.id = m.tenant_id
+JOIN public.app_users u
+  ON u.id = m.app_user_id
+JOIN public.roles r
+  ON r.tenant_id = m.tenant_id
+ AND r.id = m.role_id
+WHERE t.slug = 'arasb-diesel'
+  AND r.name = 'tenant_owner'
+  AND m.status = 'active';
+```
+
+Then sign in again / force-refresh the Firebase ID token, call `GET /api/v1/identity/me` with `x-tenant-slug: arasb-diesel`, and verify the returned role and permissions are loaded from Supabase. The server-side RBAC guard and database RLS remain authoritative; the Firebase claim is only `role: authenticated`.
+
+## 4. Safety rules
+
+- Never seed a placeholder Firebase UID, test UID, guessed email, or invented UUID into production.
+- Never accept `tenant_id`, `role`, or `permissions` from the browser as authority.
+- Never add tenant role names or permission lists to Firebase custom claims.
+- Never grant the first owner through the public identity bootstrap endpoint.
+- If the SQL detects an existing non-owner membership, stop and investigate rather than upgrading it automatically.
+- Keep the audit log row; do not update or delete the append-only audit entry.
