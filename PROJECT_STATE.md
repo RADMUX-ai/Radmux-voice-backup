@@ -3,7 +3,7 @@
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Working branch:** `fix/u0-2-schema-security-remediation`  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN, DRAFT, NOT MERGED  
-**Current branch HEAD:** `0d94e962e00bfe1d0f11964890ae6aba87856077`
+**Current branch HEAD:** `9217b564f79bc43d980f6ab28381dea5b8b34843`
 
 > This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
 
@@ -15,7 +15,7 @@ U0-2's schema reconciliation, application typecheck, production build, browser-b
 
 ### CI evidence
 
-- Latest full successful GitHub Actions runs on current HEAD `0d94e962e00bfe1d0f11964890ae6aba87856077`: [push run 42534837844](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534837844) and [PR run 42534842531](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534842531), both completed with conclusion `success`.
+- Latest full successful GitHub Actions runs on current branch HEAD `9217b564f79bc43d980f6ab28381dea5b8b34843`: [push run 42535087623](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535087623) and [PR run 42535091326](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535091326), both completed with conclusion `success`. The latest source-code validation commit is `856343cbfceebc01bd554f75bdfeb107d34e870b`; commits after that on current HEAD are documentation/governance updates only.
 - Passed steps on current HEAD: canonical lock snapshot hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, executable-browser-bundle secret scan/server-boundary scan, U0-1 SQL-model test suite, U0-2 identity/RBAC suite including first-login claim-refresh case, REST repository contract tests, Firebase custom-claim provisioning crypto/REST-mapping tests, App Check cryptographic tests, and API health tests.
 - The current HEAD itself passed both full CI runs above. The tracked `bun.lock` file's SHA-256 was checked by CI against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
 - `package.json` is unchanged and retains the approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
