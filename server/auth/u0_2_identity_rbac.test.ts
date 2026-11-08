@@ -710,7 +710,48 @@ async function runAllTests(): Promise<void> {
       );
     }
 
-    // 4.3 Valid first-time bootstrap (created: true)
+    // 4.3 First login without the bridge claim provisions only the generic claim,
+    // returns 409, and does not create a local user until the client refreshes its ID token.
+    const tokenWithoutBridgeClaim = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: firebaseUid,
+        iat: FIXED_NOW_SEC - 30,
+        exp: FIXED_NOW_SEC + 3600,
+        email: 'sales@arasbdiesel.ir',
+        email_verified: true,
+        name: 'مدیر فروش آراسب دیزل',
+      },
+    );
+    let provisionedUid: string | null = null;
+    const claimBootstrap = await evaluateBootstrapRequest({
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenWithoutBridgeClaim}` },
+      now: FIXED_NOW,
+      env: testEnv,
+      jwksProvider,
+      repository: repo,
+      customClaimsProvisioner: {
+        async ensureSupabaseBridgeClaim(uid: string): Promise<void> {
+          provisionedUid = uid;
+        },
+      },
+    });
+    assertEqual(claimBootstrap.statusCode, 409, 'Missing bridge claim triggers token refresh requirement');
+    if (!claimBootstrap.body.ok) {
+      assertEqual(claimBootstrap.body.error.code, 'AUTH_CLAIMS_REFRESH_REQUIRED', 'Claim refresh error is explicit');
+    }
+    assertEqual(provisionedUid, firebaseUid, 'Only verified Firebase UID is passed to claim provisioner');
+    assertEqual(
+      await repo.findAppUserByFirebaseUid(firebaseUid),
+      null,
+      'First login does not persist an app user before bridge claim refresh',
+    );
+
+    // 4.4 Valid first-time bootstrap after role claim refresh (created: true)
     const firstBootstrap = await evaluateBootstrapRequest({
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
@@ -769,7 +810,7 @@ async function runAllTests(): Promise<void> {
       'Audit log action is identity.bootstrap',
     );
 
-    // 4.4 GET /api/v1/identity/me with tenant header
+    // 4.5 GET /api/v1/identity/me with tenant header
     const meSuccess = await evaluateIdentityMeRequest({
       method: 'GET',
       url: '/api/v1/identity/me',
@@ -791,7 +832,7 @@ async function runAllTests(): Promise<void> {
       'activeTenant slug is arasb-diesel',
     );
 
-    // 4.5 GET /api/v1/identity/me with unauthorized cross-tenant slug returns 403
+    // 4.6 GET /api/v1/identity/me with unauthorized cross-tenant slug returns 403
     const meCrossTenant = await evaluateIdentityMeRequest({
       method: 'GET',
       url: '/api/v1/identity/me?tenantSlug=unauthorized-tenant',
@@ -805,7 +846,7 @@ async function runAllTests(): Promise<void> {
     });
     assertEqual(meCrossTenant.statusCode, 403, 'Cross-tenant /api/v1/identity/me returns 403');
 
-    // 4.6 User-scoped Supabase header helper forwards Firebase JWT
+    // 4.7 User-scoped Supabase header helper forwards Firebase JWT
     const userScoped = createUserScopedRestHeaders(token, testEnv);
     assertEqual(
       userScoped.headers.Authorization,
