@@ -1,0 +1,85 @@
+# گزارش اصلاح قرارداد Schema و سخت‌سازی امنیت U0-2
+**تاریخ:** 2026-11-09  
+**شاخه:** `fix/u0-2-schema-security-remediation`  
+**پروژه Supabase:** `radmux-platform` / `elsnfkftiyxutdcsswee` / `us-east-1`
+
+## 1. جمع‌بندی اجرایی
+
+در ممیزی زنده مشخص شد که U0-2 اولیه با Schema واقعی Migration شماره 0001 تطابق نداشت؛ در نتیجه استفاده از Repository و Endpointها می‌توانست به خطاهای PostgREST و شکست Bootstrap منجر شود. قرارداد برنامه اکنون بر اساس Schema واقعی U0-1 اصلاح شده است؛ Migration اصلی 0001 و داده‌های موجود تغییر نکرده‌اند.
+
+دو Migration امنیتی جدید نیز ایجاد و روی دیتابیس واقعی اعمال شده‌اند:
+
+- `0002_u0_2_identity_security_hardening`: انتقال Helperهای دارای `SECURITY DEFINER` به Schema غیرقابل‌دسترسی از Data API، بستن دسترسی anon به جدول‌های بنیادین، تنظیم ACLهای توابع و افزودن ایندکس `audit_logs.actor_id`.
+- `0003_u0_2_service_role_rpc_lockdown`: حذف EXECUTE و USAGE غیرضروری برای `service_role` روی Helperهای خصوصی و توابع Trigger.
+
+## 2. اصلاحات کد U0-2
+
+| فایل | تغییر |
+|---|---|
+| `server/types/foundation.ts` | Row types واقعی ۹ جدول؛ حذف فیلدهای فرضی و فهرست دقیق ۱۷ Permission |
+| `server/supabase/admin-client.ts` | اصلاح projectionها، فیلتر `app_user_id`، join واقعی `role_permissions → permissions.key`، Bootstrap با `display_name` اجباری |
+| `server/audit/audit-logger.ts` | تطبیق با `actor_id/resource_type/resource_id/metadata_redacted` و پاریتی redaction با SQL |
+| `server/auth/authorize-tenant.ts` | استفاده از `memberships.manage`، حذف hierarchy فرضی و جلوگیری از خودارتقایی و اعطای Permission ناموجود |
+| `api/v1/identity/bootstrap.ts` | حذف نوشتن ستون‌های ناموجود و بازگشت دادهٔ پروفایل از Firebase claims تأییدشده |
+| `api/v1/identity/me.ts` | حذف اتکا به `is_default` و فیلدهای ناموجود؛ انتخاب Membership فعال قدیمی‌تر به‌صورت قطعی |
+| `server/auth/verify-app-check.ts` | اعتبارسنجی رمزنگاری‌شده RS256، JWKS گوگل، issuer، audience، iat/exp و Firebase App ID |
+| `server/auth/u0_2_identity_rbac.test.ts` | بازنویسی سناریوها بر اساس Permissionها و ستون‌های واقعی U0-1 |
+| `server/supabase/admin-client.test.ts` | تست قرارداد REST adapter و Payloadهای Persist شده |
+| `server/auth/verify-app-check.test.ts` | تست مثبت/منفی اعتبارسنجی امضای App Check |
+
+### نکات مدل داده
+
+- `email_verified` در `app_users` ذخیره نمی‌شود؛ از claim تأییدشده Firebase در پاسخ API مشتق می‌شود.
+- `avatar_url` و `locale` ستون `app_users` نیستند؛ `avatar_path` تنها فیلد تصویری قابل ذخیره در جدول فعلی است. Locale از `tenant_settings.locale` می‌آید.
+- `roles.name` شناسهٔ نقش است؛ ستون `hierarchy_level` در Schema وجود ندارد.
+- `memberships.app_user_id` ستون معتبر است؛ `is_default` و `joined_at` وجود ندارند.
+- Permissionها از مسیر Foreign Key واقعی `role_permissions.permission_id → permissions.id` خوانده می‌شوند.
+- Audit فقط با ستون‌های واقعی دفترکل Append-only نوشته می‌شود.
+
+## 3. وضعیت اجرای زنده Supabase
+
+| کنترل | نتیجه |
+|---|---|
+| Migration 0001 | ثبت‌شده و فعال |
+| Migration 0002 | ثبت‌شده و اعمال‌شده |
+| Migration 0003 | ثبت‌شده و اعمال‌شده |
+| تعداد جدول بنیادین | ۹ |
+| RLS و FORCE RLS | هر ۹ جدول فعال |
+| دسترسی SELECT برای anon | برای هر ۹ جدول بسته |
+| دسترسی Helperهای خصوصی | فقط authenticated |
+| دسترسی مستقیم Triggerها | برای anon/authenticated/service_role بسته |
+| تست SQL پس از سخت‌سازی | PASS؛ تراکنش تست Rollback شده |
+| تست Trigger با service_role | PASS؛ عملیات آزمایشی Rollback شده |
+| Supabase Security Advisor | صفر Finding |
+| Supabase Health Advisor | صفر Finding |
+| Supabase Performance Advisor | ۱۰ مشاهده INFO از نوع unused_index؛ ایندکس‌ها حذف نشده‌اند |
+
+داده‌های اولیه پس از تست‌ها بدون ردیف آزمایشی باقی مانده‌اند: یک Tenant، شش Role، هفده Permission، هفتاد و یک Role-Permission Binding و صفر App User / Membership / Audit Log / Event.
+
+## 4. آزمون‌های برنامه و CI
+
+تست‌های جدید در شاخه قرار گرفته‌اند، اما **هنوز نتیجهٔ اجرای TypeScript، Vite Build و تست‌های Node/Bun روی نسخهٔ اصلاح‌شده دریافت نشده است**.
+
+یک مورد حاکمیتی پیش از CI باید حل شود: فایل `bun.lock` در درخت GitHub فعلی حاضر نیست، در حالی که ADR-P0-006 هش canonical آن را ثبت کرده است. دو Snapshot ZIP در همین Repository موجودند؛ AI Studio باید فایل را از Snapshot اصلی استخراج و SHA-256 آن را با مقدار زیر تطبیق دهد:
+
+`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`
+
+پس از بازیابی، CI با `bun install --frozen-lockfile` اجرا می‌شود. `package.json` باید بدون تغییر بماند و هیچ lockfile جدیدی از روی وابستگی‌های شناور تولید نشود.
+
+## 5. وضعیت سرویس‌های بیرونی
+
+- شناسه Firebase Project و App ID در `firebase-applet-config.json` موجود است.
+- App Check در کد به‌صورت fail-closed پیاده‌سازی شده، اما enforcement به‌صورت پیش‌فرض خاموش است و فقط با متغیرهای سرور فعال می‌شود.
+- وضعیت Firebase Authentication providers و Supabase Third-Party Auth در Console هنوز تأیید نشده است.
+- Vercel project موجودی که جست‌وجو شد `radmux-office` و از نوع Next.js بود؛ با این Repository که Vite است تطبیق نداشت. هیچ Deployment یا تغییری در آن انجام نشد.
+
+## 6. گیت ادامه کار
+
+U0-2 از نظر دیتابیس و ACLهای امنیتی در وضعیت PASS زنده قرار دارد؛ از نظر Application Build Gate هنوز **PARTIAL** است. ادامه به U0B-1 مجاز نیست تا زمانی که AI Studio:
+
+1. شاخهٔ اصلاحی را دریافت کند.
+2. Snapshot و `bun.lock` canonical را بازیابی و Hash را تأیید کند.
+3. Typecheck، Build، تست‌های U0-1/U0-2، تست REST adapter، App Check و bundle scan را اجرا کند.
+4. نتایج واقعی و هر اصلاح باقی‌مانده را گزارش کند.
+
+هیچ Migration یا عملیات U0B-1 در این مرحله شروع نشده است.
