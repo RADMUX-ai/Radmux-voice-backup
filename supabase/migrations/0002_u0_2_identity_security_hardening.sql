@@ -46,7 +46,7 @@ AS $function$
   SELECT COALESCE(
     (
       SELECT NULLIF(
-        btrim(regexp_replace(cfg, '^app\\.expected_firebase_project_id=', '')),
+        btrim(regexp_replace(cfg, '^app\.expected_firebase_project_id=', '')),
         ''
       )
       FROM pg_catalog.pg_db_role_setting s
@@ -203,7 +203,7 @@ BEGIN
   END IF;
 
   v_exp_text := v_claims ->> 'exp';
-  IF v_exp_text IS NULL OR v_exp_text !~ '^[0-9]+(\\.[0-9]+)?$' THEN
+  IF v_exp_text IS NULL OR v_exp_text !~ '^[0-9]+(\.[0-9]+)?$' THEN
     RETURN false;
   END IF;
 
