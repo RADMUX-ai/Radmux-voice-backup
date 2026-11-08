@@ -230,6 +230,28 @@ async function runAllTests(): Promise<void> {
       'Wrong Supabase bridge role rejected',
     );
 
+    const tenantClaimSpoofToken = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: nonUuidFirebaseUid,
+        iat: FIXED_NOW_SEC - 60,
+        exp: FIXED_NOW_SEC + 3600,
+        tenant_id: 'attacker-controlled-tenant',
+      },
+    );
+    await assertRejectsWithCode(
+      () => verifyFirebaseIdToken(tenantClaimSpoofToken, {
+        env: testEnv,
+        jwksProvider,
+        now: FIXED_NOW,
+      }),
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Nonstandard top-level tenant_id developer claim rejected',
+    );
+
     // Forged signature with attacker RSA key using same kid
     const forgedSignatureToken = await signTestJwt(
       attackerKey.privateKey,
