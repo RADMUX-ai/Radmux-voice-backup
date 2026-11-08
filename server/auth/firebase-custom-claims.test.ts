@@ -1,0 +1,141 @@
+import {
+  FirebaseCustomClaimsConfigError,
+  FirebaseCustomClaimsProvisioningError,
+  GoogleFirebaseCustomClaimsProvisioner,
+} from './firebase-custom-claims.ts';
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(`FIREBASE_CLAIMS_TEST_FAILED: ${message}`);
+}
+
+function base64(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return globalThis.btoa(binary);
+}
+
+function fromBase64Url(value: string): Uint8Array {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/')
+    .padEnd(Math.ceil(value.length / 4) * 4, '=');
+  return Uint8Array.from(globalThis.atob(padded), (char) => char.charCodeAt(0));
+}
+
+function decodeJson(segment: string): Record<string, unknown> {
+  return JSON.parse(new TextDecoder().decode(fromBase64Url(segment))) as Record<string, unknown>;
+}
+
+async function expectError<T extends Error>(
+  operation: () => Promise<unknown>,
+  type: new (...args: never[]) => T,
+): Promise<T> {
+  try {
+    await operation();
+  } catch (error) {
+    assert(error instanceof type, `expected ${type.name}`);
+    return error as T;
+  }
+  throw new Error(`FIREBASE_CLAIMS_TEST_FAILED: expected ${type.name}`);
+}
+
+async function run(): Promise<void> {
+  const originalFetch = globalThis.fetch;
+  const pair = await globalThis.crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const privateDer = new Uint8Array(await globalThis.crypto.subtle.exportKey('pkcs8', pair.privateKey));
+  const privateKey = `-----BEGIN PRIVATE KEY-----\n${base64(privateDer)}\n-----END PRIVATE KEY-----`;
+  const env = {
+    FIREBASE_PROJECT_ID: 'gen-lang-client-0822250250',
+    FIREBASE_CLIENT_EMAIL: 'test-project-admin@test-project.iam.gserviceaccount.com',
+    FIREBASE_PRIVATE_KEY: privateKey,
+  };
+  const calls: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
+  let oauthCalls = 0;
+  let updateCalls = 0;
+
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const body = typeof init?.body === 'string' ? init.body : '';
+    calls.push({ url, method, headers, body });
+
+    if (url === 'https://oauth2.googleapis.com/token') {
+      oauthCalls += 1;
+      return new Response(JSON.stringify({
+        access_token: 'test-service-access-token',
+        expires_in: 3600,
+        token_type: 'Bearer',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    if (url === 'https://identitytoolkit.googleapis.com/v1/accounts:update') {
+      updateCalls += 1;
+      assert(headers.get('authorization') === 'Bearer test-service-access-token', 'Identity Toolkit request uses OAuth bearer');
+      const payload = JSON.parse(body) as Record<string, unknown>;
+      assert(payload.localId === 'opaque-firebase-uid-01', 'opaque UID passed as localId');
+      assert(payload.targetProjectId === env.FIREBASE_PROJECT_ID, 'project ID is pinned');
+      assert(payload.customAttributes === JSON.stringify({ role: 'authenticated' }), 'only authenticated bridge claim is set');
+      return new Response(JSON.stringify({ localId: payload.localId }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response('unexpected route', { status: 500 });
+  };
+
+  try {
+    const provisioner = new GoogleFirebaseCustomClaimsProvisioner(env);
+    await provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01');
+    await provisioner.ensureSupabaseBridgeClaim('opaque-firebase-uid-01');
+
+    assert(oauthCalls === 1, 'service account access token cached between requests');
+    assert(updateCalls === 2, 'claim update executed for both explicit requests');
+
+    const oauthRequest = calls.find((call) => call.url === 'https://oauth2.googleapis.com/token');
+    assert(Boolean(oauthRequest), 'OAuth token exchange was issued');
+    const oauthBody = new URLSearchParams(oauthRequest!.body);
+    assert(oauthBody.get('grant_type') === 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'JWT bearer grant used');
+    const assertion = oauthBody.get('assertion');
+    assert(Boolean(assertion), 'signed service account assertion included');
+    const parts = assertion!.split('.');
+    assert(parts.length === 3, 'service account assertion is a compact JWT');
+    const header = decodeJson(parts[0]);
+    const claims = decodeJson(parts[1]);
+    assert(header.alg === 'RS256' && header.typ === 'JWT', 'service assertion uses RS256 JWT');
+    assert(claims.iss === env.FIREBASE_CLIENT_EMAIL, 'assertion issuer is the service account');
+    assert(claims.aud === 'https://oauth2.googleapis.com/token', 'assertion audience is Google OAuth');
+    assert(claims.scope === 'https://www.googleapis.com/auth/identitytoolkit', 'least-purpose Identity Toolkit scope used');
+    const validSignature = await globalThis.crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      pair.publicKey,
+      fromBase64Url(parts[2]) as unknown as BufferSource,
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`) as unknown as BufferSource,
+    );
+    assert(validSignature, 'service-account assertion signature validates against test public key');
+    assert(!calls.some((call) => call.body.includes(privateKey)), 'private key is never sent in request body');
+
+    const missingConfig = new GoogleFirebaseCustomClaimsProvisioner({
+      FIREBASE_PROJECT_ID: env.FIREBASE_PROJECT_ID,
+    });
+    await expectError(
+      () => missingConfig.ensureSupabaseBridgeClaim('opaque-firebase-uid-01'),
+      FirebaseCustomClaimsConfigError,
+    );
+
+    const invalidUid = await expectError(
+      () => provisioner.ensureSupabaseBridgeClaim(''),
+      FirebaseCustomClaimsProvisioningError,
+    );
+    assert(invalidUid.code === 'FIREBASE_CLAIMS_PROVISIONING_FAILED', 'invalid UID fails closed');
+
+    console.log('PASS: Firebase Supabase bridge custom-claim provisioning (OAuth assertion, REST payload, caching, and fail-closed validation).');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+void run();
