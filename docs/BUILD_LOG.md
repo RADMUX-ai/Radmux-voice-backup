@@ -254,7 +254,7 @@
 - Added the client suite to `.github/workflows/u0-2-remediation.yml`. No Firebase SDK dependency was installed; `package.json` and canonical `bun.lock` hashes are unchanged.
 - Helper is intentionally not invoked by `src/App.tsx`; that file remains the Phase 0 shell. Full Firebase Auth UI/SDK wiring is Phase 1 work and was not silently added.
 - **Git ref hygiene:** Contents-API writes briefly placed these two new client files and workflow step on `main`. The unintended files were removed and workflow restored using explicit revert commits. Verified `main` does not contain `src/auth/identity-bootstrap.ts` or `.test.ts`; all intended files exist on the remediation PR branch only. The feature branch includes the main cleanup history and PR is clean/mergeable.
-- **Final complete CI on branch HEAD `0054dc48d194d80b3158fcd6b11eb7e03a79cde5`:** Push [42536907576](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536907576) and PR [42536911064](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536911064) both SUCCESS; every step passed including client handshake tests.
+- **Final complete CI on branch HEAD `877fdfcb7128529a3e7c807c493c96c15d49401f`:** Push [42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) and PR [42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570) both SUCCESS; every step passed including client handshake tests.
 - **Open operational gates:** real Firebase Admin service-account / existing custom-claim review, Firebase Auth and Identity Toolkit settings, Supabase Third-Party Auth, live refreshed-token/RLS test, approved Auth UI integration, real first tenant owner, and correct dedicated Vite Vercel Preview setup. PR remains Draft/unmerged; no Production deployment, App Check enforcement or U0B-1 start.
 - **AI Studio handoff:** see `docs/AI_STUDIO_HANDOFF_PROMPT_U0_2_FA.md` for exact sync branch, verification commands, scope and stop rules.
 
@@ -265,4 +265,13 @@
 - **Test coverage staged:** mocked lookup returns existing `billing_tier` and `external_service_access` claims; assertions verify both survive the merge; second call is idempotent; conflicting role, malformed JSON, oversized payload, and update UID mismatch all fail without unintended writes.
 - **Additional IAM:** service account now requires `firebaseauth.users.get` plus `firebaseauth.users.update`. Identity Toolkit API and server-only credential requirements remain unchanged.
 - **Concurrency caveat:** the Google REST read/modify/write sequence has no compare-and-swap token in this implementation. This service must be the coordinated writer for developer custom claims for a given UID; independent concurrent claim writers could race and overwrite one another. No live claim was changed.
-- **Validation PASS:** Push [42536907576](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536907576) and PR [42536911064](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536911064) both completed successfully on commit `0054dc48d194d80b3158fcd6b11eb7e03a79cde5`; all workflow steps passed, including custom-claim preservation tests. No claim provisioning call was made against the real Firebase project.
+- **Validation PASS:** Push [42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) and PR [42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570) both completed successfully on commit `877fdfcb7128529a3e7c807c493c96c15d49401f`; all workflow steps passed, including custom-claim preservation tests. No claim provisioning call was made against the real Firebase project.
+
+## Entry 016 — Final Claim-Preservation Verification and Synchronized Handoff (`2026-11-09`)
+
+- **Current branch HEAD:** `877fdfcb7128529a3e7c807c493c96c15d49401f`.
+- **Final Push workflow:** [42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) — PASS.
+- **Final Pull Request workflow:** [42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570) — PASS.
+- Both runs passed the complete workflow on this exact HEAD, including custom-claim lookup/preserve/merge/idempotency/conflict/malformed/size tests, client 409 refresh tests, App Check and the full foundation/identity/build/bundle suite.
+- The live Supabase database remains unchanged by this last code/doc pass. No Firebase credentials, user records, memberships, or real owner grants were created.
+- `docs/AI_STUDIO_HANDOFF_PROMPT_U0_2_FA.md` is synchronized to this branch and contains the current external integration gates and hard-stop rules.

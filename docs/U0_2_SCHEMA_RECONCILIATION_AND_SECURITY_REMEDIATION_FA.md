@@ -3,7 +3,7 @@
 **تاریخ:** 2026-11-09  
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Branch:** `fix/u0-2-schema-security-remediation`  
-**Latest fully validated branch HEAD:** `0054dc48d194d80b3158fcd6b11eb7e03a79cde5`. Read the live branch ref before syncing; do not use a stale snapshot.  
+**Latest fully validated branch HEAD:** `877fdfcb7128529a3e7c807c493c96c15d49401f`. Read the live branch ref before syncing; do not use a stale snapshot.  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN / DRAFT / NOT MERGED
 
 ## 1. نتیجهٔ اجرایی
@@ -120,10 +120,10 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 - CI از `bun install --frozen-lockfile` استفاده می‌کند و GitHub token مجوز فقط‌خواندنی `contents: read` دارد.
 - اسکن Secret به JavaScript اجرایی مرورگر محدود است؛ مستندات static knowledge که در `dist/assets` کپی می‌شوند False Positive ایجاد نمی‌کنند.
 
-آخرین اجرای کامل CI روی HEAD `0054dc48d194d80b3158fcd6b11eb7e03a79cde5`:
+آخرین اجرای کامل CI روی HEAD `877fdfcb7128529a3e7c807c493c96c15d49401f`:
 
-- Push: [42536907576](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536907576) — PASS
-- Pull Request: [42536911064](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536911064) — PASS
+- Push: [42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) — PASS
+- Pull Request: [42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570) — PASS
 
 هر دو شامل Restore/Hash Lockfile، frozen install، TypeScript، Vite Build، اسکن Bundle، تست U0-1، تست Identity/RBAC، REST Adapter، Firebase claim provisioning شامل lookup/merge/preserve/conflict/size/idempotency، تست Client Bootstrap Refresh، App Check و API Health بوده‌اند و همهٔ مراحل PASS شده‌اند. این CI موفقیت Helper را ثابت می‌کند، نه اتصال واقعی به Firebase SDK/Console یا تست توکن زنده.
 

@@ -3,7 +3,7 @@
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Working branch:** `fix/u0-2-schema-security-remediation`  
 **Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN, DRAFT, NOT MERGED  
-**Latest fully CI-verified branch HEAD:** `0054dc48d194d80b3158fcd6b11eb7e03a79cde5` (read the live branch ref before syncing; documentation-only commits may advance it).
+**Latest fully CI-verified branch HEAD:** `877fdfcb7128529a3e7c807c493c96c15d49401f` (read the live branch ref before syncing; documentation-only commits may advance it).
 
 > This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
 
@@ -15,7 +15,7 @@ U0-2's schema reconciliation, application typecheck, production build, browser-b
 
 ### CI evidence
 
-- Latest full successful GitHub Actions runs on branch HEAD `0054dc48d194d80b3158fcd6b11eb7e03a79cde5`: [push run 42536907576](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536907576) and [PR run 42536911064](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536911064), both completed with conclusion `success`. Both runs include the new client Firebase bootstrap handshake tests.
+- Latest full successful GitHub Actions runs on branch HEAD `877fdfcb7128529a3e7c807c493c96c15d49401f`: [push run 42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) and [PR run 42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570), both completed with conclusion `success`. Both runs include the new client Firebase bootstrap handshake tests.
 - Passed steps on current HEAD: canonical lock snapshot hash verification, `bun install --frozen-lockfile`, `bun run lint` (`tsc --noEmit`), `bun run build`, executable-browser-bundle secret scan/server-boundary scan, U0-1 SQL-model test suite, U0-2 identity/RBAC suite including first-login claim-refresh case, Supabase REST repository contract tests, Firebase custom-claim provisioning crypto/REST-mapping tests, client Firebase identity bootstrap handshake tests, App Check cryptographic tests, and API health tests.
 - The tested source at that branch tip passed both complete CI runs above. Subsequent project-state edits are documentation-only; each push/PR still runs the same CI gate. The tracked `bun.lock` file's SHA-256 was checked by CI against the canonical value and matches exactly: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
 - `package.json` is unchanged and retains the approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
