@@ -113,7 +113,11 @@ export class GoogleAppCheckJwksProvider implements AppCheckJwksProviderPort {
 export class StaticAppCheckJwksProvider implements AppCheckJwksProviderPort {
   private readonly byKid: ReadonlyMap<string, JsonWebKeyWithKid>;
   constructor(keys: readonly JsonWebKeyWithKid[]) {
-    this.byKid = new Map(keys.flatMap((key) => key.kid ? [[key.kid, key] as const] : []));
+    const map = new Map<string, JsonWebKeyWithKid>();
+    for (const key of keys) {
+      if (key.kid) map.set(key.kid, key);
+    }
+    this.byKid = map;
   }
   public async getPublicJwkByKid(kid: string): Promise<JsonWebKeyWithKid | null> {
     return this.byKid.get(kid) ?? null;
