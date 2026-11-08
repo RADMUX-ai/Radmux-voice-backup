@@ -1,9 +1,9 @@
 -- =============================================================================
 -- RADMUX AI Support & Sales OS × ARASB DIESEL
--- Migration: 0001_phase0_foundation_rbac_events.sql
+-- Migration: 0001_phase0_foundation_rbac_events.sql (Remediated v1.1)
 -- Unit: U0-1 — Phase 0 Foundation Schema, Multi-Tenant RBAC, Audit & Events
 -- Authority:
---   - 05_DATABASE_DATA_MODEL_FA.md (§1, §2.1, §2.6, §3, §4, §5)
+--   - 05_DATABASE_DATA_MODEL_FA.md (§1, §2.1, §2.6, §3, §4, §5, §7)
 --   - 20_VERCEL_SERVERLESS_BACKEND_PATTERN_FA.md (§3, §4)
 --   - PROJECT_KNOWLEDGE_REGISTER_v0.7_FA.md (Rows 2, 3, 4)
 --   - DECISIONS.md (ADR-0001, ADR-0002, ADR-0004, ADR-0005)
@@ -12,17 +12,27 @@
 --   1. Supabase PostgreSQL is the sole system of record (zero Firestore usage).
 --   2. Firebase UID (`sub`) is an opaque TEXT identifier (`app_users.firebase_uid`).
 --      Never cast `auth.jwt()->>'sub'` to UUID and never call `auth.uid()`.
---   3. Trusted identity boundary (`public.is_expected_firebase_project()`) enforces
---      Firebase issuer (`https://securetoken.google.com/<project_id>`), audience
---      (`<project_id>`), `role = 'authenticated'`, and non-empty string `sub`.
---   4. Every tenant-owned table enforces both `ENABLE ROW LEVEL SECURITY` and
+--   3. Trusted identity boundary (`public.is_expected_firebase_project()`) enforces:
+--      - `role` is a JSON string equal to `'authenticated'`
+--      - `aud` is a JSON string equal to `public.expected_firebase_project_id()`
+--      - `iss` is a JSON string equal to `'https://securetoken.google.com/' || expected_firebase_project_id()`
+--      - `sub` is a JSON string (`jsonb_typeof = 'string'`), non-empty after trim, length <= 128
+--      - `exp` is mandatory (`v_claims ? 'exp'`), must be a JSON number (`jsonb_typeof = 'number'`),
+--        finite/positive, and strictly in the future (`to_timestamp(exp) > now()`).
+--   4. `public.expected_firebase_project_id()` reads ONLY database-level configuration
+--      from `pg_catalog.pg_db_role_setting` (`ALTER DATABASE ... SET app.expected_firebase_project_id`)
+--      with fallback to `'gen-lang-client-0822250250'`. Session/request-level `SET` or
+--      `set_config('app.expected_firebase_project_id', ...)` is ignored so client sessions
+--      can never override the trusted Firebase project boundary.
+--   5. Every tenant-owned table enforces both `ENABLE ROW LEVEL SECURITY` and
 --      `FORCE ROW LEVEL SECURITY` with `AS RESTRICTIVE` boundary policies and
---      composite foreign keys (`(tenant_id, ...)`).
---   5. Anti-privilege-escalation triggers and RLS policies prevent users from
---      self-granting roles, modifying their own membership, tampering with
---      system roles, or assigning permissions they do not possess.
---   6. `audit_logs` and `events` are append-only ledgers with automated JSONB
---      secret/token redaction checks (`public.jsonb_contains_sensitive_keys()`).
+--      least-privilege `AS PERMISSIVE` policies (`tenant.read`, `roles.read`, etc.).
+--   6. `public.is_jwt_authenticated_context()` distinguishes ordinary client contexts
+--      (`authenticated`, `anon`) from privileged server-side `service_role` / migration
+--      contexts so server-side provisioning works cleanly while client sessions cannot
+--      self-escalate or provision privileged records.
+--   7. `audit_logs` and `events` are append-only ledgers with type-guarded recursive
+--      JSONB secret/token redaction checks (`public.jsonb_contains_sensitive_keys()`).
 -- =============================================================================
 
 BEGIN;
@@ -49,9 +59,12 @@ BEGIN
 END;
 $$;
 
--- 1.2 Recursive JSONB inspection to reject unredacted secrets or auth tokens
--- Enforces Mandatory Requirement 6: Audit & event records must not expose
--- secrets or sensitive authentication tokens.
+-- 1.2 Type-guarded recursive JSONB inspection to reject unredacted secrets or tokens
+-- Remediated Finding A:
+--   Guards inputs to `jsonb_each(...)` and `jsonb_array_elements(...)` using
+--   `CASE WHEN jsonb_typeof(jt.val) = 'object' ...` and `CASE WHEN jsonb_typeof(jt.val) = 'array' ...`
+--   so scalar values, empty objects, nested objects, nested arrays, and mixed arrays
+--   are safely traversed without PostgreSQL set-returning function evaluation errors.
 CREATE OR REPLACE FUNCTION public.jsonb_contains_sensitive_keys(p_payload JSONB)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -74,13 +87,23 @@ AS $$
       SELECT
         e.key AS key_name,
         e.value AS val
-      FROM jsonb_each(jt.val) AS e
+      FROM jsonb_each(
+        CASE
+          WHEN jsonb_typeof(jt.val) = 'object' THEN jt.val
+          ELSE '{}'::jsonb
+        END
+      ) AS e
       WHERE jsonb_typeof(jt.val) = 'object'
       UNION ALL
       SELECT
         NULL::TEXT AS key_name,
-        elem AS val
-      FROM jsonb_array_elements(jt.val) AS elem
+        elem.value AS val
+      FROM jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(jt.val) = 'array' THEN jt.val
+          ELSE '[]'::jsonb
+        END
+      ) AS elem(value)
       WHERE jsonb_typeof(jt.val) = 'array'
     ) AS child
   )
@@ -240,7 +263,9 @@ CREATE TRIGGER trg_memberships_set_updated_at
 
 -- 2.8 audit_logs
 -- Append-only security & operational audit ledger.
--- Enforces secret/token redaction check on `metadata_redacted`.
+-- `actor_id` uses `ON DELETE SET NULL` reconciled with `prevent_audit_logs_mutation()`
+-- so a server-authorized hard deletion of a purged/deactivated `app_users` record
+-- can null out `actor_id` via FK cascade while preserving the immutable audit row.
 CREATE TABLE public.audit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE RESTRICT,
@@ -303,19 +328,35 @@ CREATE INDEX idx_events_tenant_type_occurred ON public.events (tenant_id, event_
 -- 3. Trusted Identity Boundary & Tenant RBAC Helper Functions
 -- -----------------------------------------------------------------------------
 
--- 3.1 Expected Firebase project identifier
--- Defaults to the owner-bound Firebase project ('gen-lang-client-0822250250')
--- while allowing explicit database/session GUC configuration if needed.
+-- 3.1 Expected Firebase project identifier (Remediated Finding F)
+-- Reads ONLY database-level configuration persisted in `pg_catalog.pg_db_role_setting`
+-- (set by a database owner/superuser via `ALTER DATABASE <db> SET app.expected_firebase_project_id = '...'`
+-- for independent staging/production environments), falling back to `'gen-lang-client-0822250250'`.
+-- Deliberately ignores session/transaction-level `current_setting('app.expected_firebase_project_id')`
+-- so a client-controlled session setting can NEVER override or weaken the trusted Firebase project boundary.
 CREATE OR REPLACE FUNCTION public.expected_firebase_project_id()
 RETURNS TEXT
 LANGUAGE sql
 STABLE
 PARALLEL SAFE
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
   SELECT COALESCE(
-    NULLIF(btrim(current_setting('app.expected_firebase_project_id', true)), ''),
+    (
+      SELECT NULLIF(
+        btrim(regexp_replace(cfg, '^app\.expected_firebase_project_id=', '')),
+        ''
+      )
+      FROM pg_catalog.pg_db_role_setting s
+      INNER JOIN pg_catalog.pg_database d
+        ON d.oid = s.setdatabase
+      CROSS JOIN LATERAL unnest(s.setconfig) AS cfg
+      WHERE d.datname = current_database()
+        AND s.setrole = 0
+        AND cfg LIKE 'app.expected_firebase_project_id=%'
+      LIMIT 1
+    ),
     'gen-lang-client-0822250250'
   );
 $$;
@@ -341,7 +382,6 @@ BEGIN
     RETURN v_raw::jsonb;
   END IF;
 
-  -- If running inside Supabase with auth.jwt() available and GUC unset
   IF to_regprocedure('auth.jwt()') IS NOT NULL THEN
     EXECUTE 'SELECT auth.jwt()' INTO v_raw;
     IF v_raw IS NOT NULL AND btrim(v_raw) <> '' THEN
@@ -356,13 +396,15 @@ EXCEPTION
 END;
 $$;
 
--- 3.3 Trusted Firebase Third-Party Auth boundary validator
--- Enforces Mandatory Requirements 1, 2, 4:
---   - Validates `role = 'authenticated'`
---   - Validates `aud = expected_firebase_project_id()`
---   - Validates `iss = 'https://securetoken.google.com/' || expected_firebase_project_id()`
---   - Validates `sub` is a non-empty opaque TEXT identifier (never cast to UUID)
---   - Validates token expiration (`exp`) when present
+-- 3.3 Trusted Firebase Third-Party Auth boundary validator (Remediated Finding B)
+-- Enforces Mandatory Requirements 1, 2, 4 & Remediation Finding B:
+--   - `role` must be a JSON string equal to `'authenticated'`
+--   - `aud` must be a JSON string equal to `public.expected_firebase_project_id()`
+--   - `iss` must be a JSON string equal to `'https://securetoken.google.com/' || expected_firebase_project_id()`
+--   - `sub` must exist, be a JSON string (`jsonb_typeof = 'string'`), non-empty after trim, length <= 128
+--     (preserved as opaque TEXT; never cast to UUID)
+--   - `exp` is MANDATORY (`v_claims ? 'exp'`), must be a JSON number (`jsonb_typeof = 'number'`),
+--     finite/positive, and strictly in the future (`to_timestamp(exp) > now()`).
 CREATE OR REPLACE FUNCTION public.is_expected_firebase_project()
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -374,48 +416,71 @@ DECLARE
   v_claims JSONB;
   v_project_id TEXT;
   v_sub TEXT;
-  v_iss TEXT;
-  v_aud TEXT;
-  v_role TEXT;
   v_exp_text TEXT;
+  v_exp_epoch DOUBLE PRECISION;
 BEGIN
   v_claims := public.current_jwt_claims();
-  IF jsonb_typeof(v_claims) <> 'object' THEN
+  IF v_claims IS NULL OR jsonb_typeof(v_claims) <> 'object' THEN
     RETURN false;
   END IF;
 
   v_project_id := public.expected_firebase_project_id();
-  v_role := v_claims ->> 'role';
-  v_aud := v_claims ->> 'aud';
-  v_iss := v_claims ->> 'iss';
+
+  -- 1. Validate `role` is a JSON string equal to 'authenticated'
+  IF jsonb_typeof(v_claims -> 'role') IS DISTINCT FROM 'string'
+     OR (v_claims ->> 'role') IS DISTINCT FROM 'authenticated'
+  THEN
+    RETURN false;
+  END IF;
+
+  -- 2. Validate `aud` is a JSON string equal to expected Firebase project ID
+  IF jsonb_typeof(v_claims -> 'aud') IS DISTINCT FROM 'string'
+     OR (v_claims ->> 'aud') IS DISTINCT FROM v_project_id
+  THEN
+    RETURN false;
+  END IF;
+
+  -- 3. Validate `iss` is a JSON string equal to https://securetoken.google.com/<project_id>
+  IF jsonb_typeof(v_claims -> 'iss') IS DISTINCT FROM 'string'
+     OR (v_claims ->> 'iss') IS DISTINCT FROM ('https://securetoken.google.com/' || v_project_id)
+  THEN
+    RETURN false;
+  END IF;
+
+  -- 4. Validate `sub` is a JSON string (reject numbers, booleans, arrays, objects, null)
+  --    and is non-empty opaque TEXT within 1..128 characters (never cast to UUID)
+  IF NOT (v_claims ? 'sub')
+     OR jsonb_typeof(v_claims -> 'sub') IS DISTINCT FROM 'string'
+  THEN
+    RETURN false;
+  END IF;
+
   v_sub := v_claims ->> 'sub';
-  v_exp_text := v_claims ->> 'exp';
-
-  IF v_role IS DISTINCT FROM 'authenticated' THEN
-    RETURN false;
-  END IF;
-
-  IF v_aud IS DISTINCT FROM v_project_id THEN
-    RETURN false;
-  END IF;
-
-  IF v_iss IS DISTINCT FROM ('https://securetoken.google.com/' || v_project_id) THEN
-    RETURN false;
-  END IF;
-
-  -- `sub` must be a non-empty opaque TEXT string (1..128 chars), never cast to UUID
   IF v_sub IS NULL OR btrim(v_sub) = '' OR char_length(v_sub) > 128 THEN
     RETURN false;
   END IF;
 
-  -- Optional expiration guard if numeric `exp` claim is present
-  IF v_exp_text IS NOT NULL AND v_exp_text ~ '^[0-9]+(\.[0-9]+)?$' THEN
-    IF to_timestamp(v_exp_text::double precision) <= now() THEN
-      RETURN false;
-    END IF;
+  -- 5. Mandatory `exp` validation: must exist, be a numeric JSON claim, and be > now()
+  IF NOT (v_claims ? 'exp')
+     OR jsonb_typeof(v_claims -> 'exp') IS DISTINCT FROM 'number'
+  THEN
+    RETURN false;
+  END IF;
+
+  v_exp_text := v_claims ->> 'exp';
+  IF v_exp_text IS NULL OR v_exp_text !~ '^[0-9]+(\.[0-9]+)?$' THEN
+    RETURN false;
+  END IF;
+
+  v_exp_epoch := v_exp_text::DOUBLE PRECISION;
+  IF v_exp_epoch <= 0 OR to_timestamp(v_exp_epoch) <= now() THEN
+    RETURN false;
   END IF;
 
   RETURN true;
+EXCEPTION
+  WHEN OTHERS THEN
+    RETURN false;
 END;
 $$;
 
@@ -531,8 +596,18 @@ AS $$
   );
 $$;
 
--- 3.9 Helper to check if a session is operating under a client JWT context
--- (as opposed to privileged server-side migration/service administration).
+-- 3.9 Distinguish untrusted client JWT contexts (`authenticated`, `anon`) from
+-- privileged server-side `service_role` / database administrator contexts
+-- (Remediated Finding C).
+--   - If the active PostgreSQL role is `authenticated` or `anon`, ALWAYS returns `true`
+--     (even if `request.jwt.claims` is empty or tampered with).
+--   - If `request.jwt.claims` / `request.jwt.claim` is populated, returns `true` UNLESS
+--     the JWT `role` claim is a JSON string equal to `'service_role'` (which PostgREST
+--     sets only for server-side `SUPABASE_SERVICE_ROLE_KEY` requests running under
+--     `service_role`).
+--   - Returns `false` for privileged server-side `service_role` and direct migration/admin
+--     connections so legitimate server-side provisioning of `tenants`, system `roles`,
+--     `app_users`, and initial `memberships` succeeds without weakening client triggers.
 CREATE OR REPLACE FUNCTION public.is_jwt_authenticated_context()
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -542,8 +617,16 @@ SET search_path = pg_catalog, public
 AS $$
   SELECT
     current_user IN ('authenticated', 'anon')
-    OR NULLIF(btrim(current_setting('request.jwt.claims', true)), '') IS NOT NULL
-    OR NULLIF(btrim(current_setting('request.jwt.claim', true)), '') IS NOT NULL;
+    OR (
+      (
+        NULLIF(btrim(current_setting('request.jwt.claims', true)), '') IS NOT NULL
+        OR NULLIF(btrim(current_setting('request.jwt.claim', true)), '') IS NOT NULL
+      )
+      AND (
+        jsonb_typeof(public.current_jwt_claims() -> 'role') IS DISTINCT FROM 'string'
+        OR (public.current_jwt_claims() ->> 'role') IS DISTINCT FROM 'service_role'
+      )
+    );
 $$;
 
 -- -----------------------------------------------------------------------------
@@ -551,6 +634,12 @@ $$;
 -- -----------------------------------------------------------------------------
 
 -- 4.1 Prevent self-escalation or immutable identity tampering on `app_users`
+-- (Remediated Finding D):
+--   - Blocks direct client (`authenticated`/`anon`) `INSERT` or `DELETE` on `app_users`.
+--   - Blocks client modification of immutable fields (`id`, `firebase_uid`, `email`,
+--     `status`, `created_at`).
+--   - Returns `OLD` on permitted server-side `DELETE` so server-side user deletion is
+--     not silently suppressed by returning `NEW` (`NULL`).
 CREATE OR REPLACE FUNCTION public.enforce_app_users_security()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -575,6 +664,10 @@ BEGIN
           USING ERRCODE = '42501';
       END IF;
     END IF;
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
   END IF;
 
   RETURN NEW;
@@ -779,7 +872,49 @@ CREATE TRIGGER trg_memberships_security
   FOR EACH ROW
   EXECUTE FUNCTION public.enforce_memberships_security();
 
--- 4.5 Append-only immutability trigger for `audit_logs` and `events`
+-- 4.5 Append-only immutability triggers for `audit_logs` and `events`
+-- (Remediated Finding D):
+--   - `events` is strictly append-only (no `UPDATE` or `DELETE` ever allowed).
+--   - `audit_logs` is strictly append-only against all direct `UPDATE` and `DELETE`
+--     operations. The sole permitted internal `UPDATE` on `audit_logs` is the
+--     PostgreSQL referential integrity `ON DELETE SET NULL` cascade on `actor_id`
+--     when a privileged server-side operation hard-deletes a purged `app_users` row
+--     (verified by checking that `NOT is_jwt_authenticated_context()`, `OLD.actor_id`
+--     no longer exists in `public.app_users`, `NEW.actor_id IS NULL`, and every other
+--     column on `audit_logs` is completely unchanged).
+CREATE OR REPLACE FUNCTION public.prevent_audit_logs_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND NOT public.is_jwt_authenticated_context()
+     AND OLD.actor_id IS NOT NULL
+     AND NEW.actor_id IS NULL
+     AND NEW.id IS NOT DISTINCT FROM OLD.id
+     AND NEW.tenant_id IS NOT DISTINCT FROM OLD.tenant_id
+     AND NEW.actor_type IS NOT DISTINCT FROM OLD.actor_type
+     AND NEW.action IS NOT DISTINCT FROM OLD.action
+     AND NEW.resource_type IS NOT DISTINCT FROM OLD.resource_type
+     AND NEW.resource_id IS NOT DISTINCT FROM OLD.resource_id
+     AND NEW.request_id IS NOT DISTINCT FROM OLD.request_id
+     AND NEW.metadata_redacted IS NOT DISTINCT FROM OLD.metadata_redacted
+     AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+     AND NOT EXISTS (
+       SELECT 1 FROM public.app_users u WHERE u.id = OLD.actor_id
+     )
+  THEN
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'ERR_IMMUTABLE_LEDGER: table %.% is append-only; % operations are prohibited',
+    TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_OP
+    USING ERRCODE = '42501';
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.prevent_ledger_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -796,7 +931,7 @@ $$;
 CREATE TRIGGER trg_audit_logs_immutable
   BEFORE UPDATE OR DELETE ON public.audit_logs
   FOR EACH ROW
-  EXECUTE FUNCTION public.prevent_ledger_mutation();
+  EXECUTE FUNCTION public.prevent_audit_logs_mutation();
 
 CREATE TRIGGER trg_events_immutable
   BEFORE UPDATE OR DELETE ON public.events
@@ -1069,19 +1204,20 @@ CREATE POLICY rls_events_restrict_firebase_project
   WITH CHECK (public.is_expected_firebase_project());
 
 -- -----------------------------------------------------------------------------
--- 8. Permissive Tenant-Scoped & RBAC Policies (`AS PERMISSIVE`)
+-- 8. Permissive Tenant-Scoped & Least-Privilege RBAC Policies (`AS PERMISSIVE`)
+-- (Remediated Finding E: reconciled policy expressions with explicit permission keys)
 -- -----------------------------------------------------------------------------
 
 -- 8.1 `tenants` Policies
--- SELECT: Active members of the tenant with `tenant.read`
+-- SELECT: Active members of the tenant who hold `tenant.read`
 CREATE POLICY rls_tenants_select_member
   ON public.tenants
   AS PERMISSIVE
   FOR SELECT
   TO PUBLIC
-  USING (public.is_active_tenant_member(id));
+  USING (public.has_tenant_permission(id, 'tenant.read'));
 
--- UPDATE: Only active `tenant_owner` or users with `tenant.settings.manage`
+-- UPDATE: Only active `tenant_owner` of the tenant
 -- Direct client INSERT/DELETE on `tenants` is denied (handled by server-side provisioning).
 CREATE POLICY rls_tenants_update_admin
   ON public.tenants
@@ -1092,13 +1228,15 @@ CREATE POLICY rls_tenants_update_admin
   WITH CHECK (public.has_tenant_role(id, ARRAY['tenant_owner']));
 
 -- 8.2 `tenant_settings` Policies
+-- SELECT: Active members of the tenant who hold `tenant.read`
 CREATE POLICY rls_tenant_settings_select_member
   ON public.tenant_settings
   AS PERMISSIVE
   FOR SELECT
   TO PUBLIC
-  USING (public.is_active_tenant_member(tenant_id));
+  USING (public.has_tenant_permission(tenant_id, 'tenant.read'));
 
+-- UPDATE: Active members of the tenant who hold `tenant.settings.manage`
 CREATE POLICY rls_tenant_settings_update_manage
   ON public.tenant_settings
   AS PERMISSIVE
@@ -1109,7 +1247,7 @@ CREATE POLICY rls_tenant_settings_update_manage
 
 -- 8.3 `app_users` Policies
 -- SELECT: A user can read their own row (`firebase_uid = current_firebase_uid()`)
--- OR read active co-members within shared active tenants.
+-- OR read co-members within shared active tenants where the caller holds `memberships.read`.
 CREATE POLICY rls_app_users_select_self_or_comember
   ON public.app_users
   AS PERMISSIVE
@@ -1142,12 +1280,13 @@ CREATE POLICY rls_app_users_update_self
   );
 
 -- 8.4 `roles` Policies
+-- SELECT: Active members of the tenant who hold `roles.read`
 CREATE POLICY rls_roles_select_member
   ON public.roles
   AS PERMISSIVE
   FOR SELECT
   TO PUBLIC
-  USING (public.is_active_tenant_member(tenant_id));
+  USING (public.has_tenant_permission(tenant_id, 'roles.read'));
 
 CREATE POLICY rls_roles_insert_custom
   ON public.roles
@@ -1193,6 +1332,7 @@ CREATE POLICY rls_permissions_select_authenticated
   USING (public.current_app_user_id() IS NOT NULL);
 
 -- 8.6 `role_permissions` Policies
+-- SELECT: Active members of the role's tenant who hold `roles.read`
 CREATE POLICY rls_role_permissions_select_member
   ON public.role_permissions
   AS PERMISSIVE
@@ -1203,7 +1343,7 @@ CREATE POLICY rls_role_permissions_select_member
       SELECT 1
       FROM public.roles r
       WHERE r.id = public.role_permissions.role_id
-        AND public.is_active_tenant_member(r.tenant_id)
+        AND public.has_tenant_permission(r.tenant_id, 'roles.read')
     )
   );
 

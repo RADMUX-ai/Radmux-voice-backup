@@ -1,95 +1,66 @@
-# گزارش تحویل، بررسی امنیتی RLS و اعتبارسنجی واحد `U0-1` (`U0_1_FOUNDATION_SCHEMA_VALIDATION_REPORT_FA.md`)
+# گزارش اصلاحات، بررسی امنیتی RLS و اعتبارسنجی واحد `U0-1` (`U0_1_FOUNDATION_SCHEMA_VALIDATION_REPORT_FA.md` — نسخهٔ اصلاح‌شده v1.1)
 
 - **پروژه:** `RADMUX AI Support & Sales OS × ARASB DIESEL`
-- **واحد اجرایی:** `U0-1 ONLY — Phase 0 Foundation Schema, Multi-Tenant RBAC, Audit & Events`
-- **زمان اجرا (UTC):** `2026-11-08T16:49:40Z`
-- **وضعیت اجرایی:** `LOCAL IMPLEMENTATION & VERIFICATION COMPLETED — NO CLOUD EXECUTION OR DEPLOYMENT`
+- **مأموریت:** `RADMUX — U0-1 REMEDIATION MISSION (STRICT SCOPE: U0-1 ONLY)`
+- **زمان اجرا (UTC):** `2026-11-08T18:21:31Z`
+- **وضعیت اجرایی:** `REMEDIATED & LOCALLY VERIFIED — LIVE POSTGRESQL EXECUTION BLOCKED BY LOCAL ENGINE ABSENCE & NON-CLOUD BOUNDARY`
 
 ---
 
-## ۱. فایل مایگریشن ایجادشده (Deliverable 1 — The Migration File)
+## ۱. خلاصهٔ اصلاحات انجام‌شده بر اساس ممیزی مستقل (Mandatory Remediation Findings A–F)
 
-- **مسیر فایل:** `/supabase/migrations/0001_phase0_foundation_rbac_events.sql`
-- **هش SHA-256:** `2dda19af520bb0af4cb08cc87acdf977c98633a9a3c76172faf04e0160883a70`
-- **دامنه:** ایجاد دقیق ۹ جدول مصوب پایهٔ فاز ۰ با نام‌گذاری متعارف (`tenants`, `tenant_settings`, `app_users`, `roles`, `permissions`, `role_permissions`, `memberships`, `audit_logs`, `events`)، توابع کمکی مرز هویتی Firebase و RBAC، سیاست‌های دولایهٔ RLS (`AS RESTRICTIVE` + `AS PERMISSIVE`)، تریگرهای ضدِ ارتقای غیرمجاز دسترسی (Anti-Privilege-Escalation)، و قفل Append-Only به همراه فیلتر جلوگیری از ثبت کلیدها/توکن‌های محرمانه در `audit_logs` و `events`.
+تمامی ۶ یافتهٔ ممیزی مستقل به طور کامل در فایل مایگریشن `/supabase/migrations/0001_phase0_foundation_rbac_events.sql`، اسکریپت تست یکپارچگی SQL (`/supabase/tests/0001_phase0_foundation_rls_isolation_test.sql`) و مجموعه تست TypeScript (`/supabase/tests/0001_phase0_foundation_rbac_events.test.ts`) اعمال شدند:
 
----
+### ۱.۱. یافتهٔ A — محافظت نوعی (`Type Guard`) در تابع بازگشتی `public.jsonb_contains_sensitive_keys(JSONB)`
+- **علت ریشه‌ای:** در PostgreSQL، فراخوانی مستقیم `FROM jsonb_each(jt.val) WHERE jsonb_typeof(jt.val) = 'object'` یا `FROM jsonb_array_elements(jt.val) WHERE jsonb_typeof(jt.val) = 'array'` مانع از ارزیابی آرگومان تابع Set-Returning پیش از شرط `WHERE` نمی‌شود و در مواجهه با مقادیر اسکالر (رشته، عدد، بولین، `null`) یا آرایه خطای زمان اجرا (`cannot call jsonb_each on a non-object` / `cannot call jsonb_array_elements on a scalar`) ایجاد می‌کند.
+- **اصلاح اعمال‌شده:** ورودی‌های `jsonb_each` و `jsonb_array_elements` پیش از فراخوانی، با عبارت‌های `CASE WHEN jsonb_typeof(jt.val) = 'object' THEN jt.val ELSE '{}'::jsonb END` و `CASE WHEN jsonb_typeof(jt.val) = 'array' THEN jt.val ELSE '[]'::jsonb END` محافظت شدند.
+- **نتیجه:** اشیاء خالی (`{}`)، آرایه‌های خالی (`[]`)، مقادیر اسکالر، اشیاء تودرتو، آرایه‌های تودرتو و آرایه‌های ترکیبی (`Mixed Nested Arrays`) بدون هیچ خطای SQL پیمایش می‌شوند و تمامی قواعد تشخیص کلیدهای حساس و مقادیر توکن/کلید خصوصی حفظ شده است.
 
-## ۲. تشریح اسکیما، روابط و ترتیب وابستگی کلیدهای خارجی (Deliverable 2 — Schema & Relationship Explanation)
+### ۱.۲. یافتهٔ B — اجباری شدن ادعای عددی `exp` و بررسی سخت‌گیرانهٔ نوع `sub` در `public.is_expected_firebase_project()`
+- **علت ریشه‌ای:** در نسخهٔ اولیه، وجود `exp` اختیاری بود و نوع JSON فیلدهای `exp` و `sub` پیش از استخراج متنی (`->>`) بررسی نمی‌شد.
+- **اصلاح اعمال‌شده:**
+  1. فیلدهای `role`، `aud`، `iss` و `sub` همگی باید در JSON دارای نوع `'string'` باشند (`jsonb_typeof(v_claims -> '...') = 'string'`)؛ بنابراین مقادیر عددی، بولین، آرایه، شیء یا `null` برای `sub` بلافاصله رد می‌شوند.
+  2. رشتهٔ `sub` به‌عنوان شناسهٔ متنی کدر (`Opaque TEXT`) در بازهٔ `1..128` کاراکتر حفظ شده و هرگز به `UUID` تبدیل نمی‌شود.
+  3. فیلد `exp` **اجباری** (`NOT (v_claims ? 'exp')`) و الزاماً از نوع عددی JSON (`jsonb_typeof(v_claims -> 'exp') = 'number'`) است، باید مثبت و معتبر بوده و زمان آن اکیداً بزرگ‌تر از زمان جاری سرور (`to_timestamp(v_exp_epoch) > now()`) باشد.
 
-### ۲.۱. ترتیب توپولوژیک ایجاد جداول (Dependency Ordering)
-تمامی ۹ جدول دقیقاً به ترتیب وابستگی کلیدهای خارجی (`0` ارجاع رو به جلو یا حلقوی) ایجاد شده‌اند:
+### ۱.۳. یافتهٔ C — تفکیک دقیق نشست‌های کلاینت (`authenticated`/`anon`) از محیط سروری `service_role` در `public.is_jwt_authenticated_context()`
+- **علت ریشه‌ای:** در Supabase/PostgREST، درخواست‌های سمت سرور با کلید `service_role` نیز متغیر `request.jwt.claims` را با `{"role":"service_role",...}` پر می‌کنند. بررسی صرفِ غیرخالی بودن `request.jwt.claims` باعث می‌شد عملیات مشروع سروری با `service_role` به‌عنوان نشست عادی کلاینت تلقی شود.
+- **اصلاح اعمال‌شده:**
+  - اگر نقش فعلی دیتابیس (`current_user`) برابر با `'authenticated'` یا `'anon'` باشد، تابع **همواره `true`** برمی‌گرداند (حتی اگر `request.jwt.claims` خالی یا دستکاری شده باشد).
+  - اگر `request.jwt.claims` مقدار داشته باشد، تابع `true` برمی‌گرداند **مگر آنکه** نقش دیتابیس غیر از `authenticated`/`anon` بوده و ادعای `role` در JSON از نوع رشته و دقیقاً برابر با `'service_role'` باشد.
+  - در نتیجه، عملیات سروری `service_role` و مایگریشن‌ها (`is_jwt_authenticated_context() = false`) می‌توانند مستأجر (`tenants`)، نقش‌های سیستمی (`is_system = true`)، کاربران (`app_users`) و عضویت‌ها (`memberships`) را بدون تضعیف RLS یا تریگرهای کلاینت ایجاد کنند.
 
-| ترتیب | نام جدول | کلید اصلی (`PK`) | کلیدهای یکتای ترکیبی و دامنه (`UNIQUE`) | کلیدهای خارجی (`FOREIGN KEY`) و رفتار حذف | نقش معماری |
-| :---: | :--- | :--- | :--- | :--- | :--- |
-| **۱** | `public.tenants` | `id UUID` | `UNIQUE (slug)` | — | ریشهٔ ایزولاسیون چندمستأجری (شامل Seed اولیهٔ `arasb-diesel`) |
-| **۲** | `public.tenant_settings` | `tenant_id UUID` | `PRIMARY KEY (tenant_id)` | `tenant_id -> tenants(id) ON DELETE CASCADE` | تنظیمات محلی (`fa-IR`، `Asia/Tehran`) و سیاست‌های پشتیبانی مستأجر |
-| **۳** | `public.app_users` | `id UUID` | `UNIQUE (firebase_uid)` (`TEXT NOT NULL`) | — | نگاشت UUID داخلی دیتابیس به شناسهٔ متنی و کدر `firebase_uid` (`TEXT`) |
-| **۴** | `public.roles` | `id UUID` | `uq_roles_tenant_id_id (tenant_id, id)`<br>`uq_roles_tenant_name (tenant_id, name)` | `tenant_id -> tenants(id) ON DELETE CASCADE` | نقش‌های سیستمی (`is_system = true`) و سفارشی هر مستأجر |
-| **۵** | `public.permissions` | `id UUID` | `UNIQUE (key)` | — | کاتالوگ سراسری مجوزهای عملیات (`tenant.read`, `memberships.manage`, ...) |
-| **۶** | `public.role_permissions` | `(role_id, permission_id)` | `PRIMARY KEY (role_id, permission_id)` | `role_id -> roles(id) ON DELETE CASCADE`<br>`permission_id -> permissions(id) ON DELETE RESTRICT` | جدول واسط اتصال نقش‌های مستأجر به مجوزها |
-| **۷** | `public.memberships` | `id UUID` | `uq_memberships_tenant_id_id (tenant_id, id)`<br>`uq_memberships_tenant_user (tenant_id, app_user_id)` | `tenant_id -> tenants(id) ON DELETE CASCADE`<br>`app_user_id -> app_users(id) ON DELETE RESTRICT`<br>**Composite FK:** `(tenant_id, role_id) -> roles(tenant_id, id) ON DELETE RESTRICT` | عضویت کاربر در مستأجر با تضمین سطح دیتابیس که نقش تخصیص‌یافته متعلق به همان مستأجر است |
-| **۸** | `public.audit_logs` | `id UUID` | `uq_audit_logs_tenant_id_id (tenant_id, id)` | `tenant_id -> tenants(id) ON DELETE RESTRICT`<br>`actor_id -> app_users(id) ON DELETE SET NULL` | دفتر کل تغییرناپذیر (Append-Only) وقایع امنیتی و مدیریتی با سانسور اجباری رازها |
-| **۹** | `public.events` | `id UUID` | `uq_events_tenant_id_id (tenant_id, id)`<br>`uq_events_aggregate_sequence (tenant_id, aggregate_type, aggregate_id, sequence_no)`<br>`uq_events_tenant_idempotency (tenant_id, idempotency_key)` | `tenant_id -> tenants(id) ON DELETE RESTRICT` | دفتر کل تغییرناپذیر رویدادهای دامنه، آماده برای اتصال کلید خارجی ترکیبی جداول Outbox در فاز 0B |
+### ۱.۴. یافتهٔ D — اصلاح رفتار `DELETE` روی `app_users` و همگام‌سازی با دفتر کل Append-Only در `audit_logs`
+- **علت ریشه‌ای:**
+  1. در تریگر `BEFORE DELETE` در PostgreSQL، متغیر `NEW` برابر با `NULL` است؛ بنابراین `RETURN NEW` در انتهای `enforce_app_users_security()` باعث لغو بی‌صدا (`Silent Suppression`) در زمان حذف مجاز سروری می‌شد.
+  2. از سوی دیگر، ستون `audit_logs.actor_id` دارای کلید خارجی `REFERENCES public.app_users(id) ON DELETE SET NULL` است که هنگام حذف رکورد والد در `app_users`، یک `UPDATE` داخلی روی `audit_logs` اجرا می‌کند و بدون استثنای کنترل‌شده با تریگر Append-Only (`trg_audit_logs_immutable`) برخورد می‌کرد.
+- **اصلاح اعمال‌شده و سیاست نگهداری/ناشناس‌سازی (`Retention & Anonymization Policy`):**
+  1. در `enforce_app_users_security()`، در حالت `TG_OP = 'DELETE'` عبارت `RETURN OLD;` قرار داده شد (در حالی که برای نشست‌های کلاینت `authenticated`/`anon` همچنان با خطای `42501` مسدود است).
+  2. در تابع جدید `public.prevent_audit_logs_mutation()`، هرگونه `DELETE` یا `UPDATE` مستقیم روی `audit_logs` با خطای `ERR_IMMUTABLE_LEDGER` مسدود است؛ تنها استثنای مجاز، آبشار کلید خارجی `ON DELETE SET NULL` در محیط سروری (`NOT public.is_jwt_authenticated_context()`) است که در آن رکورد والد در `public.app_users` واقعاً حذف شده (`NOT EXISTS (SELECT 1 FROM public.app_users u WHERE u.id = OLD.actor_id)`)، مقدار `actor_id` از غیرتهی به `NULL` تغییر یافته و **تمامی ستون‌های دیگر `audit_logs` (`id`, `tenant_id`, `actor_type`, `action`, `resource_type`, `resource_id`, `request_id`, `metadata_redacted`, `created_at`) کاملاً بدون تغییر باقی مانده‌اند**.
+  3. **سیاست استاندارد چرخهٔ حیات کاربر (`05_DATABASE_DATA_MODEL_FA.md` §7):** در عملیات عادی، غیرفعال‌سازی کاربر از طریق `status = 'deactivated'` و پاکسازی فیلدهای هویتی انجام می‌شود؛ و در صورت اجرای حذف فیزیکی (`Hard Purge`) در سطح سرور پس از حذف عضویت‌ها، رکوردهای تاریخی `audit_logs` بدون خطا و با `actor_id = NULL` حفظ می‌شوند.
 
----
+### ۱.۵. یافتهٔ E — یکپارچگی سیاست‌های RLS و مجوزهای حداقل دسترسی (`tenant.read` و `roles.read`)
+- **اصلاح اعمال‌شده:** عبارت‌های `USING` در سیاست‌های `rls_tenants_select_member`، `rls_tenant_settings_select_member`، `rls_roles_select_member` و `rls_role_permissions_select_member` با توضیحات و اصل حداقل دسترسی همگام شدند تا به جای بررسی صرفِ عضویت، صراحتاً مجوزهای `public.has_tenant_permission(id, 'tenant.read')` و `public.has_tenant_permission(tenant_id, 'roles.read')` را بررسی کنند.
 
-## ۳. بررسی امنیتی RLS و دفاع در برابر ارتقای غیرمجاز دسترسی (Deliverable 3 — RLS Security Review)
-
-### ۳.۱. تضمین `firebase_uid` به‌عنوان رشتهٔ کدر (`TEXT`) و عدم استفاده از `auth.uid()`
-- ستون `public.app_users.firebase_uid` از نوع `TEXT NOT NULL UNIQUE` با محدودیت `CHECK (btrim(firebase_uid) <> '' AND char_length(firebase_uid) <= 128)` تعریف شده است.
-- در سراسر مایگریشن **صفر (`0`)** فراخوانی به `auth.uid()` و **صفر (`0`)** تبدیل نوع `::uuid` روی `sub` یا `firebase_uid` وجود دارد.
-
-### ۳.۲. مرز هویتی مورد اعتماد Firebase (`public.is_expected_firebase_project()`)
-تابع `public.is_expected_firebase_project()` پیش از ارزیابی هرگونه دسترسی، ادعاهای توکن JWT را بررسی می‌کند:
-1. `role = 'authenticated'` (الزام Supabase Third-Party Auth).
-2. `aud = public.expected_firebase_project_id()` (به‌طور پیش‌فرض `'gen-lang-client-0822250250'`).
-3. `iss = 'https://securetoken.google.com/' || public.expected_firebase_project_id()`.
-4. `sub` یک رشتهٔ غیرخالی تا سقف ۱۲۸ کاراکتر باشد.
-5. در صورت وجود ادعای عددی `exp`، زمان انقضا بزرگ‌تر از `now()` باشد.
-
-### ۳.۳. معماری دولایهٔ RLS (`RESTRICTIVE` + `PERMISSIVE`) و `FORCE ROW LEVEL SECURITY`
-- روی هر ۹ جدول، هم `ENABLE ROW LEVEL SECURITY` و هم `FORCE ROW LEVEL SECURITY` فعال شده است.
-- روی هر ۹ جدول یک سیاست محدودکنندهٔ پایه (`AS RESTRICTIVE FOR ALL`) با شرط `public.is_expected_firebase_project()` تعریف شده است؛ در نتیجه حتی اگر در آینده سیاست `PERMISSIVE` جدیدی اضافه شود، هیچ توکنی با `iss` یا `aud` نامعتبر قادر به عبور از لایهٔ اول RLS نخواهد بود.
-- تمامی توابع `SECURITY DEFINER` (`current_app_user_id`, `is_active_tenant_member`, `has_tenant_role`, `has_tenant_permission`, و توابع تریگر) دارای `SET search_path = pg_catalog, public` و `REVOKE ALL ON FUNCTION ... FROM PUBLIC` هستند تا در برابر حملات Search-Path Hijacking کاملاً ایمن باشند.
-
-### ۳.۴. تحلیل سناریوهای ارتقای غیرمجاز دسترسی (Privilege-Escalation Defenses)
-1. **جلوگیری از خود-تخصیصی عضویت یا ارتقای نقش خود (`Self-Escalation`):**
-   - سیاست‌های RLS روی `public.memberships` شرط `app_user_id <> public.current_app_user_id()` را در `INSERT`، `UPDATE` و `DELETE` اعمال می‌کنند.
-   - علاوه بر RLS، تریگر `trg_memberships_security` در سطح دیتابیس هرگونه تلاش کلاینت برای درج یا ویرایش رکورد عضویتِ خود (`NEW.app_user_id = current_app_user_id()`) را با خطای `ERR_PRIVILEGE_ESCALATION` متوقف می‌کند.
-2. **جلوگیری از اعطای نقش `tenant_owner` توسط ادمین‌های غیرمالک:**
-   - هم در سیاست RLS (`rls_memberships_insert_manage` / `rls_memberships_update_manage`) و هم در تریگر `trg_memberships_security`، تخصیص یا لغو نقش `tenant_owner` صرفاً زمانی مجاز است که کاربرِ عامل خود دارای نقش فعال `tenant_owner` در همان مستأجر باشد.
-3. **جلوگیری از تزریق نقش بین دو مستأجر (`Cross-Tenant Role Injection`):**
-   - کلید خارجی ترکیبی `fk_memberships_tenant_role FOREIGN KEY (tenant_id, role_id) REFERENCES public.roles(tenant_id, id)` در سطح موتور PostgreSQL تضمین می‌کند که هیچ عضویتی در مستأجر الف نمی‌تواند به `role_id` متعلق به مستأجر ب اشاره کند.
-4. **جلوگیری از دستکاری نقش‌های سیستمی و ساخت نقش سفارشی با مجوز بالاتر از خود:**
-   - تریگر `trg_roles_security` حذف یا تغییر نام نقش‌های سیستمی (`is_system = true`) را مسدود می‌کند.
-   - سیاست `rls_role_permissions_insert_manage` و تریگر `trg_role_permissions_security` تضمین می‌کنند که یک مدیر تنها می‌تواند مجوزهایی را به یک نقش سفارشی (`is_system = false`) بدهد که خودش هم‌اکنون در آن مستأجر داراست (`public.has_tenant_permission(r.tenant_id, p.key)`).
-5. **جلوگیری از نشت توکن‌ها/رازها و دستکاری لاگ‌های ممیزی (`audit_logs` & `events`):**
-   - تابع بازگشتی `public.jsonb_contains_sensitive_keys(JSONB)` در محدودیت `CHECK` جداول `audit_logs`، `events` و `tenant_settings` قرار گرفته و هرگونه کلید حساس (`password`, `secret`, `private_key`, `service_role_key`, `access_token`, `authorization`, ...) یا مقادیر متنی حاوی JWT خام (`eyJ...`)، هدر `Bearer ...`، کلید خصوصی PEM، کلید `AIza...` یا `sb_secret_...` را رد می‌کند.
-   - تریگرهای `trg_audit_logs_immutable` و `trg_events_immutable` هرگونه عملیات `UPDATE` یا `DELETE` روی `audit_logs` و `events` را مسدود می‌کنند.
+### ۱.۶. یافتهٔ F — ایمن‌سازی `public.expected_firebase_project_id()` در برابر بازنویسی سطح نشست (`Session Override`)
+- **علت ریشه‌ای:** خواندن `current_setting('app.expected_firebase_project_id', true)` می‌توانست در صورت امکان اجرای `SET` یا `set_config` در سطح نشست، مرز پروژهٔ Firebase را تغییر دهد.
+- **اصلاح اعمال‌شده:** تابع `public.expected_firebase_project_id()` (`SECURITY DEFINER SET search_path = pg_catalog, public`) دیگر از `current_setting(...)` استفاده **نمی‌کند**؛ بلکه صرفاً تنظیمات سطح دیتابیس ثبت‌شده توسط مالک دیتابیس در کاتالوگ سیستمی `pg_catalog.pg_db_role_setting` (`WHERE d.datname = current_database() AND s.setrole = 0`) را می‌خواند و در صورت عدم تعریف، مقدار پیش‌فرض `'gen-lang-client-0822250250'` را برمی‌گرداند. به این ترتیب:
+  1. هیچ نشست کلاینت یا تراکنشی با `SET LOCAL` یا `set_config('app.expected_firebase_project_id', ...)` قادر به تغییر شناسهٔ پروژهٔ Firebase نیست.
+  2. امکان تنظیم مستقل محیط‌های Staging و Production در سطح دیتابیس (`ALTER DATABASE ... SET app.expected_firebase_project_id = '...'` توسط `postgres`/Owner) کاملاً حفظ شده است.
 
 ---
 
-## ۴. مجموعه تست خودکار و اسکریپت بازتولیدپذیر PostgreSQL (Deliverable 4 — Test Suite & Reproducible Test Plan)
+## ۲. مانیفست تغییرات فایل‌ها و هش‌های SHA-256 (SHA-256 File-Change Manifest)
 
-1. **مجموعه تست واحد و شبیه‌ساز رفتاری اجراشده (`supabase/tests/0001_phase0_foundation_rbac_events.test.ts`):**
-   - شامل ۸ گروه تست خودکار (`node:test`) که ساختار نحوی SQL، توازن بلوک‌ها و پرانتزها، ترتیب توپولوژیک کلیدهای خارجی، عدم وجود `auth.uid()` یا Cast به UUID، فعال بودن `ENABLE`/`FORCE ROW LEVEL SECURITY` و سیاست‌های `AS RESTRICTIVE` روی هر ۹ جدول، سناریوهای مثبت و منفی `is_expected_firebase_project()`، ماتریس ایزولاسیون بین مستأجر الف و ب، ۱۰ سناریوی ارتقای غیرمجاز دسترسی، و سانسور کلیدهای حساس در `jsonb_contains_sensitive_keys()` را آزمایش می‌کند.
-2. **اسکریپت تست یکپارچگی PostgreSQL (`supabase/tests/0001_phase0_foundation_rls_isolation_test.sql`):**
-   - اسکریپت تراکنشی (`BEGIN;` ... `ROLLBACK;`) آمادهٔ اجرا با `psql -v ON_ERROR_STOP=1` روی موتور PostgreSQL/Supabase برای تست زندهٔ تغییر نقش (`SET LOCAL ROLE authenticated`) و `request.jwt.claims`.
-
----
-
-## ۵. مانیفست تغییرات فایل‌ها (Deliverable 5 — File-Change Manifest)
-
-### ۵.۱. فایل‌های ایجادشده در واحد `U0-1`
-| ردیف | مسیر فایل | وضعیت | هش SHA-256 |
+### ۲.۱. چهار فایل مجاز اصلاح‌شده در این مأموریت (`U0-1 Remediation Scope`)
+| ردیف | مسیر فایل | وضعیت | هش SHA-256 جدید |
 | :---: | :--- | :---: | :--- |
-| ۱ | `/supabase/migrations/0001_phase0_foundation_rbac_events.sql` | `CREATED` | `2dda19af520bb0af4cb08cc87acdf977c98633a9a3c76172faf04e0160883a70` |
-| ۲ | `/supabase/tests/0001_phase0_foundation_rls_isolation_test.sql` | `CREATED` | `21d74fc92b262d7bd04358cabe6302d2dee94ad331ed3312c6d5153d20072889` |
-| ۳ | `/supabase/tests/0001_phase0_foundation_rbac_events.test.ts` | `CREATED` | `0cb63d0854e56663f75d760a96e0019fc199cb9f669abefc67cc3e09d1478c2c` |
-| ۴ | `/U0_1_FOUNDATION_SCHEMA_VALIDATION_REPORT_FA.md` | `CREATED` | *(گزارش حاضر)* |
+| **۱** | `/supabase/migrations/0001_phase0_foundation_rbac_events.sql` | `MODIFIED` | `b037fe8c7d4686cfb50a487b7b36543e4438c54dee3326c02a3706059895a5ed` |
+| **۲** | `/supabase/tests/0001_phase0_foundation_rls_isolation_test.sql` | `MODIFIED` | `ee0cac1bdbf39f70b7752902ff43ec3e22262b3d5b50f004f2d88cdd6e5e51ba` |
+| **۳** | `/supabase/tests/0001_phase0_foundation_rbac_events.test.ts` | `MODIFIED` | `80ed7dfdb2cd85619e85087360b9e1cf3c04b8c05f1f6817b6d1b50d6f85c5c8` |
+| **۴** | `/U0_1_FOUNDATION_SCHEMA_VALIDATION_REPORT_FA.md` | `MODIFIED` | *(ثبت‌شده در جدول نهایی تحویل)* |
 
-### ۵.۲. گواهی عدم تغییر فایل‌های موجود مخزن (Untouched Baseline Files)
+### ۲.۲. گواهی عدم تغییر سایر فایل‌های مخزن (`Untouched Baseline Verification`)
 | مسیر فایل | هش SHA-256 (تغییرنکرده) | وضعیت |
 | :--- | :--- | :---: |
 | `/package.json` | `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e` | `UNCHANGED` |
@@ -103,27 +74,38 @@
 
 ---
 
-## ۶. گزارش اعتبارسنجی با تفکیک دقیق تست‌های اجراشده و مشخص‌شده (Deliverable 6 — Validation Report)
+## ۳. ماتریس تفکیک دقیق تست‌های اجراشده در برابر تست‌های مشخص‌شده (Executed-vs-Specified Test Matrix)
 
-| ردیف | بررسی / آزمون | نوع اجرا (`Executed` vs. `Specified`) | دستور / ابزار | نتیجه |
-| :---: | :--- | :---: | :--- | :---: |
-| **۱** | اعتبارسنجی ساختار نحوی SQL، توازن بلوک‌ها و دامنهٔ دقیق ۹ جدول پایه | **EXECUTED LOCALLY** | `./node_modules/.bin/tsx --test supabase/tests/0001_phase0_foundation_rbac_events.test.ts` (Subtest 1) | **`PASS`** |
-| **۲** | بررسی ترتیب توپولوژیک کلیدهای خارجی و محدودیت‌های ترکیبی `(tenant_id, id)` و `(tenant_id, role_id)` | **EXECUTED LOCALLY** | `./node_modules/.bin/tsx --test supabase/tests/0001_phase0_foundation_rbac_events.test.ts` (Subtest 2) | **`PASS`** |
-| **۳** | بررسی عدم استفاده از `auth.uid()`، عدم Cast `firebase_uid`/`sub` به UUID و بررسی مرز `iss`/`aud`/`role` | **EXECUTED LOCALLY** | `./node_modules/.bin/tsx --test supabase/tests/0001_phase0_foundation_rbac_events.test.ts` (Subtests 3 & 5) | **`PASS`** |
-| **۴** | بررسی فعال بودن `ENABLE` + `FORCE ROW LEVEL SECURITY`، سیاست‌های `AS RESTRICTIVE` و قفل `search_path` روی تمام توابع `SECURITY DEFINER` | **EXECUTED LOCALLY** | `./node_modules/.bin/tsx --test supabase/tests/0001_phase0_foundation_rbac_events.test.ts` (Subtest 4) | **`PASS`** |
-| **۵** | شبیه‌سازی ماتریس ایزولاسیون مثبت و منفی بین دو مستأجر و ۱۰ سناریوی ضدِ ارتقای غیرمجاز دسترسی + سانسور رازها در JSONB | **EXECUTED LOCALLY** | `./node_modules/.bin/tsx --test supabase/tests/0001_phase0_foundation_rbac_events.test.ts` (Subtests 6, 7 & 8) | **`PASS`** (`8/8 passed`) |
-| **۶** | تایپ‌چک سراسری TypeScript و تست واحد `/api/health` و بیلد پروژه | **EXECUTED LOCALLY** | `npm run lint` + `./node_modules/.bin/tsx api/health.test.ts` + `compile_applet` | **`PASS`** |
-| **۷** | اجرای زندهٔ DDL و اسکریپت `0001_phase0_foundation_rls_isolation_test.sql` روی موتور دیتابیس PostgreSQL / Supabase | **SPECIFIED ONLY (`NOT EXECUTED`)** | نیازمند باینری محلی `psql`/`postgres` (موجود نیست در کانتینر) یا اتصال به دیتابیس ابری Supabase (ممنوع در مجوز فعلی `U0-1 ONLY`) | **`BLOCKED`** *(By Environment & Non-Cloud Boundary)* |
+> **اصل شفافیت ممیزی:** مجموعه تست TypeScript (`0001_phase0_foundation_rbac_events.test.ts`) متن دقیق فایل SQL و شبیه‌ساز مرجع منطق توابع را بررسی می‌کند و جایگزین اجرای زنده روی موتور PostgreSQL نیست. به دلیل عدم وجود باینری محلی `postgres`/`psql` در کانتینر و ممنوعیت اتصال به دیتابیس ابری در این مأموریت، اجرای زندهٔ اسکریپت SQL دارای وضعیت **`BLOCKED`** است.
+
+| ردیف | عنوان بررسی / سناریوی تست | دستهٔ اعتبارسنجی | وضعیت اجرا | نتیجه |
+| :---: | :--- | :--- | :---: | :---: |
+| **۱** | توازن نحوی SQL، بلوک‌های `$$`، پرانتزها، تراکنش `BEGIN/COMMIT` و دامنهٔ دقیق ۹ جدول در فایل مایگریشن و فایل تست SQL | **Static SQL Source Check** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۲** | ترتیب توپولوژیک کلیدهای خارجی و محدودیت‌های یکتایی ترکیبی `(tenant_id, id)` و `(tenant_id, role_id)` | **Static SQL Source Check** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۳** | محافظت نوعی (`CASE WHEN jsonb_typeof ...`) پیش از `jsonb_each` و `jsonb_array_elements` و پیمایش ایمن اسکالرها، اشیاء خالی، آرایه‌های تودرتو و آرایه‌های ترکیبی (یافتهٔ A) | **Static SQL Check + Simulated Logic Test** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۴** | الزام وجود `exp` عددی معتبر (`jsonb_typeof = 'number'`)، رد `exp` مفقود/رشته‌ای/منقضی، و الزام نوع رشته‌ای برای `sub` کدر غیر UUID (یافتهٔ B) | **Static SQL Check + Simulated Logic Test** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۵** | تفکیک `service_role` از نشست‌های `authenticated`/`anon` در `is_jwt_authenticated_context()` (یافتهٔ C) | **Static SQL Check + Simulated Logic Test** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۶** | بازگرداندن `OLD` در حذف مجاز سروری `app_users` و همگام‌سازی آبشار `ON DELETE SET NULL` در `prevent_audit_logs_mutation()` (یافتهٔ D) | **Static SQL Check** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۷** | تطابق کامل سیاست‌های RLS جداول `tenants`, `tenant_settings`, `roles`, `role_permissions` با مجوزهای حداقل دسترسی `tenant.read` و `roles.read` (یافتهٔ E) | **Static SQL Check** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۸** | خواندن `expected_firebase_project_id()` صرفاً از `pg_catalog.pg_db_role_setting` و حذف `current_setting()` جهت جلوگیری از Session Override (یافتهٔ F) | **Static SQL Check** (`tsx --test`) | `EXECUTED LOCALLY` | **`PASS`** |
+| **۹** | تایپ‌چک TypeScript (`tsc --noEmit`)، بیلد برنامه (`compile_applet`) و تست واحد `/api/health` | **Local Build & Contract Check** | `EXECUTED LOCALLY` | **`PASS`** |
+| **۱۰** | اجرای زندهٔ `0001_phase0_foundation_rbac_events.sql` و ۱۲ سناریوی `0001_phase0_foundation_rls_isolation_test.sql` روی موتور دیتابیس PostgreSQL (`psql`) | **Live PostgreSQL Engine Execution** | `SPECIFIED ONLY (NOT RUN)` | **`BLOCKED`** *(No local `psql`/`postgres` binary in container; cloud DB connection prohibited)* |
 
 ---
 
-## ۷. فهرست تصمیمات معماری باز یا نیازمند تایید در گام‌های بعدی (Deliverable 7 — Unresolved Architectural Decisions)
+## ۴. ریسک‌های باقی‌مانده و تصمیمات باز (Remaining Risks & Unresolved Decisions)
 
-هیچ ابهام مسدودکننده‌ای برای واحد `U0-1` وجود ندارد. تنها دو نکتهٔ حاکمیتی برای واحدهای بعدی (`U0-2` و `Phase 0B`) ثبت می‌شود:
-1. **نحوهٔ پیکربندی شناسهٔ پروژهٔ Firebase در محیط‌های چندگانه (`Staging` در برابر `Production`):**
-   - در تابع `public.expected_firebase_project_id()`، مقدار پیش‌فرض روی پروژهٔ فعلی کارفرما (`'gen-lang-client-0822250250'`) قفل شده و در عین حال امکان بازنویسی امن در سطح دیتابیس از طریق `ALTER DATABASE ... SET app.expected_firebase_project_id = '...'` فراهم شده است تا در صورت تفکیک پروژهٔ Firebase پروداکشن نیازی به بازنویسی سیاست‌های RLS نباشد.
-2. **مجوز نصب بسته‌های سروری برای واحد `U0-2`:**
-   - برای اجرای واحد بعدی (`U0-2: Server-Side Firebase Token Verification & Tenant RBAC Context`)، تصمیم کارفرما دربارهٔ مجوز نصب بسته‌های سروری (`firebase-admin` و `@supabase/supabase-js`) یا پیاده‌سازی مبتنی بر Web Crypto / JWK استاندارد و آداپتور تزریق‌پذیر پیش از شروع `U0-2` دریافت خواهد شد.
+1. **عدم اجرای زنده روی موتور PostgreSQL در داخل کانتینر فعلی (`BLOCKED`):**
+   - با وجود بررسی کامل ساختار کد SQL و شبیه‌سازی منطق توابع در TypeScript، تایید نهایی اجرای موتور PostgreSQL نیازمند اجرای دستورات زیر روی یک نمونهٔ محلی یا Staging مجاز PostgreSQL/Supabase پس از تایید کارفرما است:
+     ```bash
+     psql -v ON_ERROR_STOP=1 -f supabase/migrations/0001_phase0_foundation_rbac_events.sql
+     psql -v ON_ERROR_STOP=1 -f supabase/tests/0001_phase0_foundation_rls_isolation_test.sql
+     ```
+2. **نحوهٔ پیکربندی شناسهٔ پروژهٔ Firebase در محیط‌های غیرپیش‌فرض:**
+   - در صورتی که در محیط Staging یا Production از پروژهٔ Firebase متفاوتی نسبت به `'gen-lang-client-0822250250'` استفاده شود، مالک دیتابیس باید یک بار دستور سطح دیتابیس زیر را اجرا کند:
+     ```sql
+     ALTER DATABASE postgres SET app.expected_firebase_project_id = '<target-firebase-project-id>';
+     ```
 
 ---
 

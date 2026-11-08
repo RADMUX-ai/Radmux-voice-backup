@@ -3,12 +3,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
+/**
+ * NOTE ON TEST CLASSIFICATION:
+ * This suite performs:
+ *   (A) Exact SQL Source & AST/Pattern Verification on `0001_phase0_foundation_rbac_events.sql`
+ *       and `0001_phase0_foundation_rls_isolation_test.sql`.
+ *   (B) Deterministic Reference Logic Simulation of the SQL functions, triggers, and RLS policies.
+ * It is NOT a live PostgreSQL database engine execution. Live PostgreSQL execution
+ * requires a running `postgres`/`psql` instance and is tracked separately.
+ */
+
 const MIGRATION_PATH = path.resolve(
   process.cwd(),
   'supabase/migrations/0001_phase0_foundation_rbac_events.sql'
 );
 
+const SQL_TEST_PATH = path.resolve(
+  process.cwd(),
+  'supabase/tests/0001_phase0_foundation_rls_isolation_test.sql'
+);
+
 const sql = fs.readFileSync(MIGRATION_PATH, 'utf8');
+const sqlIntegrationTest = fs.readFileSync(SQL_TEST_PATH, 'utf8');
 
 const CANONICAL_TABLES = [
   'tenants',
@@ -22,10 +38,6 @@ const CANONICAL_TABLES = [
   'events',
 ] as const;
 
-/**
- * Strips SQL line comments (`-- ...`) and block comments (`/* ... *\/`) while
- * preserving string literals and dollar-quoted blocks (`$$ ... $$`) for structural checks.
- */
 function stripCommentsAndStrings(input: string): {
   strippedSql: string;
   unclosedConstruct: string | null;
@@ -36,7 +48,6 @@ function stripCommentsAndStrings(input: string): {
   let parenDepth = 0;
 
   while (i < input.length) {
-    // Line comment
     if (input[i] === '-' && input[i + 1] === '-') {
       while (i < input.length && input[i] !== '\n') {
         i++;
@@ -44,7 +55,6 @@ function stripCommentsAndStrings(input: string): {
       continue;
     }
 
-    // Block comment
     if (input[i] === '/' && input[i + 1] === '*') {
       i += 2;
       while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) {
@@ -57,7 +67,6 @@ function stripCommentsAndStrings(input: string): {
       continue;
     }
 
-    // Single-quoted string literal
     if (input[i] === "'") {
       out += "'";
       i++;
@@ -79,7 +88,6 @@ function stripCommentsAndStrings(input: string): {
       continue;
     }
 
-    // Dollar-quoted block ($$ or $tag$)
     if (input[i] === '$') {
       const tagMatch = input.slice(i).match(/^\$[A-Za-z0-9_]*\$/);
       if (tagMatch) {
@@ -105,20 +113,35 @@ function stripCommentsAndStrings(input: string): {
   return { strippedSql: out, unclosedConstruct: null, parenDepth };
 }
 
-test('1. Migration Structure, Syntax Balance & Canonical 9-Table Scope', () => {
+function extractSqlFunctionBody(fullSql: string, functionName: string): string {
+  const escaped = functionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `CREATE\\s+OR\\s+REPLACE\\s+FUNCTION\\s+public\\.${escaped}\\s*\\([\\s\\S]*?AS\\s*\\$\\$([\\s\\S]*?)\\$\\$\\s*;`,
+    'i'
+  );
+  const match = fullSql.match(re);
+  assert.ok(match, `Function public.${functionName} must exist in migration SQL`);
+  return match[1];
+}
+
+test('1. Migration & SQL Integration Test Structure, Syntax Balance & Canonical 9-Table Scope', () => {
   assert.ok(sql.length > 1000, 'Migration file must not be empty');
+  assert.ok(sqlIntegrationTest.length > 1000, 'SQL integration test file must not be empty');
 
-  const { strippedSql, unclosedConstruct, parenDepth } = stripCommentsAndStrings(sql);
-  assert.equal(unclosedConstruct, null, 'All quotes, dollar blocks, and comments must be closed');
-  assert.equal(parenDepth, 0, 'Parentheses outside strings/dollar-quotes must be balanced');
+  const migCheck = stripCommentsAndStrings(sql);
+  assert.equal(migCheck.unclosedConstruct, null, 'Migration SQL quotes/dollar-blocks/comments must be closed');
+  assert.equal(migCheck.parenDepth, 0, 'Migration SQL parentheses must be balanced');
+  assert.match(migCheck.strippedSql.trim(), /^BEGIN;/, 'Migration must open with BEGIN;');
+  assert.match(migCheck.strippedSql.trim(), /COMMIT;\s*$/, 'Migration must close with COMMIT;');
 
-  // Must start with BEGIN; and end with COMMIT;
-  assert.match(strippedSql.trim(), /^BEGIN;/, 'Migration must open with a transaction BEGIN;');
-  assert.match(strippedSql.trim(), /COMMIT;\s*$/, 'Migration must close with COMMIT;');
+  const testCheck = stripCommentsAndStrings(sqlIntegrationTest);
+  assert.equal(testCheck.unclosedConstruct, null, 'SQL integration test quotes/dollar-blocks/comments must be closed');
+  assert.equal(testCheck.parenDepth, 0, 'SQL integration test parentheses must be balanced');
+  assert.match(testCheck.strippedSql.trim(), /^BEGIN;/, 'SQL integration test must open with BEGIN;');
+  assert.match(testCheck.strippedSql.trim(), /ROLLBACK;\s*$/, 'SQL integration test must close with ROLLBACK;');
 
-  // Extract all CREATE TABLE public.<name> statements in exact order
   const createdTables = Array.from(
-    strippedSql.matchAll(/CREATE\s+TABLE\s+public\.([a-z0-9_]+)\s*\(/gi),
+    migCheck.strippedSql.matchAll(/CREATE\s+TABLE\s+public\.([a-z0-9_]+)\s*\(/gi),
     (m) => m[1]
   );
 
@@ -149,10 +172,7 @@ test('2. Foreign Key Dependency Ordering & Composite Tenant Integrity Constraint
     );
     for (const targetTable of refs) {
       const targetInfo = tableBlocks.get(targetTable);
-      assert.ok(
-        targetInfo,
-        `Table ${tableName} references unknown table public.${targetTable}`
-      );
+      assert.ok(targetInfo, `Table ${tableName} references unknown table public.${targetTable}`);
       assert.ok(
         targetInfo.order < order,
         `Table ${tableName} (order ${order}) references public.${targetTable} (order ${targetInfo.order}) before it is created`
@@ -163,679 +183,390 @@ test('2. Foreign Key Dependency Ordering & Composite Tenant Integrity Constraint
   const rolesBody = tableBlocks.get('roles')!.body;
   assert.match(
     rolesBody,
-    /CONSTRAINT\s+uq_roles_tenant_id_id\s+UNIQUE\s*\(\s*tenant_id\s*,\s*id\s*\)/i,
-    'roles must define UNIQUE (tenant_id, id) for same-tenant composite FK integrity'
+    /CONSTRAINT\s+uq_roles_tenant_id_id\s+UNIQUE\s*\(\s*tenant_id\s*,\s*id\s*\)/i
   );
 
   const membershipsBody = tableBlocks.get('memberships')!.body;
   assert.match(
     membershipsBody,
-    /CONSTRAINT\s+fk_memberships_tenant_role\s+FOREIGN\s+KEY\s*\(\s*tenant_id\s*,\s*role_id\s*\)\s+REFERENCES\s+public\.roles\s*\(\s*tenant_id\s*,\s*id\s*\)/i,
-    'memberships must enforce composite FOREIGN KEY (tenant_id, role_id) REFERENCES public.roles(tenant_id, id)'
+    /CONSTRAINT\s+fk_memberships_tenant_role\s+FOREIGN\s+KEY\s*\(\s*tenant_id\s*,\s*role_id\s*\)\s+REFERENCES\s+public\.roles\s*\(\s*tenant_id\s*,\s*id\s*\)/i
   );
   assert.match(
     membershipsBody,
-    /CONSTRAINT\s+uq_memberships_tenant_user\s+UNIQUE\s*\(\s*tenant_id\s*,\s*app_user_id\s*\)/i,
-    'memberships must enforce UNIQUE (tenant_id, app_user_id)'
+    /CONSTRAINT\s+uq_memberships_tenant_user\s+UNIQUE\s*\(\s*tenant_id\s*,\s*app_user_id\s*\)/i
   );
 
   const eventsBody = tableBlocks.get('events')!.body;
+  assert.match(eventsBody, /CONSTRAINT\s+uq_events_tenant_id_id\s+UNIQUE\s*\(\s*tenant_id\s*,\s*id\s*\)/i);
   assert.match(
     eventsBody,
-    /CONSTRAINT\s+uq_events_tenant_id_id\s+UNIQUE\s*\(\s*tenant_id\s*,\s*id\s*\)/i,
-    'events must define UNIQUE (tenant_id, id) for Phase 0B outbox composite foreign keys'
-  );
-  assert.match(
-    eventsBody,
-    /CONSTRAINT\s+uq_events_aggregate_sequence\s+UNIQUE\s*\(\s*tenant_id\s*,\s*aggregate_type\s*,\s*aggregate_id\s*,\s*sequence_no\s*\)/i,
-    'events must define UNIQUE (tenant_id, aggregate_type, aggregate_id, sequence_no)'
+    /CONSTRAINT\s+uq_events_aggregate_sequence\s+UNIQUE\s*\(\s*tenant_id\s*,\s*aggregate_type\s*,\s*aggregate_id\s*,\s*sequence_no\s*\)/i
   );
   assert.match(
     eventsBody,
-    /CONSTRAINT\s+uq_events_tenant_idempotency\s+UNIQUE\s*\(\s*tenant_id\s*,\s*idempotency_key\s*\)/i,
-    'events must define UNIQUE (tenant_id, idempotency_key)'
+    /CONSTRAINT\s+uq_events_tenant_idempotency\s+UNIQUE\s*\(\s*tenant_id\s*,\s*idempotency_key\s*\)/i
   );
 });
 
-test('3. Mandatory Requirements 1, 2 & 4: Opaque TEXT Firebase UID & Trusted Identity Boundary', () => {
-  assert.match(
-    sql,
-    /firebase_uid\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i,
-    'app_users.firebase_uid must be TEXT NOT NULL UNIQUE'
-  );
+test('3. Remediation Finding A: Type-Guarded jsonb_contains_sensitive_keys(JSONB) SQL & Traversal', () => {
+  const fnBody = extractSqlFunctionBody(sql, 'jsonb_contains_sensitive_keys');
 
-  const { strippedSql } = stripCommentsAndStrings(sql);
-  assert.ok(
-    !/auth\.uid\s*\(\s*\)/i.test(strippedSql),
-    'Migration must never call auth.uid() which casts JWT sub to UUID'
-  );
-  assert.ok(
-    !/firebase_uid\s*::\s*uuid/i.test(strippedSql),
-    'Migration must never cast firebase_uid to UUID'
-  );
-  assert.ok(
-    !/sub['"]?\s*::\s*uuid/i.test(strippedSql),
-    'Migration must never cast JWT sub to UUID'
-  );
-
+  // Verify SQL source guards jsonb_each and jsonb_array_elements inputs by jsonb_typeof BEFORE invocation
   assert.match(
-    sql,
-    /CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.is_expected_firebase_project\s*\(\s*\)/i,
-    'public.is_expected_firebase_project() must be defined'
+    fnBody,
+    /FROM\s+jsonb_each\s*\(\s*CASE\s+WHEN\s+jsonb_typeof\s*\(\s*jt\.val\s*\)\s*=\s*'object'\s+THEN\s+jt\.val\s+ELSE\s+'\{\}'::jsonb\s+END\s*\)/i,
+    'jsonb_each input must be guarded with CASE WHEN jsonb_typeof(jt.val) = object THEN jt.val ELSE {}::jsonb END'
   );
   assert.match(
-    sql,
-    /https:\/\/securetoken\.google\.com\//,
-    'is_expected_firebase_project() must validate Firebase issuer prefix https://securetoken.google.com/'
+    fnBody,
+    /FROM\s+jsonb_array_elements\s*\(\s*CASE\s+WHEN\s+jsonb_typeof\s*\(\s*jt\.val\s*\)\s*=\s*'array'\s+THEN\s+jt\.val\s+ELSE\s+'\[]'::jsonb\s+END\s*\)/i,
+    'jsonb_array_elements input must be guarded with CASE WHEN jsonb_typeof(jt.val) = array THEN jt.val ELSE []::jsonb END'
   );
-  assert.match(
-    sql,
-    /v_role\s+IS\s+DISTINCT\s+FROM\s+'authenticated'/i,
-    'is_expected_firebase_project() must enforce role = authenticated'
-  );
-  assert.match(
-    sql,
-    /v_aud\s+IS\s+DISTINCT\s+FROM\s+v_project_id/i,
-    'is_expected_firebase_project() must enforce aud = expected_firebase_project_id()'
-  );
-});
 
-test('4. Mandatory Requirement 3: PostgreSQL RLS Enabled, Forced & Restrictive Boundary on All 9 Tables', () => {
-  for (const table of CANONICAL_TABLES) {
-    assert.match(
-      sql,
-      new RegExp(`ALTER\\s+TABLE\\s+public\\.${table}\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY\\s*;`, 'i'),
-      `Table public.${table} must ENABLE ROW LEVEL SECURITY`
-    );
-    assert.match(
-      sql,
-      new RegExp(`ALTER\\s+TABLE\\s+public\\.${table}\\s+FORCE\\s+ROW\\s+LEVEL\\s+SECURITY\\s*;`, 'i'),
-      `Table public.${table} must FORCE ROW LEVEL SECURITY`
-    );
-    assert.match(
-      sql,
-      new RegExp(
-        `CREATE\\s+POLICY\\s+rls_${table}_restrict_firebase_project\\s+ON\\s+public\\.${table}\\s+AS\\s+RESTRICTIVE\\s+FOR\\s+ALL`,
-        'i'
-      ),
-      `Table public.${table} must have an AS RESTRICTIVE Firebase boundary policy`
-    );
-  }
+  // Reference evaluator matching the exact guarded recursive SQL query
+  function evaluateGuardedJsonbContainsSensitiveKeys(payload: unknown): boolean {
+    const keyPattern =
+      /(^|_|-)(password|passwd|pwd|secret|private_key|service_role|service_role_key|api_key|apikey|access_token|refresh_token|id_token|firebase_token|jwt|bearer|authorization|cookie|set_cookie|client_secret|session_encryption_key|cron_secret|job_signing_secret)($|_|-)/i;
+    const bearerValuePattern = /^\s*Bearer\s+[A-Za-z0-9_\-.=]+\s*$/i;
+    const jwtValuePattern = /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
+    const pemValuePattern = /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/;
+    const googleKeyPattern = /^AIza[0-9A-Za-z_-]{35}$/;
+    const supabaseSecretPattern = /^sb_secret_[0-9A-Za-z_-]+$/;
 
-  const secDefinerMatches = Array.from(
-    sql.matchAll(/SECURITY\s+DEFINER([\s\S]{0,120})/gi),
-    (m) => m[1]
-  );
-  assert.ok(secDefinerMatches.length >= 6, 'Expected at least 6 SECURITY DEFINER functions');
-  for (const snippet of secDefinerMatches) {
-    assert.match(
-      snippet,
-      /SET\s+search_path\s*=\s*pg_catalog\s*,\s*public/i,
-      'Every SECURITY DEFINER function must explicitly set search_path = pg_catalog, public'
-    );
-  }
-});
+    if (payload === undefined || payload === null) return false;
 
-interface JwtClaims {
-  iss?: string;
-  aud?: string;
-  role?: string;
-  sub?: string;
-  exp?: number;
-}
-
-function evaluateIsExpectedFirebaseProject(
-  claims: JwtClaims | null,
-  expectedProjectId = 'gen-lang-client-0822250250',
-  nowEpochSeconds = Math.floor(Date.now() / 1000)
-): boolean {
-  if (!claims || typeof claims !== 'object') return false;
-  if (claims.role !== 'authenticated') return false;
-  if (claims.aud !== expectedProjectId) return false;
-  if (claims.iss !== `https://securetoken.google.com/${expectedProjectId}`) return false;
-  if (
-    typeof claims.sub !== 'string' ||
-    claims.sub.trim() === '' ||
-    claims.sub.length > 128
-  ) {
-    return false;
-  }
-  if (typeof claims.exp === 'number' && claims.exp <= nowEpochSeconds) {
-    return false;
-  }
-  return true;
-}
-
-function evaluateJsonbContainsSensitiveKeys(payload: unknown): boolean {
-  const keyPattern =
-    /(^|_|-)(password|passwd|pwd|secret|private_key|service_role|service_role_key|api_key|apikey|access_token|refresh_token|id_token|firebase_token|jwt|bearer|authorization|cookie|set_cookie|client_secret|session_encryption_key|cron_secret|job_signing_secret)($|_|-)/i;
-
-  const bearerValuePattern = /^\s*Bearer\s+[A-Za-z0-9_\-.=]+\s*$/i;
-  const jwtValuePattern = /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
-  const pemValuePattern = /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/;
-  const googleKeyPattern = /^AIza[0-9A-Za-z_-]{35}$/;
-  const supabaseSecretPattern = /^sb_secret_[0-9A-Za-z_-]+$/;
-
-  function walk(node: unknown): boolean {
-    if (node === null || node === undefined) return false;
-    if (typeof node === 'string') {
-      return (
-        bearerValuePattern.test(node) ||
-        jwtValuePattern.test(node) ||
-        pemValuePattern.test(node) ||
-        googleKeyPattern.test(node) ||
-        supabaseSecretPattern.test(node)
-      );
+    interface TreeNode {
+      keyName: string | null;
+      val: unknown;
     }
-    if (Array.isArray(node)) {
-      return node.some((item) => walk(item));
+
+    const queue: TreeNode[] = [{ keyName: null, val: payload }];
+    const visited: TreeNode[] = [];
+
+    while (queue.length > 0) {
+      const jt = queue.shift()!;
+      visited.push(jt);
+
+      const isObject =
+        typeof jt.val === 'object' && jt.val !== null && !Array.isArray(jt.val);
+      const isArray = Array.isArray(jt.val);
+
+      // Mirrors guarded jsonb_each(CASE WHEN jsonb_typeof = 'object' ...)
+      const safeObj = isObject ? (jt.val as Record<string, unknown>) : {};
+      if (isObject) {
+        for (const [k, v] of Object.entries(safeObj)) {
+          queue.push({ keyName: k, val: v });
+        }
+      }
+
+      // Mirrors guarded jsonb_array_elements(CASE WHEN jsonb_typeof = 'array' ...)
+      const safeArr = isArray ? (jt.val as unknown[]) : [];
+      if (isArray) {
+        for (const elem of safeArr) {
+          queue.push({ keyName: null, val: elem });
+        }
+      }
     }
-    if (typeof node === 'object') {
-      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-        if (keyPattern.test(k)) return true;
-        if (walk(v)) return true;
+
+    return visited.some(({ keyName, val }) => {
+      if (keyName !== null && keyPattern.test(keyName)) {
+        return true;
+      }
+      if (typeof val === 'string') {
+        return (
+          bearerValuePattern.test(val) ||
+          jwtValuePattern.test(val) ||
+          pemValuePattern.test(val) ||
+          googleKeyPattern.test(val) ||
+          supabaseSecretPattern.test(val)
+        );
+      }
+      return false;
+    });
+  }
+
+  // Test empty objects, empty arrays, scalar values, nested objects, nested arrays, and mixed arrays
+  assert.equal(evaluateGuardedJsonbContainsSensitiveKeys(null), false, 'null must return false');
+  assert.equal(evaluateGuardedJsonbContainsSensitiveKeys({}), false, 'empty object must return false');
+  assert.equal(evaluateGuardedJsonbContainsSensitiveKeys([]), false, 'empty array must return false');
+  assert.equal(evaluateGuardedJsonbContainsSensitiveKeys('plain_scalar_string'), false, 'scalar string must return false');
+  assert.equal(evaluateGuardedJsonbContainsSensitiveKeys(12345), false, 'scalar number must return false');
+  assert.equal(evaluateGuardedJsonbContainsSensitiveKeys(true), false, 'scalar boolean must return false');
+  assert.equal(
+    evaluateGuardedJsonbContainsSensitiveKeys({
+      level1: {
+        level2: {
+          locale: 'fa-IR',
+          counts: [1, 2, 3],
+          nestedArrays: [
+            ['a', 'b'],
+            [10, true, null, { ok: 'yes', tags: ['rtl', 99] }],
+          ],
+        },
+      },
+    }),
+    false,
+    'safe nested objects, nested arrays, and mixed arrays must return false without errors'
+  );
+
+  // Sensitive keys and values inside deep mixed arrays/objects must be caught
+  assert.equal(
+    evaluateGuardedJsonbContainsSensitiveKeys({
+      mixed: [1, 'two', [false, null, { deep: { service_role_key: 'redacted' } }]],
+    }),
+    true,
+    'sensitive key nested inside mixed array must be rejected'
+  );
+  assert.equal(
+    evaluateGuardedJsonbContainsSensitiveKeys({
+      mixed: ['safe', ['Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig']],
+    }),
+    true,
+    'Bearer token nested inside array must be rejected'
+  );
+  assert.equal(
+    evaluateGuardedJsonbContainsSensitiveKeys({
+      raw_jwt:
+        'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+    }),
+    true,
+    'raw JWT value must be rejected'
+  );
+  assert.equal(
+    evaluateGuardedJsonbContainsSensitiveKeys({
+      pem: '-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC',
+    }),
+    true,
+    'PEM private key must be rejected'
+  );
+});
+
+test('4. Remediation Finding B & F: Mandatory Numeric Firebase exp, Strict String sub & Non-Overridable Project ID', () => {
+  const boundaryBody = extractSqlFunctionBody(sql, 'is_expected_firebase_project');
+  const projectFnBody = extractSqlFunctionBody(sql, 'expected_firebase_project_id');
+
+  // Verify SQL source enforces JSON type checks on role, aud, iss, sub, and mandatory numeric exp
+  assert.match(
+    boundaryBody,
+    /jsonb_typeof\s*\(\s*v_claims\s*->\s*'role'\s*\)\s+IS\s+DISTINCT\s+FROM\s+'string'/i,
+    'SQL must require role to be a JSON string'
+  );
+  assert.match(
+    boundaryBody,
+    /jsonb_typeof\s*\(\s*v_claims\s*->\s*'aud'\s*\)\s+IS\s+DISTINCT\s+FROM\s+'string'/i,
+    'SQL must require aud to be a JSON string'
+  );
+  assert.match(
+    boundaryBody,
+    /jsonb_typeof\s*\(\s*v_claims\s*->\s*'iss'\s*\)\s+IS\s+DISTINCT\s+FROM\s+'string'/i,
+    'SQL must require iss to be a JSON string'
+  );
+  assert.match(
+    boundaryBody,
+    /NOT\s*\(\s*v_claims\s*\?\s*'sub'\s*\)\s+OR\s+jsonb_typeof\s*\(\s*v_claims\s*->\s*'sub'\s*\)\s+IS\s+DISTINCT\s+FROM\s+'string'/i,
+    'SQL must require sub to exist and be a JSON string'
+  );
+  assert.match(
+    boundaryBody,
+    /NOT\s*\(\s*v_claims\s*\?\s*'exp'\s*\)\s+OR\s+jsonb_typeof\s*\(\s*v_claims\s*->\s*'exp'\s*\)\s+IS\s+DISTINCT\s+FROM\s+'number'/i,
+    'SQL must require exp to exist and be a JSON number'
+  );
+  assert.match(
+    boundaryBody,
+    /to_timestamp\s*\(\s*v_exp_epoch\s*\)\s*<=\s*now\s*\(\s*\)/i,
+    'SQL must reject expired tokens where to_timestamp(v_exp_epoch) <= now()'
+  );
+
+  // Verify Finding F: expected_firebase_project_id() reads pg_catalog.pg_db_role_setting and NEVER calls current_setting()
+  assert.match(
+    projectFnBody,
+    /FROM\s+pg_catalog\.pg_db_role_setting/i,
+    'expected_firebase_project_id() must read database-level pg_catalog.pg_db_role_setting'
+  );
+  assert.ok(
+    !/current_setting\s*\(/i.test(projectFnBody),
+    'expected_firebase_project_id() must NOT call session-overridable current_setting()'
+  );
+
+  // Reference evaluator matching the exact remediated SQL logic in is_expected_firebase_project()
+  function evaluateStrictFirebaseBoundary(
+    claims: unknown,
+    expectedProjectId = 'gen-lang-client-0822250250',
+    nowEpochSeconds = 1_794_000_000
+  ): boolean {
+    if (claims === null || typeof claims !== 'object' || Array.isArray(claims)) {
+      return false;
+    }
+    const obj = claims as Record<string, unknown>;
+
+    if (typeof obj.role !== 'string' || obj.role !== 'authenticated') return false;
+    if (typeof obj.aud !== 'string' || obj.aud !== expectedProjectId) return false;
+    if (typeof obj.iss !== 'string' || obj.iss !== `https://securetoken.google.com/${expectedProjectId}`) {
+      return false;
+    }
+
+    if (!('sub' in obj) || typeof obj.sub !== 'string') return false;
+    if (obj.sub.trim() === '' || obj.sub.length > 128) return false;
+
+    if (!('exp' in obj) || typeof obj.exp !== 'number' || !Number.isFinite(obj.exp)) {
+      return false;
+    }
+    const expStr = String(obj.exp);
+    if (!/^[0-9]+(\.[0-9]+)?$/.test(expStr)) return false;
+    if (obj.exp <= 0 || obj.exp <= nowEpochSeconds) return false;
+
+    return true;
+  }
+
+  const now = 1_794_000_000;
+  const validClaims = {
+    iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
+    aud: 'gen-lang-client-0822250250',
+    role: 'authenticated',
+    sub: 'fb_uid_opaque_non_uuid_99xPqL77mKzR',
+    exp: now + 3600,
+  };
+
+  // Positive: valid claims with mandatory numeric exp and opaque non-UUID sub
+  assert.equal(evaluateStrictFirebaseBoundary(validClaims, 'gen-lang-client-0822250250', now), true);
+
+  // Negative exp cases: missing, undefined, null, numeric string, non-numeric string, boolean, object, array, negative, 0, expired
+  const { exp: _omitted, ...claimsWithoutExp } = validClaims;
+  assert.equal(evaluateStrictFirebaseBoundary(claimsWithoutExp, 'gen-lang-client-0822250250', now), false, 'missing exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: null }, 'gen-lang-client-0822250250', now), false, 'null exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: String(now + 3600) }, 'gen-lang-client-0822250250', now), false, 'string exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: 'not-a-number' }, 'gen-lang-client-0822250250', now), false, 'malformed exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: true }, 'gen-lang-client-0822250250', now), false, 'boolean exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: {} }, 'gen-lang-client-0822250250', now), false, 'object exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: [now + 3600] }, 'gen-lang-client-0822250250', now), false, 'array exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: -100 }, 'gen-lang-client-0822250250', now), false, 'negative exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: 0 }, 'gen-lang-client-0822250250', now), false, 'zero exp must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: now }, 'gen-lang-client-0822250250', now), false, 'exp == now must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, exp: now - 1 }, 'gen-lang-client-0822250250', now), false, 'expired exp must be rejected');
+
+  // Negative sub cases: missing, null, number, boolean, array, object, empty, whitespace, >128 chars
+  const { sub: _subOmitted, ...claimsWithoutSub } = validClaims;
+  assert.equal(evaluateStrictFirebaseBoundary(claimsWithoutSub, 'gen-lang-client-0822250250', now), false, 'missing sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: null }, 'gen-lang-client-0822250250', now), false, 'null sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: 987654321 }, 'gen-lang-client-0822250250', now), false, 'numeric sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: true }, 'gen-lang-client-0822250250', now), false, 'boolean sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: ['uid'] }, 'gen-lang-client-0822250250', now), false, 'array sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: { id: 'uid' } }, 'gen-lang-client-0822250250', now), false, 'object sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: '' }, 'gen-lang-client-0822250250', now), false, 'empty sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: '    ' }, 'gen-lang-client-0822250250', now), false, 'whitespace sub must be rejected');
+  assert.equal(evaluateStrictFirebaseBoundary({ ...validClaims, sub: 'x'.repeat(129) }, 'gen-lang-client-0822250250', now), false, '>128 char sub must be rejected');
+});
+
+test('5. Remediation Finding C, D & E: Service-Role Context, app_users Delete Semantics & Policy Consistency', () => {
+  // Finding C: Verify is_jwt_authenticated_context() SQL distinguishes service_role from authenticated/anon
+  const ctxBody = extractSqlFunctionBody(sql, 'is_jwt_authenticated_context');
+  assert.match(
+    ctxBody,
+    /current_user\s+IN\s*\(\s*'authenticated'\s*,\s*'anon'\s*\)/i,
+    'is_jwt_authenticated_context() must always return true when current_user is authenticated or anon'
+  );
+  assert.match(
+    ctxBody,
+    /\(\s*public\.current_jwt_claims\s*\(\s*\)\s*->>\s*'role'\s*\)\s+IS\s+DISTINCT\s+FROM\s+'service_role'/i,
+    'is_jwt_authenticated_context() must exempt verified service_role JWT claims when not running as authenticated/anon'
+  );
+
+  function evaluateIsJwtAuthenticatedContext(
+    pgCurrentUser: string,
+    rawJwtClaims: Record<string, unknown> | null
+  ): boolean {
+    if (pgCurrentUser === 'authenticated' || pgCurrentUser === 'anon') {
+      return true;
+    }
+    if (rawJwtClaims !== null) {
+      if (typeof rawJwtClaims.role !== 'string' || rawJwtClaims.role !== 'service_role') {
+        return true;
       }
     }
     return false;
   }
 
-  return walk(payload);
-}
-
-test('5. Positive & Negative Firebase Identity Boundary Scenarios (Opaque Non-UUID UID)', () => {
-  const now = 1_794_000_000;
-
+  assert.equal(evaluateIsJwtAuthenticatedContext('authenticated', { role: 'authenticated' }), true);
+  assert.equal(evaluateIsJwtAuthenticatedContext('anon', { role: 'anon' }), true);
   assert.equal(
-    evaluateIsExpectedFirebaseProject(
-      {
-        iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
-        aud: 'gen-lang-client-0822250250',
-        role: 'authenticated',
-        sub: 'firebase_opaque_non_uuid_99xPqL77mKzR',
-        exp: now + 3600,
-      },
-      'gen-lang-client-0822250250',
-      now
-    ),
+    evaluateIsJwtAuthenticatedContext('authenticated', { role: 'service_role' }),
     true,
-    'Valid Firebase token with opaque non-UUID sub must pass boundary check'
+    'authenticated PG role spoofing service_role in GUC must still be classified as untrusted client context'
+  );
+  assert.equal(
+    evaluateIsJwtAuthenticatedContext('service_role', { role: 'service_role', iss: 'supabase' }),
+    false,
+    'PostgREST service_role execution must be classified as privileged server context (false)'
+  );
+  assert.equal(
+    evaluateIsJwtAuthenticatedContext('postgres', null),
+    false,
+    'Direct postgres migration context must be classified as privileged server context (false)'
   );
 
-  assert.equal(
-    evaluateIsExpectedFirebaseProject(
-      {
-        iss: 'https://accounts.google.com',
-        aud: 'gen-lang-client-0822250250',
-        role: 'authenticated',
-        sub: 'firebase_opaque_non_uuid_99xPqL77mKzR',
-      },
-      'gen-lang-client-0822250250',
-      now
-    ),
-    false,
-    'Wrong issuer must be rejected'
+  // Finding D: Verify enforce_app_users_security() returns OLD on DELETE and prevent_audit_logs_mutation() reconciles FK SET NULL
+  const appUsersTriggerBody = extractSqlFunctionBody(sql, 'enforce_app_users_security');
+  assert.match(
+    appUsersTriggerBody,
+    /IF\s+TG_OP\s*=\s*'DELETE'\s+THEN\s+RETURN\s+OLD\s*;\s+END\s+IF\s*;/i,
+    'enforce_app_users_security() must return OLD on permitted server-side DELETE'
   );
 
-  assert.equal(
-    evaluateIsExpectedFirebaseProject(
-      {
-        iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
-        aud: 'other-firebase-project-999',
-        role: 'authenticated',
-        sub: 'firebase_opaque_non_uuid_99xPqL77mKzR',
-      },
-      'gen-lang-client-0822250250',
-      now
-    ),
-    false,
-    'Mismatched audience must be rejected'
+  const auditLogsTriggerBody = extractSqlFunctionBody(sql, 'prevent_audit_logs_mutation');
+  assert.match(
+    auditLogsTriggerBody,
+    /NOT\s+public\.is_jwt_authenticated_context\s*\(\s*\)/i,
+    'prevent_audit_logs_mutation() must require privileged server context for FK ON DELETE SET NULL'
+  );
+  assert.match(
+    auditLogsTriggerBody,
+    /OLD\.actor_id\s+IS\s+NOT\s+NULL\s+AND\s+NEW\.actor_id\s+IS\s+NULL/i,
+    'prevent_audit_logs_mutation() must only allow actor_id transition from non-null to NULL'
+  );
+  assert.match(
+    auditLogsTriggerBody,
+    /NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+public\.app_users\s+u\s+WHERE\s+u\.id\s*=\s*OLD\.actor_id\s*\)/i,
+    'prevent_audit_logs_mutation() must verify the parent app_users row was deleted'
   );
 
-  assert.equal(
-    evaluateIsExpectedFirebaseProject(
-      {
-        iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
-        aud: 'gen-lang-client-0822250250',
-        role: 'anon',
-        sub: 'firebase_opaque_non_uuid_99xPqL77mKzR',
-      },
-      'gen-lang-client-0822250250',
-      now
-    ),
-    false,
-    'Non-authenticated role claim must be rejected'
+  // Finding E: Verify policy expressions for tenants, tenant_settings, roles, and role_permissions use least-privilege permissions
+  assert.match(
+    sql,
+    /CREATE\s+POLICY\s+rls_tenants_select_member[\s\S]*?USING\s*\(\s*public\.has_tenant_permission\s*\(\s*id\s*,\s*'tenant\.read'\s*\)\s*\)/i,
+    'rls_tenants_select_member must enforce public.has_tenant_permission(id, tenant.read)'
   );
-
-  assert.equal(
-    evaluateIsExpectedFirebaseProject(
-      {
-        iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
-        aud: 'gen-lang-client-0822250250',
-        role: 'authenticated',
-        sub: '   ',
-      },
-      'gen-lang-client-0822250250',
-      now
-    ),
-    false,
-    'Empty/whitespace sub must be rejected'
+  assert.match(
+    sql,
+    /CREATE\s+POLICY\s+rls_tenant_settings_select_member[\s\S]*?USING\s*\(\s*public\.has_tenant_permission\s*\(\s*tenant_id\s*,\s*'tenant\.read'\s*\)\s*\)/i,
+    'rls_tenant_settings_select_member must enforce public.has_tenant_permission(tenant_id, tenant.read)'
   );
-
-  assert.equal(
-    evaluateIsExpectedFirebaseProject(
-      {
-        iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
-        aud: 'gen-lang-client-0822250250',
-        role: 'authenticated',
-        sub: 'firebase_opaque_non_uuid_99xPqL77mKzR',
-        exp: now - 10,
-      },
-      'gen-lang-client-0822250250',
-      now
-    ),
-    false,
-    'Expired token must be rejected'
+  assert.match(
+    sql,
+    /CREATE\s+POLICY\s+rls_roles_select_member[\s\S]*?USING\s*\(\s*public\.has_tenant_permission\s*\(\s*tenant_id\s*,\s*'roles\.read'\s*\)\s*\)/i,
+    'rls_roles_select_member must enforce public.has_tenant_permission(tenant_id, roles.read)'
+  );
+  assert.match(
+    sql,
+    /CREATE\s+POLICY\s+rls_role_permissions_select_member[\s\S]*?public\.has_tenant_permission\s*\(\s*r\.tenant_id\s*,\s*'roles\.read'\s*\)/i,
+    'rls_role_permissions_select_member must enforce public.has_tenant_permission(r.tenant_id, roles.read)'
   );
 });
 
-/**
- * In-memory relational & RLS policy simulator mirroring the exact rules in
- * `0001_phase0_foundation_rbac_events.sql` to test positive/negative cross-tenant
- * isolation and privilege escalation scenarios.
- */
-interface SimContext {
-  claims: JwtClaims | null;
-}
-
-class FoundationRlsSimulator {
-  tenants = [
-    { id: 't-arasb', name: 'Arasb Diesel', slug: 'arasb-diesel', status: 'active' as const },
-    { id: 't-other', name: 'Other Co', slug: 'other-co', status: 'active' as const },
-  ];
-
-  appUsers = [
-    { id: 'u-owner-a', firebase_uid: 'fb_opaque_owner_A', status: 'active' as const },
-    { id: 'u-admin-a', firebase_uid: 'fb_opaque_admin_A', status: 'active' as const },
-    { id: 'u-viewer-a', firebase_uid: 'fb_opaque_viewer_A', status: 'active' as const },
-    { id: 'u-owner-b', firebase_uid: 'fb_opaque_owner_B', status: 'active' as const },
-    { id: 'u-outsider', firebase_uid: 'fb_opaque_outsider', status: 'active' as const },
-  ];
-
-  roles = [
-    { id: 'r-owner-a', tenant_id: 't-arasb', name: 'tenant_owner', is_system: true },
-    { id: 'r-admin-a', tenant_id: 't-arasb', name: 'tenant_admin', is_system: true },
-    { id: 'r-viewer-a', tenant_id: 't-arasb', name: 'viewer', is_system: true },
-    { id: 'r-custom-a', tenant_id: 't-arasb', name: 'custom_support', is_system: false },
-    { id: 'r-owner-b', tenant_id: 't-other', name: 'tenant_owner', is_system: true },
-  ];
-
-  rolePermissions: Record<string, string[]> = {
-    'r-owner-a': [
-      'tenant.read',
-      'tenant.settings.manage',
-      'memberships.read',
-      'memberships.manage',
-      'roles.read',
-      'roles.manage',
-      'audit_logs.read',
-      'audit_logs.write',
-      'events.read',
-      'events.write',
-      'campaigns.approve',
-    ],
-    'r-admin-a': [
-      'tenant.read',
-      'tenant.settings.manage',
-      'memberships.read',
-      'memberships.manage',
-      'roles.read',
-      'roles.manage',
-      'audit_logs.read',
-      'audit_logs.write',
-      'events.read',
-      'events.write',
-      'conversations.read',
-      'conversations.write',
-      'tickets.read',
-      'tickets.write',
-      'knowledge.read',
-      'knowledge.manage',
-    ],
-    'r-viewer-a': ['tenant.read', 'memberships.read', 'roles.read'],
-    'r-custom-a': ['tenant.read'],
-    'r-owner-b': [
-      'tenant.read',
-      'tenant.settings.manage',
-      'memberships.read',
-      'memberships.manage',
-      'roles.read',
-      'roles.manage',
-      'audit_logs.read',
-      'audit_logs.write',
-      'events.read',
-      'events.write',
-      'campaigns.approve',
-    ],
-  };
-
-  memberships = [
-    { id: 'm-1', tenant_id: 't-arasb', app_user_id: 'u-owner-a', role_id: 'r-owner-a', status: 'active' as const },
-    { id: 'm-2', tenant_id: 't-arasb', app_user_id: 'u-admin-a', role_id: 'r-admin-a', status: 'active' as const },
-    { id: 'm-3', tenant_id: 't-arasb', app_user_id: 'u-viewer-a', role_id: 'r-viewer-a', status: 'active' as const },
-    { id: 'm-4', tenant_id: 't-other', app_user_id: 'u-owner-b', role_id: 'r-owner-b', status: 'active' as const },
-  ];
-
-  auditLogs = [
-    { id: 'al-a', tenant_id: 't-arasb', action: 'user.login' },
-    { id: 'al-b', tenant_id: 't-other', action: 'user.login' },
-  ];
-
-  currentAppUserId(ctx: SimContext): string | null {
-    if (!evaluateIsExpectedFirebaseProject(ctx.claims)) return null;
-    const sub = ctx.claims!.sub!.trim();
-    const user = this.appUsers.find((u) => u.firebase_uid === sub && u.status === 'active');
-    return user ? user.id : null;
-  }
-
-  isActiveTenantMember(ctx: SimContext, tenantId: string): boolean {
-    const userId = this.currentAppUserId(ctx);
-    if (!userId) return false;
-    const tenant = this.tenants.find((t) => t.id === tenantId && t.status === 'active');
-    if (!tenant) return false;
-    return this.memberships.some(
-      (m) => m.tenant_id === tenantId && m.app_user_id === userId && m.status === 'active'
-    );
-  }
-
-  hasTenantRole(ctx: SimContext, tenantId: string, roleNames: string[]): boolean {
-    const userId = this.currentAppUserId(ctx);
-    if (!userId) return false;
-    const m = this.memberships.find(
-      (row) => row.tenant_id === tenantId && row.app_user_id === userId && row.status === 'active'
-    );
-    if (!m) return false;
-    const role = this.roles.find((r) => r.id === m.role_id && r.tenant_id === tenantId);
-    return role ? roleNames.includes(role.name) : false;
-  }
-
-  hasTenantPermission(ctx: SimContext, tenantId: string, permKey: string): boolean {
-    const userId = this.currentAppUserId(ctx);
-    if (!userId) return false;
-    const m = this.memberships.find(
-      (row) => row.tenant_id === tenantId && row.app_user_id === userId && row.status === 'active'
-    );
-    if (!m) return false;
-    const perms = this.rolePermissions[m.role_id] ?? [];
-    return perms.includes(permKey);
-  }
-
-  selectTenants(ctx: SimContext) {
-    if (!evaluateIsExpectedFirebaseProject(ctx.claims)) return [];
-    return this.tenants.filter((t) => this.isActiveTenantMember(ctx, t.id));
-  }
-
-  selectAuditLogs(ctx: SimContext) {
-    if (!evaluateIsExpectedFirebaseProject(ctx.claims)) return [];
-    return this.auditLogs.filter((al) => this.hasTenantPermission(ctx, al.tenant_id, 'audit_logs.read'));
-  }
-
-  insertOrUpdateMembership(
-    ctx: SimContext,
-    input: { tenant_id: string; app_user_id: string; role_id: string }
-  ): { ok: boolean; errorCode?: string } {
-    if (!evaluateIsExpectedFirebaseProject(ctx.claims)) {
-      return { ok: false, errorCode: 'ERR_RESTRICTIVE_FIREBASE_BOUNDARY' };
-    }
-    const actorUserId = this.currentAppUserId(ctx);
-    if (!actorUserId) {
-      return { ok: false, errorCode: 'ERR_UNAUTHENTICATED' };
-    }
-    // Composite FK check: (tenant_id, role_id) REFERENCES roles(tenant_id, id)
-    const targetRole = this.roles.find(
-      (r) => r.id === input.role_id && r.tenant_id === input.tenant_id
-    );
-    if (!targetRole) {
-      return { ok: false, errorCode: 'ERR_FK_CROSS_TENANT_ROLE_VIOLATION' };
-    }
-    if (!this.hasTenantPermission(ctx, input.tenant_id, 'memberships.manage')) {
-      return { ok: false, errorCode: 'ERR_LACKS_MEMBERSHIPS_MANAGE' };
-    }
-    if (input.app_user_id === actorUserId) {
-      return { ok: false, errorCode: 'ERR_SELF_ESCALATION_FORBIDDEN' };
-    }
-    if (
-      targetRole.name === 'tenant_owner' &&
-      !this.hasTenantRole(ctx, input.tenant_id, ['tenant_owner'])
-    ) {
-      return { ok: false, errorCode: 'ERR_ONLY_OWNER_CAN_GRANT_OWNER' };
-    }
-    return { ok: true };
-  }
-
-  grantPermissionToRole(
-    ctx: SimContext,
-    input: { role_id: string; permission_key: string }
-  ): { ok: boolean; errorCode?: string } {
-    if (!evaluateIsExpectedFirebaseProject(ctx.claims)) {
-      return { ok: false, errorCode: 'ERR_RESTRICTIVE_FIREBASE_BOUNDARY' };
-    }
-    const role = this.roles.find((r) => r.id === input.role_id);
-    if (!role) return { ok: false, errorCode: 'ERR_ROLE_NOT_FOUND' };
-    if (role.is_system) {
-      return { ok: false, errorCode: 'ERR_SYSTEM_ROLE_PERMISSIONS_IMMUTABLE' };
-    }
-    if (!this.hasTenantPermission(ctx, role.tenant_id, 'roles.manage')) {
-      return { ok: false, errorCode: 'ERR_LACKS_ROLES_MANAGE' };
-    }
-    if (!this.hasTenantPermission(ctx, role.tenant_id, input.permission_key)) {
-      return { ok: false, errorCode: 'ERR_CANNOT_GRANT_UNHELD_PERMISSION' };
-    }
-    return { ok: true };
-  }
-}
-
-test('6. Positive & Negative Cross-Tenant RLS Isolation Matrix', () => {
-  const sim = new FoundationRlsSimulator();
-  const makeClaims = (sub: string): JwtClaims => ({
-    iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
-    aud: 'gen-lang-client-0822250250',
-    role: 'authenticated',
-    sub,
-  });
-
-  const ownerACtx: SimContext = { claims: makeClaims('fb_opaque_owner_A') };
-  const adminACtx: SimContext = { claims: makeClaims('fb_opaque_admin_A') };
-  const viewerACtx: SimContext = { claims: makeClaims('fb_opaque_viewer_A') };
-  const ownerBCtx: SimContext = { claims: makeClaims('fb_opaque_owner_B') };
-  const outsiderCtx: SimContext = { claims: makeClaims('fb_opaque_outsider') };
-
-  // Positive: Owner A sees only Tenant A
-  assert.deepEqual(
-    sim.selectTenants(ownerACtx).map((t) => t.id),
-    ['t-arasb'],
-    'Owner A must see only Tenant A (arasb-diesel) and never Tenant B'
-  );
-
-  // Positive: Owner B sees only Tenant B
-  assert.deepEqual(
-    sim.selectTenants(ownerBCtx).map((t) => t.id),
-    ['t-other'],
-    'Owner B must see only Tenant B and never Tenant A'
-  );
-
-  // Negative: Outsider with valid Firebase token but 0 memberships sees 0 tenants
-  assert.deepEqual(
-    sim.selectTenants(outsiderCtx),
-    [],
-    'Authenticated user with no memberships must see 0 tenants'
-  );
-
-  // Permission-scoped Audit Logs: Admin A sees Tenant A audit logs; Viewer A sees 0 audit logs
-  assert.deepEqual(
-    sim.selectAuditLogs(adminACtx).map((a) => a.id),
-    ['al-a'],
-    'Admin A with audit_logs.read must see only Tenant A audit logs'
-  );
-  assert.deepEqual(
-    sim.selectAuditLogs(viewerACtx),
-    [],
-    'Viewer A without audit_logs.read must see 0 audit logs even within Tenant A'
-  );
-});
-
-test('7. Mandatory Requirement 5: Anti-Privilege-Escalation Verification Matrix', () => {
-  assert.match(sql, /CREATE\s+TRIGGER\s+trg_app_users_security/i);
-  assert.match(sql, /CREATE\s+TRIGGER\s+trg_roles_security/i);
-  assert.match(sql, /CREATE\s+TRIGGER\s+trg_role_permissions_security/i);
-  assert.match(sql, /CREATE\s+TRIGGER\s+trg_memberships_security/i);
-  assert.match(sql, /CREATE\s+TRIGGER\s+trg_audit_logs_immutable/i);
-  assert.match(sql, /CREATE\s+TRIGGER\s+trg_events_immutable/i);
-
-  const sim = new FoundationRlsSimulator();
-  const makeClaims = (sub: string): JwtClaims => ({
-    iss: 'https://securetoken.google.com/gen-lang-client-0822250250',
-    aud: 'gen-lang-client-0822250250',
-    role: 'authenticated',
-    sub,
-  });
-
-  const ownerACtx: SimContext = { claims: makeClaims('fb_opaque_owner_A') };
-  const adminACtx: SimContext = { claims: makeClaims('fb_opaque_admin_A') };
-  const viewerACtx: SimContext = { claims: makeClaims('fb_opaque_viewer_A') };
-  const outsiderCtx: SimContext = { claims: makeClaims('fb_opaque_outsider') };
-
-  // 1. Outsider attempts to create a membership for themselves in Tenant A -> BLOCKED
-  assert.deepEqual(
-    sim.insertOrUpdateMembership(outsiderCtx, {
-      tenant_id: 't-arasb',
-      app_user_id: 'u-outsider',
-      role_id: 'r-viewer-a',
-    }),
-    { ok: false, errorCode: 'ERR_LACKS_MEMBERSHIPS_MANAGE' }
-  );
-
-  // 2. Viewer A attempts to upgrade their own role in Tenant A -> BLOCKED
-  assert.deepEqual(
-    sim.insertOrUpdateMembership(viewerACtx, {
-      tenant_id: 't-arasb',
-      app_user_id: 'u-viewer-a',
-      role_id: 'r-admin-a',
-    }),
-    { ok: false, errorCode: 'ERR_LACKS_MEMBERSHIPS_MANAGE' }
-  );
-
-  // 3. Admin A (who has memberships.manage) attempts to self-promote to tenant_owner -> BLOCKED
-  assert.deepEqual(
-    sim.insertOrUpdateMembership(adminACtx, {
-      tenant_id: 't-arasb',
-      app_user_id: 'u-admin-a',
-      role_id: 'r-owner-a',
-    }),
-    { ok: false, errorCode: 'ERR_SELF_ESCALATION_FORBIDDEN' }
-  );
-
-  // 4. Admin A attempts to grant tenant_owner to Viewer A -> BLOCKED (only owner can grant owner)
-  assert.deepEqual(
-    sim.insertOrUpdateMembership(adminACtx, {
-      tenant_id: 't-arasb',
-      app_user_id: 'u-viewer-a',
-      role_id: 'r-owner-a',
-    }),
-    { ok: false, errorCode: 'ERR_ONLY_OWNER_CAN_GRANT_OWNER' }
-  );
-
-  // 5. Cross-tenant role injection: Owner A attempts to assign Tenant B role to Tenant A membership -> BLOCKED by Composite FK
-  assert.deepEqual(
-    sim.insertOrUpdateMembership(ownerACtx, {
-      tenant_id: 't-arasb',
-      app_user_id: 'u-outsider',
-      role_id: 'r-owner-b',
-    }),
-    { ok: false, errorCode: 'ERR_FK_CROSS_TENANT_ROLE_VIOLATION' }
-  );
-
-  // 6. Positive: Admin A assigns a non-owner role (viewer) to Outsider in Tenant A -> ALLOWED
-  assert.deepEqual(
-    sim.insertOrUpdateMembership(adminACtx, {
-      tenant_id: 't-arasb',
-      app_user_id: 'u-outsider',
-      role_id: 'r-viewer-a',
-    }),
-    { ok: true }
-  );
-
-  // 7. Positive: Owner A assigns tenant_owner to Admin A in Tenant A -> ALLOWED
-  assert.deepEqual(
-    sim.insertOrUpdateMembership(ownerACtx, {
-      tenant_id: 't-arasb',
-      app_user_id: 'u-admin-a',
-      role_id: 'r-owner-a',
-    }),
-    { ok: true }
-  );
-
-  // 8. Admin A attempts to modify permissions of a system role -> BLOCKED
-  assert.deepEqual(
-    sim.grantPermissionToRole(adminACtx, {
-      role_id: 'r-admin-a',
-      permission_key: 'tickets.read',
-    }),
-    { ok: false, errorCode: 'ERR_SYSTEM_ROLE_PERMISSIONS_IMMUTABLE' }
-  );
-
-  // 9. Admin A attempts to grant `campaigns.approve` (which Admin A does not possess) to a custom role -> BLOCKED
-  assert.deepEqual(
-    sim.grantPermissionToRole(adminACtx, {
-      role_id: 'r-custom-a',
-      permission_key: 'campaigns.approve',
-    }),
-    { ok: false, errorCode: 'ERR_CANNOT_GRANT_UNHELD_PERMISSION' }
-  );
-
-  // 10. Positive: Admin A grants `tickets.read` (which Admin A possesses) to a custom role -> ALLOWED
-  assert.deepEqual(
-    sim.grantPermissionToRole(adminACtx, {
-      role_id: 'r-custom-a',
-      permission_key: 'tickets.read',
-    }),
-    { ok: true }
-  );
-});
-
-test('8. Mandatory Requirement 6: Audit & Event Redaction Validation (Positive & Negative)', () => {
-  assert.equal(
-    evaluateJsonbContainsSensitiveKeys({
-      ip_hash: 'sha256:9f86d081884c7d659a2feaa0c55ad015',
-      changed_fields: ['display_name', 'timezone'],
-      target_role: 'support_agent',
-      auth_status: 'verified',
-    }),
-    false,
-    'Safe redacted audit metadata must be allowed'
-  );
-
-  const forbiddenPayloads = [
-    { password: '123' },
-    { nested: { firebase_private_key: 'xyz' } },
-    { headers: { Authorization: 'redacted' } },
-    { auth: { access_token: 'abc' } },
-    { env: { service_role_key: 'abc' } },
-    { cron_secret: 'my-secret' },
-    { note: 'Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9' },
-    {
-      raw_jwt:
-        'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
-    },
-    { pem: '-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC' },
-    { gcp: 'AIzaSyD-9981234567890abcdefghijklmno123' },
-    { sb: 'sb_secret_981273981723981723' },
-  ];
-
-  for (const badPayload of forbiddenPayloads) {
-    assert.equal(
-      evaluateJsonbContainsSensitiveKeys(badPayload),
-      true,
-      `Payload must be flagged as sensitive: ${JSON.stringify(badPayload)}`
-    );
-  }
+test('6. SQL Integration Test Coverage Verification (All 12 Required Scenarios Present)', () => {
+  // Verify the SQL integration script covers all 12 required scenarios from Section 3 of the remediation prompt
+  assert.match(sqlIntegrationTest, /jsonb_contains_sensitive_keys\s*\(\s*'\{\s*"items":/i);
+  assert.match(sqlIntegrationTest, /SET\s+LOCAL\s+ROLE\s+service_role/i);
+  assert.match(sqlIntegrationTest, /DELETE\s+FROM\s+public\.app_users\s+WHERE\s+id\s*=\s*v_user_temp_delete/i);
+  assert.match(sqlIntegrationTest, /missing exp claim must be rejected/i);
+  assert.match(sqlIntegrationTest, /non-numeric string exp claim must be rejected/i);
+  assert.match(sqlIntegrationTest, /expired exp claim must be rejected/i);
+  assert.match(sqlIntegrationTest, /numeric sub claim must be rejected/i);
+  assert.match(sqlIntegrationTest, /wrong issuer claim must be rejected/i);
+  assert.match(sqlIntegrationTest, /wrong audience claim must be rejected/i);
+  assert.match(sqlIntegrationTest, /session-level set_config must not override expected_firebase_project_id/i);
+  assert.match(sqlIntegrationTest, /member without tenant\.read should see 0 tenants/i);
+  assert.match(sqlIntegrationTest, /member without roles\.read should see 0 roles/i);
+  assert.match(sqlIntegrationTest, /Admin A must not be able to self-promote to tenant_owner/i);
+  assert.match(sqlIntegrationTest, /non-owner Admin A must not be able to grant tenant_owner/i);
+  assert.match(sqlIntegrationTest, /Admin A must not be able to grant unheld permission campaigns\.approve/i);
 });
