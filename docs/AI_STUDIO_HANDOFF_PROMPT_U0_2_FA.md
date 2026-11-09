@@ -6,7 +6,7 @@
 
 - Repository: `radmehrk1380-rgb/Radmux-voice-backup`
 - Branch: `fix/u0-2-schema-security-remediation`
-- Expected branch HEAD at handoff creation: `877fdfcb7128529a3e7c807c493c96c15d49401f`
+- Last fully CI-verified implementation/handoff baseline before this documentation-only reconciliation: `160a77f157b2621beda1e1766884877f5d7c3b7b` (the reconciliation itself adds documentation-only changes; always sync the live branch tip, not this historical baseline).
 - Pull Request: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1
 - PR state: OPEN / DRAFT / NOT MERGED
 - Main must remain unmerged and production must remain undeployed.
@@ -36,13 +36,13 @@
 ### Validation
 - Canonical `bun.lock` SHA-256: `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`.
 - `package.json` SHA-256: `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
-- Push CI: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324 — PASS.
-- PR CI: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570 — PASS.
-- Both runs were executed on branch commit `877fdfcb7128529a3e7c807c493c96c15d49401f` and passed frozen install, TypeScript, Vite build, bundle/server boundary scan, U0-1 tests, U0-2 identity/RBAC tests, Supabase adapter tests, Firebase custom-claim tests, client bootstrap handshake tests, App Check cryptographic tests, and API health tests.
+- Push CI on baseline `160a77f157b2621beda1e1766884877f5d7c3b7b`: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537178114 — PASS.
+- PR CI on baseline `160a77f157b2621beda1e1766884877f5d7c3b7b`: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537182826 — PASS.
+- Both runs were executed on exact branch commit `160a77f157b2621beda1e1766884877f5d7c3b7b` and passed frozen install, TypeScript, Vite build, bundle/server boundary scan, U0-1 tests, U0-2 identity/RBAC tests, Supabase adapter tests, Firebase custom-claim lookup/merge/preservation tests, client bootstrap handshake tests, App Check cryptographic tests, and API health tests. The full CI must also pass on the live branch tip created by this documentation-only reconciliation.
 
 ## 3. Critical external gates — still open
 
-1. **Firebase custom claims require coordinated writes.** The Identity Toolkit `accounts:update` call replaces the complete developer custom-claims object. The current provisioner calls `accounts:lookup` first, preserves existing unrelated claims, adds only `{ role: "authenticated" }`, rejects a conflicting role or malformed/oversized claim object, and updates only when needed. Its service account requires both `firebaseauth.users.get` and `firebaseauth.users.update`. Because the REST read/modify/write sequence has no compare-and-swap control, this provisioner must be the coordinated claim writer for each UID; do not run another claim writer concurrently. Latest implementation reference is branch commit `877fdfcb7128529a3e7c807c493c96c15d49401f`. Official references: https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/projects.accounts/lookup and https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/accounts/update
+1. **Firebase custom claims require coordinated writes.** The Identity Toolkit `accounts:update` call replaces the complete developer custom-claims object. The current provisioner calls `accounts:lookup` first, preserves existing unrelated claims, adds only `{ role: "authenticated" }`, rejects a conflicting role or malformed/oversized claim object, and updates only when needed. Its service account requires both `firebaseauth.users.get` and `firebaseauth.users.update`. Because the REST read/modify/write sequence has no compare-and-swap control, this provisioner must be the coordinated claim writer for each UID; do not run another claim writer concurrently. Latest implementation reference at the last fully verified baseline is branch commit `160a77f157b2621beda1e1766884877f5d7c3b7b`. Official references: https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/projects.accounts/lookup and https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/accounts/update
 2. Verify Firebase Auth providers and enable Identity Toolkit API on the intended Firebase project.
 3. Provision a dedicated server-only service account with the minimum required IAM permissions (`firebaseauth.users.get` and `firebaseauth.users.update`). Store `FIREBASE_CLIENT_EMAIL` and PKCS#8 `FIREBASE_PRIVATE_KEY` only in Vercel server environment variables. Never place service credentials in AI Studio prompts, Git, browser source, or `VITE_*` variables.
 4. Configure Supabase Dashboard → Authentication → Third-Party Auth for the Firebase project; validate a real refreshed Firebase ID token against Supabase RLS.
