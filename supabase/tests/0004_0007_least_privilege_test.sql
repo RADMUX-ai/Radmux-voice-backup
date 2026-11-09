@@ -1,4 +1,4 @@
--- RADMUX U0-2 live least-privilege regression assertions.
+-- RADMUX U0-2 live least-privilege regression assertions (migrations 0004-0007).
 -- Execute with psql -v ON_ERROR_STOP=1 -f this_file.sql against the target project.
 -- This test performs assertions only and always rolls back its transaction.
 

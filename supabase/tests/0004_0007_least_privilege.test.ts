@@ -5,7 +5,7 @@ import path from 'node:path';
 
 const MIGRATION_DIR = path.resolve(process.cwd(), 'supabase/migrations');
 const CONFIG_PATH = path.resolve(process.cwd(), 'supabase/config.toml');
-const SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0004_0006_least_privilege_test.sql');
+const SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0004_0007_least_privilege_test.sql');
 const EXPECTED_MIGRATIONS = [
   '20261108222538_phase0_foundation_rbac_events.sql',
   '20261108225141_u0_2_identity_security_hardening.sql',
@@ -13,6 +13,7 @@ const EXPECTED_MIGRATIONS = [
   '20261109012245_authenticated_table_acl_least_privilege.sql',
   '20261109012332_revoke_anonymous_public_function_execution.sql',
   '20261109074515_restrict_trigger_only_function_execution.sql',
+  '20261109082213_authenticated_default_table_acl_least_privilege.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order', () => {
@@ -59,7 +60,16 @@ test('5. Migration 0006 removes PUBLIC and API-role EXECUTE on trigger-only func
   }
 });
 
-test('6. PostgreSQL least-privilege regression SQL is transaction-bounded and read-only', () => {
+test('6. Migration 0007 removes elevated postgres future-table defaults for authenticated', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[6]), 'utf8');
+  assert.match(
+    sql,
+    /ALTER\s+DEFAULT\s+PRIVILEGES\s+FOR\s+ROLE\s+postgres\s+IN\s+SCHEMA\s+public\s+REVOKE\s+TRUNCATE\s*,\s*REFERENCES\s*,\s*TRIGGER\s*,\s*MAINTAIN\s+ON\s+TABLES\s+FROM\s+authenticated/i
+  );
+  assert.doesNotMatch(sql, /ALTER\s+DEFAULT\s+PRIVILEGES\s+FOR\s+ROLE\s+supabase_admin/i);
+});
+
+test('7. PostgreSQL least-privilege regression SQL is transaction-bounded and read-only', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
   const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
