@@ -89,3 +89,73 @@ The database owner-side work has been continued by the Supabase/GitHub operator.
 6. The dedicated Vite Vercel project and Preview deployment remain unconfigured. Do not touch the separate `radmux-office` Next.js project.
 
 Keep PR #1 OPEN / DRAFT. Do not merge, deploy Production, enable App Check enforcement, provision a synthetic/placeholder owner, or start U0B-1 without the separately required approvals and live integration evidence.
+
+---
+
+# 7. Authoritative handoff update — 2026-11-09 (supersedes earlier status above)
+
+**Important:** Earlier sections in this handoff contain historical snapshots from the six-migration stage. They are not the current state. Always read the live branch ref before syncing; never treat a SHA written in an older section as the current tip.
+
+## 7.1 Current source of truth
+
+- Repository: `radmehrk1380-rgb/Radmux-voice-backup`
+- Feature branch: `fix/u0-2-schema-security-remediation`
+- Pull request: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1
+- PR is currently OPEN / DRAFT / NOT MERGED. The verified code/test snapshot `2c76b503eb7d11f22b93a4ba401b069378c8d3d7` was 114 commits ahead of `main` and 0 behind; GitHub reported the PR mergeable. Documentation updates are being added after that snapshot, so **query the live remote HEAD now** before any sync.
+- Latest full Push CI on code/test snapshot: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586893696 — PASS.
+- Latest full PR CI on code/test snapshot: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586901267 — PASS.
+
+## 7.2 Supabase work completed — do not redo or change casually
+
+The linked Supabase project is `radmux-platform` / `elsnfkftiyxutdcsswee`, PostgreSQL 17.11, region `us-east-1`.
+
+The branch and live Supabase history now contain eight matching timestamped migrations:
+
+1. `20261108222538_phase0_foundation_rbac_events.sql`
+2. `20261108225141_u0_2_identity_security_hardening.sql`
+3. `20261108225356_u0_2_service_role_rpc_lockdown.sql`
+4. `20261109012245_authenticated_table_acl_least_privilege.sql`
+5. `20261109012332_revoke_anonymous_public_function_execution.sql`
+6. `20261109074515_restrict_trigger_only_function_execution.sql`
+7. `20261109082213_authenticated_default_table_acl_least_privilege.sql`
+8. `20261109082544_u0_2_postgres_default_table_privilege_hardening.sql`
+
+Migrations 0007 and 0008 deliberately repeat the same idempotent revoke because both versions are separately present in live migration history. Do not delete migration history rows or omit either file.
+
+A clean local Supabase/PostgreSQL 17 reset successfully replayed all eight migrations. The U0-2 SQL isolation test and the 0004-0008 least-privilege SQL test passed; `supabase db lint --fail-on error` returned no schema errors. Push and PR CI also passed frozen Bun 1.4.4 install, TypeScript, Vite production build, browser/server-boundary scan, all U0-1/U0-2, REST, claim-provisioner, client handshake, App Check crypto and API health tests.
+
+Fresh live DB audit:
+- 9/9 public application tables have RLS and FORCE RLS.
+- All 9 are owned by `postgres`; anonymous SELECT is denied on all.
+- `authenticated` retains CRUD and has no `TRUNCATE`, `REFERENCES`, `TRIGGER`, or `MAINTAIN`.
+- Dangerous `postgres` future-table defaults for `authenticated`: zero.
+- Anonymous future table/sequence defaults: zero.
+- Trigger-only functions have one and four trigger attachments respectively, and no direct EXECUTE for `anon`, `authenticated`, or `service_role`.
+- Security Advisor: 0; Health Advisor: 0; Performance Advisor: 9 INFO unused-index observations (do not drop them without workload evidence).
+- `app_users=0`; `memberships=0`. No real Firebase user or first owner exists yet.
+
+Residual: `supabase_admin` default ACL remains platform-owned. The connected `postgres` session cannot change it and no current public application table belongs to `supabase_admin`. Do not grant superuser or role membership to bypass this. No additional Supabase migration is assigned to AI Studio for this residual.
+
+## 7.3 Your assigned scope — Firebase / Google AI Studio / Vercel
+
+Work only on the following external integration tasks. Do not redo the completed Supabase migration/security work:
+
+1. **Firebase Auth console:** Verify or enable Email/Password and Google sign-in for Firebase project `gen-lang-client-0822250250`; confirm authorized domains. Enable the Identity Toolkit API. Do not enable Firestore or use it for product persistence.
+2. **Service-account IAM:** Select a server-only service account and grant the minimum required `firebaseauth.users.get` and `firebaseauth.users.update` permissions. Configure the service account credentials only as Vercel server environment variables. Never paste private key material into AI Studio chat, GitHub, browser/client code, or a `VITE_*` variable.
+3. **Supabase Third-Party Auth console:** In Supabase Dashboard → Authentication → Third-Party Auth, configure Firebase project `gen-lang-client-0822250250`. Do not create a second database or switch product data to Firestore.
+4. **Real Auth UI wiring:** Integrate the existing `src/auth/identity-bootstrap.ts` helper with the actual Firebase Auth User/sign-in flow. Preserve the exact protocol: call bootstrap; if and only if it returns `409 AUTH_CLAIMS_REFRESH_REQUIRED`, force-refresh with `getIdToken(true)`, then retry exactly once. Do not let the browser submit user IDs, tenant IDs, roles or permissions.
+5. **Live identity/RLS verification:** Use a genuine Firebase test account and refreshed Firebase ID token. Verify `POST /api/v1/identity/bootstrap`, then `GET /api/v1/identity/me`; verify Supabase accepts the token as `authenticated` and tenant isolation/RLS rejects cross-tenant access. Capture sanitized evidence only.
+6. **First owner:** Only after a real verified Firebase UID/email and a corresponding `app_users` row exist, follow `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` with owner approval. Never grant `tenant_owner` in public bootstrap, Firebase claims or browser code.
+7. **Vercel:** Create/link a dedicated Vite project for this repository. Do not reuse `radmux-office` (a different Next.js app). Configure Preview environment variables; deploy Preview only; validate the full identity/RLS flow before any Production action.
+8. **App Check:** Keep `FIREBASE_APP_CHECK_ENFORCED=false` until the browser sends genuine Firebase App Check tokens and server verification succeeds. Do not enable enforcement as a placeholder.
+
+## 7.4 Boundaries and hard stops
+
+- Supabase/PostgreSQL schema and migration work for U0-2 is complete. Do not create or edit migrations unless the owner authorizes a new DB-specific task.
+- Do not add Firestore, Firebase Realtime Database, Firebase Storage, Firebase Cloud Functions or Firebase Hosting as product persistence/compute. Supabase PostgreSQL remains the system of record; Vercel remains the serverless execution/hosting target.
+- Do not run first-owner SQL with placeholder, synthetic or unverified identities.
+- Do not add unreviewed independent Firebase custom-claim writers. The current provisioner performs a read/merge/write sequence without compare-and-swap; coordinate it as the single writer per UID.
+- Do not change `package.json` or regenerate `bun.lock` without explicit phase approval. The canonical lockfile is intentionally frozen.
+- Do not start Phase 0B. Its four tables are specified in `PHASE_0B_ARCHITECTURE_CONTRACT_v1.0.md` and require a separate authorized implementation unit.
+- Do not merge PR #1, update `main`, enable App Check enforcement or deploy Production from AI Studio. Merge remains a repository-owner decision. The historical stop rule says to wait for live integration/first-owner evidence; the owner must explicitly supersede that rule before merging first and completing integrations afterward.
+- Always report current remote branch SHA, changed files, exact test commands/results, live-vs-mocked verification, and any external-console action still outstanding. Never claim that mocked cryptographic tests prove live Firebase integration.
