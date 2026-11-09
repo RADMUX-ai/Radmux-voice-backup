@@ -305,3 +305,35 @@
 - **Known residual:** the broad default ACL for `supabase_admin` cannot be altered by the connected postgres role (no membership/SET ROLE), and no current public app table is owned by supabase_admin. Do not elevate the role to work around this. Repository still lacks `supabase/config.toml`, so a clean local CLI replay/reset has not been verified.
 - **CI:** Push [42583199880](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583199880) and Pull Request [42583208298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583208298) both passed on commit `0332b7ddd10397b08f8950ffa907f5bcd710242c`. The added migration/least-privilege test, frozen install, TypeScript, production build, bundle scan, identity/RBAC, Supabase REST, Firebase claim, client handshake, App Check and API health steps all passed.
 - **Governance unchanged:** PR #1 remains OPEN/DRAFT; no merge, Production deployment, live Firebase claim write, first owner grant, or U0B-1 work was performed. External integration gates remain open.
+
+---
+
+## 2026-11-09 — U0-2 final Supabase migration reconciliation and CI replay
+
+**Code/test snapshot verified:** `2c76b503eb7d11f22b93a4ba401b069378c8d3d7`.
+
+### Changes verified
+
+- Reconciled all eight timestamped Supabase migrations with the live `supabase_migrations.schema_migrations` history.
+- Added migration 0007 to reproduce the live `postgres` future-table default ACL hardening for `authenticated`.
+- Preserved migration 0008 as a second, idempotent revoke because its distinct version is also recorded in the live history.
+- Updated the migration contract test and rollback-bounded SQL regression suite to cover versions 0004–0008.
+- Pinned `supabase/config.toml` to PostgreSQL major version 17 and enabled clean local Supabase replay in CI.
+- Ensured the pinned Bun 1.4.4 runtime is installed after the Supabase CLI setup action so its internal Bun runtime cannot shadow the project's lockfile-compatible version.
+
+### Verified CI
+
+- Push run [42586893696](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586893696) — PASS.
+- Pull-request run [42586901267](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586901267) — PASS.
+
+Both runs completed: PostgreSQL 17 local stack, clean eight-migration replay, both SQL regressions, schema lint with no errors, canonical lock/package hash checks, frozen Bun install, TypeScript, production build, browser secret/server-boundary scan, foundation and identity/RBAC suites, Supabase REST adapter tests, Firebase custom-claim provisioner tests, client refresh handshake, App Check crypto tests, and API liveness.
+
+### Live database verification
+
+A fresh read-only SQL audit confirmed 9/9 public application tables are owned by `postgres`, have RLS + FORCE RLS, deny anonymous SELECT, and preserve authenticated CRUD without elevated table privileges. Dangerous postgres future-table defaults for authenticated and anon future table/sequence grants are zero. Trigger-only functions retain one/four trigger attachments and deny direct API-role EXECUTE. Real app_users and memberships remain zero.
+
+Security Advisor and Health Advisor: zero findings each. Performance Advisor: nine INFO unused-index observations; none dropped.
+
+### Open external integration gates
+
+Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configuration, real refreshed Firebase ID token + RLS validation, real first-owner provisioning, actual Auth UI wiring in Google AI Studio, and the dedicated Vercel Vite Preview are not covered by these mocked/contract CI tests. They remain in the AI Studio/owner workstream. The project must not be represented as end-to-end live-ready until those gates pass.
