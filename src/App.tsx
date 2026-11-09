@@ -323,6 +323,9 @@ export default function App() {
         if (activeAuthUidRef.current === firebaseUser.uid) setSupabaseRlsLoading(false);
       }
     } catch (err) {
+      if (activeAuthUidRef.current !== firebaseUser.uid) {
+        return;
+      }
       if (err instanceof IdentityBootstrapHttpError) {
         setHandshakeError({
           httpStatus: err.httpStatus,
@@ -337,7 +340,9 @@ export default function App() {
         });
       }
     } finally {
-      setHandshakeLoading(false);
+      if (activeAuthUidRef.current === firebaseUser.uid) {
+        setHandshakeLoading(false);
+      }
     }
   }, [firebaseUser, tenantSlugFilter]);
 
@@ -383,6 +388,7 @@ export default function App() {
       activeAuthUidRef.current=currentUser?.uid??null;
       setFirebaseUser(currentUser);
       setAuthInitialized(true);
+      setSupabaseRlsLoading(false);
 
       if(currentUser) {
         if(processedAuthUidRef.current===currentUser.uid) return;
@@ -430,10 +436,23 @@ export default function App() {
     setAuthActionBusy(true);
     try {
       await signOutFirebaseUser();
+      activeAuthUidRef.current = null;
+      processedAuthUidRef.current = null;
+      setFirebaseUser(null);
+      setHandshakeLoading(false);
+      setSupabaseRlsLoading(false);
       setLastSignInAttempt(null);
       setHandshakeResult(null);
       setMeSnapshot(null);
       setHandshakeError(null);
+      setSupabaseRlsResult({
+        status: 'SKIPPED',
+        code: 'SKIPPED_NO_FIREBASE_USER',
+        messageFa: 'کاربر Firebase وارد نشده است؛ آزمون RLS اجرا نشد.',
+        tenantsVisibleCount: null,
+        tenantsSample: [],
+        technicalDetail: 'No active Firebase user.',
+      });
     } finally {
       setAuthActionBusy(false);
     }
@@ -601,12 +620,14 @@ export default function App() {
               >
                 {supabasePublicResolution.configured
                   ? 'CONFIGURED (accessToken JWT)'
-                  : 'SKIPPED (Missing VITE_SUPABASE_*)'}
+                  : supabasePublicResolution.code === 'BLOCKED_INVALID_PUBLIC_KEY'
+                    ? 'BLOCKED (Unsafe browser key)'
+                    : 'SKIPPED (Missing VITE_SUPABASE_*)'}
               </dd>
               <p className="text-xs text-slate-600">
                 {supabasePublicResolution.configured
                   ? 'ارسال خودکار توکن Firebase به PostgREST'
-                  : `متغیرهای عمومی تنظیم نشده‌اند: ${supabasePublicResolution.missingKeys.join(', ')}`}
+                  : supabasePublicResolution.reasonFa}
               </p>
             </div>
           </dl>

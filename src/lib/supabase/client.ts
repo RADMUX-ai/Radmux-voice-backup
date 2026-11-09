@@ -118,6 +118,9 @@ export function createFirebaseBackedSupabaseClient(
   if (!resolvedConfig) {
     const resolution = resolvePublicSupabaseBrowserConfig();
     if (!resolution.configured) {
+      if (resolution.code === 'BLOCKED_INVALID_PUBLIC_KEY') {
+        throw new Error(resolution.reasonFa);
+      }
       throw new Error(
         `MISSING_SUPABASE_BROWSER_CONFIG: ${resolution.missingKeys.join(', ')} is required to initialize the browser Supabase client.`,
       );
