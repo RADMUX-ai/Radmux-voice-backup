@@ -1,5 +1,7 @@
 import {
   bootstrapIdentityWithClaimRefresh,
+  completeIdentitySessionHandshake,
+  fetchAuthenticatedIdentityMe,
   IdentityBootstrapHttpError,
   type FirebaseIdTokenUserPort,
 } from './identity-bootstrap.ts';
@@ -23,6 +25,56 @@ function successPayload(): Record<string, unknown> {
     bootstrapped: true,
     created: true,
     memberships: [],
+  };
+}
+
+function meSuccessPayload(): Record<string, unknown> {
+  return {
+    ok: true,
+    service: 'radmux-support-os',
+    requestId: 'req-client-me-01',
+    user: {
+      id: '22222222-2222-4222-8222-222222222222',
+      firebaseUid: 'firebase_opaque_uid_99',
+      email: 'operator@arasb.ir',
+      emailVerified: true,
+      displayName: 'اپراتور آرسب دیزل',
+      avatarPath: null,
+      avatarUrl: null,
+      status: 'active',
+      lastSeenAt: '2026-11-09T12:00:00.000Z',
+    },
+    activeTenant: {
+      membership_id: '33333333-3333-4333-8333-333333333333',
+      tenant_id: '11111111-1111-4111-8111-111111111111',
+      tenant_slug: 'arasb-diesel',
+      tenant_name: 'آرسب دیزل',
+      tenant_status: 'active',
+      role_id: '44444444-4444-4444-8444-444444444444',
+      role_slug: 'tenant_owner',
+      role_name_fa: 'مالک مستأجر',
+      hierarchy_level: 100,
+      is_owner: true,
+      membership_status: 'active',
+      permissions: ['tenant.read', 'tenant.manage', 'users.read'],
+    },
+    memberships: [
+      {
+        membership_id: '33333333-3333-4333-8333-333333333333',
+        tenant_id: '11111111-1111-4111-8111-111111111111',
+        tenant_slug: 'arasb-diesel',
+        tenant_name: 'آرسب دیزل',
+        tenant_status: 'active',
+        role_id: '44444444-4444-4444-8444-444444444444',
+        role_slug: 'tenant_owner',
+        role_name_fa: 'مالک مستأجر',
+        hierarchy_level: 100,
+        is_owner: true,
+        membership_status: 'active',
+        permissions: ['tenant.read', 'tenant.manage', 'users.read'],
+      },
+    ],
+    timestamp: '2026-11-09T12:00:00.000Z',
   };
 }
 
@@ -175,7 +227,78 @@ async function run(): Promise<void> {
     assert(requestCount === 0, 'no API request without an ID token');
   }
 
-  console.log('PASS: client Firebase → identity bootstrap bridge (success, exact 409 refresh, bounded retry, and fail-closed handling).');
+  // 6) fetchAuthenticatedIdentityMe calls GET /api/v1/identity/me with Bearer token and optional tenant headers.
+  {
+    const tokenCalls: Array<boolean | undefined> = [];
+    const requests: Request[] = [];
+    const user = fakeUser(['me-bearer-token'], tokenCalls);
+
+    const meResult = await fetchAuthenticatedIdentityMe(user, {
+      tenantSlug: 'arasb-diesel',
+      fetcher: async (input, init) => {
+        requests.push(new Request(new URL(String(input), 'https://radmux.test'), init));
+        return response(200, meSuccessPayload());
+      },
+    });
+
+    assert(meResult.ok === true, 'GET /api/v1/identity/me succeeded');
+    assert(meResult.user.firebaseUid === 'firebase_opaque_uid_99', 'opaque firebaseUid preserved');
+    assert(meResult.activeTenant?.tenant_slug === 'arasb-diesel', 'activeTenant resolved');
+    assert(requests.length === 1, 'exactly one GET request');
+    assert(requests[0].method === 'GET', 'uses GET method');
+    assert(requests[0].url.endsWith('/api/v1/identity/me'), 'targets /api/v1/identity/me');
+    assert(requests[0].headers.get('authorization') === 'Bearer me-bearer-token', 'sends Bearer token');
+    assert(requests[0].headers.get('x-tenant-slug') === 'arasb-diesel', 'forwards x-tenant-slug');
+  }
+
+  // 7) completeIdentitySessionHandshake executes full 5-step sequence with 409 refresh + single retry + GET /me.
+  {
+    const tokenCalls: Array<boolean | undefined> = [];
+    const callLog: Array<{ method: string; path: string; auth: string }> = [];
+    const user = fakeUser(
+      ['initial-token-no-claim', 'refreshed-token-with-claim', 'refreshed-token-with-claim'],
+      tokenCalls,
+    );
+
+    const handshake = await completeIdentitySessionHandshake(user, {
+      tenantSlug: 'arasb-diesel',
+      fetcher: async (input, init) => {
+        const req = new Request(new URL(String(input), 'https://radmux.test'), init);
+        const urlObj = new URL(req.url);
+        callLog.push({
+          method: req.method,
+          path: urlObj.pathname,
+          auth: req.headers.get('authorization') ?? '',
+        });
+
+        if (urlObj.pathname === '/api/v1/identity/bootstrap' && callLog.length === 1) {
+          return response(409, refreshRequiredPayload());
+        }
+        if (urlObj.pathname === '/api/v1/identity/bootstrap' && callLog.length === 2) {
+          return response(200, successPayload());
+        }
+        if (urlObj.pathname === '/api/v1/identity/me' && callLog.length === 3) {
+          return response(200, meSuccessPayload());
+        }
+        return response(500, { ok: false });
+      },
+    });
+
+    assert(handshake.claimRefreshPerformed === true, 'records that 409 claim refresh occurred');
+    assert(handshake.bootstrap.ok === true, 'bootstrap payload returned');
+    assert(handshake.me.user.email === 'operator@arasb.ir', 'me profile returned');
+    assert(handshake.steps.length === 5, 'all 5 handshake steps recorded');
+    assert(handshake.steps.every((s) => s.status === 'PASS'), 'all 5 steps passed on first-login 409 path');
+    assert(
+      tokenCalls.length === 3 &&
+        tokenCalls[0] === undefined &&
+        tokenCalls[1] === true &&
+        tokenCalls[2] === undefined,
+      'token call sequence matches initial -> forceRefresh(true) -> me',
+    );
+  }
+
+  console.log('PASS: client Firebase → identity bootstrap & /me handshake (success, exact 409 refresh, bounded retry, /me resolution, and fail-closed handling).');
 }
 
 void run();
