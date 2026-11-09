@@ -388,6 +388,7 @@ export default function App() {
       activeAuthUidRef.current=currentUser?.uid??null;
       setFirebaseUser(currentUser);
       setAuthInitialized(true);
+      setHandshakeLoading(false);
       setSupabaseRlsLoading(false);
 
       if(currentUser) {

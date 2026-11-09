@@ -1,9 +1,9 @@
 # DECISIONS.md — Architecture & Governance Decision Register
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Repository:** `RADMUX-ai/Radmux-voice-backup` (Recovery Baseline `main` HEAD: `13768b774bf09e6aeb498ab9ab88cb81caa102dd`)  
-**Last Updated (UTC):** `2026-11-09T17:55:00Z`  
-**Current Phase:** `U0-1 & U0-2 DB foundation PASS; Local Workspace Auth/Adapter tests PASS; GitHub CI Run 42651830579 FAILURE on main pending 4-file src/lib/** recovery via feat/firebase-auth-ui-integration; Live E2E & Supabase RLS SKIPPED; U0B-1 STOPPED`
+**Repository:** `RADMUX-ai/Radmux-voice-backup` (implementation baseline on `main`: `b06ba1b5d8cfa225ae77f60a190033dad5f15239`)  
+**Last Updated (UTC):** `2026-11-09T19:49:40Z`  
+**Current Phase:** `U0-1/U0-2 DB foundation PASS; Firebase/Supabase client and auth/RLS hardening CI PASS on main (Runs 42685827960, 42686741375); Live Firebase/Supabase E2E SKIPPED; first tenant_owner STOPPED; U0B-1 STOPPED`
 
 ---
 
@@ -158,7 +158,7 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
 
 ### ADR-P0-011 — Post-Merge Firebase Web SDK (`13.2.0`) & Supabase JS (`2.119.0`) Pinned Lockfile Update, RTL Auth Handshake Integration & Four-File Adapter Recovery (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`)
 - **Date:** `2026-11-09`
-- **Status:** `APPROVED — LOCAL WORKSPACE PASS; GITHUB CI RUN 42651830579 FAILED DUE TO INCOMPLETE EXPORT; RECOVERY PR ON feat/firebase-auth-ui-integration REQUIRED; LIVE E2E & SUPABASE RLS SKIPPED`
+- **Status:** `HISTORICAL RECOVERY RECORD — SUPERSEDED BY ADR-P0-012; FOUR ADAPTER FILES RESTORED ON main; GITHUB CI PASS ON SUBSEQUENT HARDENING COMMITS; LIVE E2E & SUPABASE RLS STILL SKIPPED`
 - **Context:**
   Following the merge of PR #1 into `main` (`d0dabb6894396be8bb706351d8adbcf81a9aa7b3` / `229d83a0b43ecc472c8a84671a5d696659ec03ea`), the project owner explicitly authorized installing exact range-free versions of `firebase` (`13.2.0`) and `@supabase/supabase-js` (`2.119.0`), updating `package.json`, `bun.lock`, and `.github/workflows/u0-2-remediation.yml`, implementing the zero-Firestore Firebase client adapter and Supabase Third-Party Auth browser adapter, extending `src/auth/identity-bootstrap.ts` with `GET /api/v1/identity/me`, and wiring the Persian RTL UI in `src/App.tsx`.
   During the subsequent export to `RADMUX-ai/Radmux-voice-backup` (`main` commit `13768b774bf09e6aeb498ab9ab88cb81caa102dd`), nine updated files (`package.json`, `bun.lock`, `.github/workflows/u0-2-remediation.yml`, `src/App.tsx`, `src/auth/identity-bootstrap.ts`, `src/auth/identity-bootstrap.test.ts`, `scripts/verify-live-firebase-supabase.ts`, `PROJECT_STATE.md`, `DECISIONS.md`) were committed to `main`, but the four newly created adapter/test files under `src/lib/**` (`src/lib/firebase/client.ts`, `src/lib/firebase/client.test.ts`, `src/lib/supabase/client.ts`, `src/lib/supabase/client.test.ts`) were omitted from the export. As a result, GitHub Actions Run `42651830579` passed lockfile/package SHA-256 verification but failed during `bun run lint` (`tsc --noEmit`) with missing module errors and two cascading implicit-`any` errors in `src/App.tsx`.
@@ -174,5 +174,20 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
 - **Consequences:**
   - Restoring the four `src/lib/**` files resolves all missing-module and cascading implicit-`any` errors in `src/App.tsx` and `scripts/verify-live-firebase-supabase.ts`, preparing the workspace for clean export to branch `feat/firebase-auth-ui-integration` and Pull Request verification against `main`.
 
-
+### ADR-P0-012 — Main-Only Auth Handshake Serialization, Supabase Tenant RLS Verification & Browser Key Hardening
+- **Date:** `2026-11-09`
+- **Status:** `ACCEPTED — IMPLEMENTATION AND GITHUB CI VERIFIED ON main; LIVE THIRD-PARTY AUTH/RLS STILL OPEN`
+- **Context:**
+  Google AI Studio consumes the repository's `main` branch as its active synchronization source. The Project Owner explicitly directed that this phase continue directly on `main`, rather than waiting for a separate feature branch. The first Firebase integration export had omitted four client adapter files; those files were subsequently restored. A code review also identified duplicate identity-handshake entry points, concurrent execution of the RLS probe before token refresh/GET /me, an overly permissive RLS PASS condition, and incomplete rejection of legacy Supabase service-role JWTs.
+- **Decision:**
+  1. Use the Firebase Auth state listener as the single automatic identity-handshake entry point. Deduplicate in-flight work by Firebase UID and ignore late results from a replaced/signed-out UID. Explicit sign-in handlers must not launch an additional Bootstrap sequence.
+  2. Run Supabase RLS probing only after the identity handshake completes, including the exact 409 → `getIdToken(true)` → one retry path when required and a successful GET `/api/v1/identity/me`.
+  3. Perform an unfiltered tenant query and compare every returned tenant against the verified active memberships carrying `tenant.read`. PASS requires every expected readable tenant to be visible and no unexpected tenant to be returned. Missing context, no read permission, missing expected rows, missing configuration, unsafe keys, and capped results must not be reported as PASS.
+  4. Accept only Supabase `sb_publishable_*` keys or legacy JWT keys with decoded role `anon` in browser code. Reject `sb_secret_*`, literal `service_role` keys, and legacy JWTs whose decoded role is `service_role`.
+  5. Continue this integration phase with reviewed commits directly on `main` using expected-SHA ref updates, because that is the Project Owner's chosen Google AI Studio synchronization path. This does not authorize Production deployment, App Check enforcement, first-owner provisioning, or Phase 0B.
+- **Consequences:**
+  - Auth handshake duplication and race windows between token claim refresh and the RLS probe are closed in the browser flow.
+  - RLS telemetry now checks real tenant visibility against the authenticated user's verified membership context and cannot label an empty/missing/inconclusive result as PASS.
+  - GitHub Actions Runs `42685827960` (commit `34e3994d5c7de27fe42fd9215fe9deb7825da88f`) and `42686741375` (commit `b06ba1b5d8cfa225ae77f60a190033dad5f15239`) both completed successfully, including PostgreSQL 17 clean migration replay, SQL security regression tests, TypeScript, Vite build, browser security scans, all configured Unit/Contract suites, and API liveness.
+  - Credential-dependent live Firebase Bootstrap/GET /me, Supabase Third-Party Auth, and real-token tenant-isolation checks remain open; successful CI is not evidence that those external integrations have passed.
 

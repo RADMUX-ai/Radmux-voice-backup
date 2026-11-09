@@ -1,19 +1,19 @@
 # RADMUX AI Support & Sales OS — Current Project State
 **Operational snapshot:** 2026-11-09  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
-**Current remote `main` HEAD (Recovery Baseline):** `13768b774bf09e6aeb498ab9ab88cb81caa102dd`  
-**Target recovery branch:** `feat/firebase-auth-ui-integration` (PR into `main`)  
+**Current implementation baseline on `main` before this documentation reconciliation:** `b06ba1b5d8cfa225ae77f60a190033dad5f15239`  
+**AI Studio synchronization policy:** Project owner explicitly selected direct updates on `main`; no Firebase feature branch is required for this workflow.  
 **Pull Request #1 (Historical Foundation):** [#1 — U0-2 schema/security remediation](https://github.com/RADMUX-ai/Radmux-voice-backup/pull/1) — MERGED into `main` (`d0dabb6894396be8bb706351d8adbcf81a9aa7b3`, 2026-11-09)  
-**Latest GitHub Actions CI run on `main` (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`):** Run `42651830579` — **FAILURE** (failed at `bun run lint` due to an incomplete GitHub export that omitted 4 files under `src/lib/**`; see **Section 10** for authoritative recovery status).  
+**Latest full GitHub Actions CI on the Firebase/Supabase implementation baseline:** Run `42686741375` on `b06ba1b5d8cfa225ae77f60a190033dad5f15239` — **SUCCESS**; the preceding security/RLS correction commit also passed Run `42685827960`. Historical incomplete-export failures are documented in Section 10.  
 **Historical pre-merge U0-2 CI baseline (preserved for audit traceability):** `160a77f157b2621beda1e1766884877f5d7c3b7b` (Push run `42537178114` and PR run `42537182826`) and `2c76b503eb7d11f22b93a4ba401b069378c8d3d7` (Push run `42586893696` and PR run `42586901267`).
 
-> **Authoritative Reading Rule:** Sections 1–9 below preserve the chronological U0-1 / U0-2 audit trail intact. **Section 10** at the end of this document is the authoritative current state as of `13768b774bf09e6aeb498ab9ab88cb81caa102dd`.
+> **Authoritative Reading Rule:** Sections 1–10 preserve the chronological implementation and recovery audit trail. **Section 11** is the authoritative current state; older statements about missing adapters, failed CI, or a required Firebase feature branch are historical and superseded.
 
-## 1. Current gate (See Section 10 for latest post-merge recovery state)
+## 1. Current gate (See Section 11 for the latest main-only integration state)
 
-<badge>U0-1 database: PASS</badge> <badge>GitHub CI (Run 42651830579): FAILURE (awaiting 4-file recovery PR)</badge> <badge>Local Workspace Build/Tests: PASS</badge> <badge>Live E2E &amp; Supabase RLS: SKIPPED</badge>
+<badge>U0-1 database: PASS</badge> <badge>GitHub CI (Run 42686741375): PASS</badge> <badge>Auth/RLS hardening: CI VERIFIED</badge> <badge>Live E2E &amp; Supabase RLS: SKIPPED</badge>
 
-U0-2's schema reconciliation, live Supabase security remediation, and local workspace unit/contract suites are verified. On GitHub `main` (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`), CI run `42651830579` is currently **FAILURE** because four client adapter files (`src/lib/firebase/client.ts`, `src/lib/firebase/client.test.ts`, `src/lib/supabase/client.ts`, `src/lib/supabase/client.test.ts`) were omitted during the prior GitHub export. **The next unit U0B-1 remains STOPPED.**
+Historical note: the first Firebase integration export omitted four client adapter files and failed CI. Those files have since been recovered on `main`; current adapter, TypeScript, build, security-scan, database-replay, and automated contract verification passed the full GitHub workflow. Credential-dependent live E2E and first-owner provisioning remain gated; U0B-1 remains STOPPED.
 
 ### CI evidence
 
@@ -273,9 +273,9 @@ Do not deploy Production, enable App Check enforcement, create a synthetic first
 
 ---
 
-## 10. AUTHORITATIVE RECOVERY & RECONCILIATION STATE — 2026-11-09
+## 10. HISTORICAL RECOVERY & RECONCILIATION STATE — 2026-11-09 (SUPERSEDED BY SECTION 11)
 
-This section is the current authoritative record and supersedes any conflicting status statements in earlier sections.
+This section records the recovery baseline as it stood before the four adapter files were restored. Section 11 supersedes its branch, SHA, and CI status.
 
 - **Repository:** `RADMUX-ai/Radmux-voice-backup`
 - **Post-PR #1 merge lineage:** PR #1 (`bdfc3e64f7781fc8cd0fc8bce2551b91bf5475a3`) merged into `main` at `d0dabb6894396be8bb706351d8adbcf81a9aa7b3`, followed by post-merge handoff baseline `229d83a0b43ecc472c8a84671a5d696659ec03ea`.
@@ -332,4 +332,60 @@ This section is the current authoritative record and supersedes any conflicting 
    - Live Browser Supabase Third-Party Auth Data API RLS query: **`SKIPPED`** (requires `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, Supabase Console Third-Party Auth binding, and a live Firebase user token).
    - First `tenant_owner` provisioning (`docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`): **`STOPPED / PENDING`** (requires a real user row in `public.app_users` and separate owner authorization).
 
+---
+
+## 11. AUTHORITATIVE MAIN-ONLY FIREBASE/SUPABASE INTEGRATION STATUS — 2026-11-09
+
+This section supersedes any earlier instruction that requires a Firebase feature branch, describes the four client adapters as missing, or reports the current main CI as failed.
+
+### 11.1 Repository and synchronization policy
+
+- Repository: `RADMUX-ai/Radmux-voice-backup`.
+- The Project Owner explicitly directed that this phase be advanced directly on `main`, because Google AI Studio is synchronized to `main` and is not consuming the proposed Firebase feature branch.
+- For this phase, do not create or require `feat/firebase-auth-ui-integration`. Commit reviewed changes directly to `main` using the current main SHA as the expected parent; do not force-update the branch.
+- The prior incomplete export and its failures remain in the historical record below; they are no longer the current repository state.
+
+### 11.2 Main implementation commits and CI evidence
+
+- `627240a57d1231e18ef6a6c2cde60950f629edd4`: restored all four Firebase/Supabase client adapter and test files on `main`.
+- `34e3994d5c7de27fe42fd9215fe9deb7825da88f`: serialized the Firebase identity handshake per UID; removed duplicate sign-in-handler handshake calls; sequenced Supabase RLS after successful bootstrap, required token refresh/retry, and GET /me; hardened RLS result verification; rejected legacy encoded `service_role` JWTs; expanded adapter/RLS tests.
+- GitHub Actions Run [42685827960](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/42685827960) on `34e3994d5c7de27fe42fd9215fe9deb7825da88f`: **SUCCESS**.
+- `b06ba1b5d8cfa225ae77f60a190033dad5f15239`: corrected unsafe Supabase key UI reporting and stale auth/loading state handling.
+- GitHub Actions Run [42686741375](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/42686741375) on `b06ba1b5d8cfa225ae77f60a190033dad5f15239`: **SUCCESS**.
+- Both successful workflows passed the clean PostgreSQL 17 startup and replay of all eight migrations, SQL security regression tests, Supabase DB lint, canonical package/lock hashes, frozen install, TypeScript, Vite production build, browser secret/server-boundary/Zero-Firestore scans, all ten Unit/Contract suites, App Check tests, and API liveness.
+- No migration file was changed by the Firebase/Supabase adapter recovery or auth/RLS hardening commits.
+
+### 11.3 Current client and auth behavior
+
+- `src/lib/firebase/client.ts`, its test, `src/lib/supabase/client.ts`, and its test are present on `main`.
+- Firebase Authentication is the sole browser identity source. The Firebase Auth state listener is the single automatic entry point for the identity handshake; direct popup/password handlers do not launch a second concurrent handshake.
+- A UID-scoped in-flight guard prevents concurrent Bootstrap/custom-claim writes. Late results from a signed-out or replaced UID are ignored.
+- Supabase RLS probing runs only after the Firebase Bootstrap protocol (including the exact 409 → forced token refresh → one retry when required) and GET `/api/v1/identity/me` complete successfully.
+- The RLS probe uses the verified membership context from GET `/me` and an unfiltered `tenants` query. PASS requires every returned tenant to belong to an active membership with `tenant.read`, every expected readable tenant to be visible, and no unexpected tenant row. Missing membership, missing permission, missing environment, unsafe key, missing expected row, and capped/inconclusive results are never reported as PASS.
+- Browser Supabase keys are restricted to `sb_publishable_*` or legacy JWT keys whose decoded role is `anon`. `sb_secret_*`, literal service-role keys, and legacy JWTs with decoded `role: service_role` are rejected.
+- Invalid public Supabase keys are displayed as BLOCKED, not misreported as missing environment variables.
+
+### 11.4 Remaining external/live gates — not covered by the successful CI
+
+The successful GitHub workflow verifies code, SQL replay, static boundaries, and mocked/contract behavior. It does **not** establish that the live Firebase-to-Supabase integration has passed.
+
+1. Configure the Firebase project `gen-lang-client-0822250250` in Supabase Dashboard → Authentication → Third-Party Auth.
+2. Configure a dedicated Firebase service account with only `firebaseauth.users.get` and `firebaseauth.users.update`; store its private credentials only in server-side Vercel Preview variables.
+3. Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` only in server-side Preview variables; configure `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` as public Vite variables using a publishable/anon key only.
+4. Add the actual Vercel Preview hostname to Firebase Authorized Domains.
+5. Sign in with a real Firebase user and verify Bootstrap → bridge-claim provisioning → 409 → forced token refresh → one retry → GET /me.
+6. Verify the real refreshed Firebase JWT is accepted by Supabase Data API, then test tenant visibility and cross-tenant denial with a real user holding an active `tenant.read` membership.
+7. Keep first `tenant_owner` provisioning stopped until a real verified UID/email and `app_users` row exist and the Project Owner separately authorizes the documented provisioning operation.
+8. Keep `FIREBASE_APP_CHECK_ENFORCED=false`; do not deploy Production or start Phase 0B.
+
+### 11.5 Current gate
+
+- Database foundation and eight migrations: **PASS**.
+- Firebase/Supabase client integration code and GitHub CI: **PASS**.
+- Mock/Contract auth, key-guard, and RLS-probe tests: **PASS**.
+- Live Firebase public provider probes: retain their separately reported result; do not infer live E2E success from CI.
+- Live Bootstrap/GET /me with real server credentials: **SKIPPED / NOT YET VERIFIED**.
+- Live Supabase Third-Party Auth and real-token RLS/tenant-isolation test: **SKIPPED / NOT YET VERIFIED**.
+- First real tenant owner: **STOPPED / PENDING**.
+- Production, App Check enforcement, and Phase 0B: **NOT AUTHORIZED**.
 
