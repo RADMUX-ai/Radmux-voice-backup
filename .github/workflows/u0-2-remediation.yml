@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/u0-2-schema-security-remediation
+      - main
   pull_request:
     branches:
       - main

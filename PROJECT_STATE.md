@@ -2,7 +2,7 @@
 **Operational snapshot:** 2026-11-09  
 **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
 **Working branch:** `fix/u0-2-schema-security-remediation`  
-**Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — OPEN, DRAFT, NOT MERGED  
+**Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — MERGED into `main` (2026-11-09)  
 **Latest fully CI-verified implementation and handoff baseline before this documentation-only reconciliation:** `160a77f157b2621beda1e1766884877f5d7c3b7b`. Push run `42537178114` and PR run `42537182826` both passed on that exact SHA. Always read the live branch ref before syncing; this reconciliation adds a documentation-only commit.
 
 > This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
@@ -247,3 +247,24 @@ The four Phase 0B reliability tables (`outbox_events`, `outbox_jobs`, `cron_leas
 **Technical result:** current U0-2 database replay, security regression, schema lint, build, and automated CI gates are PASS on the code/test commit above.
 
 **Repository governance result:** this PR is still OPEN / DRAFT and has not been merged. Earlier approved stop rules in this file and `docs/AI_STUDIO_HANDOFF_PROMPT_U0_2_FA.md` say not to merge until live Firebase/Supabase integration and first-owner provisioning are verified. The project owner must explicitly decide whether to supersede that earlier stop rule and merge the verified code foundation first, with the Firebase/AI Studio gates remaining hard blockers for Preview/Production readiness and U0B-1. No merge, Production deployment, real owner provisioning, or App Check enforcement has been performed.
+
+
+---
+
+## 9. AUTHORITATIVE POST-MERGE STATE — 2026-11-09
+
+This section supersedes all earlier statements in this file claiming PR #1 is open/draft, that main is unmerged, or that merge-first was not authorized.
+
+- PR #1 is **MERGED** into `main` at `2026-11-09T13:47:56Z`.
+- Merge commit: `d0dabb6894396be8bb706351d8adbcf81a9aa7b3`.
+- The U0-2 branch implementation included in the merge is `bdfc3e64f7781fc8cd0fc8bce2551b91bf5475a3`.
+- Eight timestamped Supabase migrations are present in Git and match live Supabase migration history. PostgreSQL 17 clean replay, the two SQL regression suites, and database lint passed in the pre-merge PR/Push workflows.
+- The live Supabase read-only audit still reports 9/9 public tables with RLS + FORCE RLS; anon table SELECT denied on all nine; authenticated CRUD retained without elevated table privileges; postgres future-table defaults hardened. Security Advisor 0, Health Advisor 0; Performance Advisor nine INFO unused-index observations. The supabase_admin platform default-ACL residual remains documented and is not an exposure identified on current postgres-owned tables.
+- **Important CI trigger correction:** prior workflow pushed only on the feature branch; it did not run on the merge commit itself. The workflow is being updated to run on `main` pushes as well, so a post-merge CI result can be recorded.
+- Current product UI remains Phase 0 shell. Live Firebase project/service-account/Auth integration, Supabase Third-Party Auth config, real Firebase token/RLS verification, real first-owner provisioning, and dedicated Vite Vercel Preview are not proven by the prior mocked/contract CI. These are the next work unit for Google AI Studio.
+
+### Current assignment
+
+The owner has explicitly chosen **merge first, Firebase/AI Studio integration second**. The next step is not another U0-2 database migration. Google AI Studio must sync the latest `main`, reuse existing bootstrap/provisioner code, and implement only Firebase Auth, the existing identity-bootstrap integration, Supabase Third-Party Auth configuration, real token/RLS verification, and Vercel Preview.
+
+Do not deploy Production, enable App Check enforcement, create a synthetic first owner, modify the completed eight-migration chain, or start Phase 0B in this task.

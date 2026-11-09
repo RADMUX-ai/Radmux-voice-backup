@@ -8,8 +8,8 @@
 - Branch: `fix/u0-2-schema-security-remediation`
 - Last fully CI-verified implementation/handoff baseline before this documentation-only reconciliation: `160a77f157b2621beda1e1766884877f5d7c3b7b` (the reconciliation itself adds documentation-only changes; always sync the live branch tip, not this historical baseline).
 - Pull Request: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1
-- PR state: OPEN / DRAFT / NOT MERGED
-- Main must remain unmerged and production must remain undeployed.
+- PR #1 state: MERGED into `main` on 2026-11-09; see authoritative post-merge section at the end of this document.
+- The U0-2 merge is complete; Production must remain undeployed until live Firebase/Auth/RLS and Preview gates pass.
 
 **First action:** synchronize the complete branch above into the AI Studio workspace `/app/applet`. Read the live branch HEAD before making changes. If it differs from the expected SHA, report the newer SHA and inspect the intervening commits; never reset, force-push, or overwrite newer work. Do not start from an old ZIP or rebuild the repository from scratch.
 
@@ -65,7 +65,7 @@
 - Do not run first-owner SQL with placeholders, synthetic or unverified real identities.
 - Do not modify real Firebase custom claims before checking existing claims and receiving explicit approval.
 - Do not enable App Check enforcement.
-- Do not merge PR #1, deploy Production, start U0B-1, add a new Firebase SDK, or change the dependency lockfile without explicit phase authorization.
+- PR #1 is already merged. Do not re-open or recreate it. Do not deploy Production or start U0B-1 without the next explicit phase authorization.
 
 
 ## 6. Latest Supabase/Git synchronization (2026-11-09)
@@ -88,7 +88,7 @@ The database owner-side work has been continued by the Supabase/GitHub operator.
 5. No real Firebase user or first-owner membership exists. Do not run the owner runbook until a verified real UID/email is available.
 6. The dedicated Vite Vercel project and Preview deployment remain unconfigured. Do not touch the separate `radmux-office` Next.js project.
 
-Keep PR #1 OPEN / DRAFT. Do not merge, deploy Production, enable App Check enforcement, provision a synthetic/placeholder owner, or start U0B-1 without the separately required approvals and live integration evidence.
+PR #1 has already been merged into `main`. Continue only the Firebase/Auth/UI/Preview tasks listed below. Do not deploy Production, enable App Check enforcement, provision a synthetic/placeholder owner, or start U0B-1 without the separately required approvals and live integration evidence.
 
 ---
 
@@ -101,7 +101,7 @@ Keep PR #1 OPEN / DRAFT. Do not merge, deploy Production, enable App Check enfor
 - Repository: `radmehrk1380-rgb/Radmux-voice-backup`
 - Feature branch: `fix/u0-2-schema-security-remediation`
 - Pull request: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1
-- PR is currently OPEN / DRAFT / NOT MERGED. The verified code/test snapshot `2c76b503eb7d11f22b93a4ba401b069378c8d3d7` was 114 commits ahead of `main` and 0 behind; GitHub reported the PR mergeable. Documentation updates are being added after that snapshot, so **query the live remote HEAD now** before any sync.
+- PR #1 has since been merged into `main`. Query the live `main` HEAD before any sync; the merge commit is recorded in the authoritative post-merge section at the end of this document.
 - Latest full Push CI on code/test snapshot: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586893696 — PASS.
 - Latest full PR CI on code/test snapshot: https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586901267 — PASS.
 
@@ -157,5 +157,54 @@ Work only on the following external integration tasks. Do not redo the completed
 - Do not add unreviewed independent Firebase custom-claim writers. The current provisioner performs a read/merge/write sequence without compare-and-swap; coordinate it as the single writer per UID.
 - Do not change `package.json` or regenerate `bun.lock` without explicit phase approval. The canonical lockfile is intentionally frozen.
 - Do not start Phase 0B. Its four tables are specified in `PHASE_0B_ARCHITECTURE_CONTRACT_v1.0.md` and require a separate authorized implementation unit.
-- Do not merge PR #1, update `main`, enable App Check enforcement or deploy Production from AI Studio. Merge remains a repository-owner decision. The historical stop rule says to wait for live integration/first-owner evidence; the owner must explicitly supersede that rule before merging first and completing integrations afterward.
+- PR #1 is already merged. Do not create another merge for U0-2. AI Studio may work from `main` and should submit subsequent Firebase/UI/Preview changes on a dedicated feature branch with a reviewed PR. Do not enable App Check enforcement or deploy Production until the live gates pass.
 - Always report current remote branch SHA, changed files, exact test commands/results, live-vs-mocked verification, and any external-console action still outstanding. Never claim that mocked cryptographic tests prove live Firebase integration.
+
+
+## 8. AUTHORITATIVE POST-MERGE INSTRUCTIONS — 2026-11-09
+
+This section supersedes every earlier statement in this file that says PR #1 is open/draft, that main must remain unmerged, or that PR #1 must not be merged.
+
+### Canonical repository state
+
+- Repository: `radmehrk1380-rgb/Radmux-voice-backup`
+- Canonical branch: `main`
+- PR #1: MERGED (not open, not draft)
+- Merge commit: `d0dabb6894396be8bb706351d8adbcf81a9aa7b3`
+- Merge time: `2026-11-09T13:47:56Z`
+- U0-2 implementation baseline included in main: `bdfc3e64f7781fc8cd0fc8bce2551b91bf5475a3`
+- After this handoff correction is committed, AI Studio must sync the newest `main` HEAD again before editing; do not rely on a previously imported snapshot.
+
+### Scope assigned to Google AI Studio now
+
+The U0-2 Supabase/PostgreSQL schema, ACL/RLS remediation, eight migrations, local PostgreSQL 17 clean replay, SQL regression tests, and database lint are complete. **Do not recreate or alter these migrations as part of Firebase integration.**
+
+Continue with these tasks, in order:
+
+1. Inspect the current `main` tree and keep the existing Phase 0 shell intact until the real Firebase integration is proven. Confirm the existing files `src/auth/identity-bootstrap.ts`, `api/v1/identity/bootstrap.ts`, `api/v1/identity/me.ts`, and `server/auth/firebase-custom-claims.ts` before implementing anything; reuse them rather than creating duplicate auth flows.
+2. In Firebase project `gen-lang-client-0822250250`, verify Email/Password and Google providers, authorized domains, and Identity Toolkit API. Record evidence of each console state.
+3. Configure one dedicated server-only service account with only `firebaseauth.users.get` and `firebaseauth.users.update`. Store credentials only in server-side Vercel environment variables. Never place the private key in AI Studio prompts, Git, browser code, or any `VITE_*` variable.
+4. Configure Supabase Dashboard → Authentication → Third-Party Auth for the same Firebase project. Do not switch domain data to Firestore or create a second product database.
+5. Wire the existing bootstrap helper into the real Firebase Auth SDK/sign-in flow. Preserve this exact protocol: call bootstrap; on only `409 AUTH_CLAIMS_REFRESH_REQUIRED`, refresh with `getIdToken(true)`; retry once. The browser must never submit UID, tenant ID, role, or permission fields.
+6. Verify using a genuine Firebase test account and real refreshed Firebase ID token. Check `POST /api/v1/identity/bootstrap`, then `GET /api/v1/identity/me`, Supabase Data API authentication, RLS tenant isolation, and negative cross-tenant access. Keep evidence sanitized.
+7. Do not create a real `tenant_owner` membership until the owner approves and the verified Firebase UID/email exists. Then use `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` exactly; no public bootstrap path may grant tenant_owner.
+8. Create/link the dedicated Vite Vercel project (not the separate `radmux-office` Next.js project), configure Preview-only environment variables, deploy Preview and verify the complete Auth/RLS flow.
+9. Keep `FIREBASE_APP_CHECK_ENFORCED=false` until genuine browser App Check tokens are received and server verification succeeds.
+
+### Git workflow for AI Studio changes
+
+- Sync the newest `main` first.
+- Create a dedicated branch such as `feat/firebase-auth-ui-integration`; do not commit directly to `main`.
+- Do not change `supabase/migrations/**`, `supabase/config.toml`, `package.json`, or `bun.lock` unless a new explicit task requires it.
+- Add tests for the live Firebase integration boundary; distinguish mocked tests from real console/token evidence.
+- Open a new PR back to `main`; report changed files, current HEAD, test commands, live-vs-mocked evidence, and any console action still outstanding.
+
+### Hard boundaries
+
+- No Production deployment.
+- No App Check enforcement until genuine client-token validation is proven.
+- No placeholder/synthetic first owner.
+- No Phase 0B tables or U0B-1 work in this Firebase integration task.
+- No Firestore as the product system of record; Supabase PostgreSQL remains authoritative.
+
+The owner has deliberately chosen **merge-first, Firebase-integration-second**. Do not reinstate the superseded pre-merge stop rule.
