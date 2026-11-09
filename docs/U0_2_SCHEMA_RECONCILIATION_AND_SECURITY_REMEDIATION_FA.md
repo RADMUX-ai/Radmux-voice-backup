@@ -192,3 +192,72 @@ Default ACL متعلق به Role سیستمی `supabase_admin` هنوز گستر
 در Repository هنوز `supabase/config.toml` وجود ندارد؛ بنابراین اجرای clean-room با Supabase CLI مانند `db reset` و Replay شش Migration از صفر هنوز آزمایش نشده است. هم‌ترازی نام Migrationها با تاریخچهٔ Remote تأیید شده، اما بازتولید محلی کامل نیازمند راه‌اندازی و اعتبارسنجی Config/CLI در محیط دارای Supabase local stack است.
 
 **نتیجه:** سخت‌سازی ACL دیتابیس زنده و همگام‌سازی شش Migration و CI انجام شده است؛ اما به‌علت محدودیت Default ACL مربوط به `supabase_admin`، نبود CLI config محلی و Gateهای واقعی Firebase/Supabase Auth/Vercel، هنوز نباید این PR را «آمادهٔ Merge نهایی و آمادهٔ بهره‌برداری محصول» اعلام کرد.
+
+---
+
+## 9. نتیجهٔ نهایی تکمیل Migration و CI بازتولیدپذیر — 2026-11-09
+
+این الحاقیه، موارد قدیمی این گزارش دربارهٔ شش Migration، نبود `supabase/config.toml` و انجام‌نشدن clean replay را supersede می‌کند.
+
+### ۹.۱ تاریخچهٔ canonical هشت Migration
+
+هر هشت نسخهٔ ثبت‌شده در `supabase_migrations.schema_migrations` با یک فایل timestamped در Branch متناظر است:
+
+| Version | Migration file |
+|---|---|
+| `20261108222538` | `20261108222538_phase0_foundation_rbac_events.sql` |
+| `20261108225141` | `20261108225141_u0_2_identity_security_hardening.sql` |
+| `20261108225356` | `20261108225356_u0_2_service_role_rpc_lockdown.sql` |
+| `20261109012245` | `20261109012245_authenticated_table_acl_least_privilege.sql` |
+| `20261109012332` | `20261109012332_revoke_anonymous_public_function_execution.sql` |
+| `20261109074515` | `20261109074515_restrict_trigger_only_function_execution.sql` |
+| `20261109082213` | `20261109082213_authenticated_default_table_acl_least_privilege.sql` |
+| `20261109082544` | `20261109082544_u0_2_postgres_default_table_privilege_hardening.sql` |
+
+نسخه‌های 0007 و 0008 هر دو یک دستور idempotent برای حذف `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN` از Default ACL جداول آیندهٔ ساخته‌شده با Role `postgres` اجرا می‌کنند. هر دو فایل باید حفظ شوند، زیرا هر دو Version به‌طور جداگانه در تاریخچهٔ زنده ثبت شده‌اند. حذف دستی Migration history مجاز نیست.
+
+### ۹.۲ Clean replay از دیتابیس خالی
+
+Workflow اکنون با `supabase/config.toml` و PostgreSQL major version 17 اجرا می‌شود. اجرای کامل روی Commit کد/تست `2c76b503eb7d11f22b93a4ba401b069378c8d3d7` نتیجهٔ زیر را داد:
+
+- Push CI [42586893696](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586893696): PASS
+- PR CI [42586901267](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586901267): PASS
+- Supabase local stack / PostgreSQL 17: شروع موفق.
+- `supabase db reset`: Replay تمام هشت Migration از دیتابیس تازه موفق.
+- `supabase/tests/0002_u0_2_security_and_rls_test.sql`: PASS، با ROLLBACK.
+- `supabase/tests/0004_0008_least_privilege_test.sql`: PASS، با ROLLBACK.
+- `supabase db lint --fail-on error`: هیچ خطای Schema پیدا نشد.
+- Bun 1.4.4: نسخهٔ مصوب بعد از Setup CLI نصب و Verify شده است. ترتیب این دو Step مهم است؛ Supabase CLI Action از Bun داخلی خود استفاده می‌کند و نباید نسخهٔ قدیمی آن جایگزین Runtime پروژه شود.
+- Frozen install، TypeScript، production build، browser bundle/server-boundary scan و تمام تست‌های U0-1/U0-2، REST adapter، claim provisioner، identity handshake، App Check crypto و API liveness: PASS.
+
+### ۹.۳ ممیزی مستقل وضعیت زنده
+
+Query خواندنی نهایی نتایج زیر را برگرداند:
+
+| کنترل | نتیجه |
+|---|---:|
+| جداول public برنامه | 9 |
+| جداول با RLS و FORCE RLS | 9/9 |
+| جداول owned by postgres | 9/9 |
+| جداول بدون anon SELECT | 9/9 |
+| جداول با authenticated CRUD و بدون privilege ارتقایافته | 9/9 |
+| خطرناک‌ترین Default ACLهای آینده برای authenticated | 0 |
+| Default grant برای anon روی table/sequence آینده | 0 |
+| Triggerهای prevent_ledger_mutation | 1 |
+| Triggerهای set_updated_at_timestamp | 4 |
+| app_users واقعی | 0 |
+| memberships واقعی | 0 |
+
+هر دو تابع Trigger-only مستقیم توسط `anon`, `authenticated`, `service_role` قابل اجرا نیستند؛ اتصال Triggerها حفظ شده است. Security Advisor = 0 و Health Advisor = 0. Performance Advisor = 9 مورد INFO از نوع `unused_index`; هیچ Indexی حذف نشد.
+
+### ۹.۴ ریسک باقی‌ماندهٔ پلتفرم
+
+Default ACL نقش داخلی `supabase_admin` هنوز تحت مالکیت پلتفرم است. SQL session با Role `postgres` امکان تغییر یا SET ROLE به آن را ندارد. از آنجا که هر ۹ جدول برنامه مالک `postgres` دارند و هیچ جدول فعلی متعلق به `supabase_admin` نیست، این موضوع ریسک برای Objectهای عمومی احتمالی آینده است، نه یک Exposure اثبات‌شده برای جداول فعلی. Superuser یا role membership برای دور زدن این محدودیت اعطا نشود.
+
+### ۹.۵ وضعیت و مرزبندی بعدی
+
+**سمت Supabase/U0-2:** Migrationها، RLS/ACL، تست‌های SQL، clean replay، Lint و CI کامل PASS هستند.
+
+**سمت Google AI Studio/Firebase (باز و تحویل‌شدنی):** تنظیم Firebase Auth providers و Identity Toolkit IAM، پیکربندی Supabase Third-Party Auth در Dashboard، اتصال helper به Auth UI واقعی، تست JWT واقعی و RLS، provisioning اولین مالک واقعی، ایجاد Vercel Vite project و Preview deployment. هیچ‌یک از این مراحل را با موفقیت Mock/Test اشتباه نگیرید.
+
+PR #1 هنوز OPEN/DRAFT و Merge نشده است. Branch از نظر CI/DB آمادهٔ بررسی فنی است؛ اما قوانین حاکمیتی فعلی Merge را تا تکمیل Integration واقعی و First Owner متوقف می‌کنند. تغییر این ترتیب و Merge پیش از Firebase handoff نیازمند تصمیم صریح مالک پروژه است. Production deploy و Phase 0B همچنان بسته‌اند.
