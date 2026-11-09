@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   completeIdentitySessionHandshake,
@@ -181,6 +181,13 @@ export default function App() {
   const [supabaseRlsResult, setSupabaseRlsResult] = useState<SupabaseRlsProbeResult | null>(null);
   const [supabaseRlsLoading, setSupabaseRlsLoading] = useState<boolean>(false);
 
+  // Keep Auth subscription stable and deduplicate the identity handshake per Firebase UID.
+  const tenantSlugFilterRef = useRef<string>(tenantSlugFilter);
+  tenantSlugFilterRef.current = tenantSlugFilter;
+  const processedAuthUidRef = useRef<string | null>(null);
+  const activeAuthUidRef = useRef<string | null>(null);
+  const inFlightHandshakeUidsRef = useRef<Set<string>>(new Set());
+
   const checkHealthEndpoint = useCallback(async () => {
     setHealthState((prev) => ({
       ...prev,
@@ -237,34 +244,60 @@ export default function App() {
 
   const executeIdentityHandshakeForUser = useCallback(
     async (activeUser: User, targetTenantSlug?: string) => {
+      const uid = activeUser.uid;
+      if (inFlightHandshakeUidsRef.current.has(uid)) return;
+      inFlightHandshakeUidsRef.current.add(uid);
       setHandshakeLoading(true);
       setHandshakeError(null);
+      setHandshakeResult(null);
+      setMeSnapshot(null);
+      setSupabaseRlsResult({
+        status:'SKIPPED',
+        code:'SKIPPED_IDENTITY_HANDSHAKE_PENDING',
+        messageFa:'ابتدا باید Bootstrap و GET /me با موفقیت تکمیل شوند؛ سپس آزمون RLS اجرا می‌شود.',
+        tenantsVisibleCount:null,tenantsSample:[],
+        technicalDetail:'Waiting for a refreshed Firebase ID token and verified membership context.',
+      });
+
       try {
-        const cleanSlug = (targetTenantSlug ?? tenantSlugFilter).trim() || undefined;
-        const outcome = await completeIdentitySessionHandshake(activeUser, {
-          tenantSlug: cleanSlug,
-        });
+        const cleanSlug=(targetTenantSlug??tenantSlugFilterRef.current).trim()||undefined;
+        const outcome=await completeIdentitySessionHandshake(activeUser,{tenantSlug:cleanSlug});
+        if(activeAuthUidRef.current!==uid) return;
+
         setHandshakeResult(outcome);
         setMeSnapshot(outcome.me);
-      } catch (err) {
-        if (err instanceof IdentityBootstrapHttpError) {
-          setHandshakeError({
-            httpStatus: err.httpStatus,
-            apiCode: err.apiCode,
-            message: err.message,
-          });
+
+        // RLS is strictly sequenced after bootstrap, possible forced token refresh,
+        // the single retry, and GET /me.
+        setSupabaseRlsLoading(true);
+        try {
+          const rls=await probeAuthenticatedSupabaseTenantRls(activeUser,{memberships:outcome.me.memberships});
+          if(activeAuthUidRef.current===uid) setSupabaseRlsResult(rls);
+        } finally {
+          if(activeAuthUidRef.current===uid) setSupabaseRlsLoading(false);
+        }
+      } catch(err) {
+        if(activeAuthUidRef.current!==uid) return;
+        if(err instanceof IdentityBootstrapHttpError) {
+          setHandshakeError({httpStatus:err.httpStatus,apiCode:err.apiCode,message:err.message});
         } else {
           setHandshakeError({
-            httpStatus: null,
-            apiCode: 'HANDSHAKE_RUNTIME_ERROR',
-            message: err instanceof Error ? err.message : String(err),
+            httpStatus:null,apiCode:'HANDSHAKE_RUNTIME_ERROR',
+            message:err instanceof Error?err.message:String(err),
           });
         }
+        setSupabaseRlsResult({
+          status:'SKIPPED',code:'SKIPPED_IDENTITY_HANDSHAKE_FAILED',
+          messageFa:'به دلیل تکمیل نشدن هندشیک هویت، آزمون Supabase RLS اجرا نشد.',
+          tenantsVisibleCount:null,tenantsSample:[],
+          technicalDetail:'Identity bootstrap or GET /me did not complete successfully.',
+        });
       } finally {
-        setHandshakeLoading(false);
+        inFlightHandshakeUidsRef.current.delete(uid);
+        if(activeAuthUidRef.current===uid) setHandshakeLoading(false);
       }
     },
-    [tenantSlugFilter],
+    [],
   );
 
   const handleRefreshIdentityMeOnly = useCallback(async () => {
@@ -278,7 +311,17 @@ export default function App() {
       const me = await fetchAuthenticatedIdentityMe(firebaseUser, {
         tenantSlug: cleanSlug,
       });
+      if (activeAuthUidRef.current !== firebaseUser.uid) return;
       setMeSnapshot(me);
+      setSupabaseRlsLoading(true);
+      try {
+        const rls = await probeAuthenticatedSupabaseTenantRls(firebaseUser, {
+          memberships: me.memberships,
+        });
+        if (activeAuthUidRef.current === firebaseUser.uid) setSupabaseRlsResult(rls);
+      } finally {
+        if (activeAuthUidRef.current === firebaseUser.uid) setSupabaseRlsLoading(false);
+      }
     } catch (err) {
       if (err instanceof IdentityBootstrapHttpError) {
         setHandshakeError({
@@ -298,19 +341,31 @@ export default function App() {
     }
   }, [firebaseUser, tenantSlugFilter]);
 
-  const handleProbeSupabaseRls = useCallback(
-    async (userOverride?: User | null) => {
-      const targetUser = userOverride !== undefined ? userOverride : firebaseUser;
-      setSupabaseRlsLoading(true);
-      try {
-        const result = await probeAuthenticatedSupabaseTenantRls(targetUser);
-        setSupabaseRlsResult(result);
-      } finally {
-        setSupabaseRlsLoading(false);
-      }
-    },
-    [firebaseUser],
-  );
+  const handleProbeSupabaseRls = useCallback(async () => {
+    if (!firebaseUser) {
+      setSupabaseRlsResult({
+        status:'SKIPPED',code:'SKIPPED_NO_FIREBASE_USER',
+        messageFa:'کاربر Firebase وارد نشده است؛ آزمون RLS اجرا نشد.',
+        tenantsVisibleCount:null,tenantsSample:[],technicalDetail:'No active Firebase user.',
+      });
+      return;
+    }
+    if (!meSnapshot) {
+      setSupabaseRlsResult({
+        status:'SKIPPED',code:'SKIPPED_IDENTITY_CONTEXT_REQUIRED',
+        messageFa:'ابتدا باید هندشیک هویت و دریافت عضویت‌های تأییدشده تکمیل شود.',
+        tenantsVisibleCount:null,tenantsSample:[],technicalDetail:'Verified GET /me membership context is not available.',
+      });
+      return;
+    }
+    setSupabaseRlsLoading(true);
+    try {
+      const result=await probeAuthenticatedSupabaseTenantRls(firebaseUser,{memberships:meSnapshot.memberships});
+      if(activeAuthUidRef.current===firebaseUser.uid) setSupabaseRlsResult(result);
+    } finally {
+      if(activeAuthUidRef.current===firebaseUser.uid) setSupabaseRlsLoading(false);
+    }
+  },[firebaseUser,meSnapshot]);
 
   useEffect(() => {
     void checkHealthEndpoint();
@@ -319,36 +374,34 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-
     void consumeGoogleRedirectResult().then((redirectAttempt) => {
-      if (active && redirectAttempt) {
-        setLastSignInAttempt(redirectAttempt);
-      }
+      if(active&&redirectAttempt) setLastSignInAttempt(redirectAttempt);
     });
 
-    const unsubscribe = subscribeToFirebaseAuthState((currentUser) => {
-      if (!active) {
-        return;
-      }
+    const unsubscribe=subscribeToFirebaseAuthState((currentUser)=>{
+      if(!active) return;
+      activeAuthUidRef.current=currentUser?.uid??null;
       setFirebaseUser(currentUser);
       setAuthInitialized(true);
 
-      if (currentUser) {
+      if(currentUser) {
+        if(processedAuthUidRef.current===currentUser.uid) return;
+        processedAuthUidRef.current=currentUser.uid;
         void executeIdentityHandshakeForUser(currentUser);
-        void handleProbeSupabaseRls(currentUser);
       } else {
+        processedAuthUidRef.current=null;
         setHandshakeResult(null);
         setMeSnapshot(null);
         setHandshakeError(null);
-        void handleProbeSupabaseRls(null);
+        setSupabaseRlsResult({
+          status:'SKIPPED',code:'SKIPPED_NO_FIREBASE_USER',
+          messageFa:'کاربر Firebase وارد نشده است؛ آزمون RLS اجرا نشد.',
+          tenantsVisibleCount:null,tenantsSample:[],technicalDetail:'No active Firebase user.',
+        });
       }
     });
-
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [executeIdentityHandshakeForUser, handleProbeSupabaseRls]);
+    return ()=>{active=false;unsubscribe();};
+  },[executeIdentityHandshakeForUser]);
 
   const handleGoogleSignIn = async (preferRedirect: boolean) => {
     setAuthActionBusy(true);
@@ -356,9 +409,6 @@ export default function App() {
     try {
       const attempt = await signInWithGoogleWithRedirectFallback({ preferRedirect });
       setLastSignInAttempt(attempt);
-      if (attempt.status === 'AUTHENTICATED' && attempt.user) {
-        await executeIdentityHandshakeForUser(attempt.user);
-      }
     } finally {
       setAuthActionBusy(false);
     }
@@ -371,9 +421,6 @@ export default function App() {
     try {
       const attempt = await signInWithEmailPassword(emailInput, passwordInput);
       setLastSignInAttempt(attempt);
-      if (attempt.status === 'AUTHENTICATED' && attempt.user) {
-        await executeIdentityHandshakeForUser(attempt.user);
-      }
     } finally {
       setAuthActionBusy(false);
     }
@@ -789,7 +836,9 @@ export default function App() {
                   type="button"
                   disabled={!firebaseUser || handshakeLoading}
                   onClick={() =>
-                    firebaseUser ? void executeIdentityHandshakeForUser(firebaseUser) : undefined
+                    firebaseUser
+                      ? void executeIdentityHandshakeForUser(firebaseUser, tenantSlugFilter)
+                      : undefined
                   }
                   className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                 >
@@ -924,7 +973,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  disabled={supabaseRlsLoading}
+                  disabled={!firebaseUser || !meSnapshot || supabaseRlsLoading}
                   onClick={() => void handleProbeSupabaseRls()}
                   className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 disabled:opacity-50 cursor-pointer shrink-0"
                 >
