@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const MIGRATION_DIR = path.resolve(process.cwd(), 'supabase/migrations');
+const CONFIG_PATH = path.resolve(process.cwd(), 'supabase/config.toml');
 const SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0004_0006_least_privilege_test.sql');
 const EXPECTED_MIGRATIONS = [
   '20261108222538_phase0_foundation_rbac_events.sql',
@@ -25,18 +26,25 @@ test('1. Supabase migration files match the live migration version order', () =>
   }
 });
 
-test('2. Migration 0004 removes elevated authenticated table privileges only', () => {
+test('2. Local Supabase configuration pins the production PostgreSQL major version', () => {
+  const config = fs.readFileSync(CONFIG_PATH, 'utf8');
+  assert.match(config, /^project_id\s*=\s*"radmux_platform"\s*$/m);
+  assert.match(config, /^\[db\]\s*\nmajor_version\s*=\s*17\s*$/m);
+  assert.doesNotMatch(config, /^\[remotes\./m);
+});
+
+test('3. Migration 0004 removes elevated authenticated table privileges only', () => {
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[3]), 'utf8');
   assert.match(sql, /REVOKE\s+TRUNCATE\s*,\s*REFERENCES\s*,\s*TRIGGER\s*,\s*MAINTAIN\s+ON\s+ALL\s+TABLES\s+IN\s+SCHEMA\s+public\s+FROM\s+authenticated/i);
   assert.doesNotMatch(sql, /\bDROP\s+(TABLE|SCHEMA|FUNCTION|POLICY)\b/i);
 });
 
-test('3. Migration 0005 removes direct anon EXECUTE grants in public', () => {
+test('4. Migration 0005 removes direct anon EXECUTE grants in public', () => {
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[4]), 'utf8');
   assert.match(sql, /REVOKE\s+EXECUTE\s+ON\s+ALL\s+FUNCTIONS\s+IN\s+SCHEMA\s+public\s+FROM\s+anon/i);
 });
 
-test('4. Migration 0006 removes PUBLIC and API-role EXECUTE on trigger-only functions', () => {
+test('5. Migration 0006 removes PUBLIC and API-role EXECUTE on trigger-only functions', () => {
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[5]), 'utf8');
   for (const functionName of ['prevent_ledger_mutation', 'set_updated_at_timestamp']) {
     assert.match(
@@ -51,7 +59,7 @@ test('4. Migration 0006 removes PUBLIC and API-role EXECUTE on trigger-only func
   }
 });
 
-test('5. PostgreSQL least-privilege regression SQL is transaction-bounded and read-only', () => {
+test('6. PostgreSQL least-privilege regression SQL is transaction-bounded and read-only', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
   const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
