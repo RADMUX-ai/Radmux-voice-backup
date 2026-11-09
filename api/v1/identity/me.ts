@@ -26,6 +26,7 @@ import {
   type ServerEnvironmentMap,
 } from '../../../server/auth/firebase-admin.ts';
 import {
+  AppCheckConfigError,
   AppCheckVerificationError,
   verifyAppCheckHeader,
 } from '../../../server/auth/verify-app-check.ts';
@@ -55,9 +56,9 @@ export interface IdentityMeSuccessPayload {
     firebaseUid: FirebaseUid;
     email: string | null;
     emailVerified: boolean;
-    displayName: string | null;
+    displayName: string;
+    avatarPath: string | null;
     avatarUrl: string | null;
-    locale: string;
     status: AppUserStatus;
     lastSeenAt: string | null;
   };
@@ -162,7 +163,7 @@ export async function evaluateIdentityMeRequest(
   }
 
   try {
-    verifyAppCheckHeader(
+    await verifyAppCheckHeader(
       getHeaderCaseInsensitive(input.headers, 'x-firebase-appcheck'),
       input.env,
     );
@@ -173,6 +174,7 @@ export async function evaluateIdentityMeRequest(
       env: input.env,
       jwksProvider: input.jwksProvider,
       now,
+      requireAuthenticatedRoleClaim: true,
     });
 
     const repository =
@@ -206,10 +208,10 @@ export async function evaluateIdentityMeRequest(
             id: tenantContext.user.id,
             firebaseUid: tenantContext.user.firebase_uid,
             email: tenantContext.user.email,
-            emailVerified: tenantContext.user.email_verified,
+            emailVerified: Boolean(verifiedClaims.email_verified),
             displayName: tenantContext.user.display_name,
-            avatarUrl: tenantContext.user.avatar_url,
-            locale: tenantContext.user.locale,
+            avatarPath: tenantContext.user.avatar_path,
+            avatarUrl: verifiedClaims.picture ?? null,
             status: tenantContext.user.status,
             lastSeenAt: tenantContext.user.last_seen_at,
           },
@@ -225,8 +227,7 @@ export async function evaluateIdentityMeRequest(
       repository,
     });
 
-    const defaultTenant =
-      memberships.find((m) => m.is_default) ?? memberships[0] ?? null;
+    const defaultTenant = memberships[0] ?? null; // oldest active membership; U0-1 has no default flag.
 
     return {
       statusCode: 200,
@@ -239,10 +240,10 @@ export async function evaluateIdentityMeRequest(
           id: user.id,
           firebaseUid: user.firebase_uid,
           email: user.email,
-          emailVerified: user.email_verified,
+          emailVerified: Boolean(verifiedClaims.email_verified),
           displayName: user.display_name,
-          avatarUrl: user.avatar_url,
-          locale: user.locale,
+          avatarPath: user.avatar_path,
+          avatarUrl: verifiedClaims.picture ?? null,
           status: user.status,
           lastSeenAt: user.last_seen_at,
         },
@@ -291,7 +292,8 @@ export async function evaluateIdentityMeRequest(
 
     if (
       err instanceof FirebaseAuthConfigError ||
-      err instanceof SupabaseConfigError
+      err instanceof SupabaseConfigError ||
+      err instanceof AppCheckConfigError
     ) {
       return {
         statusCode: 503,

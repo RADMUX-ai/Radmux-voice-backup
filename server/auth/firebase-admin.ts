@@ -125,6 +125,8 @@ const GOOGLE_SECURETOKEN_JWKS_URL =
 export class GoogleSecureTokenJwksProvider implements JwksProviderPort {
   private cachedKeys: Map<string, JsonWebKeyWithKid> = new Map();
   private cacheExpiresAtMs = 0;
+  private lastUnknownKidRefreshAtMs = 0;
+  private inFlight: Promise<void> | null = null;
   private readonly jwksUrl: string;
   private readonly cacheTtlMs: number;
 
@@ -137,37 +139,77 @@ export class GoogleSecureTokenJwksProvider implements JwksProviderPort {
   }
 
   public async getPublicJwkByKid(kid: string): Promise<JsonWebKeyWithKid | null> {
+    if (this.inFlight) await this.inFlight;
     const nowMs = Date.now();
-    if (nowMs < this.cacheExpiresAtMs && this.cachedKeys.has(kid)) {
-      return this.cachedKeys.get(kid) ?? null;
+    if (nowMs >= this.cacheExpiresAtMs) {
+      await this.refresh();
+      if (!this.cachedKeys.has(kid)) this.lastUnknownKidRefreshAtMs = Date.now();
+    } else if (
+      !this.cachedKeys.has(kid)
+      && nowMs - this.lastUnknownKidRefreshAtMs >= 60_000
+    ) {
+      // Permit a bounded refresh for legitimate Google key rotation; random KIDs cannot
+      // force a JWKS network request on every unauthenticated request.
+      this.lastUnknownKidRefreshAtMs = nowMs;
+      await this.refresh();
     }
-
-    const response = await globalThis.fetch(this.jwksUrl, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `JWKS_FETCH_FAILED: Failed to fetch Google SecureToken JWKS (HTTP ${response.status}).`,
-      );
-    }
-
-    const body = (await response.json()) as JwksResponse;
-    if (!body || !Array.isArray(body.keys)) {
-      throw new Error('JWKS_INVALID_PAYLOAD: Google SecureToken JWKS response missing keys array.');
-    }
-
-    const nextMap = new Map<string, JsonWebKeyWithKid>();
-    for (const jwk of body.keys) {
-      if (jwk && typeof jwk.kid === 'string' && jwk.kid.trim().length > 0) {
-        nextMap.set(jwk.kid, jwk);
-      }
-    }
-
-    this.cachedKeys = nextMap;
-    this.cacheExpiresAtMs = nowMs + this.cacheTtlMs;
     return this.cachedKeys.get(kid) ?? null;
+  }
+
+  private async refresh(): Promise<void> {
+    if (this.inFlight) return this.inFlight;
+
+    this.inFlight = (async () => {
+      const response = await globalThis.fetch(this.jwksUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (!response.ok) {
+        throw new Error(
+          `JWKS_FETCH_FAILED: Failed to fetch Google SecureToken JWKS (HTTP ${response.status}).`,
+        );
+      }
+
+      const body = (await response.json()) as JwksResponse;
+      if (!body || !Array.isArray(body.keys)) {
+        throw new Error('JWKS_INVALID_PAYLOAD: Google SecureToken JWKS response missing keys array.');
+      }
+
+      const nextMap = new Map<string, JsonWebKeyWithKid>();
+      for (const jwk of body.keys) {
+        if (
+          jwk
+          && typeof jwk.kid === 'string'
+          && jwk.kid.trim().length > 0
+          && jwk.kty === 'RSA'
+          && (!jwk.use || jwk.use === 'sig')
+          && (!jwk.alg || jwk.alg === 'RS256')
+        ) {
+          nextMap.set(jwk.kid, jwk);
+        }
+      }
+      if (nextMap.size === 0) {
+        throw new Error('JWKS_INVALID_PAYLOAD: Google SecureToken JWKS contained no usable RSA signing keys.');
+      }
+
+      const cacheControl = response.headers.get('cache-control') ?? '';
+      const maxAgeMatch = /(?:^|,)\s*max-age=(\d+)/i.exec(cacheControl);
+      const advertisedMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : this.cacheTtlMs;
+      const ttlMs = Number.isFinite(advertisedMs) && advertisedMs > 0
+        ? Math.min(advertisedMs, 6 * 60 * 60 * 1000)
+        : this.cacheTtlMs;
+
+      this.cachedKeys = nextMap;
+      this.cacheExpiresAtMs = Date.now() + ttlMs;
+    })();
+
+    try {
+      await this.inFlight;
+    } finally {
+      this.inFlight = null;
+    }
   }
 }
 

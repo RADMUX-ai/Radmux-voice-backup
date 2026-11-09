@@ -139,3 +139,201 @@
   9. Updated `/vite.config.ts`: Added local dev/preview routing for `/api/v1/identity/bootstrap` and `/api/v1/identity/me`.
   10. Created `/server/auth/u0_2_identity_rbac.test.ts`: Comprehensive 4-group security and contract test suite.
   11. Updated `/DECISIONS.md` (`ADR-P0-007`, `ADR-P0-008`), `/PROJECT_STATE.md`, and `/docs/BUILD_LOG.md`.
+
+## Entry 008 — U0-2 Canonical Schema Reconciliation & Live Database Security Hardening (`2026-11-09`)
+
+- **Trigger:** Live Supabase audit found that the original U0-2 application models and PostgREST projections used columns and permission keys that are not part of the deployed U0-1 schema.
+- **Application remediation committed to `fix/u0-2-schema-security-remediation`:**
+  1. Replaced `server/types/foundation.ts` row contracts with the actual U0-1 table shapes and exact 17-key permission catalog.
+  2. Reworked `server/supabase/admin-client.ts` to use `app_user_id`, `roles.name`, and `role_permissions → permissions.key`; bootstrap writes only existing `app_users` fields; audit writes only actual ledger columns.
+  3. Reworked `server/audit/audit-logger.ts` and `server/auth/authorize-tenant.ts` to mirror the real SQL redaction/permission contract and remove fictitious hierarchy/default-membership fields.
+  4. Updated identity bootstrap/me DTOs and tests; added mocked PostgREST repository contract tests.
+  5. Replaced presence-only App Check validation with RS256/JWKS verification, bounded key caching, issuer/audience/expiry/App-ID validation, and dedicated cryptographic tests.
+  6. Added CI workflow that requires the owner-approved Bun lockfile and frozen install before build/tests.
+- **Live Supabase actions completed:**
+  - Applied `0002_u0_2_identity_security_hardening` and `0003_u0_2_service_role_rpc_lockdown` to `elsnfkftiyxutdcsswee`.
+  - Moved U0-1 SECURITY DEFINER row lookup helpers to non-exposed `private`; revoked API-role execution on internal trigger entrypoints; added `idx_audit_logs_actor_id`.
+  - Executed `supabase/tests/0002_u0_2_security_and_rls_test.sql` successfully after both migrations; the test transaction rolled back.
+  - Executed a separate `SET LOCAL ROLE service_role` smoke test that inserted tenant/user/membership/audit rows and verified the append-only audit trigger still blocks updates after direct EXECUTE revocation; transaction rolled back.
+  - Rechecked all 9 public tables: RLS + FORCE RLS enabled; anon SELECT false; authenticated/service_role SELECT true.
+  - Rechecked all SECURITY DEFINER ACLs: anon cannot execute any; service_role cannot access private schema/helpers or execute trigger functions; authenticated retains only private helpers needed by RLS.
+  - Supabase Security Advisor: 0 findings. Health Advisor: 0 findings. Performance Advisor: 10 unused_index INFO observations on the low-traffic new database; no unindexed-FK finding remains.
+- **Open verification gate:** The corrected application code has not yet been run through `tsc`, Vite build, or the committed TypeScript test suites. The GitHub tree lacks `bun.lock` despite the canonical SHA being recorded in ADR-P0-006 and archived snapshot ZIPs being present. AI Studio must restore the exact canonical lockfile, verify its hash, then run CI with `bun install --frozen-lockfile`. Firebase Auth / Supabase Third-Party Auth console setup and Vercel project linkage remain unverified.
+- **Stop:** Do not begin U0B-1 until the application verification gate passes and the owner authorizes the next unit.
+
+## Entry 009 — U0-2 Application Verification Gate Closed (`2026-11-09`)
+
+- **Trigger:** Canonical U0-2 schema/security remediation reached live database and CI verification milestones.
+- **Canonical dependency governance:** The exact owner-approved `bun.lock` was extracted from `RADMUX_PHASE0_FINAL_AUDIT.zip`, SHA-256 checked as `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`, and committed at the branch root. `package.json` remains unchanged at its approved SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
+- **Full current-head CI:** GitHub Actions Run `42533975065` on commit `2c67bca18148d24f5c973ff25dcb745b2383d0b4` completed successfully. Every execution step passed: canonical lock restoration/hash, frozen Bun install, TypeScript `tsc --noEmit`, Vite production build, browser bundle secret/server-boundary scan, U0-1 static test suite, U0-2 identity/RBAC suite (all 4 contract/security groups), Supabase REST adapter schema contract suite, Firebase App Check crypto suite, and `/api/health` tests (all 5 contract/security groups).
+- **Current source delta:** Between the earlier successful code verification and current HEAD, final source changes were retested by this current-head CI run; the test fix uses a genuinely safe metadata key while testing raw JWT-value redaction, and Bootstrap/Me Audit builder calls match the canonical input contract.
+- **Database status remains PASS:** Migrations 0001/0002/0003 are live; post-hardening RLS/ACL SQL and service-role trigger smoke tests passed and rolled back; all nine foundation tables have RLS + FORCE RLS; anon has no SELECT; Security and Health Advisors report zero findings; Performance Advisor retains ten unused-index INFO observations on the fresh DB.
+- **External integration gates remain OPEN:** Firebase `setCustomUserClaims` is not implemented (current helper constructs only the permitted claim payload); Supabase Third-Party Auth has not been console-verified; no Firebase first owner or membership has been provisioned (both tables remain empty); App Check enforcement stays disabled pending genuine client tokens; no matching Vercel Vite project is linked.
+- **Governance:** PR #1 remains OPEN and DRAFT, not merged. U0B-1, App Check enforcement, and production deployment remain stopped until owner-authorized Firebase claim/owner provisioning and Vercel integration are complete.
+
+## Entry 009 — Canonical Lockfile Restoration, Full U0-2 CI Pass & Firebase Bridge Gate (`2026-11-09`)
+
+- **Canonical dependency governance restored:** CI extracted `bun.lock` from the repository's approved `RADMUX_PHASE0_FINAL_AUDIT.zip`, verified SHA-256 `3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`, installed with `bun install --frozen-lockfile`, and committed the exact file to the remediation branch. `package.json` remained unchanged at SHA-256 `1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e`.
+- **CI corrections:** The bundle secret scan now examines executable `.js/.mjs` chunks rather than static Knowledge Base files copied into `dist/assets`. The U0-1 suite uses `bun test` because it imports `node:test`; standalone U0-2, REST adapter, App Check and health suites use `bun run`.
+- **Audit redaction fixture correction:** Renamed test key `raw_jwt_in_safe_key` to `raw_token_in_safe_key`; `jwt` is an explicitly forbidden key token under the exact SQL/TypeScript pattern.
+- **Identity bridge claim enforcement:** Both identity endpoints now require verified `role: 'authenticated'` claims before forwarding Firebase ID tokens for Supabase RLS. Negative test cases verify that a missing or wrong role claim is rejected.
+- **Full successful CI on application/documentation HEAD `2c67bca18148d24f5c973ff25dcb745b2383d0b4`:**
+  - Push run: `42533970460` — all steps passed.
+  - Pull Request run: `42533975065` — all steps passed.
+  - Passed stages: frozen lock restore/hash verification; install; typecheck; production build; bundle/server import scan; U0-1 static suite; U0-2 Identity/RBAC suite; Supabase REST adapter contract; App Check cryptographic test; API health test.
+- **Still open by design:** Code constructs the allowed Supabase bridge custom-claim payload but does not yet provision it through trusted Firebase Admin `setCustomUserClaims`. Firebase/Supabase Third-Party Auth Console configuration, first tenant-owner provisioning, and Vercel Vite project linkage are not verified. Current live DB has zero app users and memberships. No U0B-1 migration or production deployment was started.
+- **Stop:** Keep PR #1 Draft and unmerged. Next work belongs in AI Studio only after syncing the remediation branch; complete trusted Firebase custom-claim provisioning, real token refresh/RLS integration, first owner onboarding, then verified Vercel preview setup before authorizing U0B-1.
+
+
+## Entry 010 — Firebase Bridge Claim Provisioning, First-Owner Runbook & Final U0-2 Handoff (`2026-11-09`)
+
+- **Trigger:** Final U0-2 gap review found that the identity endpoints required the Supabase bridge claim but the first-login path did not yet provision that claim. The branch was extended to complete the server-side first-login handshake without adding an SDK dependency or exposing credentials.
+- **Firebase bridge implementation:**
+  1. Added `server/auth/firebase-custom-claims.ts`: service-account JWT assertion (RS256), least-purpose Identity Toolkit OAuth scope, cached OAuth access token, project-scoped Identity Toolkit `accounts:update` endpoint, and response UID confirmation.
+  2. The only Firebase developer custom claim written is `{ role: 'authenticated' }`; tenant roles and permissions remain in Supabase RBAC.
+  3. `POST /api/v1/identity/bootstrap` now provisions the claim only after cryptographically verifying the current Firebase ID token. It returns `409 AUTH_CLAIMS_REFRESH_REQUIRED` and instructs the client to force-refresh its Firebase ID token and retry once. A refreshed token with `role: authenticated` is required by both identity endpoints.
+  4. Firebase verifier rejects unexpected developer custom claims and invalid role values.
+  5. Added `server/auth/firebase-custom-claims.test.ts` and expanded `server/auth/u0_2_identity_rbac.test.ts` for OAuth assertion signature, project-bound Identity Toolkit payload, token caching, UID confirmation, first-login 409, and no app-user persistence before token refresh.
+  6. Updated `.env.example` and `ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md` with the server-only service account requirements.
+- **Official integration constraints:** The service account requires `firebaseauth.users.update` on Firebase project `gen-lang-client-0822250250` and the Identity Toolkit API must be enabled. `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` are server-only Vercel variables. Supabase Dashboard → Authentication → Third-Party Auth must add the Firebase project ID. Unit tests use generated RSA keys and mocked Google endpoints; no real Firebase credentials or live IAM execution was available in this session.
+- **First-owner operation:** Added `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`, a privileged, one-time, idempotent SQL runbook. It requires a real verified Firebase UID and email after bootstrap, will not silently elevate a conflicting role, and does not reactivate revoked/suspended memberships. It has not been executed with a real owner because no real Firebase UID/email exists yet. The SQL runbook was exercised twice in a rollback-only transaction using a synthetic test user; it produced exactly one active owner membership and one audit row, was idempotent on replay, and the post-rollback database counts remained zero.
+- **Final CI evidence on HEAD `856343cbfceebc01bd554f75bdfeb107d34e870b`:**
+  - Push workflow [42534926265](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534926265) — success.
+  - Pull Request workflow [42534930240](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534930240) — success.
+  - Both passed frozen canonical lockfile hash verification, Bun frozen install, `tsc --noEmit`, Vite build, browser secret/server-boundary scan, U0-1 suite, U0-2 Identity/RBAC suite, REST adapter contract tests, Firebase claim provisioning tests, App Check crypto tests, and API health tests.
+- **Current operational state:** Supabase migrations 0001–0003 remain live and verified; Supabase Security Advisor 0 findings, Health Advisor 0 findings, 10 low-traffic unused-index INFO findings. PR #1 remains Draft/open/unmerged. Vercel project `radmux-office` is unrelated Next.js and no deployment was attempted. Firebase Console integration, actual service-account execution, Supabase Third-Party Auth configuration, first tenant-owner provisioning, client-side 409/refresh/retry integration, and correct Vercel Vite project setup remain open.
+- **Stop:** U0-2 database and application CI gates are PASS; external integration gates remain OPEN. Do not start U0B-1, enable App Check enforcement, merge PR #1, or deploy Production until those integrations are verified and separately authorized.
+
+## Entry 011 — Final Firebase Bridge Hardening, Owner Runbook Dry-Run & U0-2 Revalidation (`2026-11-09`)
+
+- **Identity Toolkit REST contract correction:** Google’s administrator method requires the project ID in the URL path, `POST /v1/projects/{targetProjectId}/accounts:update`, not in the JSON body. `server/auth/firebase-custom-claims.ts` now uses that documented route, posts only `localId` and `customAttributes`, requires OAuth `token_type: Bearer`, parses the response, and rejects it unless returned `localId` exactly matches the cryptographically verified Firebase UID.
+- **Firebase developer-claim boundary:** `server/auth/verify-token.ts` no longer allows a top-level custom `tenant_id` claim. Nonstandard developer claims are rejected; only the generic `role: authenticated` bridge claim is accepted. Tenant identity, membership and permissions remain in Supabase. Added a negative token test for a forged top-level `tenant_id`.
+- **First tenant owner runbook hardening:** `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` locks the tenant row before checking owner state, refuses conflicting or inactive memberships, refuses to create a second active `tenant_owner`, is idempotent for the same already-active owner, and writes the audit event only when it is missing. It never reactivates revoked/suspended membership records.
+- **Live PostgreSQL runbook dry-run:** The runbook's DO block was executed twice in one outer transaction using a synthetic Firebase UID/email and a temporary app_users row. The first execution created one active tenant_owner membership and one audit record. The replay completed without adding duplicates. The entire transaction was rolled back. A subsequent live query confirmed `app_users=0`, `memberships=0`, `audit_logs=0`, `events=0`. No real owner identity has been created or granted access.
+- **Full current-head CI on `856343cbfceebc01bd554f75bdfeb107d34e870b`:**
+  - Push workflow [42534926265](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534926265) — success.
+  - Pull Request workflow [42534930240](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534930240) — success.
+  - Both passed canonical bun.lock restore/hash verification; frozen dependency install; TypeScript; Vite production build; browser bundle/server-boundary scan; U0-1 static test; U0-2 Identity/RBAC including first-login claim refresh and tenant_id rejection; REST adapter contract; Firebase custom-claim provisioner; App Check cryptographic; and API health tests.
+- **Open real-world integration gates:** No Firebase service-account credential has been configured or used against Google. The service account still needs `firebaseauth.users.update`, and Identity Toolkit API must be enabled. Supabase Third-Party Auth console setup is not verified. The web client still needs the finite 409 → `currentUser.getIdToken(true)` → retry-once flow. The real first tenant owner remains unassigned until the verified UID/email exists. The correct Vercel Vite project is not linked.
+- **Stop:** PR #1 remains Draft/unmerged. Do not enable App Check enforcement, deploy Production, or begin U0B-1 until those external integration gates are completed and explicitly approved.
+
+## Entry 012 — Controlled Owner Runbook Idempotency, Current Project-State Reconciliation & Final CI (`2026-11-09`)
+
+- **Runbook review and hardening:** `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` now takes a row lock on the target tenant before checking owner state; refuses a second active tenant owner; refuses a conflicting or non-active existing membership; never reactivates revoked/suspended memberships; and creates the audit row only when the corresponding first-owner audit event does not exist.
+- **Live PostgreSQL rollback-only execution of the exact runbook SQL:** inserted a synthetic app_user, executed the runbook DO block twice, and asserted exactly one active owner membership and one audit row after replay. Both assertions passed. The outer transaction was rolled back; a subsequent live count query confirmed `app_users=0`, `memberships=0`, and `audit_logs=0`. No production identity or membership was created.
+- **Final code-validation evidence:** latest successful full CI runs on code-validation commit `856343cbfceebc01bd554f75bdfeb107d34e870b`:
+  - Push: [42534926265](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534926265) — PASS.
+  - Pull Request: [42534930240](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42534930240) — PASS.
+  - Steps covered frozen canonical lockfile restore/hash, Bun frozen install, TypeScript, production Vite build, browser bundle and server-boundary scan, U0-1 suite, U0-2 Identity/RBAC suite, Supabase REST adapter contract, Firebase custom-claim OAuth/REST tests, App Check cryptographic tests, and API health tests.
+- **External operational gates remain unchanged:** no live Firebase service-account credentials have been configured or exercised; Supabase Third-Party Auth Dashboard setup remains unverified; first real Firebase account/owner has not been provisioned; website client still needs its 409 → force-refresh token → retry-once flow; App Check enforcement stays off; correct Vercel Vite project is not linked.
+- **Stop:** U0-2 database and CI gates are PASS; Firebase/Supabase/Vercel integration gates are OPEN. Keep PR #1 Draft and unmerged and do not start U0B-1 or Production deployment until the open operational gates pass and the next unit is explicitly authorized.
+
+## Entry 013 — Final Branch Verification & Firebase Custom-Claim Replacement Risk (`2026-11-09`)
+
+- **Latest verified branch HEAD:** `96a84345909c8a8bfb3695edc6b7b6eb7f3146b9`.
+- **Full CI success on that exact HEAD:** Push [42535224634](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535224634) and Pull Request [42535229514](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42535229514). Every stage completed successfully: canonical lock/hash verification, frozen install, TypeScript, Vite production build, browser bundle/server-only boundary scan, U0-1 suite, U0-2 Identity/RBAC including top-level `tenant_id` rejection and first-login refresh, Supabase REST adapter tests, Firebase custom-claim provisioning tests, App Check cryptographic tests, and API liveness.
+- **Latest commit content reviewed:** documentation only. It adds the critical warning that Firebase `customAttributes` replaces the complete developer custom-claims object. Official Firebase documentation confirms `setCustomUserClaims` overwrites existing custom claims. The bridge implementation intentionally sets only `{ role: 'authenticated' }`; do not invoke it against the real Firebase project until existing custom claims and dependencies on them are reviewed. [Firebase custom claims documentation](https://firebase.google.com/docs/auth/admin/custom-claims?hl=en).
+- **Verified live database state:** Supabase migrations 0001–0003 are applied; the nine foundation tables retain RLS + FORCE RLS; anonymous table SELECT is revoked; Security and Health Advisors show zero findings; 10 unused-index INFO observations remain. The controlled first-owner runbook was tested twice in a rollback-only live PostgreSQL transaction using a synthetic user; exactly one owner membership and one audit row were observed before rollback, and post-rollback counts for users/memberships/audit/events were all zero.
+- **PR governance:** PR #1 remains OPEN, DRAFT, unmerged, and mergeable. No Vercel project was created, no deployment was run, no real Firebase claim was changed, no real owner was provisioned, no App Check enforcement was enabled, and U0B-1 remains stopped.
+- **Remaining real integration gates:** Review existing Firebase developer custom claims; configure and authorize the dedicated server-only Firebase service account; verify Identity Toolkit API and IAM; configure Supabase Firebase Third-Party Auth in the Dashboard; implement the browser's exactly-once `409 → getIdToken(true) → retry` handling; verify a real token against Supabase RLS; then establish the first owner from a verified UID/email and create the dedicated Vite Vercel project/Preview.
+
+## Entry 015 — Client Bootstrap Refresh Helper & Final U0-2 CI Gate (`2026-11-09`)
+
+- **Client handshake module:** Added `src/auth/identity-bootstrap.ts`, an SDK-neutral helper that accepts the minimal Firebase User `getIdToken(forceRefresh?)` port. It posts only `{}` to `/api/v1/identity/bootstrap` with the verified ID token in the Authorization header and `cache: no-store`; it never sends client-supplied UID, tenant, role or permission fields.
+- **Bounded retry protocol:** Only HTTP `409` with exact API code `AUTH_CLAIMS_REFRESH_REQUIRED` triggers `getIdToken(true)` and one retry. A repeated bridge 409, unrelated 409, non-JSON response, malformed payload or empty token fails closed. Tokens are not persisted by this helper.
+- **Client tests:** Added `src/auth/identity-bootstrap.test.ts` covering already-bridged success, exact 409 refresh and retry, unrelated 409 no-retry, repeated 409 no-loop, and missing-token rejection. CI includes this test as a separate step.
+- **No package/lockfile churn:** No Firebase SDK was added and `package.json` / canonical `bun.lock` hashes remain approved. `src/App.tsx` remains the Phase 0 shell; the helper is not yet wired to a login UI or live Firebase User until Phase 1 Auth integration is explicitly authorized.
+- **Ref hygiene:** The client helper and workflow test are committed only on `fix/u0-2-schema-security-remediation`; main was restored by explicit revert commits. The feature branch was merged with main's cleanup commits to clear PR merge conflicts without losing the intended helper.
+- **Full CI PASS on branch merge commit `81a057d6f7b4e7d556a3f3a1317e34892f3ab8d6`:** Push [42536142456](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536142456) and Pull Request [42536145899](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42536145899). Every step passed, including canonical lock/hash verification, frozen install, TypeScript, Vite build, bundle/server-boundary scan, U0-1 suite, U0-2 Identity/RBAC, REST adapter, Firebase custom-claim provisioning, client identity bootstrap handshake, App Check cryptography, and API health.
+- **Still open:** Live Firebase service-account provisioning and review of existing claims; Firebase Auth/Identity Toolkit configuration and IAM; Supabase Third-Party Auth; real token/RLS check; wiring the helper into the approved Phase 1 sign-in UI; real first-owner creation; matching Vercel Vite project and Preview deployment. No production deploy, App Check enforcement or U0B-1 start occurred.
+
+## Entry 014 — Client Bootstrap Handshake Added, Main Ref Hygiene & Final Branch CI (`2026-11-09`)
+
+- Added `src/auth/identity-bootstrap.ts`: SDK-neutral Firebase User port, POST to `/api/v1/identity/bootstrap`, ID token in Authorization, empty JSON body, `cache: no-store`, exact 409 code matching, one forced `getIdToken(true)` and one retry only. No UID, tenant ID, role or permissions are accepted from request data and the helper stores no tokens.
+- Added `src/auth/identity-bootstrap.test.ts` with cases for normal success, exact claim-refresh 409, unrelated 409, repeated 409/no loop and missing ID token. A test fixture initially masked the empty-token case; corrected it so the empty string reaches the production helper and asserts `FIREBASE_ID_TOKEN_MISSING`.
+- Added the client suite to `.github/workflows/u0-2-remediation.yml`. No Firebase SDK dependency was installed; `package.json` and canonical `bun.lock` hashes are unchanged.
+- Helper is intentionally not invoked by `src/App.tsx`; that file remains the Phase 0 shell. Full Firebase Auth UI/SDK wiring is Phase 1 work and was not silently added.
+- **Git ref hygiene:** Contents-API writes briefly placed these two new client files and workflow step on `main`. The unintended files were removed and workflow restored using explicit revert commits. Verified `main` does not contain `src/auth/identity-bootstrap.ts` or `.test.ts`; all intended files exist on the remediation PR branch only. The feature branch includes the main cleanup history and PR is clean/mergeable.
+- **Final complete CI on branch HEAD `877fdfcb7128529a3e7c807c493c96c15d49401f`:** Push [42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) and PR [42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570) both SUCCESS; every step passed including client handshake tests.
+- **Open operational gates:** real Firebase Admin service-account / existing custom-claim review, Firebase Auth and Identity Toolkit settings, Supabase Third-Party Auth, live refreshed-token/RLS test, approved Auth UI integration, real first tenant owner, and correct dedicated Vite Vercel Preview setup. PR remains Draft/unmerged; no Production deployment, App Check enforcement or U0B-1 start.
+- **AI Studio handoff:** see `docs/AI_STUDIO_HANDOFF_PROMPT_U0_2_FA.md` for exact sync branch, verification commands, scope and stop rules.
+
+## Entry 015 — Preserve Existing Firebase Developer Claims During Bridge Provisioning (`2026-11-09`)
+
+- **Official API contract verified:** project-scoped Identity Toolkit `accounts:lookup` accepts a Google OAuth admin request with `localId[]`, requires `firebaseauth.users.get`, and returns `UserInfo.customAttributes`. Project-scoped `accounts:update` requires `firebaseauth.users.update`; `customAttributes` is the complete JSON developer-claims object. References: [accounts.lookup](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/projects.accounts/lookup), [UserInfo](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/UserInfo), [accounts.update](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/accounts/update).
+- **Code change implemented and CI-verified:** The provisioner looks up the exact Firebase UID, parses existing `customAttributes`, preserves unrelated keys, adds only `role: authenticated`, and skips update if the bridge claim already exists. A conflicting `role`, malformed/non-object claims, oversized merged JSON (>1000 bytes), missing/multiple/mismatched lookup users, or mismatched update UID fails closed.
+- **Test coverage staged:** mocked lookup returns existing `billing_tier` and `external_service_access` claims; assertions verify both survive the merge; second call is idempotent; conflicting role, malformed JSON, oversized payload, and update UID mismatch all fail without unintended writes.
+- **Additional IAM:** service account now requires `firebaseauth.users.get` plus `firebaseauth.users.update`. Identity Toolkit API and server-only credential requirements remain unchanged.
+- **Concurrency caveat:** the Google REST read/modify/write sequence has no compare-and-swap token in this implementation. This service must be the coordinated writer for developer custom claims for a given UID; independent concurrent claim writers could race and overwrite one another. No live claim was changed.
+- **Validation PASS:** Push [42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) and PR [42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570) both completed successfully on commit `877fdfcb7128529a3e7c807c493c96c15d49401f`; all workflow steps passed, including custom-claim preservation tests. No claim provisioning call was made against the real Firebase project.
+
+## Entry 016 — Final Claim-Preservation Verification and Synchronized Handoff (`2026-11-09`)
+
+- **Current branch HEAD:** `877fdfcb7128529a3e7c807c493c96c15d49401f`.
+- **Final Push workflow:** [42537081324](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537081324) — PASS.
+- **Final Pull Request workflow:** [42537086570](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537086570) — PASS.
+- Both runs passed the complete workflow on this exact HEAD, including custom-claim lookup/preserve/merge/idempotency/conflict/malformed/size tests, client 409 refresh tests, App Check and the full foundation/identity/build/bundle suite.
+- The live Supabase database remains unchanged by this last code/doc pass. No Firebase credentials, user records, memberships, or real owner grants were created.
+- `docs/AI_STUDIO_HANDOFF_PROMPT_U0_2_FA.md` is synchronized to this branch and contains the current external integration gates and hard-stop rules.
+
+
+## Entry 017 — Current Branch/PR Reconciliation and Evidence-Based Handoff (2026-11-09)
+
+- **Repository and ref checked directly:** `radmehrk1380-rgb/Radmux-voice-backup`, branch `fix/u0-2-schema-security-remediation`, PR #1 targeting `main`.
+- **Screenshot SHA reconciled:** `96a84345909c8a8bfb3695edc6b7b6eb7f3146b9` is a real ancestor commit, not the current branch tip. GitHub compare confirms the verified branch baseline `160a77f157b2621beda1e1766884877f5d7c3b7b` is 19 commits ahead of it, with no commits behind. The live branch ref and PR head both pointed to `160a77f157b2621beda1e1766884877f5d7c3b7b` when this reconciliation began.
+- **Exact full-workflow evidence on baseline `160a77f157b2621beda1e1766884877f5d7c3b7b`:**
+  - Push workflow [42537178114](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537178114) — completed / success.
+  - Pull Request workflow [42537182826](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42537182826) — completed / success.
+  - Both workflow jobs `verify` completed successfully. All 16 primary steps passed: setup, checkout, Node, pinned Bun, canonical lockfile restore, frozen dependency install, TypeScript contract check, production build, browser bundle/server-boundary scan, U0-1 contract tests, U0-2 identity/RBAC tests, Supabase REST contract tests, Firebase custom-claim provisioning tests, client identity-bootstrap handshake tests, App Check cryptographic tests, and API liveness.
+- **PR metadata verified:** PR #1 is OPEN, DRAFT, not merged, and targets `main`; head branch is `fix/u0-2-schema-security-remediation`. Its description already contains the 160a77 SHA, the matching Push/PR CI links, code/database verification, open external integration gates, and explicit governance stops.
+- **Documentation drift identified:** `PROJECT_STATE.md`, `docs/AI_STUDIO_HANDOFF_PROMPT_U0_2_FA.md`, and `docs/U0_2_SCHEMA_RECONCILIATION_AND_SECURITY_REMEDIATION_FA.md` still carried older `877fdf...` or CI references even though the PR description had advanced to `160a77...`. These three current-state documents are reconciled in this change; historical BUILD_LOG entries remain intact.
+- **Firebase claim-safety status:** The code path reads the exact UID's existing `customAttributes`, preserves unrelated keys, adds only the generic `role: authenticated` bridge claim, rejects malformed/conflicting/oversized/mismatched data, and skips a redundant update. The Identity Toolkit read/modify/write sequence has no compare-and-swap protection, so this service must remain the coordinated custom-claim writer per UID. Tests use generated RSA keys and mocked Google endpoints; no live Firebase account or claim was changed.
+- **External operational gates remain OPEN:** Firebase Auth/Identity Toolkit API and service-account IAM are not verified live; Supabase Firebase Third-Party Auth is not confirmed in Dashboard; the client helper is not wired to a real Auth UI; no real Firebase UID/tenant owner exists in the database; no matching Vite Vercel project is linked. App Check enforcement remains disabled.
+- **Governance unchanged:** No new database migration, live Firebase claim update, real owner provisioning, Vercel deployment, Production promotion, PR merge, or U0B-1 work was performed. Keep PR #1 OPEN/DRAFT and continue only with the next approved external-integration gate.
+
+
+## Entry 018 — Live Supabase ACL follow-up and repository migration synchronization (2026-11-09)
+
+- **Repository:** `radmehrk1380-rgb/Radmux-voice-backup`; branch `fix/u0-2-schema-security-remediation`.
+- **Branch commit:** `0332b7ddd10397b08f8950ffa907f5bcd710242c`.
+- **Migration history reconciled:** the six remote versions `20261108222538`, `20261108225141`, `20261108225356`, `20261109012245`, `20261109012332`, and `20261109074515` now each have a timestamped file in `supabase/migrations/`. Old non-timestamped 0001-0003 paths were removed; SQL bodies for the original migrations were preserved.
+- **New tracked remote migrations:** 0004 removes `TRUNCATE/REFERENCES/TRIGGER/MAINTAIN` from authenticated table ACL; 0005 revokes direct anon EXECUTE on public functions; 0006 revokes PUBLIC and API-role EXECUTE on `prevent_ledger_mutation()` and `set_updated_at_timestamp()`.
+- **Repeatable database regression test added:** `supabase/tests/0004_0006_least_privilege_test.sql` (read-only assertion transaction ending in ROLLBACK) and TypeScript static contract `supabase/tests/0004_0006_least_privilege.test.ts`. Test was added to CI. Existing U0-2 SQL regression test was updated to reference the timestamped foundation migration.
+- **Live test evidence:** both `supabase/tests/0002_u0_2_security_and_rls_test.sql` and `supabase/tests/0004_0006_least_privilege_test.sql` executed against the live project and returned without errors; both are transaction-bounded and roll back. No permanent synthetic records were added by these tests.
+- **Security state:** nine public tables remain postgres-owned and RLS/FORCE RLS protected; anon has no table grants; authenticated retains CRUD without DDL-like table privileges; public CREATE is denied to anon/authenticated/service_role; postgres future-object defaults were checked; trigger-only direct function EXECUTE is restricted while five trigger attachments remain.
+- **Advisor state:** Security Advisor zero; Health Advisor zero; Performance Advisor nine INFO `unused_index` findings. No indexes dropped.
+- **Known residual:** the broad default ACL for `supabase_admin` cannot be altered by the connected postgres role (no membership/SET ROLE), and no current public app table is owned by supabase_admin. Do not elevate the role to work around this. Repository still lacks `supabase/config.toml`, so a clean local CLI replay/reset has not been verified.
+- **CI:** Push [42583199880](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583199880) and Pull Request [42583208298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583208298) both passed on commit `0332b7ddd10397b08f8950ffa907f5bcd710242c`. The added migration/least-privilege test, frozen install, TypeScript, production build, bundle scan, identity/RBAC, Supabase REST, Firebase claim, client handshake, App Check and API health steps all passed.
+- **Governance unchanged:** PR #1 remains OPEN/DRAFT; no merge, Production deployment, live Firebase claim write, first owner grant, or U0B-1 work was performed. External integration gates remain open.
+
+---
+
+## 2026-11-09 — U0-2 final Supabase migration reconciliation and CI replay
+
+**Code/test snapshot verified:** `2c76b503eb7d11f22b93a4ba401b069378c8d3d7`.
+
+### Changes verified
+
+- Reconciled all eight timestamped Supabase migrations with the live `supabase_migrations.schema_migrations` history.
+- Added migration 0007 to reproduce the live `postgres` future-table default ACL hardening for `authenticated`.
+- Preserved migration 0008 as a second, idempotent revoke because its distinct version is also recorded in the live history.
+- Updated the migration contract test and rollback-bounded SQL regression suite to cover versions 0004–0008.
+- Pinned `supabase/config.toml` to PostgreSQL major version 17 and enabled clean local Supabase replay in CI.
+- Ensured the pinned Bun 1.4.4 runtime is installed after the Supabase CLI setup action so its internal Bun runtime cannot shadow the project's lockfile-compatible version.
+
+### Verified CI
+
+- Push run [42586893696](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586893696) — PASS.
+- Pull-request run [42586901267](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586901267) — PASS.
+
+Both runs completed: PostgreSQL 17 local stack, clean eight-migration replay, both SQL regressions, schema lint with no errors, canonical lock/package hash checks, frozen Bun install, TypeScript, production build, browser secret/server-boundary scan, foundation and identity/RBAC suites, Supabase REST adapter tests, Firebase custom-claim provisioner tests, client refresh handshake, App Check crypto tests, and API liveness.
+
+### Live database verification
+
+A fresh read-only SQL audit confirmed 9/9 public application tables are owned by `postgres`, have RLS + FORCE RLS, deny anonymous SELECT, and preserve authenticated CRUD without elevated table privileges. Dangerous postgres future-table defaults for authenticated and anon future table/sequence grants are zero. Trigger-only functions retain one/four trigger attachments and deny direct API-role EXECUTE. Real app_users and memberships remain zero.
+
+Security Advisor and Health Advisor: zero findings each. Performance Advisor: nine INFO unused-index observations; none dropped.
+
+### Open external integration gates
+
+Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configuration, real refreshed Firebase ID token + RLS validation, real first-owner provisioning, actual Auth UI wiring in Google AI Studio, and the dedicated Vercel Vite Preview are not covered by these mocked/contract CI tests. They remain in the AI Studio/owner workstream. The project must not be represented as end-to-end live-ready until those gates pass.

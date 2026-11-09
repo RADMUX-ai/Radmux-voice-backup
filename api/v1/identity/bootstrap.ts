@@ -23,9 +23,17 @@ import {
   type ServerEnvironmentMap,
 } from '../../../server/auth/firebase-admin.ts';
 import {
+  AppCheckConfigError,
   AppCheckVerificationError,
   verifyAppCheckHeader,
 } from '../../../server/auth/verify-app-check.ts';
+import {
+  FirebaseCustomClaimsConfigError,
+  FirebaseCustomClaimsProvisioningError,
+  FirebaseCustomClaimsRefreshRequiredError,
+  getFirebaseCustomClaimsProvisioner,
+  type FirebaseCustomClaimsProvisionerPort,
+} from '../../../server/auth/firebase-custom-claims.ts';
 import {
   FirebaseTokenVerificationError,
   extractBearerToken,
@@ -56,9 +64,9 @@ export interface IdentityBootstrapSuccessPayload {
     firebaseUid: FirebaseUid;
     email: string | null;
     emailVerified: boolean;
-    displayName: string | null;
+    displayName: string;
+    avatarPath: string | null;
     avatarUrl: string | null;
-    locale: string;
     status: AppUserStatus;
     lastSeenAt: string | null;
   };
@@ -82,7 +90,7 @@ export type IdentityBootstrapPayload =
   | IdentityApiErrorPayload;
 
 export interface IdentityBootstrapHttpOutcome {
-  statusCode: 200 | 400 | 401 | 403 | 405 | 503;
+  statusCode: 200 | 400 | 401 | 403 | 405 | 409 | 503;
   headers: Record<string, string>;
   body: IdentityBootstrapPayload;
 }
@@ -95,6 +103,7 @@ export interface EvaluateBootstrapRequestInput {
   now?: Date;
   env?: ServerEnvironmentMap;
   jwksProvider?: JwksProviderPort;
+  customClaimsProvisioner?: FirebaseCustomClaimsProvisionerPort;
   repository?: FoundationRepositoryPort;
 }
 
@@ -145,7 +154,6 @@ function getHeaderCaseInsensitive(
 }
 
 function validateBootstrapBody(rawBody: unknown): {
-  locale?: string;
   displayName?: string;
 } {
   if (rawBody === undefined || rawBody === null || rawBody === '') {
@@ -188,20 +196,6 @@ function validateBootstrapBody(rawBody: unknown): {
     }
   }
 
-  let locale: string | undefined;
-  if (record.locale !== undefined) {
-    if (
-      typeof record.locale !== 'string' ||
-      !/^(fa|fa-IR|en|en-US)$/i.test(record.locale.trim())
-    ) {
-      const err = new Error('Unsupported locale value.');
-      (err as { code?: string; statusCode?: number }).code = 'INVALID_LOCALE';
-      (err as { code?: string; statusCode?: number }).statusCode = 400;
-      throw err;
-    }
-    locale = record.locale.trim();
-  }
-
   let displayName: string | undefined;
   if (record.displayName !== undefined) {
     if (
@@ -217,7 +211,7 @@ function validateBootstrapBody(rawBody: unknown): {
     displayName = record.displayName.trim();
   }
 
-  return { locale, displayName };
+  return { displayName };
 }
 
 export async function evaluateBootstrapRequest(
@@ -256,7 +250,7 @@ export async function evaluateBootstrapRequest(
   }
 
   try {
-    verifyAppCheckHeader(
+    await verifyAppCheckHeader(
       getHeaderCaseInsensitive(input.headers, 'x-firebase-appcheck'),
       input.env,
     );
@@ -269,6 +263,18 @@ export async function evaluateBootstrapRequest(
       now,
     });
 
+    if (verifiedClaims.role !== 'authenticated') {
+      if (verifiedClaims.role !== undefined) {
+        throw new FirebaseTokenVerificationError(
+          'TOKEN_INVALID_ROLE_CLAIM',
+          'Firebase custom claim role must equal "authenticated" for Supabase access.',
+        );
+      }
+      const claimsProvisioner = input.customClaimsProvisioner ?? getFirebaseCustomClaimsProvisioner();
+      await claimsProvisioner.ensureSupabaseBridgeClaim(verifiedClaims.sub);
+      throw new FirebaseCustomClaimsRefreshRequiredError();
+    }
+
     const sanitizedBody = validateBootstrapBody(input.body);
     const repository =
       input.repository ?? new SupabaseAdminRestRepository(input.env);
@@ -276,10 +282,7 @@ export async function evaluateBootstrapRequest(
     const { user, created } = await repository.upsertAppUserOnBootstrap({
       firebaseUid: verifiedClaims.sub,
       email: verifiedClaims.email ?? null,
-      emailVerified: Boolean(verifiedClaims.email_verified),
       displayName: verifiedClaims.name ?? sanitizedBody.displayName ?? null,
-      avatarUrl: verifiedClaims.picture ?? null,
-      locale: sanitizedBody.locale ?? 'fa-IR',
       now,
     });
 
@@ -306,14 +309,12 @@ export async function evaluateBootstrapRequest(
     for (const membership of memberships) {
       const auditEntry = buildAuditLogRecord({
         tenantId: membership.tenant_id,
-        actorUserId: user.id,
-        actorFirebaseUid: verifiedClaims.sub,
+        actorId: user.id,
         actorType: 'user',
         action: 'identity.bootstrap',
-        targetType: 'app_users',
-        targetId: user.id,
+        resourceType: 'app_users',
+        resourceId: user.id,
         requestId,
-        userAgentSummary: getHeaderCaseInsensitive(input.headers, 'user-agent') ?? null,
         metadata: {
           created,
           sign_in_provider: verifiedClaims.sign_in_provider ?? 'firebase',
@@ -338,10 +339,10 @@ export async function evaluateBootstrapRequest(
           id: user.id,
           firebaseUid: user.firebase_uid,
           email: user.email,
-          emailVerified: user.email_verified,
+          emailVerified: Boolean(verifiedClaims.email_verified),
           displayName: user.display_name,
-          avatarUrl: user.avatar_url,
-          locale: user.locale,
+          avatarPath: user.avatar_path,
+          avatarUrl: verifiedClaims.picture ?? null,
           status: user.status,
           lastSeenAt: user.last_seen_at,
         },
@@ -372,7 +373,10 @@ export async function evaluateBootstrapRequest(
 
     if (
       err instanceof FirebaseAuthConfigError ||
-      err instanceof SupabaseConfigError
+      err instanceof SupabaseConfigError ||
+      err instanceof AppCheckConfigError ||
+      err instanceof FirebaseCustomClaimsConfigError ||
+      err instanceof FirebaseCustomClaimsProvisioningError
     ) {
       return {
         statusCode: 503,
@@ -392,6 +396,23 @@ export async function evaluateBootstrapRequest(
 
     const customCode = (err as { code?: string })?.code;
     const customStatus = (err as { statusCode?: number })?.statusCode;
+    if (err instanceof FirebaseCustomClaimsRefreshRequiredError) {
+      return {
+        statusCode: 409,
+        headers,
+        body: {
+          ok: false,
+          service: 'radmux-support-os',
+          requestId,
+          error: {
+            code: err.code,
+            message: err.message,
+          },
+          timestamp: now.toISOString(),
+        },
+      };
+    }
+
     if (customCode && (customStatus === 400 || customStatus === 403)) {
       return {
         statusCode: customStatus,

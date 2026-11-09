@@ -1,0 +1,157 @@
+-- RADMUX U0-2 live least-privilege regression assertions (migrations 0004-0008).
+-- Execute with psql -v ON_ERROR_STOP=1 -f this_file.sql against the target project.
+-- This test performs assertions only and always rolls back its transaction.
+
+BEGIN;
+
+DO $least_privilege$
+DECLARE
+  v_table RECORD;
+  v_table_count INTEGER;
+  v_trigger_count INTEGER;
+BEGIN
+  SELECT count(*) INTO v_table_count
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p');
+
+  IF v_table_count <> 9 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 9 canonical public tables, got %', v_table_count;
+  END IF;
+
+  FOR v_table IN
+    SELECT
+      format('%I.%I', n.nspname, c.relname) AS qualified_name,
+      c.relrowsecurity,
+      c.relforcerowsecurity
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+  LOOP
+    IF NOT v_table.relrowsecurity OR NOT v_table.relforcerowsecurity THEN
+      RAISE EXCEPTION 'TEST_FAILURE: RLS and FORCE RLS must be enabled on %', v_table.qualified_name;
+    END IF;
+
+    IF has_table_privilege('anon', v_table.qualified_name, 'SELECT')
+       OR has_table_privilege('anon', v_table.qualified_name, 'INSERT')
+       OR has_table_privilege('anon', v_table.qualified_name, 'UPDATE')
+       OR has_table_privilege('anon', v_table.qualified_name, 'DELETE')
+       OR has_table_privilege('anon', v_table.qualified_name, 'TRUNCATE')
+       OR has_table_privilege('anon', v_table.qualified_name, 'REFERENCES')
+       OR has_table_privilege('anon', v_table.qualified_name, 'TRIGGER')
+       OR has_table_privilege('anon', v_table.qualified_name, 'MAINTAIN')
+    THEN
+      RAISE EXCEPTION 'TEST_FAILURE: anon has an unexpected table privilege on %', v_table.qualified_name;
+    END IF;
+
+    IF NOT has_table_privilege('authenticated', v_table.qualified_name, 'SELECT')
+       OR NOT has_table_privilege('authenticated', v_table.qualified_name, 'INSERT')
+       OR NOT has_table_privilege('authenticated', v_table.qualified_name, 'UPDATE')
+       OR NOT has_table_privilege('authenticated', v_table.qualified_name, 'DELETE')
+    THEN
+      RAISE EXCEPTION 'TEST_FAILURE: authenticated CRUD access is incomplete on %', v_table.qualified_name;
+    END IF;
+
+    IF has_table_privilege('authenticated', v_table.qualified_name, 'TRUNCATE')
+       OR has_table_privilege('authenticated', v_table.qualified_name, 'REFERENCES')
+       OR has_table_privilege('authenticated', v_table.qualified_name, 'TRIGGER')
+       OR has_table_privilege('authenticated', v_table.qualified_name, 'MAINTAIN')
+    THEN
+      RAISE EXCEPTION 'TEST_FAILURE: authenticated retains a forbidden table privilege on %', v_table.qualified_name;
+    END IF;
+  END LOOP;
+
+  IF has_schema_privilege('anon', 'public', 'CREATE')
+     OR has_schema_privilege('authenticated', 'public', 'CREATE')
+     OR has_schema_privilege('service_role', 'public', 'CREATE')
+  THEN
+    RAISE EXCEPTION 'TEST_FAILURE: API roles must not create objects in public';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_default_acl d
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+    WHERE d.defaclrole = 'postgres'::regrole
+      AND d.defaclnamespace = 'public'::regnamespace
+      AND d.defaclobjtype = 'r'
+      AND a.grantee = 'authenticated'::regrole
+      AND a.privilege_type IN ('TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN')
+  ) THEN
+    RAISE EXCEPTION 'TEST_FAILURE: postgres future-table defaults grant dangerous privileges to authenticated';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_default_acl d
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+    WHERE d.defaclrole = 'postgres'::regrole
+      AND d.defaclnamespace = 'public'::regnamespace
+      AND d.defaclobjtype IN ('r', 'S')
+      AND a.grantee = 'anon'::regrole
+  ) THEN
+    RAISE EXCEPTION 'TEST_FAILURE: postgres future table/sequence defaults grant privileges to anon';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_default_acl d
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+    WHERE d.defaclrole = 'postgres'::regrole
+      AND d.defaclobjtype = 'f'
+      AND a.grantee = 0
+  ) THEN
+    RAISE EXCEPTION 'TEST_FAILURE: postgres future functions default to PUBLIC EXECUTE';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.prevent_ledger_mutation()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.prevent_ledger_mutation()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.prevent_ledger_mutation()', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.set_updated_at_timestamp()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.set_updated_at_timestamp()', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.set_updated_at_timestamp()', 'EXECUTE')
+  THEN
+    RAISE EXCEPTION 'TEST_FAILURE: trigger-only functions are directly executable by API roles';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+    WHERE n.nspname = 'public'
+      AND p.proname IN ('prevent_ledger_mutation', 'set_updated_at_timestamp')
+      AND a.grantee = 0
+      AND a.privilege_type = 'EXECUTE'
+  ) THEN
+    RAISE EXCEPTION 'TEST_FAILURE: trigger-only functions retain PUBLIC EXECUTE';
+  END IF;
+
+  SELECT count(*) INTO v_trigger_count
+  FROM pg_trigger t
+  JOIN pg_proc p ON p.oid = t.tgfoid
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE NOT t.tgisinternal
+    AND n.nspname = 'public'
+    AND p.proname = 'prevent_ledger_mutation';
+  IF v_trigger_count <> 1 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: prevent_ledger_mutation must remain attached to exactly one trigger, got %', v_trigger_count;
+  END IF;
+
+  SELECT count(*) INTO v_trigger_count
+  FROM pg_trigger t
+  JOIN pg_proc p ON p.oid = t.tgfoid
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE NOT t.tgisinternal
+    AND n.nspname = 'public'
+    AND p.proname = 'set_updated_at_timestamp';
+  IF v_trigger_count <> 4 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: set_updated_at_timestamp must remain attached to exactly four triggers, got %', v_trigger_count;
+  END IF;
+
+  RAISE NOTICE 'PASS: 9 tables have RLS/FORCE RLS; anon denied; authenticated CRUD retained without DDL privileges; postgres defaults hardened; trigger-only execution restricted.';
+  RAISE NOTICE 'INFO: supabase_admin default ACL is platform-owned in this project and cannot be altered by postgres. No current public application table is owned by supabase_admin.';
+END;
+$least_privilege$;
+
+ROLLBACK;

@@ -30,7 +30,6 @@ import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
 import {
   TenantAuthorizationError,
   assertMembershipGrantAllowed,
-  requireMinimumRoleHierarchy,
   requireTenantPermission,
   resolveTenantContext,
 } from './authorize-tenant.ts';
@@ -185,6 +184,73 @@ async function runAllTests(): Promise<void> {
     assertEqual(verified.sub, nonUuidFirebaseUid, 'Opaque TEXT sub preserved without UUID cast');
     assertEqual(verified.aud, EXPECTED_PROJECT_ID, 'Audience verified');
     assertEqual(verified.role, 'authenticated', 'Supabase bridge role verified');
+
+    const missingBridgeRoleToken = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: nonUuidFirebaseUid,
+        iat: FIXED_NOW_SEC - 60,
+        exp: FIXED_NOW_SEC + 3600,
+      },
+    );
+    await assertRejectsWithCode(
+      () => verifyFirebaseIdToken(missingBridgeRoleToken, {
+        env: testEnv,
+        jwksProvider,
+        now: FIXED_NOW,
+        requireAuthenticatedRoleClaim: true,
+      }),
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Missing Supabase authenticated bridge claim rejected',
+    );
+
+    const wrongBridgeRoleToken = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: nonUuidFirebaseUid,
+        iat: FIXED_NOW_SEC - 60,
+        exp: FIXED_NOW_SEC + 3600,
+        role: 'admin',
+      },
+    );
+    await assertRejectsWithCode(
+      () => verifyFirebaseIdToken(wrongBridgeRoleToken, {
+        env: testEnv,
+        jwksProvider,
+        now: FIXED_NOW,
+        requireAuthenticatedRoleClaim: true,
+      }),
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Wrong Supabase bridge role rejected',
+    );
+
+    const tenantClaimSpoofToken = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: nonUuidFirebaseUid,
+        iat: FIXED_NOW_SEC - 60,
+        exp: FIXED_NOW_SEC + 3600,
+        tenant_id: 'attacker-controlled-tenant',
+      },
+    );
+    await assertRejectsWithCode(
+      () => verifyFirebaseIdToken(tenantClaimSpoofToken, {
+        env: testEnv,
+        jwksProvider,
+        now: FIXED_NOW,
+      }),
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Nonstandard top-level tenant_id developer claim rejected',
+    );
 
     // Forged signature with attacker RSA key using same kid
     const forgedSignatureToken = await signTestJwt(
@@ -360,7 +426,7 @@ async function runAllTests(): Promise<void> {
       nested: {
         authorization: 'Bearer secret-jwt',
         safe_count: 3,
-        raw_jwt_in_safe_key: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl',
+        raw_token_in_safe_key: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl',
       },
     };
     const redacted = redactSensitiveMetadata(dirtyMetadata);
@@ -370,22 +436,21 @@ async function runAllTests(): Promise<void> {
       'Redacted metadata passes containsSensitiveKeys check',
     );
     assertEqual(
-      (redacted.nested as Record<string, unknown>).raw_jwt_in_safe_key,
+      (redacted.nested as Record<string, unknown>).raw_token_in_safe_key,
       REDACTED_PLACEHOLDER,
       'Raw JWT string in safe key is replaced with REDACTED_PLACEHOLDER',
     );
 
     const auditRecord = buildAuditLogRecord({
       tenantId: ARASB_DIESEL_TENANT_ID,
-      actorFirebaseUid: 'firebase_uid_arasb_01',
       actorType: 'user',
       action: 'identity.bootstrap',
-      targetType: 'app_users',
+      resourceType: 'app_users',
       metadata: dirtyMetadata,
       now: FIXED_NOW,
     });
     assertEqual(
-      containsSensitiveKeys(auditRecord.metadata_json),
+      containsSensitiveKeys(auditRecord.metadata_redacted),
       false,
       'Built AuditLogRecord is guaranteed free of sensitive keys and values',
     );
@@ -401,12 +466,10 @@ async function runAllTests(): Promise<void> {
 
     repo.seedTenant({
       id: TENANT_B_ID,
+      name: 'مستأجر دوم (تست ایزولاسیون)',
       slug: 'other-tenant-b',
-      display_name_fa: 'مستأجر دوم (تست ایزولاسیون)',
-      display_name_en: 'Tenant B',
       status: 'active',
-      default_locale: 'fa-IR',
-      timezone: 'Asia/Tehran',
+      plan_id: null,
       created_at: FIXED_NOW.toISOString(),
       updated_at: FIXED_NOW.toISOString(),
     });
@@ -414,16 +477,17 @@ async function runAllTests(): Promise<void> {
       {
         id: TENANT_B_OWNER_ROLE_ID,
         tenant_id: TENANT_B_ID,
-        slug: 'tenant_owner',
-        name_fa: 'مالک مستأجر ب',
-        name_en: 'Tenant B Owner',
-        description: null,
+        name: 'tenant_owner',
+        description: 'Tenant B Owner',
         is_system: true,
-        hierarchy_level: 100,
         created_at: FIXED_NOW.toISOString(),
-        updated_at: FIXED_NOW.toISOString(),
       },
-      ['tenant.read', 'tenant.manage', 'users.manage'],
+      [
+        'tenant.read', 'tenant.settings.manage', 'memberships.read', 'memberships.manage',
+        'roles.read', 'roles.manage', 'audit_logs.read', 'audit_logs.write',
+        'events.read', 'events.write', 'conversations.read', 'conversations.write',
+        'tickets.read', 'tickets.write', 'knowledge.read', 'knowledge.manage', 'campaigns.approve',
+      ],
     );
 
     // Seed Owner, Admin, and Agent in Tenant A (arasb-diesel), and User B in Tenant B
@@ -431,7 +495,6 @@ async function runAllTests(): Promise<void> {
       await repo.upsertAppUserOnBootstrap({
         firebaseUid: 'fb_uid_owner_a_non_uuid',
         email: 'owner@arasbdiesel.ir',
-        emailVerified: true,
         now: FIXED_NOW,
       })
     ).user;
@@ -439,7 +502,6 @@ async function runAllTests(): Promise<void> {
       await repo.upsertAppUserOnBootstrap({
         firebaseUid: 'fb_uid_admin_a_non_uuid',
         email: 'admin@arasbdiesel.ir',
-        emailVerified: true,
         now: FIXED_NOW,
       })
     ).user;
@@ -447,7 +509,6 @@ async function runAllTests(): Promise<void> {
       await repo.upsertAppUserOnBootstrap({
         firebaseUid: 'fb_uid_agent_a_non_uuid',
         email: 'agent@arasbdiesel.ir',
-        emailVerified: true,
         now: FIXED_NOW,
       })
     ).user;
@@ -455,7 +516,6 @@ async function runAllTests(): Promise<void> {
       await repo.upsertAppUserOnBootstrap({
         firebaseUid: 'fb_uid_user_b_non_uuid',
         email: 'owner@tenantb.ir',
-        emailVerified: true,
         now: FIXED_NOW,
       })
     ).user;
@@ -463,48 +523,36 @@ async function runAllTests(): Promise<void> {
     repo.seedMembership({
       id: '00000000-0000-4000-8000-000000001001',
       tenant_id: ARASB_DIESEL_TENANT_ID,
-      user_id: ownerA.id,
+      app_user_id: ownerA.id,
       role_id: ARASB_SYSTEM_ROLE_IDS.tenant_owner,
       status: 'active',
-      is_default: true,
-      invited_by_user_id: null,
-      joined_at: FIXED_NOW.toISOString(),
       created_at: FIXED_NOW.toISOString(),
       updated_at: FIXED_NOW.toISOString(),
     });
     repo.seedMembership({
       id: '00000000-0000-4000-8000-000000001002',
       tenant_id: ARASB_DIESEL_TENANT_ID,
-      user_id: adminA.id,
+      app_user_id: adminA.id,
       role_id: ARASB_SYSTEM_ROLE_IDS.tenant_admin,
       status: 'active',
-      is_default: true,
-      invited_by_user_id: ownerA.id,
-      joined_at: FIXED_NOW.toISOString(),
       created_at: FIXED_NOW.toISOString(),
       updated_at: FIXED_NOW.toISOString(),
     });
     repo.seedMembership({
       id: '00000000-0000-4000-8000-000000001003',
       tenant_id: ARASB_DIESEL_TENANT_ID,
-      user_id: agentA.id,
+      app_user_id: agentA.id,
       role_id: ARASB_SYSTEM_ROLE_IDS.support_agent,
       status: 'active',
-      is_default: true,
-      invited_by_user_id: adminA.id,
-      joined_at: FIXED_NOW.toISOString(),
       created_at: FIXED_NOW.toISOString(),
       updated_at: FIXED_NOW.toISOString(),
     });
     repo.seedMembership({
       id: '00000000-0000-4000-8000-000000002001',
       tenant_id: TENANT_B_ID,
-      user_id: userB.id,
+      app_user_id: userB.id,
       role_id: TENANT_B_OWNER_ROLE_ID,
       status: 'active',
-      is_default: true,
-      invited_by_user_id: null,
-      joined_at: FIXED_NOW.toISOString(),
       created_at: FIXED_NOW.toISOString(),
       updated_at: FIXED_NOW.toISOString(),
     });
@@ -526,17 +574,17 @@ async function runAllTests(): Promise<void> {
     requireTenantPermission(agentContext, 'tickets.read');
     requireTenantPermission(agentContext, 'conversations.write');
 
-    // Support Agent lacks users.manage
+    // Support Agent lacks memberships.manage
     let agentManageError: unknown = null;
     try {
-      requireTenantPermission(agentContext, 'users.manage');
+      requireTenantPermission(agentContext, 'memberships.manage');
     } catch (err) {
       agentManageError = err;
     }
     assert(
       agentManageError instanceof TenantAuthorizationError &&
         agentManageError.code === 'INSUFFICIENT_PERMISSION',
-      'support_agent denied users.manage',
+      'support_agent denied memberships.manage',
     );
 
     // Cross-tenant negative test: Agent A attempts to resolve Tenant B
@@ -570,7 +618,7 @@ async function runAllTests(): Promise<void> {
       },
       repository: repo,
     });
-    requireMinimumRoleHierarchy(adminContext, 'tenant_admin');
+    requireTenantPermission(adminContext, 'memberships.manage');
 
     // Admin A can grant support_agent to another user
     await assertMembershipGrantAllowed({
@@ -606,22 +654,18 @@ async function runAllTests(): Promise<void> {
       'Admin A blocked from granting tenant_owner',
     );
 
-    // Admin A CANNOT grant a custom low-hierarchy role that sneaks in `roles.manage`
+    // Admin A CANNOT grant a custom role containing the owner-only campaigns.approve permission.
     const customEscalatedRoleId = '00000000-0000-4000-8000-000000000199';
     repo.seedRole(
       {
         id: customEscalatedRoleId,
         tenant_id: ARASB_DIESEL_TENANT_ID,
-        slug: 'sneaky_role_manager',
-        name_fa: 'نقش سفارشی',
-        name_en: 'Sneaky Role Manager',
-        description: null,
+        name: 'sneaky_campaign_approver',
+        description: 'Custom role with an unheld permission',
         is_system: false,
-        hierarchy_level: 30,
         created_at: FIXED_NOW.toISOString(),
-        updated_at: FIXED_NOW.toISOString(),
       },
-      ['tenant.read', 'roles.manage'],
+      ['tenant.read', 'campaigns.approve'],
     );
     await assertRejectsWithCode(
       () =>
@@ -632,7 +676,7 @@ async function runAllTests(): Promise<void> {
           repository: repo,
         }),
       'PRIVILEGE_ESCALATION_FORBIDDEN',
-      'Admin A blocked from granting role with unheld permission roles.manage',
+      'Admin A blocked from granting role with unheld campaigns.approve permission',
     );
   }
 
@@ -688,11 +732,52 @@ async function runAllTests(): Promise<void> {
       );
     }
 
-    // 4.3 Valid first-time bootstrap (created: true)
+    // 4.3 First login without the bridge claim provisions only the generic claim,
+    // returns 409, and does not create a local user until the client refreshes its ID token.
+    const tokenWithoutBridgeClaim = await signTestJwt(
+      trustedKey.privateKey,
+      { alg: 'RS256', typ: 'JWT', kid: 'kid-trusted-2026-11' },
+      {
+        iss: `https://securetoken.google.com/${EXPECTED_PROJECT_ID}`,
+        aud: EXPECTED_PROJECT_ID,
+        sub: firebaseUid,
+        iat: FIXED_NOW_SEC - 30,
+        exp: FIXED_NOW_SEC + 3600,
+        email: 'sales@arasbdiesel.ir',
+        email_verified: true,
+        name: 'مدیر فروش آراسب دیزل',
+      },
+    );
+    let provisionedUid: string | null = null;
+    const claimBootstrap = await evaluateBootstrapRequest({
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenWithoutBridgeClaim}` },
+      now: FIXED_NOW,
+      env: testEnv,
+      jwksProvider,
+      repository: repo,
+      customClaimsProvisioner: {
+        async ensureSupabaseBridgeClaim(uid: string): Promise<void> {
+          provisionedUid = uid;
+        },
+      },
+    });
+    assertEqual(claimBootstrap.statusCode, 409, 'Missing bridge claim triggers token refresh requirement');
+    if (!claimBootstrap.body.ok) {
+      assertEqual(claimBootstrap.body.error.code, 'AUTH_CLAIMS_REFRESH_REQUIRED', 'Claim refresh error is explicit');
+    }
+    assertEqual(provisionedUid, firebaseUid, 'Only verified Firebase UID is passed to claim provisioner');
+    assertEqual(
+      await repo.findAppUserByFirebaseUid(firebaseUid),
+      null,
+      'First login does not persist an app user before bridge claim refresh',
+    );
+
+    // 4.4 Valid first-time bootstrap after role claim refresh (created: true)
     const firstBootstrap = await evaluateBootstrapRequest({
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
-      body: { locale: 'fa-IR' },
+      body: { displayName: 'مدیر فروش آراسب دیزل' },
       now: FIXED_NOW,
       env: testEnv,
       jwksProvider,
@@ -712,12 +797,9 @@ async function runAllTests(): Promise<void> {
     repo.seedMembership({
       id: '00000000-0000-4000-8000-000000003001',
       tenant_id: ARASB_DIESEL_TENANT_ID,
-      user_id: createdUser.id,
+      app_user_id: createdUser.id,
       role_id: ARASB_SYSTEM_ROLE_IDS.sales_manager,
       status: 'active',
-      is_default: true,
-      invited_by_user_id: null,
-      joined_at: FIXED_NOW.toISOString(),
       created_at: FIXED_NOW.toISOString(),
       updated_at: FIXED_NOW.toISOString(),
     });
@@ -750,7 +832,7 @@ async function runAllTests(): Promise<void> {
       'Audit log action is identity.bootstrap',
     );
 
-    // 4.4 GET /api/v1/identity/me with tenant header
+    // 4.5 GET /api/v1/identity/me with tenant header
     const meSuccess = await evaluateIdentityMeRequest({
       method: 'GET',
       url: '/api/v1/identity/me',
@@ -772,7 +854,7 @@ async function runAllTests(): Promise<void> {
       'activeTenant slug is arasb-diesel',
     );
 
-    // 4.5 GET /api/v1/identity/me with unauthorized cross-tenant slug returns 403
+    // 4.6 GET /api/v1/identity/me with unauthorized cross-tenant slug returns 403
     const meCrossTenant = await evaluateIdentityMeRequest({
       method: 'GET',
       url: '/api/v1/identity/me?tenantSlug=unauthorized-tenant',
@@ -786,7 +868,7 @@ async function runAllTests(): Promise<void> {
     });
     assertEqual(meCrossTenant.statusCode, 403, 'Cross-tenant /api/v1/identity/me returns 403');
 
-    // 4.6 User-scoped Supabase header helper forwards Firebase JWT
+    // 4.7 User-scoped Supabase header helper forwards Firebase JWT
     const userScoped = createUserScopedRestHeaders(token, testEnv);
     assertEqual(
       userScoped.headers.Authorization,

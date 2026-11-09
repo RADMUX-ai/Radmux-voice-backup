@@ -1,15 +1,9 @@
 /**
- * RADMUX AI Support & Sales OS — Phase 0 Closure (Unit U0-2)
- * Server-Side Supabase Foundation Repository & Admin PostgREST Adapter
+ * RADMUX server-only Supabase repository.
  *
- * Security & Architectural Contract (`20_VERCEL_SERVERLESS_BACKEND_PATTERN_FA.md` §4):
- * - Server-only module (`/server/supabase/admin-client.ts`). NEVER import into `src/**`.
- * - Reads `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` exclusively from server environment.
- * - Service-role access bypasses RLS and therefore MUST ONLY be invoked inside controlled
- *   server workflows AFTER explicit Firebase ID token verification and RBAC authorization checks.
- * - Includes `InMemoryFoundationRepository` pre-seeded with the exact U0-1 `arasb-diesel`
- *   tenant shell (`00000000-0000-4000-8000-000000000001`), the 6 canonical system roles,
- *   and the 17 canonical permissions for deterministic offline verification.
+ * All REST projections and payloads are intentionally limited to columns that exist in
+ * supabase/migrations/0001_phase0_foundation_rbac_events.sql.
+ * Never import this module from browser code; the service-role key remains server-only.
  */
 
 import { containsSensitiveKeys } from '../audit/audit-logger.ts';
@@ -22,16 +16,16 @@ import {
   type MembershipRecord,
   type ResolvedTenantMembership,
   type RoleRecord,
-  SYSTEM_ROLE_HIERARCHY,
-  SYSTEM_ROLE_PERMISSIONS,
   type SystemRoleSlug,
   type TenantRecord,
+  SYSTEM_ROLE_LABELS_FA,
+  SYSTEM_ROLE_PERMISSIONS,
+  isCanonicalPermissionKey,
 } from '../types/foundation.ts';
 
 export class SupabaseConfigError extends Error {
   public readonly code = 'SUPABASE_CONFIG_MISSING' as const;
   public readonly statusCode = 503 as const;
-
   constructor(message: string) {
     super(message);
     this.name = 'SupabaseConfigError';
@@ -43,29 +37,23 @@ export interface SupabaseAdminConfig {
   serviceRoleKey: string;
 }
 
-export function resolveSupabaseAdminConfig(
-  overrideEnv?: ServerEnvironmentMap,
-): SupabaseAdminConfig {
+export function resolveSupabaseAdminConfig(overrideEnv?: ServerEnvironmentMap): SupabaseAdminConfig {
   const env = getServerEnv(overrideEnv);
   const supabaseUrl = (env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
   const serviceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
 
   if (!supabaseUrl || !serviceRoleKey) {
     throw new SupabaseConfigError(
-      'Server environment variables SUPABASE_URL and/or SUPABASE_SERVICE_ROLE_KEY are not configured. Failing closed.',
+      'Server environment variables SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.',
     );
   }
-
   return { supabaseUrl, serviceRoleKey };
 }
 
 export interface UpsertAppUserByFirebaseUidInput {
   firebaseUid: FirebaseUid;
   email?: string | null;
-  emailVerified?: boolean;
   displayName?: string | null;
-  avatarUrl?: string | null;
-  locale?: string;
   now?: Date;
 }
 
@@ -83,6 +71,7 @@ export interface FoundationRepositoryPort {
   appendAuditLog(entry: AuditLogRecord): Promise<AuditLogRecord>;
 }
 
+/** Deterministic test fixtures only. Never use these IDs to seed production rows. */
 export const ARASB_DIESEL_TENANT_ID = '00000000-0000-4000-8000-000000000001';
 export const ARASB_DIESEL_TENANT_SLUG = 'arasb-diesel';
 
@@ -95,9 +84,32 @@ export const ARASB_SYSTEM_ROLE_IDS: Readonly<Record<SystemRoleSlug, string>> = O
   viewer: '00000000-0000-4000-8000-000000000106',
 });
 
+function fallbackDisplayName(email: string | null | undefined, firebaseUid: string): string {
+  const localPart = email?.split('@')[0]?.trim();
+  if (localPart) return localPart.slice(0, 200);
+  return `Firebase user ${firebaseUid.slice(0, 12)}`;
+}
+
+function roleNameFa(roleName: string): string {
+  return roleName in SYSTEM_ROLE_LABELS_FA
+    ? SYSTEM_ROLE_LABELS_FA[roleName as SystemRoleSlug]
+    : roleName;
+}
+
+function checkedPermissions(rawKeys: readonly string[]): CanonicalPermissionKey[] {
+  const unique = new Set<CanonicalPermissionKey>();
+  for (const key of rawKeys) {
+    if (!isCanonicalPermissionKey(key)) {
+      throw new Error(`SCHEMA_CONTRACT_VIOLATION: unknown database permission key "${key}".`);
+    }
+    unique.add(key);
+  }
+  return Array.from(unique);
+}
+
 /**
- * Deterministic in-memory implementation of `FoundationRepositoryPort` matching U0-1 constraints,
- * pre-seeded with the `arasb-diesel` tenant shell, 6 system roles, and 17 permissions.
+ * In-memory adapter used only by deterministic unit tests.
+ * The fixture mirrors the real schema row shapes but is never a production fallback.
  */
 export class InMemoryFoundationRepository implements FoundationRepositoryPort {
   private readonly tenants = new Map<string, TenantRecord>();
@@ -116,78 +128,29 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
     const nowIso = '2026-11-08T00:00:00.000Z';
     this.tenants.set(ARASB_DIESEL_TENANT_ID, {
       id: ARASB_DIESEL_TENANT_ID,
+      name: 'ارس خودرو دیزل (آراسب دیزل)',
       slug: ARASB_DIESEL_TENANT_SLUG,
-      display_name_fa: 'ارس خودرو دیزل (آراسب دیزل)',
-      display_name_en: 'Arasb Diesel (Aras Khodro Diesel)',
       status: 'active',
-      default_locale: 'fa-IR',
-      timezone: 'Asia/Tehran',
+      plan_id: null,
       created_at: nowIso,
       updated_at: nowIso,
     });
 
-    const roleMeta: ReadonlyArray<{
-      slug: SystemRoleSlug;
-      name_fa: string;
-      name_en: string;
-      description: string;
-    }> = [
-      {
-        slug: 'tenant_owner',
-        name_fa: 'مالک مستأجر',
-        name_en: 'Tenant Owner',
-        description: 'Full administrative and ownership authority within the tenant.',
-      },
-      {
-        slug: 'tenant_admin',
-        name_fa: 'مدیر سیستم مستأجر',
-        name_en: 'Tenant Administrator',
-        description: 'Administrative management of users, settings, knowledge, and operations.',
-      },
-      {
-        slug: 'sales_manager',
-        name_fa: 'مدیر فروش',
-        name_en: 'Sales Manager',
-        description: 'Manages sales inquiries, customer records, conversations, and tickets.',
-      },
-      {
-        slug: 'support_agent',
-        name_fa: 'کارشناس پشتیبانی و فروش',
-        name_en: 'Support & Sales Agent',
-        description: 'Handles customer conversations, tickets, and approved knowledge lookup.',
-      },
-      {
-        slug: 'ai_supervisor',
-        name_fa: 'ناظر هوش مصنوعی و دانش',
-        name_en: 'AI & Knowledge Supervisor',
-        description: 'Supervises AI interactions, knowledge base governance, and audit logs.',
-      },
-      {
-        slug: 'viewer',
-        name_fa: 'مشاهده‌گر (فقط خواندنی)',
-        name_en: 'Read-Only Viewer',
-        description: 'Read-only access to permitted tenant resources.',
-      },
+    const roleNames: readonly SystemRoleSlug[] = [
+      'tenant_owner', 'tenant_admin', 'sales_manager',
+      'support_agent', 'ai_supervisor', 'viewer',
     ];
-
-    for (const meta of roleMeta) {
-      const roleId = ARASB_SYSTEM_ROLE_IDS[meta.slug];
-      this.rolesById.set(roleId, {
-        id: roleId,
+    for (const name of roleNames) {
+      const id = ARASB_SYSTEM_ROLE_IDS[name];
+      this.rolesById.set(id, {
+        id,
         tenant_id: ARASB_DIESEL_TENANT_ID,
-        slug: meta.slug,
-        name_fa: meta.name_fa,
-        name_en: meta.name_en,
-        description: meta.description,
+        name,
+        description: SYSTEM_ROLE_LABELS_FA[name],
         is_system: true,
-        hierarchy_level: SYSTEM_ROLE_HIERARCHY[meta.slug],
         created_at: nowIso,
-        updated_at: nowIso,
       });
-      this.rolePermissions.set(
-        roleId,
-        new Set<CanonicalPermissionKey>(SYSTEM_ROLE_PERMISSIONS[meta.slug]),
-      );
+      this.rolePermissions.set(id, new Set(SYSTEM_ROLE_PERMISSIONS[name]));
     }
   }
 
@@ -197,7 +160,7 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
 
   public seedRole(role: RoleRecord, permissions: readonly CanonicalPermissionKey[]): void {
     this.rolesById.set(role.id, { ...role });
-    this.rolePermissions.set(role.id, new Set(permissions));
+    this.rolePermissions.set(role.id, new Set(checkedPermissions(permissions)));
   }
 
   public seedUser(user: AppUserRecord): void {
@@ -211,22 +174,24 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
   public seedMembership(membership: MembershipRecord): void {
     const role = this.rolesById.get(membership.role_id);
     if (!role || role.tenant_id !== membership.tenant_id) {
-      throw new Error(
-        'COMPOSITE_FK_VIOLATION: membership (tenant_id, role_id) must reference a role in the same tenant.',
-      );
+      throw new Error('COMPOSITE_FK_VIOLATION: membership role must belong to the same tenant.');
+    }
+    if (!this.usersById.has(membership.app_user_id)) {
+      throw new Error('MEMBERSHIP_USER_NOT_FOUND: app_user_id does not exist in the test repository.');
     }
     this.membershipsById.set(membership.id, { ...membership });
   }
 
   public getAuditLogs(): readonly AuditLogRecord[] {
-    return [...this.auditLogs];
+    return this.auditLogs.map((entry) => ({
+      ...entry,
+      metadata_redacted: { ...entry.metadata_redacted },
+    }));
   }
 
   public async findAppUserByFirebaseUid(firebaseUid: FirebaseUid): Promise<AppUserRecord | null> {
     const userId = this.userIdsByFirebaseUid.get(firebaseUid);
-    if (!userId) {
-      return null;
-    }
+    if (!userId) return null;
     const found = this.usersById.get(userId);
     return found ? { ...found } : null;
   }
@@ -247,16 +212,8 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
       const updated: AppUserRecord = {
         ...existing,
         email: input.email !== undefined ? input.email : existing.email,
-        email_verified:
-          input.emailVerified !== undefined ? input.emailVerified : existing.email_verified,
         display_name:
-          input.displayName !== undefined && input.displayName !== null
-            ? input.displayName
-            : existing.display_name,
-        avatar_url:
-          input.avatarUrl !== undefined && input.avatarUrl !== null
-            ? input.avatarUrl
-            : existing.avatar_url,
+          input.displayName?.trim() || existing.display_name,
         last_seen_at: nowIso,
         updated_at: nowIso,
       };
@@ -268,58 +225,47 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
       id: globalThis.crypto.randomUUID(),
       firebase_uid: uid,
       email: input.email ?? null,
-      email_verified: Boolean(input.emailVerified),
-      display_name: input.displayName ?? null,
-      avatar_url: input.avatarUrl ?? null,
-      locale: input.locale ?? 'fa-IR',
+      display_name: input.displayName?.trim() || fallbackDisplayName(input.email, uid),
+      avatar_path: null,
       status: 'active',
-      last_seen_at: nowIso,
       created_at: nowIso,
       updated_at: nowIso,
+      last_seen_at: nowIso,
     };
-
     this.usersById.set(createdUser.id, createdUser);
     this.userIdsByFirebaseUid.set(uid, createdUser.id);
     return { user: { ...createdUser }, created: true };
   }
 
-  public async listActiveMembershipsForUser(
-    userId: string,
-  ): Promise<ResolvedTenantMembership[]> {
-    const results: ResolvedTenantMembership[] = [];
+  public async listActiveMembershipsForUser(userId: string): Promise<ResolvedTenantMembership[]> {
+    const rows = Array.from(this.membershipsById.values())
+      .filter((membership) => membership.app_user_id === userId && membership.status === 'active')
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 
-    for (const membership of this.membershipsById.values()) {
-      if (membership.user_id !== userId || membership.status !== 'active') {
-        continue;
-      }
+    const result: ResolvedTenantMembership[] = [];
+    for (const membership of rows) {
       const tenant = this.tenants.get(membership.tenant_id);
-      if (!tenant || tenant.status !== 'active') {
-        continue;
-      }
       const role = this.rolesById.get(membership.role_id);
-      if (!role || role.tenant_id !== tenant.id) {
-        continue;
-      }
-      const perms = Array.from(this.rolePermissions.get(role.id) ?? []);
-      results.push({
+      if (!tenant || tenant.status !== 'active' || !role || role.tenant_id !== tenant.id) continue;
+
+      result.push({
         membership_id: membership.id,
         tenant_id: tenant.id,
         tenant_slug: tenant.slug,
-        tenant_display_name_fa: tenant.display_name_fa,
-        tenant_display_name_en: tenant.display_name_en,
+        tenant_name: tenant.name,
         tenant_status: tenant.status,
         role_id: role.id,
-        role_slug: role.slug,
-        role_name_fa: role.name_fa,
-        role_name_en: role.name_en,
-        hierarchy_level: role.hierarchy_level,
-        is_default: membership.is_default,
+        role_slug: role.name,
+        role_name: role.name,
+        role_name_fa: roleNameFa(role.name),
+        role_description: role.description,
+        role_is_system: role.is_system,
         membership_status: membership.status,
-        permissions: perms,
+        created_at: membership.created_at,
+        permissions: checkedPermissions(Array.from(this.rolePermissions.get(role.id) ?? [])),
       });
     }
-
-    return results;
+    return result;
   }
 
   public async getRoleWithPermissions(
@@ -327,35 +273,27 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
     roleId: string,
   ): Promise<{ role: RoleRecord; permissions: CanonicalPermissionKey[] } | null> {
     const role = this.rolesById.get(roleId);
-    if (!role || role.tenant_id !== tenantId) {
-      return null;
-    }
-    const permissions = Array.from(this.rolePermissions.get(roleId) ?? []);
+    if (!role || role.tenant_id !== tenantId) return null;
     return {
       role: { ...role },
-      permissions,
+      permissions: checkedPermissions(Array.from(this.rolePermissions.get(roleId) ?? [])),
     };
   }
 
   public async appendAuditLog(entry: AuditLogRecord): Promise<AuditLogRecord> {
-    if (containsSensitiveKeys(entry.metadata_json)) {
-      throw new Error(
-        'AUDIT_LOG_CHECK_VIOLATION: metadata_json failed jsonb_contains_sensitive_keys check.',
-      );
+    if (containsSensitiveKeys(entry.metadata_redacted)) {
+      throw new Error('AUDIT_LOG_CHECK_VIOLATION: metadata_redacted failed database-compatible check.');
     }
     const copy: AuditLogRecord = {
       ...entry,
-      metadata_json: { ...entry.metadata_json },
+      metadata_redacted: { ...entry.metadata_redacted },
     };
     this.auditLogs.push(copy);
     return copy;
   }
 }
 
-/**
- * Production Server-Only Supabase PostgREST Repository using `SUPABASE_SERVICE_ROLE_KEY`.
- * Never imported into browser code.
- */
+/** Production server-only PostgREST adapter. */
 export class SupabaseAdminRestRepository implements FoundationRepositoryPort {
   private readonly config: SupabaseAdminConfig;
 
@@ -373,198 +311,203 @@ export class SupabaseAdminRestRepository implements FoundationRepositoryPort {
     };
   }
 
-  public async findAppUserByFirebaseUid(firebaseUid: FirebaseUid): Promise<AppUserRecord | null> {
-    const encodedUid = encodeURIComponent(firebaseUid);
-    const url = `${this.config.supabaseUrl}/rest/v1/app_users?firebase_uid=eq.${encodedUid}&limit=1`;
-    const res = await globalThis.fetch(url, {
-      method: 'GET',
-      headers: this.buildHeaders(),
-    });
-    if (!res.ok) {
-      throw new Error(`SUPABASE_QUERY_FAILED: findAppUserByFirebaseUid returned HTTP ${res.status}`);
+  private async fetchRows<T>(url: string, init: RequestInit): Promise<T[]> {
+    const response = await globalThis.fetch(url, init);
+    if (!response.ok) {
+      // Keep upstream error bodies and SQL details out of public API error payloads.
+      throw new Error(`SUPABASE_REST_FAILED: HTTP ${response.status}.`);
     }
-    const rows = (await res.json()) as AppUserRecord[];
+    return (await response.json()) as T[];
+  }
+
+  public async findAppUserByFirebaseUid(firebaseUid: FirebaseUid): Promise<AppUserRecord | null> {
+    const params = new URLSearchParams({
+      select: 'id,firebase_uid,email,display_name,avatar_path,status,created_at,updated_at,last_seen_at',
+      firebase_uid: `eq.${firebaseUid}`,
+      limit: '1',
+    });
+    const rows = await this.fetchRows<AppUserRecord>(
+      `${this.config.supabaseUrl}/rest/v1/app_users?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
     return rows[0] ?? null;
   }
 
   public async upsertAppUserOnBootstrap(
     input: UpsertAppUserByFirebaseUidInput,
   ): Promise<{ user: AppUserRecord; created: boolean }> {
-    const existing = await this.findAppUserByFirebaseUid(input.firebaseUid);
-    const nowIso = (input.now ?? new Date()).toISOString();
-
-    if (existing) {
-      const encodedId = encodeURIComponent(existing.id);
-      const url = `${this.config.supabaseUrl}/rest/v1/app_users?id=eq.${encodedId}`;
-      const patchBody: Record<string, unknown> = {
-        last_seen_at: nowIso,
-      };
-      if (input.email !== undefined) patchBody.email = input.email;
-      if (input.emailVerified !== undefined) patchBody.email_verified = input.emailVerified;
-      if (input.displayName !== undefined && input.displayName !== null) {
-        patchBody.display_name = input.displayName;
-      }
-      if (input.avatarUrl !== undefined && input.avatarUrl !== null) {
-        patchBody.avatar_url = input.avatarUrl;
-      }
-
-      const res = await globalThis.fetch(url, {
-        method: 'PATCH',
-        headers: this.buildHeaders({ Prefer: 'return=representation' }),
-        body: JSON.stringify(patchBody),
-      });
-      if (!res.ok) {
-        throw new Error(`SUPABASE_UPDATE_FAILED: upsertAppUserOnBootstrap PATCH HTTP ${res.status}`);
-      }
-      const rows = (await res.json()) as AppUserRecord[];
-      return { user: rows[0] ?? existing, created: false };
+    const uid = input.firebaseUid;
+    if (!uid || uid.trim().length === 0 || uid.length > 128) {
+      throw new Error('INVALID_FIREBASE_UID: firebaseUid must be 1..128 opaque TEXT characters.');
     }
 
-    const url = `${this.config.supabaseUrl}/rest/v1/app_users`;
-    const insertBody = {
-      firebase_uid: input.firebaseUid,
+    const nowIso = (input.now ?? new Date()).toISOString();
+    const existing = await this.findAppUserByFirebaseUid(uid);
+    if (existing) {
+      const params = new URLSearchParams({ id: `eq.${existing.id}`, select: 'id,firebase_uid,email,display_name,avatar_path,status,created_at,updated_at,last_seen_at' });
+      const patch: Record<string, unknown> = { last_seen_at: nowIso };
+      if (input.email !== undefined) patch.email = input.email;
+      if (input.displayName?.trim()) patch.display_name = input.displayName.trim().slice(0, 200);
+
+      const rows = await this.fetchRows<AppUserRecord>(
+        `${this.config.supabaseUrl}/rest/v1/app_users?${params.toString()}`,
+        {
+          method: 'PATCH',
+          headers: this.buildHeaders({ Prefer: 'return=representation' }),
+          body: JSON.stringify(patch),
+        },
+      );
+      if (!rows[0]) throw new Error('SUPABASE_UPDATE_EMPTY: app_users PATCH returned no row.');
+      return { user: rows[0], created: false };
+    }
+
+    const insert = {
+      firebase_uid: uid,
       email: input.email ?? null,
-      email_verified: Boolean(input.emailVerified),
-      display_name: input.displayName ?? null,
-      avatar_url: input.avatarUrl ?? null,
-      locale: input.locale ?? 'fa-IR',
+      display_name: (input.displayName?.trim() || fallbackDisplayName(input.email, uid)).slice(0, 200),
       status: 'active',
       last_seen_at: nowIso,
     };
 
-    const res = await globalThis.fetch(url, {
+    const insertUrl = `${this.config.supabaseUrl}/rest/v1/app_users?select=id,firebase_uid,email,display_name,avatar_path,status,created_at,updated_at,last_seen_at`;
+    const response = await globalThis.fetch(insertUrl, {
       method: 'POST',
       headers: this.buildHeaders({ Prefer: 'return=representation' }),
-      body: JSON.stringify(insertBody),
+      body: JSON.stringify(insert),
     });
-    if (!res.ok) {
-      throw new Error(`SUPABASE_INSERT_FAILED: upsertAppUserOnBootstrap POST HTTP ${res.status}`);
+
+    if (response.status === 409) {
+      // Idempotent concurrent first-login race: re-read the winner, then update last_seen_at.
+      const winner = await this.findAppUserByFirebaseUid(uid);
+      if (!winner) throw new Error('SUPABASE_UPSERT_CONFLICT: duplicate UID winner could not be reloaded.');
+      const params = new URLSearchParams({ id: `eq.${winner.id}`, select: 'id,firebase_uid,email,display_name,avatar_path,status,created_at,updated_at,last_seen_at' });
+      const rows = await this.fetchRows<AppUserRecord>(
+        `${this.config.supabaseUrl}/rest/v1/app_users?${params.toString()}`,
+        {
+          method: 'PATCH',
+          headers: this.buildHeaders({ Prefer: 'return=representation' }),
+          body: JSON.stringify({ last_seen_at: nowIso }),
+        },
+      );
+      if (!rows[0]) throw new Error('SUPABASE_UPSERT_CONFLICT: winning user disappeared.');
+      return { user: rows[0], created: false };
     }
-    const rows = (await res.json()) as AppUserRecord[];
-    if (!rows[0]) {
-      throw new Error('SUPABASE_INSERT_EMPTY: app_users insert returned no representation.');
-    }
+
+    if (!response.ok) throw new Error(`SUPABASE_INSERT_FAILED: HTTP ${response.status}.`);
+    const rows = (await response.json()) as AppUserRecord[];
+    if (!rows[0]) throw new Error('SUPABASE_INSERT_EMPTY: app_users insert returned no row.');
     return { user: rows[0], created: true };
   }
 
-  public async listActiveMembershipsForUser(
-    userId: string,
-  ): Promise<ResolvedTenantMembership[]> {
-    const encodedUserId = encodeURIComponent(userId);
-    const selectClause = encodeURIComponent(
-      'id,tenant_id,role_id,status,is_default,tenants!inner(id,slug,display_name_fa,display_name_en,status),roles!inner(id,slug,name_fa,name_en,hierarchy_level,role_permissions(permission_key))',
-    );
-    const url = `${this.config.supabaseUrl}/rest/v1/memberships?user_id=eq.${encodedUserId}&status=eq.active&select=${selectClause}`;
-    const res = await globalThis.fetch(url, {
-      method: 'GET',
-      headers: this.buildHeaders(),
+  public async listActiveMembershipsForUser(userId: string): Promise<ResolvedTenantMembership[]> {
+    const params = new URLSearchParams({
+      select: 'id,tenant_id,role_id,status,created_at,tenants!inner(id,name,slug,status),roles!fk_memberships_tenant_role!inner(id,name,description,is_system,role_permissions(permissions(key)))',
+      app_user_id: `eq.${userId}`,
+      status: 'eq.active',
+      'tenants.status': 'eq.active',
+      order: 'created_at.asc,id.asc',
     });
-    if (!res.ok) {
-      throw new Error(
-        `SUPABASE_QUERY_FAILED: listActiveMembershipsForUser returned HTTP ${res.status}`,
-      );
-    }
-
-    interface JoinedMembershipRow {
+    type JoinedMembership = {
       id: string;
       tenant_id: string;
       role_id: string;
-      status: 'active';
-      is_default: boolean;
-      tenants: {
-        id: string;
-        slug: string;
-        display_name_fa: string;
-        display_name_en: string | null;
-        status: 'active' | 'suspended' | 'archived';
-      };
+      status: MembershipRecord['status'];
+      created_at: string;
+      tenants: { id: string; name: string; slug: string; status: TenantRecord['status'] };
       roles: {
         id: string;
-        slug: string;
-        name_fa: string;
-        name_en: string;
-        hierarchy_level: number;
-        role_permissions?: Array<{ permission_key: CanonicalPermissionKey }>;
+        name: string;
+        description: string | null;
+        is_system: boolean;
+        role_permissions?: Array<{ permissions: { key: string } | null }>;
       };
-    }
+    };
 
-    const rows = (await res.json()) as JoinedMembershipRow[];
-    const activeMemberships: ResolvedTenantMembership[] = [];
+    const rows = await this.fetchRows<JoinedMembership>(
+      `${this.config.supabaseUrl}/rest/v1/memberships?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
 
+    const result: ResolvedTenantMembership[] = [];
     for (const row of rows) {
-      if (!row.tenants || row.tenants.status !== 'active' || !row.roles) {
-        continue;
-      }
-      const permissions = (row.roles.role_permissions ?? []).map((rp) => rp.permission_key);
-      activeMemberships.push({
+      if (!row.tenants || row.tenants.status !== 'active' || !row.roles) continue;
+      const permissionKeys = (row.roles.role_permissions ?? [])
+        .map((entry) => entry.permissions?.key)
+        .filter((key): key is string => typeof key === 'string');
+
+      result.push({
         membership_id: row.id,
         tenant_id: row.tenants.id,
         tenant_slug: row.tenants.slug,
-        tenant_display_name_fa: row.tenants.display_name_fa,
-        tenant_display_name_en: row.tenants.display_name_en,
+        tenant_name: row.tenants.name,
         tenant_status: row.tenants.status,
         role_id: row.roles.id,
-        role_slug: row.roles.slug,
-        role_name_fa: row.roles.name_fa,
-        role_name_en: row.roles.name_en,
-        hierarchy_level: row.roles.hierarchy_level,
-        is_default: row.is_default,
+        role_slug: row.roles.name,
+        role_name: row.roles.name,
+        role_name_fa: roleNameFa(row.roles.name),
+        role_description: row.roles.description,
+        role_is_system: row.roles.is_system,
         membership_status: row.status,
-        permissions,
+        created_at: row.created_at,
+        permissions: checkedPermissions(permissionKeys),
       });
     }
-
-    return activeMemberships;
+    return result;
   }
 
   public async getRoleWithPermissions(
     tenantId: string,
     roleId: string,
   ): Promise<{ role: RoleRecord; permissions: CanonicalPermissionKey[] } | null> {
-    const encodedTenantId = encodeURIComponent(tenantId);
-    const encodedRoleId = encodeURIComponent(roleId);
-    const selectClause = encodeURIComponent(
-      'id,tenant_id,slug,name_fa,name_en,description,is_system,hierarchy_level,created_at,updated_at,role_permissions(permission_key)',
-    );
-    const url = `${this.config.supabaseUrl}/rest/v1/roles?tenant_id=eq.${encodedTenantId}&id=eq.${encodedRoleId}&select=${selectClause}&limit=1`;
-    const res = await globalThis.fetch(url, {
-      method: 'GET',
-      headers: this.buildHeaders(),
+    const params = new URLSearchParams({
+      select: 'id,tenant_id,name,description,is_system,created_at,role_permissions(permissions(key))',
+      tenant_id: `eq.${tenantId}`,
+      id: `eq.${roleId}`,
+      limit: '1',
     });
-    if (!res.ok) {
-      throw new Error(`SUPABASE_QUERY_FAILED: getRoleWithPermissions returned HTTP ${res.status}`);
-    }
-    const rows = (await res.json()) as Array<
-      RoleRecord & { role_permissions?: Array<{ permission_key: CanonicalPermissionKey }> }
-    >;
-    const first = rows[0];
-    if (!first) {
-      return null;
-    }
-    const permissions = (first.role_permissions ?? []).map((rp) => rp.permission_key);
-    const { role_permissions: _omitted, ...roleRecord } = first;
-    return {
-      role: roleRecord,
-      permissions,
+    type RoleWithPermissions = RoleRecord & {
+      role_permissions?: Array<{ permissions: { key: string } | null }>;
     };
+    const rows = await this.fetchRows<RoleWithPermissions>(
+      `${this.config.supabaseUrl}/rest/v1/roles?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
+    const row = rows[0];
+    if (!row) return null;
+
+    const permissions = checkedPermissions(
+      (row.role_permissions ?? [])
+        .map((entry) => entry.permissions?.key)
+        .filter((key): key is string => typeof key === 'string'),
+    );
+    const { role_permissions: _ignored, ...role } = row;
+    return { role, permissions };
   }
 
   public async appendAuditLog(entry: AuditLogRecord): Promise<AuditLogRecord> {
-    if (containsSensitiveKeys(entry.metadata_json)) {
-      throw new Error(
-        'AUDIT_LOG_CHECK_VIOLATION: metadata_json failed jsonb_contains_sensitive_keys check.',
-      );
+    if (containsSensitiveKeys(entry.metadata_redacted)) {
+      throw new Error('AUDIT_LOG_CHECK_VIOLATION: metadata_redacted failed database-compatible check.');
     }
-    const url = `${this.config.supabaseUrl}/rest/v1/audit_logs`;
-    const res = await globalThis.fetch(url, {
-      method: 'POST',
-      headers: this.buildHeaders({ Prefer: 'return=representation' }),
-      body: JSON.stringify(entry),
-    });
-    if (!res.ok) {
-      throw new Error(`SUPABASE_INSERT_FAILED: appendAuditLog returned HTTP ${res.status}`);
-    }
-    const rows = (await res.json()) as AuditLogRecord[];
+    const payload = {
+      id: entry.id,
+      tenant_id: entry.tenant_id,
+      actor_type: entry.actor_type,
+      actor_id: entry.actor_id,
+      action: entry.action,
+      resource_type: entry.resource_type,
+      resource_id: entry.resource_id,
+      request_id: entry.request_id,
+      metadata_redacted: entry.metadata_redacted,
+      created_at: entry.created_at,
+    };
+    const rows = await this.fetchRows<AuditLogRecord>(
+      `${this.config.supabaseUrl}/rest/v1/audit_logs`,
+      {
+        method: 'POST',
+        headers: this.buildHeaders({ Prefer: 'return=representation' }),
+        body: JSON.stringify(payload),
+      },
+    );
     return rows[0] ?? entry;
   }
 }

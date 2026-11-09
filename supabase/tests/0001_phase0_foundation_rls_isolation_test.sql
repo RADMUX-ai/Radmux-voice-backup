@@ -5,9 +5,9 @@
 -- Purpose:
 --   Comprehensive PostgreSQL integration test suite covering all 12 mandatory
 --   security, RLS, RBAC, anti-escalation, service_role provisioning, and JSONB
---   recursive validation scenarios for 0001_phase0_foundation_rbac_events.sql.
+--   recursive validation scenarios for 20261108222538_phase0_foundation_rbac_events.sql.
 -- Execution (when PostgreSQL / local Supabase is available):
---   psql -v ON_ERROR_STOP=1 -f supabase/migrations/0001_phase0_foundation_rbac_events.sql
+--   psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261108222538_phase0_foundation_rbac_events.sql
 --   psql -v ON_ERROR_STOP=1 -f supabase/tests/0001_phase0_foundation_rls_isolation_test.sql
 -- =============================================================================
 

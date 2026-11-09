@@ -14,7 +14,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -24,8 +24,37 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Install pinned Bun runtime
-        run: npm install --global bun@1.4.4
+      - name: Set up pinned Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: 3.0.0
+      - name: Install and verify pinned Bun runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global bun@1.4.4
+          bun_bin="$(npm prefix --global)/bin"
+          echo "$bun_bin" >> "$GITHUB_PATH"
+          export PATH="$bun_bin:$PATH"
+          test "$(bun --version)" = "1.4.4"
+          bun --version
+      - name: Start isolated local PostgreSQL 17
+        run: supabase db start
+      - name: Replay every migration from a clean local database
+        run: supabase db reset
+      - name: Run database security regression SQL against local PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_container="$(docker ps --filter 'label=com.supabase.cli.project=radmux_platform' --filter 'name=_db_' --format '{{.Names}}' | head -n 1)"
+          test -n "$db_container" || { echo "::error::Local Supabase PostgreSQL container was not found."; exit 1; }
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0002_u0_2_security_and_rls_test.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0004_0008_least_privilege_test.sql
+      - name: Lint the reconstructed local database
+        run: supabase db lint --fail-on error
+      - name: Stop local Supabase database
+        if: always()
+        run: supabase stop
       - name: Restore owner-approved canonical lockfile from snapshot
         shell: bash
         run: |
@@ -63,12 +92,16 @@ jobs:
           fi
       - name: Foundation U0-1 static contract tests
         run: bun test supabase/tests/0001_phase0_foundation_rbac_events.test.ts
+      - name: Timestamped migration and least-privilege SQL contract tests
+        run: bun test supabase/tests/0004_0008_least_privilege.test.ts
       - name: U0-2 identity and RBAC test suite
         run: bun run server/auth/u0_2_identity_rbac.test.ts
       - name: Supabase REST repository schema contract tests
         run: bun run server/supabase/admin-client.test.ts
       - name: Firebase custom-claim provisioning tests
         run: bun run server/auth/firebase-custom-claims.test.ts
+      - name: Client Firebase identity bootstrap handshake tests
+        run: bun run src/auth/identity-bootstrap.test.ts
       - name: Firebase App Check cryptographic tests
         run: bun run server/auth/verify-app-check.test.ts
       - name: API liveness test

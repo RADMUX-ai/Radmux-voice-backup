@@ -13,8 +13,8 @@
  * 7. `iat` MUST be a finite number not in the future (`iat <= nowSeconds + clockSkewSeconds`).
  * 8. `auth_time` (if present) MUST be a finite number (`auth_time <= nowSeconds + clockSkewSeconds`).
  * 9. If `role` claim is present, it MUST be a string (and when enforcing Supabase bridge claims,
- *    equal to `'authenticated'`). Any client-injected `tenant_id` or `permissions` claims are
- *    ignored and stripped.
+ *    equal to `'authenticated'`). Any developer claim other than the bridge `role` is rejected,
+ *    including client-injected `tenant_id` and `permissions` claims.
  */
 
 import type { VerifiedFirebaseTokenClaims } from '../types/foundation.ts';
@@ -306,11 +306,33 @@ export async function verifyFirebaseIdToken(
     }
   }
 
+  // Firebase developer custom claims are deliberately restricted to the one Supabase
+  // bridge claim. Firebase's documented standard ID-token claims remain allowed.
+  const standardFirebaseClaims = new Set([
+    'iss', 'aud', 'auth_time', 'user_id', 'sub', 'iat', 'exp',
+    'email', 'email_verified', 'name', 'picture', 'phone_number',
+    'firebase', 'role',
+  ]);
+  const unexpectedCustomClaims = Object.keys(payload).filter((key) => !standardFirebaseClaims.has(key));
+  if (unexpectedCustomClaims.length > 0) {
+    throw new FirebaseTokenVerificationError(
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'Firebase developer custom claims are restricted to the single Supabase bridge claim.',
+    );
+  }
+
   // Claim 7: `role` claim validation (for Supabase Third-Party Auth bridge).
   if (payload.role !== undefined && typeof payload.role !== 'string') {
     throw new FirebaseTokenVerificationError(
       'TOKEN_INVALID_ROLE_CLAIM',
       'JWT "role" claim must be a string when present.',
+    );
+  }
+
+  if (payload.role !== undefined && payload.role !== 'authenticated') {
+    throw new FirebaseTokenVerificationError(
+      'TOKEN_INVALID_ROLE_CLAIM',
+      'JWT "role" claim may only equal "authenticated" for the Supabase Third-Party Auth bridge.',
     );
   }
 

@@ -1,144 +1,84 @@
 /**
- * RADMUX AI Support & Sales OS — Phase 0 Closure (Unit U0-2)
- * Server-Side Audit Logger & Recursive Sensitive-Key Redaction Guard
- *
- * Aligned with:
- * - supabase/migrations/0001_phase0_foundation_rbac_events.sql (`public.jsonb_contains_sensitive_keys`)
- * - 05_DATABASE_DATA_MODEL_FA.md (§2.1 `audit_logs`, §2.6 `events`)
- * - U0-1 Remediation Finding A (safe recursive traversal across scalar, object, array, and mixed nested JSON)
+ * Server-side audit redaction and builder.
+ * Key/value checks mirror public.jsonb_contains_sensitive_keys(JSONB) in U0-1.
  */
 
-import type {
-  AuditActorType,
-  AuditLogRecord,
-  FirebaseUid,
-} from '../types/foundation.ts';
+import type { AuditActorType, AuditLogRecord } from '../types/foundation.ts';
 
 const FORBIDDEN_KEY_PATTERN =
-  /(password|passwd|secret|private_key|service_role|api_key|apikey|access_token|refresh_token|id_token|authorization|bearer|cookie|set_cookie|session_encryption_key|cron_secret|job_signing_secret|client_secret)/i;
+  /(^|_|-)(password|passwd|pwd|secret|private_key|service_role|service_role_key|api_key|apikey|access_token|refresh_token|id_token|firebase_token|jwt|bearer|authorization|cookie|set_cookie|client_secret|session_encryption_key|cron_secret|job_signing_secret)($|_|-)/i;
 
-const FORBIDDEN_SECRET_VALUE_PATTERN =
-  /(-----BEGIN [A-Z ]*PRIVATE KEY-----|^Bearer\s+[A-Za-z0-9\-._~+/]+=*$|^AIza[0-9A-Za-z\-_]{20,}|^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/;
+const BEARER_VALUE_PATTERN = /^\s*Bearer\s+[A-Za-z0-9_\-.=]+\s*$/i;
+const JWT_VALUE_PATTERN = /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
+const PRIVATE_KEY_VALUE_PATTERN = /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/;
+const GOOGLE_API_KEY_PATTERN = /^AIza[0-9A-Za-z_-]{35}$/;
+const SUPABASE_SECRET_PATTERN = /^sb_secret_[0-9A-Za-z_-]+$/;
 
 export const REDACTED_PLACEHOLDER = '[REDACTED_SENSITIVE_VALUE]';
 
-/**
- * Mirrors `public.jsonb_contains_sensitive_keys(p_payload JSONB)` from U0-1 migration.
- * Safely traverses null, boolean, number, string, array, nested object, and mixed nested arrays
- * without throwing on scalar elements.
- */
+function isSensitiveString(value: string): boolean {
+  return BEARER_VALUE_PATTERN.test(value)
+    || JWT_VALUE_PATTERN.test(value)
+    || PRIVATE_KEY_VALUE_PATTERN.test(value)
+    || GOOGLE_API_KEY_PATTERN.test(value)
+    || SUPABASE_SECRET_PATTERN.test(value);
+}
+
+/** Mirrors the recursive SQL check, including scalar values nested in arrays. */
 export function containsSensitiveKeys(payload: unknown): boolean {
-  if (payload === null || payload === undefined) {
-    return false;
-  }
+  if (typeof payload === 'string') return isSensitiveString(payload);
+  if (payload === null || payload === undefined || typeof payload !== 'object') return false;
 
-  if (typeof payload === 'string') {
-    return FORBIDDEN_SECRET_VALUE_PATTERN.test(payload);
-  }
-
-  if (typeof payload !== 'object') {
-    return false;
-  }
-
-  if (Array.isArray(payload)) {
-    for (const element of payload) {
-      if (containsSensitiveKeys(element)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  if (Array.isArray(payload)) return payload.some((element) => containsSensitiveKeys(element));
 
   for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
-    if (FORBIDDEN_KEY_PATTERN.test(key)) {
-      return true;
-    }
-    if (typeof value === 'string' && FORBIDDEN_SECRET_VALUE_PATTERN.test(value)) {
-      return true;
-    }
-    if (value !== null && typeof value === 'object' && containsSensitiveKeys(value)) {
-      return true;
-    }
+    if (FORBIDDEN_KEY_PATTERN.test(key)) return true;
+    if (containsSensitiveKeys(value)) return true;
   }
-
   return false;
 }
 
-/**
- * Recursively sanitizes a JSON-compatible object or value so that any forbidden key
- * or raw secret/token string is replaced with `[REDACTED_SENSITIVE_VALUE]` before
- * persistence into `audit_logs.metadata_json` or `events.payload_json`.
- *
- * Notice that in `U0-1`, `audit_logs` has a CHECK constraint:
- * `NOT public.jsonb_contains_sensitive_keys(metadata_json)`
- * which rejects forbidden key names as well as raw secret values. Therefore, when a key name
- * matches `FORBIDDEN_KEY_PATTERN`, we rename the key to `redacted_<sanitized_index>` so the
- * resulting JSONB is 100% compliant with the database CHECK constraint!
- */
 export function redactSensitiveMetadata(
   input: Record<string, unknown> | undefined | null,
 ): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    return {};
-  }
-
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   return sanitizeObject(input);
 }
 
 function sanitizeValue(value: unknown): unknown {
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  if (typeof value === 'string') {
-    if (FORBIDDEN_SECRET_VALUE_PATTERN.test(value)) {
-      return REDACTED_PLACEHOLDER;
-    }
-    return value;
-  }
-
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return value;
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValue(item));
-  }
-
-  if (typeof value === 'object') {
-    return sanitizeObject(value as Record<string, unknown>);
-  }
-
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') return isSensitiveString(value) ? REDACTED_PLACEHOLDER : value;
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeValue(item));
+  if (typeof value === 'object') return sanitizeObject(value as Record<string, unknown>);
   return String(value);
 }
 
-function sanitizeObject(obj: Record<string, unknown>): Record<string, unknown> {
+function sanitizeObject(input: Record<string, unknown>): Record<string, unknown> {
   const output: Record<string, unknown> = {};
-  let redactedCount = 0;
+  let redactedIndex = 0;
 
-  for (const [rawKey, rawVal] of Object.entries(obj)) {
+  for (const [rawKey, rawValue] of Object.entries(input)) {
     if (FORBIDDEN_KEY_PATTERN.test(rawKey)) {
-      redactedCount += 1;
-      output[`redacted_field_${redactedCount}`] = REDACTED_PLACEHOLDER;
+      do {
+        redactedIndex += 1;
+      } while (Object.prototype.hasOwnProperty.call(output, `redacted_field_${redactedIndex}`));
+      output[`redacted_field_${redactedIndex}`] = REDACTED_PLACEHOLDER;
       continue;
     }
-    output[rawKey] = sanitizeValue(rawVal);
+    output[rawKey] = sanitizeValue(rawValue);
   }
-
   return output;
 }
 
 export interface CreateAuditLogInput {
   tenantId: string;
-  actorUserId?: string | null;
-  actorFirebaseUid?: FirebaseUid | null;
+  actorId?: string | null;
   actorType: AuditActorType;
   action: string;
-  targetType: string;
-  targetId?: string | null;
+  resourceType: string;
+  resourceId?: string | null;
   requestId?: string | null;
-  ipHash?: string | null;
-  userAgentSummary?: string | null;
   metadata?: Record<string, unknown>;
   now?: Date;
 }
@@ -147,56 +87,46 @@ export interface AuditLogSinkPort {
   appendAuditLog(entry: AuditLogRecord): Promise<AuditLogRecord>;
 }
 
-/**
- * Constructs a validated, secret-free `AuditLogRecord` ready for append-only persistence.
- */
 export function buildAuditLogRecord(input: CreateAuditLogInput): AuditLogRecord {
   const action = input.action.trim();
-  const targetType = input.targetType.trim();
+  const resourceType = input.resourceType.trim();
+  const resourceId = input.resourceId?.trim() || null;
+  const requestId = input.requestId?.trim() || null;
 
   if (!input.tenantId || input.tenantId.trim().length === 0) {
     throw new Error('AUDIT_LOG_INVALID_TENANT_ID: tenantId is required.');
   }
-  if (action.length === 0 || action.length > 120) {
-    throw new Error('AUDIT_LOG_INVALID_ACTION: action must be 1..120 characters.');
+  if (action.length === 0 || action.length > 150) {
+    throw new Error('AUDIT_LOG_INVALID_ACTION: action must be 1..150 characters.');
   }
-  if (targetType.length === 0 || targetType.length > 80) {
-    throw new Error('AUDIT_LOG_INVALID_TARGET_TYPE: targetType must be 1..80 characters.');
+  if (resourceType.length === 0 || resourceType.length > 120) {
+    throw new Error('AUDIT_LOG_INVALID_RESOURCE_TYPE: resourceType must be 1..120 characters.');
   }
-  if (
-    input.actorFirebaseUid !== undefined &&
-    input.actorFirebaseUid !== null &&
-    (input.actorFirebaseUid.trim().length === 0 || input.actorFirebaseUid.length > 128)
-  ) {
-    throw new Error(
-      'AUDIT_LOG_INVALID_FIREBASE_UID: actorFirebaseUid must be 1..128 characters when provided.',
-    );
+  if (resourceId !== null && resourceId.length > 255) {
+    throw new Error('AUDIT_LOG_INVALID_RESOURCE_ID: resourceId must be at most 255 characters.');
   }
-
-  const sanitizedMetadata = redactSensitiveMetadata(input.metadata);
-  if (containsSensitiveKeys(sanitizedMetadata)) {
-    throw new Error(
-      'AUDIT_LOG_SENSITIVE_METADATA_REJECTED: metadata still contains forbidden sensitive keys or values.',
-    );
+  if (requestId !== null && requestId.length > 128) {
+    throw new Error('AUDIT_LOG_INVALID_REQUEST_ID: requestId must be at most 128 characters.');
+  }
+  if (input.actorId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.actorId)) {
+    throw new Error('AUDIT_LOG_INVALID_ACTOR_ID: actorId must be a UUID or null.');
   }
 
-  const createdAt = (input.now ?? new Date()).toISOString();
+  const metadataRedacted = redactSensitiveMetadata(input.metadata);
+  if (containsSensitiveKeys(metadataRedacted)) {
+    throw new Error('AUDIT_LOG_SENSITIVE_METADATA_REJECTED: redaction did not satisfy SQL constraints.');
+  }
 
   return {
     id: globalThis.crypto.randomUUID(),
     tenant_id: input.tenantId,
-    actor_user_id: input.actorUserId ?? null,
-    actor_firebase_uid: input.actorFirebaseUid ?? null,
     actor_type: input.actorType,
+    actor_id: input.actorId ?? null,
     action,
-    target_type: targetType,
-    target_id: input.targetId ?? null,
-    request_id: input.requestId ?? null,
-    ip_hash: input.ipHash ?? null,
-    user_agent_summary: input.userAgentSummary
-      ? input.userAgentSummary.slice(0, 256)
-      : null,
-    metadata_json: sanitizedMetadata,
-    created_at: createdAt,
+    resource_type: resourceType,
+    resource_id: resourceId,
+    request_id: requestId,
+    metadata_redacted: metadataRedacted,
+    created_at: (input.now ?? new Date()).toISOString(),
   };
 }

@@ -1,8 +1,8 @@
 # DECISIONS.md — Architecture & Governance Decision Register
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Last Updated (UTC):** `2026-11-08T21:40:00Z`  
-**Current Phase:** `Phase 0 Closure (U0-1 & U0-2 Completed — Ready for Gate 0 Verification / Phase 0B)`
+**Last Updated (UTC):** `2026-11-09T00:00:00Z`  
+**Current Phase:** `U0-1 and U0-2 database/code verification PASS; Firebase/Supabase/Vercel external integration gates OPEN; U0B-1 STOPPED`
 
 ---
 
@@ -124,4 +124,34 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
 - **Consequences:**
   - Delivers the complete `U0-2` vertical slice under `/server/**` and `/api/v1/identity/**` with zero dependency or lockfile churn and 100% compatibility with `tsc --noEmit` (`npm run lint`).
 
+### ADR-P0-009 — Canonical U0-1 Schema Reconciliation, Private RLS Helpers & Service-Role RPC Lockdown
+- **Date:** `2026-11-09`
+- **Status:** `ACCEPTED — DATABASE SECURITY AND APPLICATION CI VERIFIED; EXTERNAL INTEGRATION GATES OPEN`
+- **Context:**
+  Live inspection of Supabase project `radmux-platform` confirmed the deployed U0-1 nine-table schema differs materially from the initial U0-2 TypeScript assumptions. In particular, `memberships.app_user_id`, `roles.name`, `role_permissions.permission_id`, `audit_logs.actor_id/resource_type/metadata_redacted`, and the exact 17-key permission catalog are canonical. The initial code referenced nonexistent fields such as `email_verified`, `avatar_url`, `memberships.user_id`, `is_default`, `hierarchy_level`, and `role_permissions.permission_key`.
+- **Decision:**
+  1. Treat `supabase/migrations/0001_phase0_foundation_rbac_events.sql` as the deployed source of truth. Align U0-2 row types, REST projections, writes, DTOs, audit records, and RBAC checks to it; do not expand the foundation schema simply to preserve unsupported U0-2 fields.
+  2. Select the default active tenant deterministically by oldest active membership because U0-1 does not persist an `is_default` flag. Role-grant privilege containment uses held-permission subset checks; no `hierarchy_level` is assumed.
+  3. Move row-dependent `SECURITY DEFINER` helpers to the non-exposed `private` schema; permit only `authenticated` to execute the helpers required by RLS. Revoke direct execution on trigger functions from `anon`, `authenticated`, and `service_role`.
+  4. Keep `service_role` out of the private schema and revoke direct helper/trigger execution from it. PostgreSQL trigger invocation is validated separately under `SET ROLE service_role`.
+  5. Implement actual Firebase App Check token verification (Google JWKS, RS256, issuer/audience/exp/iat and configured App ID); enforcement remains opt-in via server environment flags.
+  6. Do not advance to U0B-1 until the corrected application code passes frozen-lockfile installation, typecheck, production build, REST adapter tests, identity/RBAC tests, App Check tests, and bundle scanning.
+- **Consequences:**
+  Live migrations `0002_u0_2_identity_security_hardening` and `0003_u0_2_service_role_rpc_lockdown` are applied; post-hardening SQL and trigger smoke tests pass; Security and Health Advisors report zero findings. The canonical `bun.lock` has been restored and verified byte-for-byte. Full GitHub CI on the corrected application source passed on code-validation commit `856343cbfceebc01bd554f75bdfeb107d34e870b`: Push Run `42534926265` and Pull Request Run `42534930240`. Both passed canonical lock hash verification, frozen install, `tsc --noEmit`, Vite production build, browser bundle/server-boundary scans, U0-1/U0-2 suites, REST adapter contract tests, Firebase custom-claim provisioning tests, App Check cryptographic tests, and API health tests. Firebase custom-claim provisioning, Supabase Third-Party Auth console setup, first tenant-owner provisioning, and correct Vercel project linkage remain open before U0B-1.
+
+
+### ADR-P0-010 — Firebase Supabase Bridge Claim Bootstrap & Controlled First Tenant Owner Provisioning
+- **Date:** `2026-11-09`
+- **Status:** `ACCEPTED — CODE AND MOCKED CRYPTOGRAPHIC TESTS PASS; LIVE FIREBASE/SUPABASE CONSOLE INTEGRATION REQUIRED`
+- **Context:**
+  U0-2 identity endpoints must forward Firebase ID tokens to Supabase PostgREST with the generic `role: authenticated` claim so Supabase assigns the `authenticated` Postgres role and evaluates RLS. Firebase ID tokens do not contain this claim by default. U0-1 intentionally stores tenant roles and permission grants only in Supabase, and the live `arasb-diesel` tenant currently has no app users or memberships.
+- **Decision:**
+  1. Implement first-login bridge claim provisioning only in server-side `server/auth/firebase-custom-claims.ts`, using a service-account JWT assertion, Google OAuth exchange, and the official project-scoped Identity Toolkit route `POST /v1/projects/{targetProjectId}/accounts:update`. The request body contains only `localId` and `customAttributes`; the response `localId` must exactly match the cryptographically verified Firebase UID. The server adds only the generic bridge claim `{ role: 'authenticated' }` to the currently stored developer-claim object. It first uses `POST /v1/projects/{projectId}/accounts:lookup` with `firebaseauth.users.get`, parses and preserves unrelated claims, rejects malformed/oversized documents or a conflicting existing `role`, and then uses `accounts:update` only if the bridge claim is missing. No top-level `tenant_id`, business role name, or permission list is permitted in Firebase developer claims.
+  2. `POST /api/v1/identity/bootstrap` validates the incoming Firebase ID token signature and standard claims first. If the generic bridge role is absent, it provisions the claim and responds `409 AUTH_CLAIMS_REFRESH_REQUIRED`. The browser must force-refresh the Firebase ID token and retry the request exactly once. The server must never manufacture/accept a client-supplied role claim.
+  3. Both identity endpoints require the refreshed `role: authenticated` claim before processing identity/tenant authorization. Supabase RLS and server-side RBAC remain authoritative.
+  4. Keep `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` strictly server-only. The service account needs `firebaseauth.users.get` and `firebaseauth.users.update` on Firebase project `gen-lang-client-0822250250`; Identity Toolkit API must be enabled. This read/modify/write path must be the coordinated custom-claim writer for a given UID; independent concurrent claim writers can race because the REST API flow has no compare-and-swap token. Supabase Dashboard must separately configure Authentication → Third-Party Auth for that Firebase project.
+  5. Do not grant `tenant_owner` from public Bootstrap or Firebase claims. The first owner is provisioned only after a real verified Firebase UID/email and a corresponding active `app_users` row exist, by an explicitly privileged operation documented in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`.
+  6. Keep App Check enforcement disabled until the web client emits genuine Firebase App Check tokens. Do not start U0B-1 or deploy Production until live Firebase/Supabase validation, first-owner provisioning, and correct Vercel Vite project linkage pass.
+- **Consequences:**
+  The server code path, first-login retry protocol, custom-claim cryptographic/REST tests, tenant-claim rejection tests, SDK-neutral client bootstrap/refresh helper and its bounded-retry tests, and first-owner runbook are committed and covered by successful CI. The helper is not yet wired to a Firebase sign-in UI; no Firebase SDK dependency has been added in Phase 0. The owner runbook was exercised twice in a rollback-only live PostgreSQL transaction using synthetic data; it created one membership and one audit record idempotently, then rolled back with zero test rows remaining. Real Firebase OAuth/Identity Toolkit execution, Console setup, real token refresh against Supabase RLS, first owner assignment, and Vercel Preview deployment remain operational gates requiring owner-controlled configuration and actual Firebase identity data.
 
