@@ -38,8 +38,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          supabase db query --file supabase/tests/0002_u0_2_security_and_rls_test.sql
-          supabase db query --file supabase/tests/0004_0006_least_privilege_test.sql
+          db_container="$(docker ps --filter 'label=com.supabase.cli.project=radmux_platform' --filter 'name=_db_' --format '{{.Names}}' | head -n 1)"
+          test -n "$db_container" || { echo "::error::Local Supabase PostgreSQL container was not found."; exit 1; }
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0002_u0_2_security_and_rls_test.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0004_0006_least_privilege_test.sql
       - name: Lint the reconstructed local database
         run: supabase db lint --fail-on error
       - name: Stop local Supabase database
