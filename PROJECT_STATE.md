@@ -268,3 +268,55 @@ This section supersedes all earlier statements in this file claiming PR #1 is op
 The owner has explicitly chosen **merge first, Firebase/AI Studio integration second**. The next step is not another U0-2 database migration. Google AI Studio must sync the latest `main`, reuse existing bootstrap/provisioner code, and implement only Firebase Auth, the existing identity-bootstrap integration, Supabase Third-Party Auth configuration, real token/RLS verification, and Vercel Preview.
 
 Do not deploy Production, enable App Check enforcement, create a synthetic first owner, modify the completed eight-migration chain, or start Phase 0B in this task.
+
+---
+
+## 10. Post-Merge Firebase Auth & Supabase Third-Party Auth Client Integration — 2026-11-09
+
+**Baseline `main` commit:** `229d83a0b43ecc472c8a84671a5d696659ec03ea` (post-PR #1 merge `d0dabb6894396be8bb706351d8adbcf81a9aa7b3`)  
+**Target feature branch:** `feat/firebase-auth-ui-integration`
+
+### 10.1 Dependency & Lockfile Governance (Owner-Approved Step 1)
+
+1. Restored the canonical Phase 0 `bun.lock` (`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`) from `RADMUX_PHASE0_FINAL_AUDIT.zip`.
+2. Added exact, range-free pinned dependencies to `package.json`:
+   - `"firebase": "13.2.0"`
+   - `"@supabase/supabase-js": "2.119.0"`
+3. Updated `bun.lock` via `bun install` and verified deterministic reproducibility with `bun install --frozen-lockfile`.
+4. New canonical SHA-256 hashes enforced in `.github/workflows/u0-2-remediation.yml`:
+   - `package.json`: `554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4`
+   - `bun.lock`: `509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd`
+
+### 10.2 Implemented Client Adapters & Handshake Modules (Steps 2–4)
+
+- **`src/lib/firebase/client.ts` (`+ .test.ts`):**
+  - Strictly zero `firebase/firestore` imports (`ADR-0002`); strips `firestoreDatabaseId` from `FirebaseOptions`.
+  - Resolves public configuration from `VITE_FIREBASE_*` with fallback to `/firebase-applet-config.json`.
+  - Implements Google OAuth 2.0 sign-in (`signInWithPopup` with automatic fallback to `signInWithRedirect` on popup restrictions + `consumeGoogleRedirectResult`), Email/Password sign-in (`signInWithEmailAndPassword`), and live Identity Toolkit telemetry (`probeFirebaseProvidersLive`).
+  - Explicitly classifies `PASSWORD_LOGIN_DISABLED` / `auth/operation-not-allowed` as `BLOCKED` (never faked as `PASS`).
+- **`src/lib/supabase/client.ts` (`+ .test.ts`):**
+  - Implements `createFirebaseBackedSupabaseClient` using the official Supabase Third-Party Auth `accessToken` callback (`async () => user.getIdToken(false)`), with zero independent GoTrue session usage and strict runtime rejection of any `sb_secret_` / `service_role` key.
+  - Reports `SKIPPED` (`SKIPPED_MISSING_PUBLIC_SUPABASE_ENV`) when `VITE_SUPABASE_URL` or `VITE_SUPABASE_PUBLISHABLE_KEY` is not yet configured in the environment.
+- **`src/auth/identity-bootstrap.ts` (`+ .test.ts`):**
+  - Preserves `bootstrapIdentityWithClaimRefresh` and adds `fetchAuthenticatedIdentityMe` (`GET /api/v1/identity/me`) and `completeIdentitySessionHandshake` executing the exact 5-step sequence:
+    1. Acquire Firebase ID token.
+    2. Call `POST /api/v1/identity/bootstrap` (`body: '{}'`).
+    3. If and only if `409 AUTH_CLAIMS_REFRESH_REQUIRED`, call `getIdToken(true)`.
+    4. Retry `POST /api/v1/identity/bootstrap` **exactly once**.
+    5. Call `GET /api/v1/identity/me` to retrieve verified `app_users` profile and active tenant memberships.
+- **`src/App.tsx`:**
+  - Preserves the Persian RTL Phase 0 foundation shell and `/api/health` liveness card while integrating live provider telemetry, Google Sign-In (Popup + Redirect), Email/Password Sign-In (with explicit `BLOCKED: PASSWORD_LOGIN_DISABLED` warning while disabled in Firebase Console), the 5-step handshake stepper, and Supabase Third-Party Auth RLS verification.
+
+### 10.3 Verification Matrix (`PASS` vs `BLOCKED` vs `SKIPPED`)
+
+- **Deterministic Unit, Contract & Build Verification (`PASS`):**
+  - All 10 automated test suites (`0001_phase0_foundation_rbac_events.test.ts`, `0004_0008_least_privilege.test.ts`, `u0_2_identity_rbac.test.ts`, `admin-client.test.ts`, `firebase-custom-claims.test.ts`, `identity-bootstrap.test.ts`, `src/lib/firebase/client.test.ts`, `src/lib/supabase/client.test.ts`, `verify-app-check.test.ts`, `api/health.test.ts`): `PASS`.
+  - `tsc --noEmit` (`bun run lint`), `vite build` (`bun run build`), browser bundle secret scan, server-boundary scan, and `ADR-0002` zero-Firestore scan: `PASS`.
+- **Live Public Firebase Identity Toolkit Probe (`scripts/verify-live-firebase-supabase.ts`):**
+  - `getProjectConfig` (`gen-lang-client-0822250250`) & Authorized Domains: `PASS`.
+  - Google Sign-In Provider (`google.com`): `PASS` (`ACTIVE`).
+  - Email/Password Sign-In Provider (`password`): `PASS` (`ACTIVE` — live `accounts:signInWithPassword` probe now returns `INVALID_LOGIN_CREDENTIALS` rather than `PASSWORD_LOGIN_DISABLED`; if disabled in Console, the adapter and UI automatically classify it as `BLOCKED`).
+- **Credential-Gated Live End-to-End Integration Checks:**
+  - Live `POST /api/v1/identity/bootstrap` + `409` claim write + `GET /api/v1/identity/me`: `SKIPPED` in local container until server secrets (`FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`) and a live authenticated user session are provided in Vercel Preview / runtime env.
+  - First `tenant_owner` provisioning (`docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`): `STOPPED / PENDING` until the first real user logs in and creates a verified row in `public.app_users` and the owner grants separate approval.
+

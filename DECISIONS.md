@@ -155,3 +155,19 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
 - **Consequences:**
   The server code path, first-login retry protocol, custom-claim cryptographic/REST tests, tenant-claim rejection tests, SDK-neutral client bootstrap/refresh helper and its bounded-retry tests, and first-owner runbook are committed and covered by successful CI. The helper is not yet wired to a Firebase sign-in UI; no Firebase SDK dependency has been added in Phase 0. The owner runbook was exercised twice in a rollback-only live PostgreSQL transaction using synthetic data; it created one membership and one audit record idempotently, then rolled back with zero test rows remaining. Real Firebase OAuth/Identity Toolkit execution, Console setup, real token refresh against Supabase RLS, first owner assignment, and Vercel Preview deployment remain operational gates requiring owner-controlled configuration and actual Firebase identity data.
 
+### ADR-P0-011 — Post-Merge Firebase Web SDK (`13.2.0`) & Supabase JS (`2.119.0`) Pinned Lockfile Update and RTL Auth Handshake Integration
+- **Date:** `2026-11-09`
+- **Status:** `APPROVED` (Project Owner Authorization for Steps 1–5)
+- **Context:**
+  Following the merge of PR #1 into `main` (`229d83a0b43ecc472c8a84671a5d696659ec03ea`), the project owner explicitly authorized installing exact range-free versions of `firebase` and `@supabase/supabase-js`, updating `package.json`, `bun.lock`, and `.github/workflows/u0-2-remediation.yml`, implementing the zero-Firestore Firebase client adapter and Supabase Third-Party Auth browser adapter, extending `src/auth/identity-bootstrap.ts` with `GET /api/v1/identity/me`, and wiring the Persian RTL UI in `src/App.tsx`.
+- **Decision:**
+  1. Restore the canonical Phase 0 `bun.lock` (`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`) prior to dependency installation, then pin `"firebase": "13.2.0"` and `"@supabase/supabase-js": "2.119.0"` in `package.json` without caret/tilde ranges.
+  2. Record and enforce the resulting canonical SHA-256 hashes in `.github/workflows/u0-2-remediation.yml`:
+     - `package.json`: `554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4`
+     - `bun.lock`: `509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd`
+  3. Enforce `ADR-0002` (zero `firebase/firestore` imports) in `src/lib/firebase/client.ts`, unit tests, and the CI bundle/source boundary check.
+  4. Enforce honest status reporting across UI and verification scripts: report Email/Password as `BLOCKED (PASSWORD_LOGIN_DISABLED)` while disabled in Firebase Console, and report credential-dependent live tests as `SKIPPED` when runtime secrets are absent.
+- **Consequences:**
+  - Provides complete browser-to-serverless Firebase Auth (`Google OAuth` popup + redirect fallback and `Email/Password`), 5-step `POST /api/v1/identity/bootstrap` + `409` forced refresh + `GET /api/v1/identity/me` handshake, and Supabase Third-Party Auth `accessToken` integration with deterministic `bun install --frozen-lockfile` verification.
+
+

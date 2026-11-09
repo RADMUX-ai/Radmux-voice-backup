@@ -3,6 +3,7 @@ name: U0-2 identity and schema remediation
 on:
   push:
     branches:
+      - feat/firebase-auth-ui-integration
       - fix/u0-2-schema-security-remediation
       - main
   pull_request:
@@ -56,30 +57,20 @@ jobs:
       - name: Stop local Supabase database
         if: always()
         run: supabase stop
-      - name: Restore owner-approved canonical lockfile from snapshot
+      - name: Verify owner-approved canonical lockfile and package.json hashes
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -f bun.lock ]]; then
-            archive="RADMUX_PHASE0_FINAL_AUDIT.zip"
-            test -s "$archive" || { echo "::error::Canonical audit snapshot is missing."; exit 1; }
-            mapfile -t matches < <(unzip -Z1 "$archive" | awk '$0 == "bun.lock" || $0 ~ /\/bun\.lock$/')
-            if [[ "${#matches[@]}" -ne 1 ]]; then
-              printf 'Expected exactly one bun.lock in snapshot, found %s\n' "${#matches[@]}"
-              printf '%s\n' "${matches[@]}"
-              exit 1
-            fi
-            unzip -p "$archive" "${matches[0]}" > bun.lock
-          fi
-          printf '%s  %s\n' '3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90' 'bun.lock' | sha256sum --check -
-          printf '%s  %s\n' '1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e' 'package.json' | sha256sum --check -
+          test -f bun.lock || { echo "::error::Tracked bun.lock is missing from repository."; exit 1; }
+          printf '%s  %s\n' '509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd' 'bun.lock' | sha256sum --check -
+          printf '%s  %s\n' '554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4' 'package.json' | sha256sum --check -
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile
       - name: TypeScript contract check
         run: bun run lint
       - name: Production build
         run: bun run build
-      - name: Browser bundle and server-boundary scan
+      - name: Browser bundle, server-boundary, and ADR-0002 zero-Firestore scan
         shell: bash
         run: |
           set -euo pipefail
@@ -89,6 +80,10 @@ jobs:
           fi
           if grep -RInE "from ['\"]([^'\"]*/)?server/|from ['\"]@/server/" src; then
             echo "::error::Browser source imports server-only modules."
+            exit 1
+          fi
+          if grep -RInE "from ['\"]firebase/firestore['\"]" src server api; then
+            echo "::error::ADR-0002 violation: firebase/firestore import detected."
             exit 1
           fi
       - name: Foundation U0-1 static contract tests
@@ -103,6 +98,10 @@ jobs:
         run: bun run server/auth/firebase-custom-claims.test.ts
       - name: Client Firebase identity bootstrap handshake tests
         run: bun run src/auth/identity-bootstrap.test.ts
+      - name: Firebase client adapter unit and contract tests
+        run: bun run src/lib/firebase/client.test.ts
+      - name: Supabase Third-Party Auth client adapter tests
+        run: bun run src/lib/supabase/client.test.ts
       - name: Firebase App Check cryptographic tests
         run: bun run server/auth/verify-app-check.test.ts
       - name: API liveness test
