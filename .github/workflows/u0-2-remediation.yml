@@ -24,12 +24,20 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Install pinned Bun runtime
-        run: npm install --global bun@1.4.4
       - name: Set up pinned Supabase CLI
         uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           version: 3.0.0
+      - name: Install and verify pinned Bun runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global bun@1.4.4
+          bun_bin="$(npm prefix --global)/bin"
+          echo "$bun_bin" >> "$GITHUB_PATH"
+          export PATH="$bun_bin:$PATH"
+          test "$(bun --version)" = "1.4.4"
+          bun --version
       - name: Start isolated local PostgreSQL 17
         run: supabase db start
       - name: Replay every migration from a clean local database
