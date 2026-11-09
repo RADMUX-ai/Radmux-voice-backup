@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const MIGRATION_DIR = path.resolve(process.cwd(), 'supabase/migrations');
+const SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0004_0006_least_privilege_test.sql');
+const EXPECTED_MIGRATIONS = [
+  '20261108222538_phase0_foundation_rbac_events.sql',
+  '20261108225141_u0_2_identity_security_hardening.sql',
+  '20261108225356_u0_2_service_role_rpc_lockdown.sql',
+  '20261109012245_authenticated_table_acl_least_privilege.sql',
+  '20261109012332_revoke_anonymous_public_function_execution.sql',
+  '20261109074515_restrict_trigger_only_function_execution.sql',
+];
+
+test('1. Supabase migration files match the live migration version order', () => {
+  const actual = fs.readdirSync(MIGRATION_DIR).filter((file) => file.endsWith('.sql')).sort();
+  assert.deepEqual(actual, EXPECTED_MIGRATIONS);
+  for (const file of actual) {
+    assert.match(file, /^\d{14}_[a-z0-9_]+\.sql$/);
+    const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
+    assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+    assert.match(sql.trim(), /COMMIT;\s*$/i);
+  }
+});
+
+test('2. Migration 0004 removes elevated authenticated table privileges only', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[3]), 'utf8');
+  assert.match(sql, /REVOKE\s+TRUNCATE\s*,\s*REFERENCES\s*,\s*TRIGGER\s*,\s*MAINTAIN\s+ON\s+ALL\s+TABLES\s+IN\s+SCHEMA\s+public\s+FROM\s+authenticated/i);
+  assert.doesNotMatch(sql, /\bDROP\s+(TABLE|SCHEMA|FUNCTION|POLICY)\b/i);
+});
+
+test('3. Migration 0005 removes direct anon EXECUTE grants in public', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[4]), 'utf8');
+  assert.match(sql, /REVOKE\s+EXECUTE\s+ON\s+ALL\s+FUNCTIONS\s+IN\s+SCHEMA\s+public\s+FROM\s+anon/i);
+});
+
+test('4. Migration 0006 removes PUBLIC and API-role EXECUTE on trigger-only functions', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[5]), 'utf8');
+  for (const functionName of ['prevent_ledger_mutation', 'set_updated_at_timestamp']) {
+    assert.match(
+      sql,
+      new RegExp(
+        'REVOKE\\s+ALL\\s+PRIVILEGES\\s+ON\\s+FUNCTION\\s+public\\.' +
+          functionName +
+          '\\(\\)\\s+FROM\\s+PUBLIC\\s*,\\s*anon\\s*,\\s*authenticated\\s*,\\s*service_role',
+        'i'
+      )
+    );
+  }
+});
+
+test('5. PostgreSQL least-privilege regression SQL is transaction-bounded and read-only', () => {
+  const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
+  const withoutComments = sql.replace(/--[^\n]*/g, '');
+  assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(sql.trim(), /ROLLBACK;\s*$/i);
+  assert.doesNotMatch(withoutComments, /\b(INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM|DROP\s+|ALTER\s+|CREATE\s+)\b/i);
+});

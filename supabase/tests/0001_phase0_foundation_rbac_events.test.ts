@@ -6,7 +6,7 @@ import path from 'node:path';
 /**
  * NOTE ON TEST CLASSIFICATION:
  * This suite performs:
- *   (A) Exact SQL Source & AST/Pattern Verification on `0001_phase0_foundation_rbac_events.sql`
+ *   (A) Exact SQL Source & AST/Pattern Verification on `20261108222538_phase0_foundation_rbac_events.sql`
  *       and `0001_phase0_foundation_rls_isolation_test.sql`.
  *   (B) Deterministic Reference Logic Simulation of the SQL functions, triggers, and RLS policies.
  * It is NOT a live PostgreSQL database engine execution. Live PostgreSQL execution
@@ -15,7 +15,7 @@ import path from 'node:path';
 
 const MIGRATION_PATH = path.resolve(
   process.cwd(),
-  'supabase/migrations/0001_phase0_foundation_rbac_events.sql'
+  'supabase/migrations/20261108222538_phase0_foundation_rbac_events.sql'
 );
 
 const SQL_TEST_PATH = path.resolve(
