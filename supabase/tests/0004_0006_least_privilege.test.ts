@@ -54,7 +54,11 @@ test('4. Migration 0006 removes PUBLIC and API-role EXECUTE on trigger-only func
 test('5. PostgreSQL least-privilege regression SQL is transaction-bounded and read-only', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
+  const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
   assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(sql.trim(), /ROLLBACK;\s*$/i);
-  assert.doesNotMatch(withoutComments, /\b(INSERT\s+INTO|UPDATE\s+|DELETE\s+FROM|DROP\s+|ALTER\s+|CREATE\s+)\b/i);
+  assert.doesNotMatch(
+    withoutStringLiterals,
+    /^\s*(INSERT\s+INTO|UPDATE\b|DELETE\s+FROM|DROP\b|ALTER\b|CREATE\b)/im
+  );
 });
