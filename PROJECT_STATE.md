@@ -157,3 +157,93 @@ The workflow now runs `bun test supabase/tests/0004_0006_least_privilege.test.ts
 - The project UI remains the Phase 0 shell; Google AI Studio owns Firebase/Auth/UI implementation in the agreed project boundary.
 
 **Merge posture:** code CI and current Supabase ACL regression tests PASS, but PR #1 remains OPEN/DRAFT. Do not merge or claim end-to-end product readiness while the environment limitations and external integration gates remain open.
+
+---
+
+## 8. Authoritative execution state — Supabase/Git reconciliation complete (2026-11-09)
+
+This section is the current execution record and supersedes earlier sections in this file that report six migrations, missing `supabase/config.toml`, or unverified local replay.
+
+**Verified code/test commit before this documentation update:** `2c76b503eb7d11f22b93a4ba401b069378c8d3d7`  
+**Branch:** `fix/u0-2-schema-security-remediation`  
+**PR #1:** OPEN / DRAFT / NOT MERGED; GitHub reports `mergeable: true`.  
+**Comparison with main at verification:** 114 commits ahead, 0 behind.
+
+### 8.1 Canonical live migration history — eight entries
+
+The live Supabase migration history and branch now contain all eight timestamped entries in order:
+
+1. `20261108222538_phase0_foundation_rbac_events.sql`
+2. `20261108225141_u0_2_identity_security_hardening.sql`
+3. `20261108225356_u0_2_service_role_rpc_lockdown.sql`
+4. `20261109012245_authenticated_table_acl_least_privilege.sql`
+5. `20261109012332_revoke_anonymous_public_function_execution.sql`
+6. `20261109074515_restrict_trigger_only_function_execution.sql`
+7. `20261109082213_authenticated_default_table_acl_least_privilege.sql`
+8. `20261109082544_u0_2_postgres_default_table_privilege_hardening.sql`
+
+Migrations 0007 and 0008 both perform the same idempotent default-table ACL revoke for `authenticated`. They are both retained because both versions are already recorded separately in the live Supabase migration history. Do not delete or rewrite rows in `supabase_migrations.schema_migrations`; the duplicate file is intentionally a harmless replay of the same revoke.
+
+### 8.2 Clean-room database replay and full CI — PASS
+
+The GitHub Actions workflow on the exact code/test commit above completed successfully for both events:
+
+- Push: [42586893696 — PASS](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586893696)
+- Pull Request: [42586901267 — PASS](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42586901267)
+
+Verified steps include:
+
+- Supabase CLI 3.0.0 setup and Bun 1.4.4 runtime verification.
+- Start of an isolated local PostgreSQL 17/Supabase stack.
+- Clean `supabase db reset` replay of all eight tracked migrations.
+- Execution of `0002_u0_2_security_and_rls_test.sql` and `0004_0008_least_privilege_test.sql`; both passed and rolled back.
+- `supabase db lint --fail-on error`: no schema errors.
+- Canonical `bun.lock` SHA-256 and `package.json` SHA-256 verification.
+- `bun install --frozen-lockfile`, TypeScript contract check, production build, browser bundle/server-boundary scan.
+- U0-1 static contracts, timestamped migration/least-privilege contracts, U0-2 identity/RBAC, Supabase REST repository, Firebase custom-claim provisioning, browser identity-bootstrap handshake, App Check cryptographic tests, and API liveness tests.
+
+The pinned Bun runtime is installed **after** the Supabase CLI action because that action initializes its own Bun runtime. This order ensures the repository's frozen lockfile is processed by the approved Bun 1.4.4 runtime, not the CLI action's internal older runtime. Do not reorder these steps without rerunning both workflows.
+
+### 8.3 Current live Supabase state — independently queried
+
+Project: `radmux-platform` / `elsnfkftiyxutdcsswee` / PostgreSQL 17.11 / `ACTIVE_HEALTHY`.
+
+A fresh read-only audit returned:
+
+- Public application tables: 9.
+- Tables with both RLS and FORCE RLS: 9/9.
+- Tables owned by `postgres`: 9/9.
+- Tables without anonymous SELECT: 9/9.
+- Tables where `authenticated` has CRUD and lacks `TRUNCATE`, `REFERENCES`, `TRIGGER`, and `MAINTAIN`: 9/9.
+- Dangerous future-table default privileges for `authenticated`: 0.
+- Anonymous future table/sequence default grants: 0.
+- `prevent_ledger_mutation()`: one trigger attachment; direct EXECUTE denied to `anon`, `authenticated`, and `service_role`.
+- `set_updated_at_timestamp()`: four trigger attachments; direct EXECUTE denied to `anon`, `authenticated`, and `service_role`.
+- `app_users`: 0 rows; `memberships`: 0 rows. No real Firebase user or tenant owner has been provisioned.
+- Security Advisor: 0 findings. Health Advisor: 0 findings.
+- Performance Advisor: 9 INFO-level `unused_index` observations. Keep the indexes; do not remove them without workload evidence.
+
+### 8.4 Remaining Supabase platform residual
+
+The default ACL owned by Supabase's internal `supabase_admin` role remains platform-controlled and cannot be changed by the connected `postgres` SQL session. No current public application table is owned by `supabase_admin`; all nine canonical tables are owned by `postgres`. Do not grant superuser or role membership to bypass this restriction. Keep application migrations under `postgres` ownership and revisit the residual only through a supported Supabase owner-level path. This is a future-object platform residual, not an identified exposure of the current nine application tables.
+
+### 8.5 Work explicitly delegated to Google AI Studio / Firebase owner
+
+The branch contains the server-side Firebase verification/provisioner code and an SDK-neutral client handshake helper, but no live Firebase/AI Studio integration has been demonstrated. The following remain external and must not be represented as passed:
+
+1. Verify Firebase Auth Email/Password and Google providers, authorized domains, and Identity Toolkit API for project `gen-lang-client-0822250250`.
+2. Give the selected server-only service account the minimum `firebaseauth.users.get` and `firebaseauth.users.update` permissions. Store its credentials only in Vercel server environment variables; never put private keys in AI Studio prompts, Git, browser code, or `VITE_*` values.
+3. Configure Supabase Dashboard → Authentication → Third-Party Auth for the same Firebase project.
+4. Wire `src/auth/identity-bootstrap.ts` into the real Firebase Auth sign-in flow. Preserve the exact first-login sequence: bootstrap → claim provision → `409 AUTH_CLAIMS_REFRESH_REQUIRED` → force-refresh Firebase ID token → retry exactly once.
+5. Verify a real refreshed Firebase ID token is accepted by Supabase Data API as `authenticated`, then execute real RLS/tenant-isolation checks.
+6. Only after a real verified Firebase UID/email and an active `app_users` record exist, run the controlled first-owner procedure in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`. Public bootstrap must never grant `tenant_owner`.
+7. Create/link the dedicated Vite Vercel project, configure Preview and server-only environment variables, and validate identity/RLS on Preview. Do not reuse the separate `radmux-office` Next.js project.
+8. Keep App Check enforcement disabled until the real client obtains and sends genuine App Check tokens and the full flow is verified.
+
+### 8.6 Phase boundary and merge posture
+
+The four Phase 0B reliability tables (`outbox_events`, `outbox_jobs`, `cron_leases`, `idempotency_keys`) are not part of the current U0-2 migration set. Their schema is governed by `PHASE_0B_ARCHITECTURE_CONTRACT_v1.0.md`; do not create them without the next phase's explicit authorization and implementation gate.
+
+**Technical result:** current U0-2 database replay, security regression, schema lint, build, and automated CI gates are PASS on the code/test commit above.
+
+**Repository governance result:** this PR is still OPEN / DRAFT and has not been merged. Earlier approved stop rules in this file and `docs/AI_STUDIO_HANDOFF_PROMPT_U0_2_FA.md` say not to merge until live Firebase/Supabase integration and first-owner provisioning are verified. The project owner must explicitly decide whether to supersede that earlier stop rule and merge the verified code foundation first, with the Firebase/AI Studio gates remaining hard blockers for Preview/Production readiness and U0B-1. No merge, Production deployment, real owner provisioning, or App Check enforcement has been performed.
