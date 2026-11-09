@@ -1,17 +1,19 @@
 # RADMUX AI Support & Sales OS — Current Project State
 **Operational snapshot:** 2026-11-09  
-**Repository:** `radmehrk1380-rgb/Radmux-voice-backup`  
-**Working branch:** `fix/u0-2-schema-security-remediation`  
-**Pull Request:** [#1 — U0-2 schema/security remediation](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/pull/1) — MERGED into `main` (2026-11-09)  
-**Latest fully CI-verified implementation and handoff baseline before this documentation-only reconciliation:** `160a77f157b2621beda1e1766884877f5d7c3b7b`. Push run `42537178114` and PR run `42537182826` both passed on that exact SHA. Always read the live branch ref before syncing; this reconciliation adds a documentation-only commit.
+**Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
+**Current remote `main` HEAD (Recovery Baseline):** `13768b774bf09e6aeb498ab9ab88cb81caa102dd`  
+**Target recovery branch:** `feat/firebase-auth-ui-integration` (PR into `main`)  
+**Pull Request #1 (Historical Foundation):** [#1 — U0-2 schema/security remediation](https://github.com/RADMUX-ai/Radmux-voice-backup/pull/1) — MERGED into `main` (`d0dabb6894396be8bb706351d8adbcf81a9aa7b3`, 2026-11-09)  
+**Latest GitHub Actions CI run on `main` (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`):** Run `42651830579` — **FAILURE** (failed at `bun run lint` due to an incomplete GitHub export that omitted 4 files under `src/lib/**`; see **Section 10** for authoritative recovery status).  
+**Historical pre-merge U0-2 CI baseline (preserved for audit traceability):** `160a77f157b2621beda1e1766884877f5d7c3b7b` (Push run `42537178114` and PR run `42537182826`) and `2c76b503eb7d11f22b93a4ba401b069378c8d3d7` (Push run `42586893696` and PR run `42586901267`).
 
-> This file is the current source of truth for execution gates. The previous pre-remediation state has been preserved at `docs/archive/PROJECT_STATE_PRE_REMEDIATION_2026-11-08.md` and must not be treated as the current U0-2 contract.
+> **Authoritative Reading Rule:** Sections 1–9 below preserve the chronological U0-1 / U0-2 audit trail intact. **Section 10** at the end of this document is the authoritative current state as of `13768b774bf09e6aeb498ab9ab88cb81caa102dd`.
 
-## 1. Current gate
+## 1. Current gate (See Section 10 for latest post-merge recovery state)
 
-<badge>U0-1 database: PASS</badge> <badge>U0-2 code CI: PASS</badge> <badge>U0-2 external integration: OPEN</badge>
+<badge>U0-1 database: PASS</badge> <badge>GitHub CI (Run 42651830579): FAILURE (awaiting 4-file recovery PR)</badge> <badge>Local Workspace Build/Tests: PASS</badge> <badge>Live E2E &amp; Supabase RLS: SKIPPED</badge>
 
-U0-2's schema reconciliation, application typecheck, production build, browser-bundle secret scan, automated unit/contract suites, and live Supabase security remediation are verified. **The next unit U0B-1 is still STOPPED** until Firebase identity bridging, first-owner provisioning, and Vercel linkage are deliberately completed and approved.
+U0-2's schema reconciliation, live Supabase security remediation, and local workspace unit/contract suites are verified. On GitHub `main` (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`), CI run `42651830579` is currently **FAILURE** because four client adapter files (`src/lib/firebase/client.ts`, `src/lib/firebase/client.test.ts`, `src/lib/supabase/client.ts`, `src/lib/supabase/client.test.ts`) were omitted during the prior GitHub export. **The next unit U0B-1 remains STOPPED.**
 
 ### CI evidence
 
@@ -271,52 +273,63 @@ Do not deploy Production, enable App Check enforcement, create a synthetic first
 
 ---
 
-## 10. Post-Merge Firebase Auth & Supabase Third-Party Auth Client Integration — 2026-11-09
+## 10. AUTHORITATIVE RECOVERY & RECONCILIATION STATE — 2026-11-09
 
-**Baseline `main` commit:** `229d83a0b43ecc472c8a84671a5d696659ec03ea` (post-PR #1 merge `d0dabb6894396be8bb706351d8adbcf81a9aa7b3`)  
-**Target feature branch:** `feat/firebase-auth-ui-integration`
+This section is the current authoritative record and supersedes any conflicting status statements in earlier sections.
 
-### 10.1 Dependency & Lockfile Governance (Owner-Approved Step 1)
+- **Repository:** `RADMUX-ai/Radmux-voice-backup`
+- **Post-PR #1 merge lineage:** PR #1 (`bdfc3e64f7781fc8cd0fc8bce2551b91bf5475a3`) merged into `main` at `d0dabb6894396be8bb706351d8adbcf81a9aa7b3`, followed by post-merge handoff baseline `229d83a0b43ecc472c8a84671a5d696659ec03ea`.
+- **Current remote `main` HEAD (Recovery Baseline):** `13768b774bf09e6aeb498ab9ab88cb81caa102dd`
+- **Target recovery branch for Pull Request into `main`:** `feat/firebase-auth-ui-integration`
 
-1. Restored the canonical Phase 0 `bun.lock` (`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`) from `RADMUX_PHASE0_FINAL_AUDIT.zip`.
-2. Added exact, range-free pinned dependencies to `package.json`:
-   - `"firebase": "13.2.0"`
-   - `"@supabase/supabase-js": "2.119.0"`
-3. Updated `bun.lock` via `bun install` and verified deterministic reproducibility with `bun install --frozen-lockfile`.
-4. New canonical SHA-256 hashes enforced in `.github/workflows/u0-2-remediation.yml`:
-   - `package.json`: `554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4`
-   - `bun.lock`: `509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd`
+### 10.1 Incomplete GitHub Export Audit on `13768b774bf09e6aeb498ab9ab88cb81caa102dd` & CI Run `42651830579` (`FAILURE`)
 
-### 10.2 Implemented Client Adapters & Handshake Modules (Steps 2–4)
+1. **Nine paths already present on remote `main` (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`):**
+   - `package.json` (`SHA-256: 554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4` — verified & preserved)
+   - `bun.lock` (`SHA-256: 509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd` — verified & preserved)
+   - `.github/workflows/u0-2-remediation.yml` (`SHA-256: 7b09fadf457330595515322a11f6c5b692d6d652cdfc75df2e33b630e4e1c510`)
+   - `src/App.tsx` (`SHA-256: db3737cd007e5ede8c03730f826d4c449edaa64957b957f68293487535024ec9`)
+   - `src/auth/identity-bootstrap.ts` (`SHA-256: 241b5cd6c45adda1a131505141d648433c8d4e6eb3c47470a37c3865a1a3e6cb`)
+   - `src/auth/identity-bootstrap.test.ts` (`SHA-256: b39e40c338f5c242506d5c510d4b3e7a0492155dbdc7da512bfe1746af59d2a2`)
+   - `scripts/verify-live-firebase-supabase.ts` (`SHA-256: b59d71a0466c3b0d76596d4bce17946abf8053260e64be8a2d0121948eb0fda4`)
+   - `PROJECT_STATE.md`
+   - `DECISIONS.md`
+2. **Four client adapter & test files omitted from remote `main` during the prior GitHub export:**
+   - `src/lib/firebase/client.ts` (`SHA-256: d0892570b95d92bad6b6d736b57249a5ee4eae3be832ce4975fe3fa49e291e97`)
+   - `src/lib/firebase/client.test.ts` (`SHA-256: 5ab5e9a95ed28dfdaa4a4935f11307af97bdc3a26e52b02f6792286866f09fbd`)
+   - `src/lib/supabase/client.ts` (`SHA-256: 001a312766773db3f3cd194611211653cd38aedb78061231299cc5d47f4b3719`)
+   - `src/lib/supabase/client.test.ts` (`SHA-256: 065c8e00922d8b5bf9a016416a92d70f7e91ded3ed53ebf835b7c84d0962220f`)
+3. **Why GitHub Actions Run `42651830579` failed (`FAILURE`):**
+   - Run `42651830579` passed lockfile/package hash checks (`509c58e1...` and `55403246...`) and `bun install --frozen-lockfile`, then failed at `bun run lint` (`tsc --noEmit`) because `src/lib/firebase/client.ts` and `src/lib/supabase/client.ts` were absent from the remote tree, which also caused two cascading implicit-`any` errors on the callback parameters in `src/App.tsx` (`consumeGoogleRedirectResult().then((redirectAttempt) => ...)` and `subscribeToFirebaseAuthState((currentUser) => ...)`).
+   - **GitHub CI status remains `FAILURE` (`42651830579`) until the recovery branch `feat/firebase-auth-ui-integration` containing the four recovered files is exported and its GitHub Actions workflow completes with `success`.** Local Workspace `PASS` results must not be represented as GitHub CI `PASS`.
+
+### 10.2 Recovered Modules & Technical Contracts (Verified Byte-for-Byte in Workspace)
 
 - **`src/lib/firebase/client.ts` (`+ .test.ts`):**
   - Strictly zero `firebase/firestore` imports (`ADR-0002`); strips `firestoreDatabaseId` from `FirebaseOptions`.
   - Resolves public configuration from `VITE_FIREBASE_*` with fallback to `/firebase-applet-config.json`.
   - Implements Google OAuth 2.0 sign-in (`signInWithPopup` with automatic fallback to `signInWithRedirect` on popup restrictions + `consumeGoogleRedirectResult`), Email/Password sign-in (`signInWithEmailAndPassword`), and live Identity Toolkit telemetry (`probeFirebaseProvidersLive`).
-  - Explicitly classifies `PASSWORD_LOGIN_DISABLED` / `auth/operation-not-allowed` as `BLOCKED` (never faked as `PASS`).
+  - Preserves live provider status classification (`ACTIVE` vs `BLOCKED` on `PASSWORD_LOGIN_DISABLED` / `auth/operation-not-allowed`).
 - **`src/lib/supabase/client.ts` (`+ .test.ts`):**
   - Implements `createFirebaseBackedSupabaseClient` using the official Supabase Third-Party Auth `accessToken` callback (`async () => user.getIdToken(false)`), with zero independent GoTrue session usage and strict runtime rejection of any `sb_secret_` / `service_role` key.
-  - Reports `SKIPPED` (`SKIPPED_MISSING_PUBLIC_SUPABASE_ENV`) when `VITE_SUPABASE_URL` or `VITE_SUPABASE_PUBLISHABLE_KEY` is not yet configured in the environment.
-- **`src/auth/identity-bootstrap.ts` (`+ .test.ts`):**
-  - Preserves `bootstrapIdentityWithClaimRefresh` and adds `fetchAuthenticatedIdentityMe` (`GET /api/v1/identity/me`) and `completeIdentitySessionHandshake` executing the exact 5-step sequence:
-    1. Acquire Firebase ID token.
-    2. Call `POST /api/v1/identity/bootstrap` (`body: '{}'`).
-    3. If and only if `409 AUTH_CLAIMS_REFRESH_REQUIRED`, call `getIdToken(true)`.
-    4. Retry `POST /api/v1/identity/bootstrap` **exactly once**.
-    5. Call `GET /api/v1/identity/me` to retrieve verified `app_users` profile and active tenant memberships.
-- **`src/App.tsx`:**
-  - Preserves the Persian RTL Phase 0 foundation shell and `/api/health` liveness card while integrating live provider telemetry, Google Sign-In (Popup + Redirect), Email/Password Sign-In (with explicit `BLOCKED: PASSWORD_LOGIN_DISABLED` warning while disabled in Firebase Console), the 5-step handshake stepper, and Supabase Third-Party Auth RLS verification.
+  - Returns an honest `SKIPPED` (`SKIPPED_MISSING_PUBLIC_SUPABASE_ENV`) state when `VITE_SUPABASE_URL` or `VITE_SUPABASE_PUBLISHABLE_KEY` is missing.
+- **`src/auth/identity-bootstrap.ts` (`+ .test.ts`) & `src/App.tsx`:**
+  - Implements `fetchAuthenticatedIdentityMe` (`GET /api/v1/identity/me`) and `completeIdentitySessionHandshake` (5-step sequence with exact `409 AUTH_CLAIMS_REFRESH_REQUIRED` -> `getIdToken(true)` -> single retry) wired to the Persian RTL UI.
 
-### 10.3 Verification Matrix (`PASS` vs `BLOCKED` vs `SKIPPED`)
+### 10.3 Separate Verification Matrices (GitHub CI vs. Local Workspace vs. Live Integration)
 
-- **Deterministic Unit, Contract & Build Verification (`PASS`):**
-  - All 10 automated test suites (`0001_phase0_foundation_rbac_events.test.ts`, `0004_0008_least_privilege.test.ts`, `u0_2_identity_rbac.test.ts`, `admin-client.test.ts`, `firebase-custom-claims.test.ts`, `identity-bootstrap.test.ts`, `src/lib/firebase/client.test.ts`, `src/lib/supabase/client.test.ts`, `verify-app-check.test.ts`, `api/health.test.ts`): `PASS`.
-  - `tsc --noEmit` (`bun run lint`), `vite build` (`bun run build`), browser bundle secret scan, server-boundary scan, and `ADR-0002` zero-Firestore scan: `PASS`.
-- **Live Public Firebase Identity Toolkit Probe (`scripts/verify-live-firebase-supabase.ts`):**
-  - `getProjectConfig` (`gen-lang-client-0822250250`) & Authorized Domains: `PASS`.
-  - Google Sign-In Provider (`google.com`): `PASS` (`ACTIVE`).
-  - Email/Password Sign-In Provider (`password`): `PASS` (`ACTIVE` — live `accounts:signInWithPassword` probe now returns `INVALID_LOGIN_CREDENTIALS` rather than `PASSWORD_LOGIN_DISABLED`; if disabled in Console, the adapter and UI automatically classify it as `BLOCKED`).
-- **Credential-Gated Live End-to-End Integration Checks:**
-  - Live `POST /api/v1/identity/bootstrap` + `409` claim write + `GET /api/v1/identity/me`: `SKIPPED` in local container until server secrets (`FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`) and a live authenticated user session are provided in Vercel Preview / runtime env.
-  - First `tenant_owner` provisioning (`docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`): `STOPPED / PENDING` until the first real user logs in and creates a verified row in `public.app_users` and the owner grants separate approval.
+1. **GitHub Actions CI Status (Remote Repository `RADMUX-ai/Radmux-voice-backup`):**
+   - Latest run on `main` (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`): Run `42651830579` — **`FAILURE`** (missing `src/lib/**` adapters on remote `main`).
+   - Recovery branch `feat/firebase-auth-ui-integration` CI: **`PENDING EXPORT & PR RUN`**.
+2. **Local Workspace Deterministic Verification (with all 4 `src/lib/**` files present):**
+   - `bun install --frozen-lockfile`: **`PASS`** (local workspace).
+   - `bun run lint` (`tsc --noEmit` and `tsc --noEmit --noImplicitAny`): **`PASS`** (local workspace; 0 errors, both cascading implicit-`any` errors in `src/App.tsx` resolved).
+   - `bun run build` (`vite build`), browser bundle secret scan, server-boundary scan, and `ADR-0002` zero-Firestore scan: **`PASS`** (local workspace).
+   - All 10 automated unit/contract test suites (`0001_phase0_foundation_rbac_events.test.ts`, `0004_0008_least_privilege.test.ts`, `u0_2_identity_rbac.test.ts`, `admin-client.test.ts`, `firebase-custom-claims.test.ts`, `identity-bootstrap.test.ts`, `src/lib/firebase/client.test.ts`, `src/lib/supabase/client.test.ts`, `verify-app-check.test.ts`, `api/health.test.ts`): **`PASS`** (local workspace).
+3. **Live Public Probe vs. Credential-Dependent Live Integration (`scripts/verify-live-firebase-supabase.ts`):**
+   - Live Public Firebase Identity Toolkit Probe (`getProjectConfig`, `google.com` OAuth provider, `password` provider): **`PASS`** (`ACTIVE`).
+   - Live End-to-End `POST /api/v1/identity/bootstrap` + `409` claim write + `GET /api/v1/identity/me`: **`SKIPPED`** (requires server-only secrets `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and a live Firebase user token).
+   - Live Browser Supabase Third-Party Auth Data API RLS query: **`SKIPPED`** (requires `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, Supabase Console Third-Party Auth binding, and a live Firebase user token).
+   - First `tenant_owner` provisioning (`docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`): **`STOPPED / PENDING`** (requires a real user row in `public.app_users` and separate owner authorization).
+
 

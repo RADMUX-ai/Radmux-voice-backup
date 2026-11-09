@@ -1,8 +1,9 @@
 # DECISIONS.md — Architecture & Governance Decision Register
 
 **Project:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**Last Updated (UTC):** `2026-11-09T00:00:00Z`  
-**Current Phase:** `U0-1 and U0-2 database/code verification PASS; Firebase/Supabase/Vercel external integration gates OPEN; U0B-1 STOPPED`
+**Repository:** `RADMUX-ai/Radmux-voice-backup` (Recovery Baseline `main` HEAD: `13768b774bf09e6aeb498ab9ab88cb81caa102dd`)  
+**Last Updated (UTC):** `2026-11-09T17:55:00Z`  
+**Current Phase:** `U0-1 & U0-2 DB foundation PASS; Local Workspace Auth/Adapter tests PASS; GitHub CI Run 42651830579 FAILURE on main pending 4-file src/lib/** recovery via feat/firebase-auth-ui-integration; Live E2E & Supabase RLS SKIPPED; U0B-1 STOPPED`
 
 ---
 
@@ -155,19 +156,23 @@ The following core architectural decisions are established in `00_PROJECT_CONTEX
 - **Consequences:**
   The server code path, first-login retry protocol, custom-claim cryptographic/REST tests, tenant-claim rejection tests, SDK-neutral client bootstrap/refresh helper and its bounded-retry tests, and first-owner runbook are committed and covered by successful CI. The helper is not yet wired to a Firebase sign-in UI; no Firebase SDK dependency has been added in Phase 0. The owner runbook was exercised twice in a rollback-only live PostgreSQL transaction using synthetic data; it created one membership and one audit record idempotently, then rolled back with zero test rows remaining. Real Firebase OAuth/Identity Toolkit execution, Console setup, real token refresh against Supabase RLS, first owner assignment, and Vercel Preview deployment remain operational gates requiring owner-controlled configuration and actual Firebase identity data.
 
-### ADR-P0-011 — Post-Merge Firebase Web SDK (`13.2.0`) & Supabase JS (`2.119.0`) Pinned Lockfile Update and RTL Auth Handshake Integration
+### ADR-P0-011 — Post-Merge Firebase Web SDK (`13.2.0`) & Supabase JS (`2.119.0`) Pinned Lockfile Update, RTL Auth Handshake Integration & Four-File Adapter Recovery (`13768b774bf09e6aeb498ab9ab88cb81caa102dd`)
 - **Date:** `2026-11-09`
-- **Status:** `APPROVED` (Project Owner Authorization for Steps 1–5)
+- **Status:** `APPROVED — LOCAL WORKSPACE PASS; GITHUB CI RUN 42651830579 FAILED DUE TO INCOMPLETE EXPORT; RECOVERY PR ON feat/firebase-auth-ui-integration REQUIRED; LIVE E2E & SUPABASE RLS SKIPPED`
 - **Context:**
-  Following the merge of PR #1 into `main` (`229d83a0b43ecc472c8a84671a5d696659ec03ea`), the project owner explicitly authorized installing exact range-free versions of `firebase` and `@supabase/supabase-js`, updating `package.json`, `bun.lock`, and `.github/workflows/u0-2-remediation.yml`, implementing the zero-Firestore Firebase client adapter and Supabase Third-Party Auth browser adapter, extending `src/auth/identity-bootstrap.ts` with `GET /api/v1/identity/me`, and wiring the Persian RTL UI in `src/App.tsx`.
+  Following the merge of PR #1 into `main` (`d0dabb6894396be8bb706351d8adbcf81a9aa7b3` / `229d83a0b43ecc472c8a84671a5d696659ec03ea`), the project owner explicitly authorized installing exact range-free versions of `firebase` (`13.2.0`) and `@supabase/supabase-js` (`2.119.0`), updating `package.json`, `bun.lock`, and `.github/workflows/u0-2-remediation.yml`, implementing the zero-Firestore Firebase client adapter and Supabase Third-Party Auth browser adapter, extending `src/auth/identity-bootstrap.ts` with `GET /api/v1/identity/me`, and wiring the Persian RTL UI in `src/App.tsx`.
+  During the subsequent export to `RADMUX-ai/Radmux-voice-backup` (`main` commit `13768b774bf09e6aeb498ab9ab88cb81caa102dd`), nine updated files (`package.json`, `bun.lock`, `.github/workflows/u0-2-remediation.yml`, `src/App.tsx`, `src/auth/identity-bootstrap.ts`, `src/auth/identity-bootstrap.test.ts`, `scripts/verify-live-firebase-supabase.ts`, `PROJECT_STATE.md`, `DECISIONS.md`) were committed to `main`, but the four newly created adapter/test files under `src/lib/**` (`src/lib/firebase/client.ts`, `src/lib/firebase/client.test.ts`, `src/lib/supabase/client.ts`, `src/lib/supabase/client.test.ts`) were omitted from the export. As a result, GitHub Actions Run `42651830579` passed lockfile/package SHA-256 verification but failed during `bun run lint` (`tsc --noEmit`) with missing module errors and two cascading implicit-`any` errors in `src/App.tsx`.
 - **Decision:**
-  1. Restore the canonical Phase 0 `bun.lock` (`3c6967e1d0604dead90847d3f56fafba15fc6aa0e327b12dacc80b77b441fe90`) prior to dependency installation, then pin `"firebase": "13.2.0"` and `"@supabase/supabase-js": "2.119.0"` in `package.json` without caret/tilde ranges.
-  2. Record and enforce the resulting canonical SHA-256 hashes in `.github/workflows/u0-2-remediation.yml`:
-     - `package.json`: `554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4`
-     - `bun.lock`: `509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd`
-  3. Enforce `ADR-0002` (zero `firebase/firestore` imports) in `src/lib/firebase/client.ts`, unit tests, and the CI bundle/source boundary check.
-  4. Enforce honest status reporting across UI and verification scripts: report Email/Password as `BLOCKED (PASSWORD_LOGIN_DISABLED)` while disabled in Firebase Console, and report credential-dependent live tests as `SKIPPED` when runtime secrets are absent.
+  1. Treat remote `main` commit `13768b774bf09e6aeb498ab9ab88cb81caa102dd` on `RADMUX-ai/Radmux-voice-backup` as the recovery baseline and preserve the verified `package.json` (`554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4`) and `bun.lock` (`509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd`) hashes unchanged.
+  2. Recover the exact four missing files from the verified Workspace implementation with their original SHA-256 digests:
+     - `src/lib/firebase/client.ts`: `d0892570b95d92bad6b6d736b57249a5ee4eae3be832ce4975fe3fa49e291e97`
+     - `src/lib/firebase/client.test.ts`: `5ab5e9a95ed28dfdaa4a4935f11307af97bdc3a26e52b02f6792286866f09fbd`
+     - `src/lib/supabase/client.ts`: `001a312766773db3f3cd194611211653cd38aedb78061231299cc5d47f4b3719`
+     - `src/lib/supabase/client.test.ts`: `065c8e00922d8b5bf9a016416a92d70f7e91ded3ed53ebf835b7c84d0962220f`
+  3. Enforce `ADR-0002` (zero `firebase/firestore` imports and stripped `firestoreDatabaseId`) in `src/lib/firebase/client.ts`, unit tests, and the CI bundle/source boundary check.
+  4. Strictly separate **GitHub CI status** (`FAILURE` on Run `42651830579` until the recovery branch `feat/firebase-auth-ui-integration` is exported and passes CI), **Local Workspace verification** (`PASS` across `tsc --noEmit`, `vite build`, bundle/boundary scans, and all 10 unit/contract suites), and **Credential-dependent Live E2E & Supabase RLS tests** (`SKIPPED` until server secrets and a real Firebase user token are tested).
 - **Consequences:**
-  - Provides complete browser-to-serverless Firebase Auth (`Google OAuth` popup + redirect fallback and `Email/Password`), 5-step `POST /api/v1/identity/bootstrap` + `409` forced refresh + `GET /api/v1/identity/me` handshake, and Supabase Third-Party Auth `accessToken` integration with deterministic `bun install --frozen-lockfile` verification.
+  - Restoring the four `src/lib/**` files resolves all missing-module and cascading implicit-`any` errors in `src/App.tsx` and `scripts/verify-live-firebase-supabase.ts`, preparing the workspace for clean export to branch `feat/firebase-auth-ui-integration` and Pull Request verification against `main`.
+
 
 

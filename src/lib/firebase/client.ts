@@ -1,0 +1,556 @@
+import {
+  getApp,
+  getApps,
+  initializeApp,
+  type FirebaseApp,
+  type FirebaseOptions,
+} from 'firebase/app';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type Auth,
+  type Unsubscribe,
+  type User,
+} from 'firebase/auth';
+import rawAppletConfig from '../../../firebase-applet-config.json';
+
+/**
+ * Architectural Guard (ADR-0002):
+ * Firebase is strictly restricted to Authentication (ID tokens, custom bridge claims, App Check).
+ * Cloud Firestore is NEVER imported or initialized in RADMUX.
+ */
+export const FIREBASE_FIRESTORE_DISABLED_BY_ADR_0002 = true as const;
+
+export interface PublicFirebaseWebConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  appId: string;
+  messagingSenderId?: string;
+  storageBucket?: string;
+  source: 'env' | 'applet-config';
+}
+
+export interface FirebaseSignInAttemptResult {
+  status: 'AUTHENTICATED' | 'REDIRECT_INITIATED' | 'BLOCKED' | 'ERROR';
+  method: 'google-popup' | 'google-redirect' | 'email-password';
+  user: User | null;
+  code: string;
+  messageFa: string;
+  technicalDetail: string;
+}
+
+export interface FirebaseLiveProviderProbeResult {
+  projectId: string;
+  authorizedDomains: string[];
+  currentHostname: string;
+  currentHostnameAuthorized: boolean;
+  googleProviderStatus: 'ACTIVE' | 'BLOCKED' | 'UNVERIFIED';
+  googleProviderDetail: string;
+  emailPasswordStatus: 'ACTIVE' | 'BLOCKED' | 'UNVERIFIED';
+  emailPasswordDetail: string;
+  probedAt: string;
+}
+
+function readRuntimeViteEnv(): Record<string, string | undefined> {
+  try {
+    const metaEnv = (import.meta as unknown as {env?: Record<string, string | undefined>}).env;
+    return metaEnv ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export function resolvePublicFirebaseWebConfig(
+  envOverride?: Record<string, string | undefined>,
+  appletConfigOverride?: Partial<Record<string, string>>,
+): PublicFirebaseWebConfig {
+  const env = envOverride ?? readRuntimeViteEnv();
+  const applet = (appletConfigOverride ?? rawAppletConfig ?? {}) as Partial<Record<string, string>>;
+
+  const envApiKey = env.VITE_FIREBASE_API_KEY?.trim() ?? '';
+  const envAuthDomain = env.VITE_FIREBASE_AUTH_DOMAIN?.trim() ?? '';
+  const envProjectId = env.VITE_FIREBASE_PROJECT_ID?.trim() ?? '';
+  const envAppId = env.VITE_FIREBASE_APP_ID?.trim() ?? '';
+  const envMessagingSenderId = env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() ?? '';
+  const envStorageBucket = env.VITE_FIREBASE_STORAGE_BUCKET?.trim() ?? '';
+
+  const hasCompleteEnvConfig = Boolean(envApiKey && envAuthDomain && envProjectId && envAppId);
+
+  const apiKey = hasCompleteEnvConfig ? envApiKey : (applet.apiKey?.trim() ?? '');
+  const authDomain = hasCompleteEnvConfig ? envAuthDomain : (applet.authDomain?.trim() ?? '');
+  const projectId = hasCompleteEnvConfig ? envProjectId : (applet.projectId?.trim() ?? '');
+  const appId = hasCompleteEnvConfig ? envAppId : (applet.appId?.trim() ?? '');
+  const messagingSenderId =
+    (hasCompleteEnvConfig ? envMessagingSenderId : applet.messagingSenderId?.trim()) || undefined;
+  const storageBucket =
+    (hasCompleteEnvConfig ? envStorageBucket : applet.storageBucket?.trim()) || undefined;
+
+  if (!apiKey || !authDomain || !projectId || !appId) {
+    throw new Error(
+      'پیکربندی عمومی Firebase Web کامل نیست (apiKey, authDomain, projectId, appId الزامی است).',
+    );
+  }
+
+  return {
+    apiKey,
+    authDomain,
+    projectId,
+    appId,
+    messagingSenderId,
+    storageBucket,
+    source: hasCompleteEnvConfig ? 'env' : 'applet-config',
+  };
+}
+
+export function toFirebaseOptions(config: PublicFirebaseWebConfig): FirebaseOptions {
+  // Strictly omit firestoreDatabaseId to enforce ADR-0002 (PostgreSQL/Supabase is the sole database).
+  const options: FirebaseOptions = {
+    apiKey: config.apiKey,
+    authDomain: config.authDomain,
+    projectId: config.projectId,
+    appId: config.appId,
+  };
+  if (config.messagingSenderId) {
+    options.messagingSenderId = config.messagingSenderId;
+  }
+  if (config.storageBucket) {
+    options.storageBucket = config.storageBucket;
+  }
+  return options;
+}
+
+export function getFirebaseWebApp(configOverride?: PublicFirebaseWebConfig): FirebaseApp {
+  if (getApps().length > 0 && !configOverride) {
+    return getApp();
+  }
+  const config = configOverride ?? resolvePublicFirebaseWebConfig();
+  const options = toFirebaseOptions(config);
+  if (getApps().length > 0) {
+    return getApp();
+  }
+  return initializeApp(options);
+}
+
+export function getFirebaseWebAuth(appOverride?: FirebaseApp): Auth {
+  const app = appOverride ?? getFirebaseWebApp();
+  return getAuth(app);
+}
+
+export function createGoogleAuthProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({prompt: 'select_account'});
+  return provider;
+}
+
+export function shouldFallbackPopupToRedirect(error: unknown): boolean {
+  const code = extractFirebaseErrorCode(error);
+  return (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/web-storage-unsupported'
+  );
+}
+
+export function extractFirebaseErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const maybeCode = (error as {code?: unknown}).code;
+    if (typeof maybeCode === 'string' && maybeCode.trim().length > 0) {
+      return maybeCode.trim();
+    }
+    const maybeMessage = (error as {message?: unknown}).message;
+    if (typeof maybeMessage === 'string') {
+      if (maybeMessage.includes('PASSWORD_LOGIN_DISABLED')) {
+        return 'PASSWORD_LOGIN_DISABLED';
+      }
+      if (maybeMessage.includes('OPERATION_NOT_ALLOWED')) {
+        return 'auth/operation-not-allowed';
+      }
+    }
+  }
+  return 'auth/unknown-error';
+}
+
+export function extractFirebaseErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message.trim();
+  }
+  if (typeof error === 'object' && error !== null) {
+    const maybeMessage = (error as {message?: unknown}).message;
+    if (typeof maybeMessage === 'string' && maybeMessage.trim().length > 0) {
+      return maybeMessage.trim();
+    }
+  }
+  return String(error ?? 'Unknown Firebase authentication error');
+}
+
+export function classifyFirebaseAuthError(
+  error: unknown,
+  method: 'google-popup' | 'google-redirect' | 'email-password',
+): Omit<FirebaseSignInAttemptResult, 'user'> {
+  const rawCode = extractFirebaseErrorCode(error);
+  const rawMessage = extractFirebaseErrorMessage(error);
+
+  if (
+    rawCode === 'PASSWORD_LOGIN_DISABLED' ||
+    rawCode === 'auth/operation-not-allowed' ||
+    rawMessage.includes('PASSWORD_LOGIN_DISABLED') ||
+    rawMessage.includes('OPERATION_NOT_ALLOWED')
+  ) {
+    return {
+      status: 'BLOCKED',
+      method,
+      code: 'PASSWORD_LOGIN_DISABLED',
+      messageFa:
+        'روش ورود Email/Password در حال حاضر در کنسول Firebase غیرفعال است (PASSWORD_LOGIN_DISABLED). تا زمان فعال‌سازی در Firebase Console این مسیر مسدود (BLOCKED) گزارش می‌شود.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (rawCode === 'auth/unauthorized-domain' || rawMessage.includes('UNAUTHORIZED_DOMAIN')) {
+    return {
+      status: 'BLOCKED',
+      method,
+      code: 'auth/unauthorized-domain',
+      messageFa:
+        'دامنه فعلی در فهرست Authorized Domains پروژه Firebase ثبت نشده است. دامنه Preview یا محلی باید در Firebase Authentication -> Settings -> Authorized domains اضافه شود.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (rawCode === 'auth/popup-closed-by-user') {
+    return {
+      status: 'ERROR',
+      method,
+      code: rawCode,
+      messageFa:
+        'پنجره ورود Google پیش از تکمیل احراز هویت بسته شد. در صورت محدودیت پنجره پاپ‌آپ در محیط iframe، از دکمه «ورود با تغییر مسیر (Redirect)» استفاده کنید.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (
+    rawCode === 'auth/invalid-credential' ||
+    rawCode === 'auth/wrong-password' ||
+    rawCode === 'auth/user-not-found' ||
+    rawCode === 'auth/invalid-email'
+  ) {
+    return {
+      status: 'ERROR',
+      method,
+      code: rawCode,
+      messageFa: 'ایمیل یا رمز عبور واردشده معتبر نیست یا کاربر در Firebase یافت نشد.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (rawCode === 'auth/user-disabled') {
+    return {
+      status: 'BLOCKED',
+      method,
+      code: rawCode,
+      messageFa: 'حساب کاربری در Firebase غیرفعال شده است (auth/user-disabled).',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (rawCode === 'auth/too-many-requests') {
+    return {
+      status: 'ERROR',
+      method,
+      code: rawCode,
+      messageFa:
+        'تعداد تلاش‌های ناموفق بیش از حد مجاز بوده است. لطفاً چند دقیقه صبر کرده و دوباره تلاش کنید.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  return {
+    status: 'ERROR',
+    method,
+    code: rawCode,
+    messageFa: 'خطا در فرآیند احراز هویت Firebase رخ داد. جزئیات فنی را بررسی کنید.',
+    technicalDetail: rawMessage,
+  };
+}
+
+export async function signInWithGoogleWithRedirectFallback(options?: {
+  auth?: Auth;
+  preferRedirect?: boolean;
+  signInPopupFn?: typeof signInWithPopup;
+  signInRedirectFn?: typeof signInWithRedirect;
+}): Promise<FirebaseSignInAttemptResult> {
+  const auth = options?.auth ?? getFirebaseWebAuth();
+  const provider = createGoogleAuthProvider();
+  const popupFn = options?.signInPopupFn ?? signInWithPopup;
+  const redirectFn = options?.signInRedirectFn ?? signInWithRedirect;
+
+  if (options?.preferRedirect) {
+    try {
+      await redirectFn(auth, provider);
+      return {
+        status: 'REDIRECT_INITIATED',
+        method: 'google-redirect',
+        user: null,
+        code: 'REDIRECT_INITIATED',
+        messageFa: 'در حال انتقال به صفحه احراز هویت Google (Redirect)...',
+        technicalDetail: 'signInWithRedirect initiated explicitly.',
+      };
+    } catch (redirectErr) {
+      return {
+        ...classifyFirebaseAuthError(redirectErr, 'google-redirect'),
+        user: null,
+      };
+    }
+  }
+
+  try {
+    const credential = await popupFn(auth, provider);
+    return {
+      status: 'AUTHENTICATED',
+      method: 'google-popup',
+      user: credential.user,
+      code: 'AUTHENTICATED',
+      messageFa: 'احراز هویت Google با موفقیت انجام شد.',
+      technicalDetail: `Authenticated UID: ${credential.user.uid}`,
+    };
+  } catch (popupErr) {
+    if (shouldFallbackPopupToRedirect(popupErr)) {
+      try {
+        await redirectFn(auth, provider);
+        return {
+          status: 'REDIRECT_INITIATED',
+          method: 'google-redirect',
+          user: null,
+          code: 'REDIRECT_FALLBACK_INITIATED',
+          messageFa:
+            'پنجره پاپ‌آپ توسط مرورگر یا iframe محدود شد؛ انتقال خودکار به مسیر Redirect انجام شد.',
+          technicalDetail: `Fallback from ${extractFirebaseErrorCode(popupErr)} to signInWithRedirect.`,
+        };
+      } catch (redirectErr) {
+        return {
+          ...classifyFirebaseAuthError(redirectErr, 'google-redirect'),
+          user: null,
+        };
+      }
+    }
+
+    return {
+      ...classifyFirebaseAuthError(popupErr, 'google-popup'),
+      user: null,
+    };
+  }
+}
+
+export async function consumeGoogleRedirectResult(options?: {
+  auth?: Auth;
+  getRedirectResultFn?: typeof getRedirectResult;
+}): Promise<FirebaseSignInAttemptResult | null> {
+  const auth = options?.auth ?? getFirebaseWebAuth();
+  const redirectResultFn = options?.getRedirectResultFn ?? getRedirectResult;
+
+  try {
+    const credential = await redirectResultFn(auth);
+    if (!credential || !credential.user) {
+      return null;
+    }
+    return {
+      status: 'AUTHENTICATED',
+      method: 'google-redirect',
+      user: credential.user,
+      code: 'AUTHENTICATED_FROM_REDIRECT',
+      messageFa: 'احراز هویت Google پس از بازگشت از Redirect تکمیل شد.',
+      technicalDetail: `Redirect authenticated UID: ${credential.user.uid}`,
+    };
+  } catch (err) {
+    return {
+      ...classifyFirebaseAuthError(err, 'google-redirect'),
+      user: null,
+    };
+  }
+}
+
+export async function signInWithEmailPassword(
+  email: string,
+  password: string,
+  options?: {
+    auth?: Auth;
+    signInEmailFn?: typeof signInWithEmailAndPassword;
+  },
+): Promise<FirebaseSignInAttemptResult> {
+  const normalizedEmail = email.trim();
+  if (!normalizedEmail || !password) {
+    return {
+      status: 'ERROR',
+      method: 'email-password',
+      user: null,
+      code: 'auth/missing-credentials',
+      messageFa: 'لطفاً ایمیل و رمز عبور را به صورت کامل وارد کنید.',
+      technicalDetail: 'Email and password must both be non-empty.',
+    };
+  }
+
+  const auth = options?.auth ?? getFirebaseWebAuth();
+  const emailFn = options?.signInEmailFn ?? signInWithEmailAndPassword;
+
+  try {
+    const credential = await emailFn(auth, normalizedEmail, password);
+    return {
+      status: 'AUTHENTICATED',
+      method: 'email-password',
+      user: credential.user,
+      code: 'AUTHENTICATED',
+      messageFa: 'احراز هویت با ایمیل و رمز عبور با موفقیت انجام شد.',
+      technicalDetail: `Authenticated UID: ${credential.user.uid}`,
+    };
+  } catch (err) {
+    return {
+      ...classifyFirebaseAuthError(err, 'email-password'),
+      user: null,
+    };
+  }
+}
+
+export async function signOutFirebaseUser(options?: {
+  auth?: Auth;
+  signOutFn?: typeof signOut;
+}): Promise<void> {
+  const auth = options?.auth ?? getFirebaseWebAuth();
+  const fn = options?.signOutFn ?? signOut;
+  await fn(auth);
+}
+
+export function subscribeToFirebaseAuthState(
+  listener: (user: User | null) => void,
+  options?: {auth?: Auth},
+): Unsubscribe {
+  const auth = options?.auth ?? getFirebaseWebAuth();
+  return onAuthStateChanged(auth, listener);
+}
+
+export async function probeFirebaseProvidersLive(options?: {
+  apiKey?: string;
+  projectId?: string;
+  currentHostname?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<FirebaseLiveProviderProbeResult> {
+  const config = resolvePublicFirebaseWebConfig();
+  const apiKey = options?.apiKey ?? config.apiKey;
+  const projectId = options?.projectId ?? config.projectId;
+  const currentHostname =
+    options?.currentHostname ??
+    (typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'localhost');
+  const fetchImpl = options?.fetchImpl ?? fetch;
+
+  let authorizedDomains: string[] = [];
+  let googleProviderStatus: 'ACTIVE' | 'BLOCKED' | 'UNVERIFIED' = 'UNVERIFIED';
+  let googleProviderDetail = 'بررسی نشده';
+  let emailPasswordStatus: 'ACTIVE' | 'BLOCKED' | 'UNVERIFIED' = 'UNVERIFIED';
+  let emailPasswordDetail = 'بررسی نشده';
+
+  try {
+    const configRes = await fetchImpl(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(apiKey)}`,
+      {method: 'GET', cache: 'no-store'},
+    );
+    if (configRes.ok) {
+      const data = (await configRes.json()) as {authorizedDomains?: unknown};
+      if (Array.isArray(data.authorizedDomains)) {
+        authorizedDomains = data.authorizedDomains.filter(
+          (item): item is string => typeof item === 'string',
+        );
+      }
+    }
+  } catch (err) {
+    googleProviderDetail = `خطا در خواندن getProjectConfig: ${extractFirebaseErrorMessage(err)}`;
+  }
+
+  try {
+    const continueUri = `https://${config.authDomain}/__/auth/handler`;
+    const googleRes = await fetchImpl(
+      `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          continueUri,
+          providerId: 'google.com',
+        }),
+      },
+    );
+    const googlePayload = (await googleRes.json()) as {
+      authUri?: unknown;
+      error?: {message?: string};
+    };
+    if (googleRes.ok && typeof googlePayload.authUri === 'string' && googlePayload.authUri.length > 0) {
+      googleProviderStatus = 'ACTIVE';
+      googleProviderDetail = 'فعال و آماده (Google OAuth 2.0 authUri verified)';
+    } else {
+      googleProviderStatus = 'BLOCKED';
+      googleProviderDetail = googlePayload.error?.message ?? `HTTP ${googleRes.status}`;
+    }
+  } catch (err) {
+    googleProviderStatus = 'UNVERIFIED';
+    googleProviderDetail = extractFirebaseErrorMessage(err);
+  }
+
+  try {
+    const pwRes = await fetchImpl(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          email: 'probe-nonexistent-check@radmux.local',
+          password: 'ProbeCheckOnly_NotARealUser_99!',
+          returnSecureToken: false,
+        }),
+      },
+    );
+    const pwPayload = (await pwRes.json()) as {
+      error?: {message?: string};
+    };
+    const errMsg = pwPayload.error?.message ?? '';
+    if (errMsg.includes('PASSWORD_LOGIN_DISABLED') || errMsg.includes('OPERATION_NOT_ALLOWED')) {
+      emailPasswordStatus = 'BLOCKED';
+      emailPasswordDetail = 'BLOCKED (PASSWORD_LOGIN_DISABLED in Firebase Console)';
+    } else if (
+      errMsg.includes('EMAIL_NOT_FOUND') ||
+      errMsg.includes('INVALID_LOGIN_CREDENTIALS') ||
+      errMsg.includes('INVALID_PASSWORD') ||
+      pwRes.ok
+    ) {
+      emailPasswordStatus = 'ACTIVE';
+      emailPasswordDetail = 'فعال در کنسول Firebase (Email/Password Provider Enabled)';
+    } else {
+      emailPasswordStatus = 'UNVERIFIED';
+      emailPasswordDetail = errMsg || `HTTP ${pwRes.status}`;
+    }
+  } catch (err) {
+    emailPasswordStatus = 'UNVERIFIED';
+    emailPasswordDetail = extractFirebaseErrorMessage(err);
+  }
+
+  const currentHostnameAuthorized = authorizedDomains.includes(currentHostname);
+
+  return {
+    projectId,
+    authorizedDomains,
+    currentHostname,
+    currentHostnameAuthorized,
+    googleProviderStatus,
+    googleProviderDetail,
+    emailPasswordStatus,
+    emailPasswordDetail,
+    probedAt: new Date().toISOString(),
+  };
+}
