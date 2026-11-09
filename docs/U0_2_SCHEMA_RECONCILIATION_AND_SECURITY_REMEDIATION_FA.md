@@ -144,3 +144,51 @@ Runbook فقط پس از ایجاد حساب واقعی Firebase، تأیید UI
 7. فقط پس از این گیت‌ها، با مجوز جداگانه، به U0B-1 بروید.
 
 **توقف:** PR #1 Draft و Merge نشده باقی بماند؛ U0B-1 شروع نشود؛ App Check Enforcement روشن نشود؛ Production deploy انجام نشود تا گیت‌های بیرونی واقعاً PASS شوند.
+
+
+## 8. الحاقیهٔ ممیزی زنده و همگام‌سازی Migrationها — 2026-11-09
+
+این بخش، فهرست Migrationها و تعداد Advisorهای نسخهٔ قبلی همین گزارش را به‌روز می‌کند.
+
+**Branch HEAD:** `0332b7ddd10397b08f8950ffa907f5bcd710242c`  
+**CI کامل روی همین Commit:**  
+- Push: [42583199880](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583199880) — PASS  
+- Pull Request: [42583208298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583208298) — PASS
+
+### ۸.۱ همگام‌سازی تاریخچهٔ Migration و Git
+
+تاریخچهٔ زندهٔ Supabase و فایل‌های Branch اکنون روی هر شش نسخه منطبق‌اند:
+
+| Version | File |
+|---|---|
+| `20261108222538` | `20261108222538_phase0_foundation_rbac_events.sql` |
+| `20261108225141` | `20261108225141_u0_2_identity_security_hardening.sql` |
+| `20261108225356` | `20261108225356_u0_2_service_role_rpc_lockdown.sql` |
+| `20261109012245` | `20261109012245_authenticated_table_acl_least_privilege.sql` |
+| `20261109012332` | `20261109012332_revoke_anonymous_public_function_execution.sql` |
+| `20261109074515` | `20261109074515_restrict_trigger_only_function_execution.sql` |
+
+سه فایل قدیمی با پیشوندهای غیر timestamp حذف و با همان محتوای SQL و نام‌گذاری سازگار با تاریخچهٔ Supabase جایگزین شدند. Migrationهای 0004 تا 0006 نیز در Git ثبت شده‌اند؛ این فایل‌ها همان دستورات اعمال‌شده روی دیتابیس زنده را بازنمایی می‌کنند.
+
+### ۸.۲ نتیجهٔ کنترل‌های امنیتی دیتابیس
+
+- هر ۹ جدول public مالک `postgres` دارند و RLS و FORCE RLS روی تمام آن‌ها فعال است.
+- `anon` روی هیچ‌یک از ۹ جدول مجوز جدول ندارد.
+- `authenticated` دسترسی CRUD را حفظ کرده، اما مجوزهای `TRUNCATE`، `REFERENCES`، `TRIGGER` و `MAINTAIN` حذف شده‌اند.
+- Roleهای `anon`، `authenticated` و `service_role` مجوز CREATE در Schema عمومی ندارند.
+- Default ACL مربوط به سازندهٔ `postgres` برای اشیای آینده اصلاح و با Query مستقل راستی‌آزمایی شده است.
+- اجرای مستقیم دو تابع Trigger-only یعنی `prevent_ledger_mutation()` و `set_updated_at_timestamp()` از PUBLIC و API Roleها حذف شده؛ اتصال Triggerهای آن‌ها (به‌ترتیب ۱ و ۴) حفظ شده است.
+- تست SQL جدید `supabase/tests/0004_0006_least_privilege_test.sql` و تست جامع U0-2 روی دیتابیس زنده اجرا شدند؛ هر دو بدون Exception پایان یافتند و تراکنش را Rollback می‌کنند.
+- Security Advisor و Health Advisor هرکدام صفر Finding دارند. Performance Advisor اکنون ۹ مورد INFO از نوع `unused_index` گزارش می‌کند؛ هیچ Indexی حذف نشده است.
+
+### ۸.۳ محدودیت باقی‌ماندهٔ supabase_admin
+
+Default ACL متعلق به Role سیستمی `supabase_admin` هنوز گسترده است. نشست SQL با Role `postgres` اجازهٔ عضویت یا `SET ROLE` به آن را ندارد و PostgreSQL تغییر Default Privileges آن را رد می‌کند. از طرف دیگر، مالک هر ۹ جدول فعلی `postgres` است و هیچ جدول public فعلی متعلق به `supabase_admin` نیست.
+
+بنابراین این مورد را باید به‌عنوان ریسک باقی‌مانده برای Objectهای عمومی‌ای ثبت کرد که در آینده مشخصاً با Role `supabase_admin` ساخته شوند؛ نه به‌عنوان افشای قطعی ۹ جدول فعلی. برای رفع آن نباید Superuser یا Role Membership موقت و ناخواسته اعطا کرد. مسیر مهاجرت‌های دیتابیس برنامه باید با مالکیت `postgres` حفظ شود و محدودیت Role سیستمی فقط از مسیر پشتیبانی‌شدهٔ مالکیتی Supabase پیگیری شود.
+
+### ۸.۴ محدودیت بازتولید محلی
+
+در Repository هنوز `supabase/config.toml` وجود ندارد؛ بنابراین اجرای clean-room با Supabase CLI مانند `db reset` و Replay شش Migration از صفر هنوز آزمایش نشده است. هم‌ترازی نام Migrationها با تاریخچهٔ Remote تأیید شده، اما بازتولید محلی کامل نیازمند راه‌اندازی و اعتبارسنجی Config/CLI در محیط دارای Supabase local stack است.
+
+**نتیجه:** سخت‌سازی ACL دیتابیس زنده و همگام‌سازی شش Migration و CI انجام شده است؛ اما به‌علت محدودیت Default ACL مربوط به `supabase_admin`، نبود CLI config محلی و Gateهای واقعی Firebase/Supabase Auth/Vercel، هنوز نباید این PR را «آمادهٔ Merge نهایی و آمادهٔ بهره‌برداری محصول» اعلام کرد.

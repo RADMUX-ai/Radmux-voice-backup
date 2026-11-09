@@ -108,3 +108,52 @@ The live foundation has one tenant and its six system roles, but currently zero 
 8. Create/link the dedicated Vercel Vite project and add only the required server/public environment variables. Deploy Preview, run live identity/RLS tests, and do not promote to Production before all checks pass.
 
 **Stop:** Do not start U0B-1, merge PR #1, enable App Check enforcement, change database migrations, or deploy to Production until the Firebase/Supabase integration and first-owner provisioning above are verified and the next unit is separately authorized.
+
+
+## 7. Authoritative Supabase synchronization follow-up — 2026-11-09
+
+This section supersedes the earlier migration inventory and advisor counts above.
+
+**Current branch commit:** `0332b7ddd10397b08f8950ffa907f5bcd710242c`  
+**PR:** #1 — OPEN / DRAFT / NOT MERGED  
+**Full CI on this exact commit:** Push [42583199880](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583199880) — PASS; Pull Request [42583208298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583208298) — PASS.
+
+### Live migration history and tracked files
+
+The Supabase history and repository now agree on all six applied migrations. Every file uses the exact 14-digit timestamp recorded by `supabase_migrations.schema_migrations`:
+
+1. `20261108222538_phase0_foundation_rbac_events.sql`
+2. `20261108225141_u0_2_identity_security_hardening.sql`
+3. `20261108225356_u0_2_service_role_rpc_lockdown.sql`
+4. `20261109012245_authenticated_table_acl_least_privilege.sql`
+5. `20261109012332_revoke_anonymous_public_function_execution.sql`
+6. `20261109074515_restrict_trigger_only_function_execution.sql`
+
+The original non-timestamped `0001_...`, `0002_...`, and `0003_...` migration paths were removed and replaced with their timestamped equivalents; SQL contents were preserved. Migrations 0004-0006 are now tracked in the branch and match the SQL that was applied to the live project.
+
+### Live database verification after migrations 0004-0006
+
+- Exactly nine canonical application tables remain in `public`; all are owned by `postgres` and have both RLS and FORCE RLS enabled.
+- `anon` has no table privileges on the nine tables. `authenticated` retains CRUD but has no `TRUNCATE`, `REFERENCES`, `TRIGGER`, or `MAINTAIN`.
+- `anon`, `authenticated`, and `service_role` cannot CREATE objects in `public`.
+- Default ACLs for future objects created by `postgres` were hardened: no anonymous table/sequence access, no elevated table privileges for authenticated, and no PUBLIC default function EXECUTE.
+- `prevent_ledger_mutation()` and `set_updated_at_timestamp()` no longer grant direct EXECUTE to PUBLIC or API roles. Their existing trigger attachments remain: one and four respectively.
+- The read-only `supabase/tests/0004_0006_least_privilege_test.sql` and the existing `supabase/tests/0002_u0_2_security_and_rls_test.sql` were executed against the live project. Both completed without an exception and are transaction-bounded with ROLLBACK.
+- Security Advisor: 0 findings. Health Advisor: 0 findings. Performance Advisor: 9 INFO-level `unused_index` observations on this low-traffic database; no index was dropped.
+
+### Explicit residual platform-role limitation
+
+The default ACLs belonging to `supabase_admin` remain broad. The SQL session operates as `postgres`, is not a member of `supabase_admin`, and cannot `SET ROLE` to it; attempts to change its defaults are denied by PostgreSQL. No current public application table is owned by `supabase_admin`; all nine are owned by `postgres`. Therefore this is a residual risk for future public objects created specifically by `supabase_admin`, not a finding that the nine current tables are exposed. Do not grant superuser or role membership as a workaround. Keep application schema migrations under the `postgres` ownership path and revisit the platform-role defaults only through a supported Supabase owner-level mechanism.
+
+### CI regression coverage
+
+The workflow now runs `bun test supabase/tests/0004_0006_least_privilege.test.ts`, which checks timestamp alignment, migration content, and the read-only PostgreSQL regression script. Both full Push and PR workflows passed on the current commit, including frozen install, TypeScript, production build, browser secret/server-boundary scan, foundation tests, least-privilege contract tests, identity/RBAC tests, Supabase REST adapter tests, Firebase claim tests, client bootstrap tests, App Check cryptographic tests, and API liveness.
+
+### Remaining environment limitations — do not misreport as PASS
+
+- This repository has no `supabase/config.toml` yet. Local Supabase CLI `db reset` / full migration replay has not been exercised from a clean local Supabase stack. The migration files and remote history are now timestamp-aligned, but local reproducibility still needs a CLI-configured environment and clean replay.
+- The `supabase_admin` default ACL residual above remains open.
+- Live Firebase service-account/Identity Toolkit, Supabase Firebase Third-Party Auth, real refreshed Firebase JWT/RLS test, real first-owner provisioning, client Auth UI wiring, and dedicated Vite Vercel Preview deployment remain external gates.
+- The project UI remains the Phase 0 shell; Google AI Studio owns Firebase/Auth/UI implementation in the agreed project boundary.
+
+**Merge posture:** code CI and current Supabase ACL regression tests PASS, but PR #1 remains OPEN/DRAFT. Do not merge or claim end-to-end product readiness while the environment limitations and external integration gates remain open.

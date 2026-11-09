@@ -66,3 +66,26 @@
 - Do not modify real Firebase custom claims before checking existing claims and receiving explicit approval.
 - Do not enable App Check enforcement.
 - Do not merge PR #1, deploy Production, start U0B-1, add a new Firebase SDK, or change the dependency lockfile without explicit phase authorization.
+
+
+## 6. Latest Supabase/Git synchronization (2026-11-09)
+
+The database owner-side work has been continued by the Supabase/GitHub operator. Sync this exact latest branch before any further work:
+
+- Current branch HEAD at this handoff update: `0332b7ddd10397b08f8950ffa907f5bcd710242c`
+- Live Supabase history and Git now contain six matching timestamped migrations, `20261108222538` through `20261109074515`.
+- New migrations 0004-0006 harden authenticated table ACL, anonymous public function grants, and direct API execution of two trigger-only functions.
+- The workflow includes `bun test supabase/tests/0004_0006_least_privilege.test.ts`.
+- Full Push CI [42583199880](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583199880) and PR CI [42583208298](https://github.com/radmehrk1380-rgb/Radmux-voice-backup/actions/runs/42583208298) passed on this exact commit.
+- Live SQL regression tests `0002_u0_2_security_and_rls_test.sql` and `0004_0006_least_privilege_test.sql` executed successfully in rollback-bounded transactions.
+
+### Current residuals — do not erase or misstate
+
+1. `supabase_admin` default ACL remains broad and cannot be altered from the `postgres` SQL session; no current public application table is owned by that role. Do not grant role membership or superuser to bypass this.
+2. There is no `supabase/config.toml` yet, so a clean local Supabase CLI replay/reset has not been verified.
+3. Firebase Auth / Identity Toolkit service-account IAM and a real claim update remain unverified. Supabase Firebase Third-Party Auth and a real refreshed Firebase ID token against RLS remain unverified.
+4. The browser identity helper remains not wired into a real Firebase Auth UI. This stays in the Google AI Studio work boundary; do not add UI/SDK here.
+5. No real Firebase user or first-owner membership exists. Do not run the owner runbook until a verified real UID/email is available.
+6. The dedicated Vite Vercel project and Preview deployment remain unconfigured. Do not touch the separate `radmux-office` Next.js project.
+
+Keep PR #1 OPEN / DRAFT. Do not merge, deploy Production, enable App Check enforcement, provision a synthetic/placeholder owner, or start U0B-1 without the separately required approvals and live integration evidence.
