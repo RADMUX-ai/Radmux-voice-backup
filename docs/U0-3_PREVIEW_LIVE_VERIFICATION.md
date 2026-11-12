@@ -44,7 +44,7 @@ Run from the repository root using Bun. The verifier requires:
 
 Command:
 
-    RADMUX_LIVE_VERIFY_REQUIRED=1 bun run verify:preview-live
+    RADMUX_LIVE_VERIFY_REQUIRED=1 bun run scripts/verify-live-firebase-supabase.ts
 
 Never paste the test password, Firebase ID token, private key, or service-role key into chat, source files, issues, or logs.
 
