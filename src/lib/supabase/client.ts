@@ -182,21 +182,6 @@ export async function probeAuthenticatedSupabaseTenantRls(
     .filter(m=>m.membership_status==='active'&&m.tenant_status==='active'&&m.permissions.includes('tenant.read'))
     .map(m=>m.tenant_id))];
 
-  if (readableTenantIds.length===0) {
-    const hasActiveMembership=options.memberships.some(
-      m=>m.membership_status==='active'&&m.tenant_status==='active',
-    );
-    return {
-      status:'SKIPPED',
-      code:hasActiveMembership?'SKIPPED_NO_TENANT_READ_PERMISSION':'SKIPPED_NO_ACTIVE_MEMBERSHIPS',
-      messageFa:hasActiveMembership
-        ? 'کاربر عضویت فعال دارد، اما مجوز tenant.read برای اجرای آزمون مثبت RLS ندارد.'
-        : 'کاربر هنوز عضویت فعال در مستأجر ندارد؛ آزمون مثبت جداسازی مستأجر قابل اجرا نیست.',
-      tenantsVisibleCount:null, tenantsSample:[],
-      technicalDetail:'No active membership with tenant.read permission was present in the verified /me response.',
-    };
-  }
-
   try {
     const client=options?.clientOverride??createFirebaseBackedSupabaseClient(
       ()=>firebaseUser,
@@ -247,6 +232,15 @@ export async function probeAuthenticatedSupabaseTenantRls(
         messageFa:'عضویت‌های دارای مجوز tenant.read از API هویت دریافت شدند، اما همه مستأجران مورد انتظار از طریق Supabase قابل مشاهده نیستند.',
         tenantsVisibleCount:rows.length,tenantsSample:[],
         technicalDetail:`Expected readable tenant IDs not returned: ${missing.join(', ')}`,
+      };
+    }
+
+    if(readableTenantIds.length===0) {
+      return {
+        status:'PASS',code:'SUPABASE_THIRD_PARTY_RLS_DENY_PATH_VERIFIED',
+        messageFa:'توکن Firebase در Supabase پذیرفته شد؛ کاربر مجوز tenant.read ندارد و Query بدون فیلتر هیچ مستأجری برنگرداند.',
+        tenantsVisibleCount:rows.length,tenantsSample:[],
+        technicalDetail:'Unfiltered PostgREST query returned zero tenant rows for an identity with no active tenant.read membership.',
       };
     }
 

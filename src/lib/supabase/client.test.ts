@@ -71,13 +71,17 @@ async function runTests():Promise<void> {
   assert.equal(noIdentity.code,'SKIPPED_IDENTITY_CONTEXT_REQUIRED');
 
   const noMembership=await probeAuthenticatedSupabaseTenantRls(user,{clientOverride:mockClient([]),memberships:[]});
-  assert.equal(noMembership.code,'SKIPPED_NO_ACTIVE_MEMBERSHIPS');
+  assert.equal(noMembership.status,'PASS');
+  assert.equal(noMembership.code,'SUPABASE_THIRD_PARTY_RLS_DENY_PATH_VERIFIED');
+  assert.equal(noMembership.tenantsVisibleCount,0);
 
   const noPermission=await probeAuthenticatedSupabaseTenantRls(user,{
     clientOverride:mockClient([]),
     memberships:[{...membership('11111111-1111-4111-8111-111111111111'),permissions:['memberships.read']}],
   });
-  assert.equal(noPermission.code,'SKIPPED_NO_TENANT_READ_PERMISSION');
+  assert.equal(noPermission.status,'PASS');
+  assert.equal(noPermission.code,'SUPABASE_THIRD_PARTY_RLS_DENY_PATH_VERIFIED');
+  assert.equal(noPermission.tenantsVisibleCount,0);
 
   // A genuine PASS requires an unfiltered query, all expected readable tenants, and zero unexpected tenants.
   let requestedLimit=0;
@@ -99,6 +103,12 @@ async function runTests():Promise<void> {
   assert.equal(leak.status,'BLOCKED');
   assert.equal(leak.code,'RLS_TENANT_ISOLATION_VIOLATION');
   assert.deepEqual(leak.tenantsSample,[]);
+
+  const deniedMembershipLeak=await probeAuthenticatedSupabaseTenantRls(user,{
+    clientOverride:mockClient([allowed]),memberships:[],
+  });
+  assert.equal(deniedMembershipLeak.status,'BLOCKED');
+  assert.equal(deniedMembershipLeak.code,'RLS_TENANT_ISOLATION_VIOLATION');
 
   const missingExpected=await probeAuthenticatedSupabaseTenantRls(user,{
     clientOverride:mockClient([]),memberships,
