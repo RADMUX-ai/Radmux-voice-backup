@@ -337,3 +337,20 @@ Security Advisor and Health Advisor: zero findings each. Performance Advisor: ni
 ### Open external integration gates
 
 Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configuration, real refreshed Firebase ID token + RLS validation, real first-owner provisioning, actual Auth UI wiring in Google AI Studio, and the dedicated Vercel Vite Preview are not covered by these mocked/contract CI tests. They remain in the AI Studio/owner workstream. The project must not be represented as end-to-end live-ready until those gates pass.
+
+
+---
+
+## Entry 019 — Live Integration and Deployment Gate Reconciliation (2026-11-14)
+
+- **Repository/ref:** `RADMUX-ai/Radmux-voice-backup` / `main`.
+- **Implementation baseline audited:** `8d31dcfb0b7b481b14b8b5566bf5b92f7650c777`.
+- **CI evidence:** GitHub Actions run [43321760991](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/43321760991) on the audited implementation baseline completed successfully; the `verify` job passed all 29 steps, including clean PostgreSQL 17 migration replay, SQL regression tests, schema lint, package/lock integrity, frozen Bun install, TypeScript, Vite build, browser/server boundary scans, identity/RBAC and adapter tests, App Check tests, and health route tests.
+- **Manifest integrity:** `package.json` Git blob SHA remains `c3ad0f7f055ba7f0e756bfd122fa764e191a5126`; `bun.lock` Git blob SHA remains `23cd238fa0f9c893242e7705bff97d955a795e22`. Neither was changed.
+- **Live Supabase read audit:** project `elsnfkftiyxutdcsswee` is `ACTIVE_HEALTHY`, PostgreSQL 17.11.0.018, and has eight recorded migrations. All nine public foundation tables report RLS enabled. Counts: tenants 1; tenant_settings 1; roles 6; permissions 17; role_permissions 71; app_users 0; memberships 0; audit_logs 0; events 0.
+- **Live advisors:** Security = 0 findings; Health = 0 findings; Performance = 9 INFO `unused_index` observations. No database mutation or index deletion was performed.
+- **Vercel read audit:** project `radmux-voice-backup` exists and is linked to the repository, but has no deployment and no domain. The connected team is on Hobby; 16 visible env records are Production-scoped and zero are Preview-scoped. Secret values were not decrypted or copied.
+- **Deployment decision:** no Vercel deployment was started because the connected team is Hobby and Vercel's current Terms restrict Hobby to personal/non-commercial use. This commercial support/SaaS application requires an appropriate commercial plan or an owner-approved alternate host. No paid upgrade, billing change, SSO weakening, Preview or Production deployment was performed. References: [Vercel Terms of Service](https://vercel.com/legal/terms), [Vercel pricing](https://vercel.com/pricing).
+- **Identity/live gate:** the repo contains the Firebase Auth adapter, the one-time 409 claim-refresh handshake, the browser Supabase Third-Party Auth adapter, the server bootstrap/`me` routes, and `scripts/verify-live-firebase-supabase.ts`. Actual Supabase Third-Party Auth Dashboard binding, least-privilege Firebase service-account IAM, Preview-only server secrets, exact Preview authorized domain, and real-token U0-3 verification remain unverified.
+- **Governance:** no migration, seed membership, `tenant_owner`, live Firebase custom-claim write, secret exposure, dependency/lockfile edit, Production deployment, or U0B-1 implementation was performed. U0B remains stopped until U0-3 live identity and RLS gates pass.
+- **Documentation-only change:** updated `PROJECT_STATE.md` Section 12 and this build-log entry to supersede stale operational snapshots. The application implementation and deployed database were not modified. Do not mark the documentation-only commits CI-verified until their corresponding workflow run completes.
