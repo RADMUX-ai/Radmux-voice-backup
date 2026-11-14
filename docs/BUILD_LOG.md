@@ -354,3 +354,12 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
 - **Identity/live gate:** the repo contains the Firebase Auth adapter, the one-time 409 claim-refresh handshake, the browser Supabase Third-Party Auth adapter, the server bootstrap/`me` routes, and `scripts/verify-live-firebase-supabase.ts`. Actual Supabase Third-Party Auth Dashboard binding, least-privilege Firebase service-account IAM, Preview-only server secrets, exact Preview authorized domain, and real-token U0-3 verification remain unverified.
 - **Governance:** no migration, seed membership, `tenant_owner`, live Firebase custom-claim write, secret exposure, dependency/lockfile edit, Production deployment, or U0B-1 implementation was performed. U0B remains stopped until U0-3 live identity and RLS gates pass.
 - **Documentation-only change:** updated `PROJECT_STATE.md` Section 12 and this build-log entry to supersede stale operational snapshots. The application implementation and deployed database were not modified. Do not mark the documentation-only commits CI-verified until their corresponding workflow run completes.
+
+
+## Entry 020 — Vercel Git Auto-Production Incident and Containment (2026-11-14)
+
+- Two documentation-only commits on `main` unexpectedly triggered automatic Git deployments with `target=production`: `b853e2c` and `4ee893b`. Vercel recorded both as `READY`; the second received the project-level `.vercel.app` aliases. No manual deploy or promote command was issued.
+- The project was paused via the Vercel project control to stop production traffic. Per Vercel's official project documentation, paused production traffic is taken offline and visitors see an error page: https://vercel.com/docs/cli/project.
+- Added root `vercel.json` with `git.deploymentEnabled=false` at commit `a70a396a164d11fb7b60ea0c773dc53274a63246`. This disables automatic Git deployments on every branch while preserving GitHub main synchronization. A manual Preview deployment can be created later after owner-selected commercial hosting and Preview-only secret setup.
+- The latest deployment aliases remain assigned; the connected Vercel tools exposed no delete-alias/delete-deployment action. No claim is made that the aliases were removed.
+- Project remains paused. Do not unpause, promote, deploy Production, disable SSO, or expose private env vars. Verify that the new `vercel.json` prevents further automatic builds before continuing.
