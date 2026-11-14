@@ -433,9 +433,9 @@ This section supersedes the operational status and gate claims in Sections 1–1
 ### 12.4 Vercel deployment and commercial-plan gate
 
 - Existing project: `radmux-voice-backup` (`prj_m6NinzdXVVQ2Kj11B6bC0mVWPGLs`), framework `vite`, configured Node `26.x`.
-- The connected Vercel team currently reports the **Hobby** plan. The project has no deployment, no assigned domain, and no latest deployment. Preview SSO protection remains enabled; it was not weakened.
+- The connected Vercel team currently reports the **Hobby** plan. An automatic Git integration unexpectedly created two deployments with target `production` from the two documentation commits (`b853e2c` and `4ee893b`). Both reached READY and were assigned Vercel aliases. No manual deploy/promote action was issued. The project was then paused through the Vercel project control to stop production traffic; Vercel documentation states paused production visitors see an error page. The aliases remain associated with the deployments. Preview SSO protection remains enabled; it was not weakened.
 - All 16 currently listed environment-variable records are scoped to **Production**; there are **zero Preview-scoped variables**. Their secret values were not decrypted, copied, or printed. No server secret has been moved into the browser or into repository files.
-- **Deployment is intentionally blocked:** Vercel's current Terms of Service restrict the Hobby plan to personal or non-commercial use. RADMUX Support OS is a commercial business application, so a commercial Preview/Production deployment must not be made on this Hobby team. See [Vercel Terms of Service §4 — Hobby Plan](https://vercel.com/legal/terms) and [Vercel plan comparison](https://vercel.com/pricing). The listed Pro starting price is USD 20/month, with usage-based charges/credits governed by the current pricing terms. No plan upgrade, payment, Production deployment, or billing change was made.
+- **Deployment is intentionally blocked:** Vercel's current Terms of Service restrict the Hobby plan to personal or non-commercial use. RADMUX Support OS is a commercial business application, so a commercial Preview/Production deployment must not be made on this Hobby team. See [Vercel Terms of Service §4 — Hobby Plan](https://vercel.com/legal/terms) and [Vercel plan comparison](https://vercel.com/pricing). The listed Pro starting price is USD 20/month, with usage-based charges/credits governed by the current pricing terms. No plan upgrade, payment, or billing change was made. Two unintended automatic Production deployments were created by Git integration and then the project was paused; see the operational incident record below.
 - Before a Vercel deployment can proceed, the project owner must either authorize a suitable commercial Vercel plan for the correct team or approve a different hosting target and its architecture implications. Do not deploy on Hobby as a workaround.
 
 ### 12.5 Remaining owner-controlled prerequisites for U0-3
@@ -466,3 +466,15 @@ Keep all secrets inside the hosting provider's secure environment-variable UI. D
 - Production release and App Check enforcement: **NOT AUTHORIZED**.
 
 No migration or seed data should be added to bypass these gates. The next engineering action after owner prerequisites are completed is to deploy a protected Preview, run the full U0-3 verifier, record its exact evidence, and only then begin U0B in the prescribed sequence.
+
+
+### 12.7 Vercel automatic-production-deployment incident and containment
+
+- During documentation-only commits to `main`, the connected Vercel Git integration automatically created two deployments with `target=production`:
+  - `dpl_4BafRg5us483gWdcQPYVn8m4SfSU` from `b853e2ce529a08b2c5204e2ca2eeacc27ec3cd99`.
+  - `dpl_284tm1Y4SKYhfbPygmEA4UY9mcK2` from `4ee893b63db0c197744761f428c7db79168f1099`.
+- Both deployment records reported `READY`. The second deployment was assigned the aliases `radmux-voice-backup.vercel.app`, `radmux-voice-backup-git-main-rohanbhatt20051-1523s-projects.vercel.app`, and `radmux-voice-backup-rohanbhatt20051-1523s-projects.vercel.app`. The first deployment currently has no aliases.
+- The project was paused using the Vercel project pause control. **This blocks production traffic and visitors see an error page while paused**; it is not a substitute for a clean Preview workflow. Reference: [Vercel project pause documentation](https://vercel.com/docs/cli/project).
+- Added root `vercel.json` at commit `a70a396a164d11fb7b60ea0c773dc53274a63246` with `git.deploymentEnabled=false`, disabling automatic Git deployments for all branches. This preserves direct-main Google AI Studio synchronization while requiring deliberate manual deployment actions.
+- Manual Preview deployment is still not authorized until the owner chooses a commercial host/plan and configures Preview-only secrets. Do not unpause or promote the existing deployments.
+- Existing deployment aliases remain mapped; no alias deletion API was available through the connected Vercel tools. Do not claim the aliases were deleted.
