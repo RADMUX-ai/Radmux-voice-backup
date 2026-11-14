@@ -1,5 +1,5 @@
 # RADMUX AI Support & Sales OS — Current Project State
-**Operational snapshot:** 2026-11-09  
+**Operational snapshot:** 2026-11-14 (Section 12 is authoritative; Sections 1–11 are retained as historical snapshots)  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
 **Current implementation baseline on `main` before this documentation reconciliation:** `b06ba1b5d8cfa225ae77f60a190033dad5f15239`  
 **AI Studio synchronization policy:** Project owner explicitly selected direct updates on `main`; no Firebase feature branch is required for this workflow.  
@@ -389,3 +389,80 @@ The successful GitHub workflow verifies code, SQL replay, static boundaries, and
 - First real tenant owner: **STOPPED / PENDING**.
 - Production, App Check enforcement, and Phase 0B: **NOT AUTHORIZED**.
 
+
+
+---
+
+## 12. AUTHORITATIVE LIVE EXECUTION STATUS — 2026-11-14
+
+This section supersedes the operational status and gate claims in Sections 1–11. Historical records remain intact for audit traceability. All observations below were rechecked against the live GitHub, Vercel, and Supabase integrations on 2026-11-14.
+
+### 12.1 GitHub main and deterministic CI
+
+- Repository: `RADMUX-ai/Radmux-voice-backup`; working branch: `main`; no feature branch was created.
+- Implementation baseline audited before this documentation-only reconciliation: `8d31dcfb0b7b481b14b8b5566bf5b92f7650c777`.
+- GitHub Actions run [43321760991](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/43321760991) completed with conclusion **SUCCESS** on the audited implementation baseline. The `verify` job completed all 29 steps successfully, including clean PostgreSQL 17 migration replay, SQL security regression tests, schema lint, canonical package/lock integrity checks, frozen Bun install, TypeScript, Vite production build, browser/server-boundary and zero-Firestore scans, all identity/RBAC/client contract tests, App Check crypto tests, and API liveness.
+- `package.json` remains on the approved Git blob SHA `c3ad0f7f055ba7f0e756bfd122fa764e191a5126`; `bun.lock` remains on Git blob SHA `23cd238fa0f9c893242e7705bff97d955a795e22`. Neither file was changed.
+- No application code, dependency, lockfile, database migration, production configuration, or tenant data was changed in this status reconciliation. The new commits from this reconciliation are documentation-only; do not represent those documentation commits as having passed CI until a matching workflow run is confirmed.
+
+### 12.2 Current implementation boundary
+
+- `src/App.tsx` is no longer only the original empty Phase 0 shell: the current main version includes Firebase Auth state subscription, Google and Email/Password entry points, UID-scoped identity handshake orchestration, `POST /api/v1/identity/bootstrap`, `GET /api/v1/identity/me`, and the authenticated Supabase tenant-RLS diagnostic probe.
+- The SDK-neutral identity client helper performs the exact `409 AUTH_CLAIMS_REFRESH_REQUIRED` handling, forced ID-token refresh and one retry. The browser Supabase adapter uses the Firebase ID token through the official Third-Party Auth access-token callback and rejects secret/service-role keys.
+- Serverless identity routes and server-only Firebase/Supabase adapters are present. `/api/health` is a liveness-only route and does not prove database or identity readiness.
+- The existing UI is an integration/diagnostic surface, not yet the finished customer-facing CRM, support inbox, knowledge workspace, or operator dashboard. Those product UI tasks remain in the Google AI Studio workstream after the backend/API handoff is ready.
+- Firestore remains prohibited for application persistence under ADR-0002. No Firestore SDK/import or app-level Firestore access is authorized.
+
+### 12.3 Live Supabase database state
+
+- Project: `radmux-platform`; ref `elsnfkftiyxutdcsswee`; region `us-east-1`; status **ACTIVE_HEALTHY**; PostgreSQL `17.11.0.018`.
+- Live migration history contains all eight expected migrations: foundation/RBAC/events, identity security hardening, service-role RPC lockdown, authenticated table ACL hardening, anonymous public-function execution revocation, trigger-only function execution restriction, authenticated default-table ACL hardening, and the recorded idempotent PostgreSQL default-privilege hardening migration.
+- All nine public foundation tables were re-listed and report RLS enabled:
+  - `tenants`: 1 row
+  - `tenant_settings`: 1 row
+  - `app_users`: 0 rows
+  - `roles`: 6 rows
+  - `permissions`: 17 rows
+  - `role_permissions`: 71 rows
+  - `memberships`: 0 rows
+  - `audit_logs`: 0 rows
+  - `events`: 0 rows
+- Current Security Advisor: **0 findings**. Health Advisor: **0 findings**. Performance Advisor: **9 INFO-level unused_index observations** on the low-traffic foundation tables. These are informational only; no index was dropped.
+- The database foundation is healthy and its RLS is enabled, but **live Firebase JWT acceptance and tenant authorization are not verified** merely by these database and CI checks.
+
+### 12.4 Vercel deployment and commercial-plan gate
+
+- Existing project: `radmux-voice-backup` (`prj_m6NinzdXVVQ2Kj11B6bC0mVWPGLs`), framework `vite`, configured Node `26.x`.
+- The connected Vercel team currently reports the **Hobby** plan. The project has no deployment, no assigned domain, and no latest deployment. Preview SSO protection remains enabled; it was not weakened.
+- All 16 currently listed environment-variable records are scoped to **Production**; there are **zero Preview-scoped variables**. Their secret values were not decrypted, copied, or printed. No server secret has been moved into the browser or into repository files.
+- **Deployment is intentionally blocked:** Vercel's current Terms of Service restrict the Hobby plan to personal or non-commercial use. RADMUX Support OS is a commercial business application, so a commercial Preview/Production deployment must not be made on this Hobby team. See [Vercel Terms of Service §4 — Hobby Plan](https://vercel.com/legal/terms) and [Vercel plan comparison](https://vercel.com/pricing). The listed Pro starting price is USD 20/month, with usage-based charges/credits governed by the current pricing terms. No plan upgrade, payment, Production deployment, or billing change was made.
+- Before a Vercel deployment can proceed, the project owner must either authorize a suitable commercial Vercel plan for the correct team or approve a different hosting target and its architecture implications. Do not deploy on Hobby as a workaround.
+
+### 12.5 Remaining owner-controlled prerequisites for U0-3
+
+These requirements are documented in `docs/U0-3_PREVIEW_LIVE_VERIFICATION.md`. They cannot be truthfully marked complete through repository CI:
+
+1. Select an eligible commercial hosting plan/target and obtain the exact HTTPS Preview hostname.
+2. In Supabase Dashboard → Authentication → Third-Party Auth, register and enable Firebase project `gen-lang-client-0822250250`.
+3. In Google Cloud, enable Identity Toolkit API and create a dedicated service account with only `firebaseauth.users.get` and `firebaseauth.users.update`; do not grant Owner or Editor.
+4. Add the matching `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`, plus `FIREBASE_PROJECT_ID`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `FIREBASE_APP_CHECK_ENFORCED=false), only to the chosen host's server-side Preview environment. Never use Vite/public variables for private keys or service-role credentials.
+5. Configure the public Vite Preview values `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`; only a publishable key or legacy anon key is permitted in browser code.
+6. Add the exact Preview hostname to Firebase Authentication → Authorized domains and confirm that the dedicated Email/Password test provider/account is active for the current verifier.
+7. Run the live verifier using a dedicated test user with no tenant membership first. A successful no-membership deny-path test does not prove positive tenant reads. Positive access requires a separately approved, non-production test membership and a separate cross-tenant denial test.
+8. Keep App Check enforcement disabled until frontend App Check token wiring is implemented and verified.
+
+Keep all secrets inside the hosting provider's secure environment-variable UI. Do not send private keys, service-role keys, Firebase passwords, ID tokens, or OAuth credentials through chat or AI Studio.
+
+### 12.6 Strict progression gate
+
+- U0-1 database and eight-migration foundation: **PASS**.
+- U0-2 code, SQL replay, deterministic tests, TypeScript and production build on audited implementation baseline: **PASS**.
+- Live Vercel Preview deployment: **BLOCKED — commercial plan/host decision and Preview configuration required**.
+- Live Firebase service-account claim bridge: **NOT VERIFIED — owner-controlled IAM and server secrets required**.
+- Supabase Firebase Third-Party Auth binding: **NOT VERIFIED — Dashboard configuration required**.
+- Real Firebase JWT → bootstrap → claim refresh → `/me` → Supabase Data API RLS: **NOT RUN**.
+- First real `tenant_owner` membership: **STOPPED**; requires a real authenticated user record and separate owner authorization.
+- U0B-1 and later Phase 0B work: **STOPPED** until the live U0-3 identity and RLS gates pass.
+- Production release and App Check enforcement: **NOT AUTHORIZED**.
+
+No migration or seed data should be added to bypass these gates. The next engineering action after owner prerequisites are completed is to deploy a protected Preview, run the full U0-3 verifier, record its exact evidence, and only then begin U0B in the prescribed sequence.
