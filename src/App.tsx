@@ -39,6 +39,7 @@ import {
 import { TicketsManagementSection } from './features/tickets/TicketsManagementSection.tsx';
 import { VoiceWorkspaceSection } from './features/voice/VoiceWorkspaceSection.tsx';
 import { WebsiteWidgetSection } from './features/widget/WebsiteWidgetSection.tsx';
+import { ProductHealthCenterSection } from './features/health/ProductHealthCenterSection.tsx';
 import {
   consumeGoogleRedirectResult,
   probeFirebaseProvidersLive,
@@ -136,8 +137,20 @@ export default function App() {
   const isDevRuntime = Boolean(import.meta.env.DEV);
 
   // Workspace shell navigation & surface state
-  const [surfaceMode, setSurfaceMode] =
-    useState<WorkspaceSurfaceMode>('operator_workspace');
+  const [surfaceMode, setSurfaceMode] = useState<WorkspaceSurfaceMode>(() => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname;
+      const params = new URLSearchParams(window.location.search);
+      if (
+        path.startsWith('/portal') ||
+        params.get('surface') === 'customer_portal' ||
+        params.get('portal') === '1'
+      ) {
+        return 'customer_portal';
+      }
+    }
+    return 'operator_workspace';
+  });
   const [activeNav, setActiveNav] = useState<OperatorNavKey>('overview');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
   const [devFixturesRequested, setDevFixturesRequested] = useState<boolean>(true);
@@ -602,6 +615,12 @@ export default function App() {
         groupLabelFa: 'سازمان و زیرساخت',
       },
       {
+        key: 'health',
+        labelFa: 'سلامت و پیشرفت محصول',
+        subtitleFa: 'ماتریس LIVE / PARTIAL / DEMO',
+        groupLabelFa: 'سازمان و زیرساخت',
+      },
+      {
         key: 'identity',
         labelFa: 'احراز هویت و ممیزی سیستم',
         subtitleFa: 'Firebase Auth + U0-2 + RLS',
@@ -863,6 +882,7 @@ export default function App() {
       {surfaceMode === 'customer_portal' ? (
         <main className="flex-1">
           <CustomerPortalView
+            idToken={firebaseIdToken}
             onSwitchToOperatorWorkspace={() =>
               setSurfaceMode('operator_workspace')
             }
@@ -1027,6 +1047,7 @@ export default function App() {
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDevFixturesRequested(true)}
                 onNavigate={handleSelectNav}
+                idToken={firebaseIdToken}
               />
             ) : null}
 
@@ -1045,6 +1066,7 @@ export default function App() {
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDevFixturesRequested(true)}
                 onNavigate={handleSelectNav}
+                idToken={firebaseIdToken}
               />
             ) : null}
 
@@ -1108,6 +1130,10 @@ export default function App() {
             ) : null}
 
             {activeNav === 'settings' ? <SettingsSection /> : null}
+
+            {activeNav === 'health' ? (
+              <ProductHealthCenterSection idToken={firebaseIdToken} />
+            ) : null}
 
             {activeNav === 'identity' ? (
               <IdentityDiagnosticsSection

@@ -150,6 +150,27 @@ BEGIN
     v_tenant_a, v_widget_a, 'hash_only_never_raw_token_001', 'Visitor Alpha', 'localhost',
     v_conv_a, now() + interval '1 hour', 'active'
   );
+
+  INSERT INTO public.customer_portal_accounts (
+    tenant_id, customer_id, firebase_uid, email, phone, status
+  )
+  VALUES (
+    v_tenant_a, v_cust_a, 'fb_v1_portal_cust_a1', 'cust.a1@arasb.test', '09120009900', 'active'
+  );
+
+  INSERT INTO public.notifications (
+    tenant_id, recipient_scope, recipient_customer_id, category, severity, title, body
+  )
+  VALUES (
+    v_tenant_a, 'customer', v_cust_a, 'human_reply', 'info', 'پاسخ کارشناس', 'پاسخ جدید ثبت شد'
+  );
+
+  INSERT INTO public.assistant_prompt_versions (
+    tenant_id, version_number, version_label, assistant_name, persona_instructions, fallback_message
+  )
+  VALUES (
+    v_tenant_a, 1, 'v1.0', 'دستیار آراسب', 'دستورالعمل مستند', 'ارجاع به کارشناس'
+  );
 END;
 $$;
 
@@ -195,6 +216,12 @@ BEGIN
 
   SELECT count(*) INTO v_cnt FROM public.widget_sessions WHERE tenant_id = v_tenant_a;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A widget_sessions'; END IF;
+
+  SELECT count(*) INTO v_cnt FROM public.customer_portal_accounts WHERE tenant_id = v_tenant_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A customer_portal_accounts'; END IF;
+
+  SELECT count(*) INTO v_cnt FROM public.notifications WHERE tenant_id = v_tenant_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A notifications'; END IF;
 
   -- Cross-tenant RPC match must return 0
   SELECT count(*) INTO v_cnt

@@ -1008,6 +1008,11 @@ export async function runDocumentIngestionPipeline(
       bytes: decoded.rawBytes,
       contentType: decoded.mimeType,
     });
+    if (!persistedStoragePath) {
+      throw new Error(
+        `ERR_STORAGE_UPLOAD_FAILED: ذخیره باینری فایل در مخزن ابری با خطا مواجه شد (${defaultStoragePath}).`,
+      );
+    }
   }
   stages.push({
     stageNumber: 4,

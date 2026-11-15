@@ -34,7 +34,9 @@ DECLARE
     'human_handoffs',
     'widget_installations',
     'widget_sessions',
-    'voice_sessions'
+    'voice_sessions',
+    'customer_portal_accounts',
+    'notifications'
   ];
   v_v1_append_only_tables TEXT[] := ARRAY[
     'customer_memories',
@@ -45,7 +47,8 @@ DECLARE
     'knowledge_document_versions',
     'ai_runs',
     'ai_response_evidence',
-    'usage_records'
+    'usage_records',
+    'assistant_prompt_versions'
   ];
   v_expected_all TEXT[] := ARRAY[
     'tenants', 'tenant_settings', 'app_users', 'roles', 'permissions',
@@ -55,7 +58,8 @@ DECLARE
     'knowledge_sources', 'knowledge_documents', 'knowledge_document_versions',
     'knowledge_processing_jobs', 'knowledge_chunks', 'assistant_configurations',
     'ai_runs', 'ai_response_evidence', 'human_handoffs',
-    'widget_installations', 'widget_sessions', 'voice_sessions', 'usage_records'
+    'widget_installations', 'widget_sessions', 'voice_sessions', 'usage_records',
+    'customer_portal_accounts', 'notifications', 'assistant_prompt_versions'
   ];
 BEGIN
   SELECT count(*) INTO v_table_count
@@ -63,8 +67,8 @@ BEGIN
   JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p');
 
-  IF v_table_count <> 30 THEN
-    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 30 canonical public tables (9 U0 foundation + 21 V1 operational), got %', v_table_count;
+  IF v_table_count <> 33 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 33 canonical public tables (9 U0 foundation + 24 V1 operational), got %', v_table_count;
   END IF;
 
   SELECT COALESCE(array_agg(c.relname ORDER BY c.relname), ARRAY[]::TEXT[])

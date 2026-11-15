@@ -32,6 +32,11 @@ import {
   type EmbeddingProviderAdapter,
   type RetrievedChunkMatch,
 } from './rag-pipeline';
+import {
+  buildProductHealthReadinessMatrix,
+  sanitizeConversationForCustomerPortal,
+  sanitizeTicketForCustomerPortal,
+} from './product-readiness';
 import type {
   CustomerLeadStage,
   CustomerSegment,
@@ -40,6 +45,7 @@ import type {
   V1AiProviderMode,
   V1AiRunRecord,
   V1AssistantConfigRecord,
+  V1AssistantPromptVersionRecord,
   V1CallerContext,
   V1CitationItem,
   V1ConversationChannel,
@@ -47,6 +53,9 @@ import type {
   V1ConversationStatus,
   V1CreatedWidgetSessionDto,
   V1CustomerMemoryRecord,
+  V1CustomerPortalAccountRecord,
+  V1CustomerPortalCallerContext,
+  V1CustomerPortalOverviewDto,
   V1CustomerRecord,
   V1DashboardMetricsSnapshot,
   V1EmbeddingProviderId,
@@ -55,7 +64,9 @@ import type {
   V1KnowledgeDocumentRecord,
   V1KnowledgeFileType,
   V1MessageRecord,
+  V1NotificationRecord,
   V1Priority,
+  V1ProductHealthReadinessMatrix,
   V1PublicWidgetConversationDto,
   V1PublicWidgetInstallationDto,
   V1PublicWidgetMessageDto,
@@ -365,6 +376,7 @@ export interface V1DomainRepository {
       readonly priority?: V1Priority;
       readonly assigneeName?: string;
       readonly commentBody?: string;
+      readonly commentVisibility?: 'public' | 'internal';
       readonly resolutionSummary?: string;
     },
   ): Promise<V1TicketRecord>;
@@ -391,8 +403,18 @@ export interface V1DomainRepository {
   getAssistantConfig(caller: V1CallerContext): Promise<V1AssistantConfigRecord>;
   updateAssistantConfig(
     caller: V1CallerContext,
-    patch: Partial<Omit<V1AssistantConfigRecord, 'tenantId' | 'updatedAt'>>,
+    patch: Partial<Omit<V1AssistantConfigRecord, 'tenantId' | 'updatedAt'>> & {
+      readonly changeNote?: string;
+    },
   ): Promise<V1AssistantConfigRecord>;
+  listAssistantPromptVersions(
+    caller: V1CallerContext,
+  ): Promise<V1AssistantPromptVersionRecord[]>;
+  rollbackAssistantPromptVersion(
+    caller: V1CallerContext,
+    versionIdOrNumber: number | string,
+  ): Promise<V1AssistantConfigRecord>;
+  listAiRuns(caller: V1CallerContext): Promise<V1AiRunRecord[]>;
   runAiAssistantQuery(
     caller: V1CallerContext,
     input: {
@@ -420,6 +442,14 @@ export interface V1DomainRepository {
       >
     >,
   ): Promise<V1WidgetInstallationRecord>;
+  getPublicWidgetConfigByKey(input: {
+    readonly publicWidgetKey: string;
+    readonly originDomain?: string;
+  }): Promise<{
+    readonly installation: V1PublicWidgetInstallationDto;
+    readonly allowedDomains: readonly string[];
+    readonly verifiedOrigin: string | null;
+  }>;
   createPublicWidgetSession(input: {
     readonly publicWidgetKey: string;
     readonly originDomain: string;
@@ -488,11 +518,153 @@ export interface V1DomainRepository {
       readonly departmentFa?: string;
     },
   ): Promise<V1TeamMemberRecord>;
+  updateTeamMember(
+    caller: V1CallerContext,
+    memberId: string,
+    patch: {
+      readonly roleName?: SystemRoleName;
+      readonly status?: 'active' | 'invited' | 'suspended';
+      readonly departmentFa?: string;
+    },
+  ): Promise<V1TeamMemberRecord>;
   getWorkspaceSettings(caller: V1CallerContext): Promise<V1WorkspaceSettingsRecord>;
   updateWorkspaceSettings(
     caller: V1CallerContext,
     patch: Partial<Omit<V1WorkspaceSettingsRecord, 'tenantId' | 'updatedAt'>>,
   ): Promise<V1WorkspaceSettingsRecord>;
+
+  listOperatorNotifications(caller: V1CallerContext): Promise<V1NotificationRecord[]>;
+  markOperatorNotificationRead(
+    caller: V1CallerContext,
+    notificationId: string,
+  ): Promise<V1NotificationRecord>;
+  getProductHealthReadinessMatrix(
+    caller: V1CallerContext,
+  ): Promise<V1ProductHealthReadinessMatrix>;
+
+  // Customer Portal (Application B) Operations with Customer Ownership Isolation
+  associateOrGetCustomerPortalOverview(input: {
+    readonly tenantId: string;
+    readonly firebaseUid: string;
+    readonly customerId?: string;
+    readonly firebaseIdToken?: string;
+    readonly email?: string;
+    readonly phone?: string;
+    readonly fullName?: string;
+    readonly companyName?: string;
+    readonly city?: string;
+  }): Promise<V1CustomerPortalOverviewDto>;
+  updateCustomerPortalProfile(
+    portalCaller: V1CustomerPortalCallerContext,
+    patch: Partial<{
+      readonly fullName: string;
+      readonly companyName: string;
+      readonly phone: string;
+      readonly email: string;
+      readonly city: string;
+      readonly interestedProduct: string;
+      readonly locale: string;
+      readonly timezone: string;
+      readonly recordingConsent: boolean;
+      readonly privacyConsent: boolean;
+      readonly notificationPreferences: Partial<{
+        readonly emailReplies: boolean;
+        readonly inAppReplies: boolean;
+        readonly ticketStatusUpdates: boolean;
+        readonly emailAlerts: boolean;
+        readonly smsAlerts: boolean;
+        readonly inAppAlerts: boolean;
+      }>;
+      readonly consentPreferences: Partial<{
+        readonly aiConversationStorage: boolean;
+        readonly voiceTranscriptStorage: boolean;
+        readonly marketingFollowup: boolean;
+      }>;
+      readonly requestAccountDeletion: boolean;
+    }>,
+  ): Promise<V1CustomerPortalOverviewDto>;
+  listCustomerPortalConversations(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1ConversationRecord[]>;
+  createCustomerPortalConversation(
+    portalCaller: V1CustomerPortalCallerContext,
+    input: {
+      readonly subject: string;
+      readonly initialMessage: string;
+      readonly priority?: V1Priority;
+    },
+  ): Promise<{
+    readonly conversation: V1ConversationRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }>;
+  appendCustomerPortalMessage(
+    portalCaller: V1CustomerPortalCallerContext,
+    conversationId: string,
+    input: {
+      readonly body: string;
+      readonly requestHumanHandoff?: boolean;
+    },
+  ): Promise<{
+    readonly conversation: V1ConversationRecord;
+    readonly addedMessage: V1MessageRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }>;
+  updateCustomerPortalConversationStatus(
+    portalCaller: V1CustomerPortalCallerContext,
+    conversationId: string,
+    patch: {
+      readonly status?: 'open' | 'resolved' | 'handoff_pending';
+      readonly action?: 'request_human_handoff' | 'mark_resolved';
+      readonly reason?: string;
+    },
+  ): Promise<V1ConversationRecord>;
+  listCustomerPortalTickets(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1TicketRecord[]>;
+  createCustomerPortalTicket(
+    portalCaller: V1CustomerPortalCallerContext,
+    input: {
+      readonly title: string;
+      readonly description: string;
+      readonly category?: V1TicketCategory;
+      readonly priority?: V1Priority;
+      readonly linkedConversationId?: string | null;
+    },
+  ): Promise<V1TicketRecord>;
+  replyCustomerPortalTicket(
+    portalCaller: V1CustomerPortalCallerContext,
+    ticketId: string,
+    input: {
+      readonly commentBody?: string;
+      readonly body?: string;
+      readonly status?: V1TicketStatus;
+      readonly reopenIfResolved?: boolean;
+    },
+  ): Promise<V1TicketRecord>;
+  listCustomerPortalVoiceSessions(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1VoiceSessionRecord[]>;
+  startCustomerPortalVoiceSession(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1VoiceSessionRecord>;
+  processCustomerPortalVoiceTurn(
+    portalCaller: V1CustomerPortalCallerContext,
+    sessionId: string,
+    input: {
+      readonly spokenText: string;
+      readonly endSession?: boolean;
+    },
+  ): Promise<{
+    readonly session: V1VoiceSessionRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }>;
+  listCustomerPortalNotifications(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1NotificationRecord[]>;
+  markCustomerPortalNotificationRead(
+    portalCaller: V1CustomerPortalCallerContext,
+    notificationId: string,
+  ): Promise<V1NotificationRecord>;
 }
 
 // ============================================================================
@@ -507,6 +679,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
   private readonly documents = new Map<string, V1KnowledgeDocumentRecord>();
   private readonly chunks = new Map<string, V1KnowledgeChunkRecord>();
   private readonly assistantConfigs = new Map<string, V1AssistantConfigRecord>();
+  private readonly promptVersions = new Map<string, V1AssistantPromptVersionRecord[]>();
   private readonly aiRuns = new Map<string, V1AiRunRecord>();
   private readonly widgetInstallations = new Map<string, V1WidgetInstallationRecord>();
   private readonly widgetSessionsByHash = new Map<string, V1WidgetSessionRecord>();
@@ -514,6 +687,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
   private readonly voiceSessions = new Map<string, V1VoiceSessionRecord>();
   private readonly teamMembers = new Map<string, V1TeamMemberRecord>();
   private readonly workspaceSettings = new Map<string, V1WorkspaceSettingsRecord>();
+  private readonly portalAccounts = new Map<string, V1CustomerPortalAccountRecord>();
+  private readonly notifications = new Map<string, V1NotificationRecord>();
   private readonly seededTenants = new Set<string>();
   private readonly portalRateLimits = new Map<string, { windowStartMs: number; count: number }>();
 
@@ -1148,6 +1323,174 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       primaryDomain: 'arasbdiesel.com',
       updatedAt: '2026-11-15T09:00:00Z',
     });
+
+    const initialConfig = this.assistantConfigs.get(tenantId)!;
+    this.promptVersions.set(tenantId, [
+      {
+        id: `pv-${tenantId}-v1`,
+        tenantId,
+        versionNumber: 1,
+        versionLabel: 'v1.0 (پیکربندی پایه مصوب)',
+        assistantName: initialConfig.assistantName,
+        personaInstructions: initialConfig.personaInstructions,
+        tone: initialConfig.tone,
+        confidenceThreshold: initialConfig.confidenceThreshold,
+        strictGroundingOnly: initialConfig.strictGroundingOnly,
+        priceDisclosureGuardrail: initialConfig.priceDisclosureGuardrail,
+        promptInjectionShield: initialConfig.promptInjectionShield,
+        autoCreateTicketOnHandoff: initialConfig.autoCreateTicketOnHandoff,
+        fallbackMessage: initialConfig.fallbackMessage,
+        escalationTriggers: initialConfig.escalationTriggers,
+        changeNote: 'نسخه اولیه دستورالعمل پاسخگویی مستند و سیاست افشای قیمت',
+        createdByName: 'مهندس رادمهر کریمی',
+        createdAt: '2026-11-15T09:00:00Z',
+      },
+    ]);
+
+    const seedNotifications: V1NotificationRecord[] = [
+      {
+        id: 'notif-op-01',
+        tenantId,
+        recipientScope: 'operator',
+        recipientAppUserId: null,
+        recipientCustomerId: null,
+        category: 'handoff',
+        severity: 'urgent',
+        title: 'ارجاع فوری قیمت کامیونت ۶ تن شکموتو (SRC-SHA-061)',
+        body: 'گفتگوی مهندس کاوه شریفی به دلیل تضاد قیمتی بخشنامه نیاز به بررسی و تماس کارشناس فروش دارد.',
+        referenceType: 'conversation',
+        referenceId: 'conv-arasb-202',
+        isRead: false,
+        readAt: null,
+        createdAt: '2026-11-15T09:35:00Z',
+      },
+      {
+        id: 'notif-op-02',
+        tenantId,
+        recipientScope: 'operator',
+        recipientAppUserId: null,
+        recipientCustomerId: null,
+        category: 'knowledge_review',
+        severity: 'warning',
+        title: 'سند پیش‌نویس ARASB-DRAFT-2027 در انتظار بررسی و انتشار',
+        body: 'سند آزمایشی بخشنامه در وضعیت پیش‌نویس قرار دارد و در بازیابی مشتریان لحاظ نمی‌شود.',
+        referenceType: 'knowledge_document',
+        referenceId: 'doc-arasb-draft-99',
+        isRead: false,
+        readAt: null,
+        createdAt: '2026-11-15T09:10:00Z',
+      },
+      {
+        id: 'notif-cust-01',
+        tenantId,
+        recipientScope: 'customer',
+        recipientAppUserId: null,
+        recipientCustomerId: 'cust-arasb-101',
+        category: 'ticket_update',
+        severity: 'info',
+        title: 'به‌روزرسانی پرونده لیزینگ ۳ دستگاه کشنده X5000',
+        body: 'مدارک اعتبارسنجی شرکت ستاره ترابر تبریز توسط واحد مالی دریافت و در حال صدور پیش‌فاکتور است.',
+        referenceType: 'ticket',
+        referenceId: 'tkt-arasb-302',
+        isRead: false,
+        readAt: null,
+        createdAt: '2026-11-15T09:42:00Z',
+      },
+    ];
+    for (const n of seedNotifications) {
+      this.notifications.set(n.id, n);
+    }
+
+    const defaultPortalAccount: V1CustomerPortalAccountRecord = {
+      id: 'cpa-arasb-101',
+      tenantId,
+      customerId: 'cust-arasb-101',
+      appUserId: null,
+      firebaseUid: 'portal-customer-arasb-101',
+      email: 'm.rezaei@setarehtarabar.ir',
+      phone: '09141158890',
+      fullName: 'حاج محمود رضایی',
+      companyName: 'شرکت حمل‌ونقل بین‌المللی ستاره ترابر تبریز',
+      status: 'active',
+      locale: 'fa-IR',
+      preferredLanguage: 'fa-IR',
+      timezone: 'Asia/Tehran',
+      notificationPreferences: {
+        emailReplies: true,
+        inAppReplies: true,
+        ticketStatusUpdates: true,
+        emailAlerts: true,
+        smsAlerts: true,
+        inAppAlerts: true,
+      },
+      consentPreferences: {
+        aiConversationStorage: true,
+        voiceTranscriptStorage: true,
+        marketingFollowup: false,
+      },
+      recordingConsent: true,
+      privacyConsent: true,
+      deletionRequestedAt: null,
+      lastSeenAt: '2026-11-15T09:42:00Z',
+      lastLoginAt: '2026-11-15T09:42:00Z',
+      createdAt: '2026-11-01T10:00:00Z',
+      updatedAt: '2026-11-15T09:42:00Z',
+    };
+    this.portalAccounts.set(`${tenantId}:portal-customer-arasb-101`, defaultPortalAccount);
+    this.portalAccounts.set(`${tenantId}:portal-acc-arasb-101`, defaultPortalAccount);
+
+    const secondPortalAccount: V1CustomerPortalAccountRecord = {
+      id: 'cpa-arasb-102',
+      tenantId,
+      customerId: 'cust-arasb-102',
+      appUserId: null,
+      firebaseUid: 'portal-customer-arasb-202',
+      email: 'kazemi@alborzdist.ir',
+      phone: '09123409911',
+      fullName: 'مهندس سهراب کاظمی',
+      companyName: 'شرکت پخش سراسری البرز',
+      status: 'active',
+      locale: 'fa-IR',
+      preferredLanguage: 'fa-IR',
+      timezone: 'Asia/Tehran',
+      notificationPreferences: {
+        emailReplies: true,
+        inAppReplies: true,
+        ticketStatusUpdates: true,
+        emailAlerts: true,
+        smsAlerts: true,
+        inAppAlerts: true,
+      },
+      consentPreferences: {
+        aiConversationStorage: true,
+        voiceTranscriptStorage: true,
+        marketingFollowup: false,
+      },
+      recordingConsent: true,
+      privacyConsent: true,
+      deletionRequestedAt: null,
+      lastSeenAt: '2026-11-15T09:42:00Z',
+      lastLoginAt: '2026-11-15T09:42:00Z',
+      createdAt: '2026-11-01T10:00:00Z',
+      updatedAt: '2026-11-15T09:42:00Z',
+    };
+    this.portalAccounts.set(`${tenantId}:portal-customer-arasb-202`, secondPortalAccount);
+    this.portalAccounts.set(`${tenantId}:portal-acc-arasb-102`, secondPortalAccount);
+  }
+
+  private pushNotificationInternal(
+    input: Omit<V1NotificationRecord, 'id' | 'isRead' | 'readAt' | 'createdAt'>,
+  ): V1NotificationRecord {
+    const id = `notif-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const record: V1NotificationRecord = {
+      ...input,
+      id,
+      isRead: false,
+      readAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.notifications.set(id, record);
+    return record;
   }
 
   public async getDashboardMetrics(caller: V1CallerContext): Promise<V1DashboardMetricsSnapshot> {
@@ -1478,6 +1821,21 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     this.conversations.set(conversationId, updated);
 
+    if (input.senderType === 'human_agent' && !isInternalNote && existing.customerId) {
+      this.pushNotificationInternal({
+        tenantId: caller.tenantId,
+        recipientScope: 'customer',
+        recipientAppUserId: null,
+        recipientCustomerId: existing.customerId,
+        category: 'human_reply',
+        severity: 'info',
+        title: `پاسخ جدید کارشناس در گفتگو: ${existing.subject}`,
+        body: cleanBody.slice(0, 160),
+        referenceType: 'conversation',
+        referenceId: conversationId,
+      });
+    }
+
     if (input.senderType === 'customer' && input.triggerAiReply !== false && !isInternalNote) {
       const aiTurn = await this.runAiAssistantQuery(caller, {
         queryText: cleanBody,
@@ -1600,6 +1958,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const nowIso = new Date().toISOString();
     const newEvents: V1TicketEventRecord[] = [...existing.events];
+    const isPublicComment = patch.commentVisibility === 'public';
 
     if (patch.status && patch.status !== existing.status) {
       newEvents.push({
@@ -1610,16 +1969,30 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         eventType: patch.status === 'resolved' ? 'resolved' : 'status_changed',
         fromStatus: existing.status,
         toStatus: patch.status,
-        commentBody: patch.commentBody?.trim() || `تغییر وضعیت به ${patch.status}`,
+        commentBody:
+          isPublicComment && patch.commentBody?.trim()
+            ? patch.commentBody.trim()
+            : `تغییر وضعیت به ${patch.status}`,
         createdAt: nowIso,
       });
+      if (!isPublicComment && patch.commentBody?.trim()) {
+        newEvents.push({
+          id: `tevt-${Date.now().toString(36)}-cm`,
+          tenantId: caller.tenantId,
+          ticketId,
+          actorName: caller.displayName,
+          eventType: 'internal_comment',
+          commentBody: patch.commentBody.trim(),
+          createdAt: nowIso,
+        });
+      }
     } else if (patch.commentBody?.trim()) {
       newEvents.push({
         id: `tevt-${Date.now().toString(36)}-cm`,
         tenantId: caller.tenantId,
         ticketId,
         actorName: caller.displayName,
-        eventType: 'internal_comment',
+        eventType: isPublicComment ? 'customer_reply' : 'internal_comment',
         commentBody: patch.commentBody.trim(),
         createdAt: nowIso,
       });
@@ -1639,6 +2012,24 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     };
 
     this.tickets.set(ticketId, updated);
+
+    if (existing.customerId && (patch.status !== undefined || isPublicComment)) {
+      this.pushNotificationInternal({
+        tenantId: caller.tenantId,
+        recipientScope: 'customer',
+        recipientAppUserId: null,
+        recipientCustomerId: existing.customerId,
+        category: 'ticket_update',
+        severity: 'info',
+        title: `به‌روزرسانی تیکت ${existing.ticketCode}: ${existing.title}`,
+        body:
+          patch.commentBody?.trim() ||
+          `وضعیت تیکت شما به «${updated.status}» تغییر یافت.`,
+        referenceType: 'ticket',
+        referenceId: ticketId,
+      });
+    }
+
     return updated;
   }
 
@@ -1742,20 +2133,102 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
   public async updateAssistantConfig(
     caller: V1CallerContext,
-    patch: Partial<Omit<V1AssistantConfigRecord, 'tenantId' | 'updatedAt'>>,
+    patch: Partial<Omit<V1AssistantConfigRecord, 'tenantId' | 'updatedAt'>> & {
+      readonly changeNote?: string;
+    },
   ): Promise<V1AssistantConfigRecord> {
     assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
     const current = this.assistantConfigs.get(caller.tenantId)!;
+    const { changeNote, ...configPatch } = patch;
+    const nowIso = new Date().toISOString();
 
     const updated: V1AssistantConfigRecord = {
       ...current,
-      ...patch,
+      ...configPatch,
       tenantId: caller.tenantId,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     this.assistantConfigs.set(caller.tenantId, updated);
+
+    const existingVersions = this.promptVersions.get(caller.tenantId) ?? [];
+    const nextNum =
+      existingVersions.reduce((max, v) => Math.max(max, v.versionNumber), 0) + 1;
+    const newVersion: V1AssistantPromptVersionRecord = {
+      id: `pv-${caller.tenantId}-v${nextNum}`,
+      tenantId: caller.tenantId,
+      versionNumber: nextNum,
+      versionLabel: `v1.${nextNum - 1}`,
+      assistantName: updated.assistantName,
+      personaInstructions: updated.personaInstructions,
+      tone: updated.tone,
+      confidenceThreshold: updated.confidenceThreshold,
+      strictGroundingOnly: updated.strictGroundingOnly,
+      priceDisclosureGuardrail: updated.priceDisclosureGuardrail,
+      promptInjectionShield: updated.promptInjectionShield,
+      autoCreateTicketOnHandoff: updated.autoCreateTicketOnHandoff,
+      fallbackMessage: updated.fallbackMessage,
+      escalationTriggers: updated.escalationTriggers,
+      changeNote:
+        (changeNote ?? '').trim() || `به‌روزرسانی پیکربندی دستیار به نسخه v1.${nextNum - 1}`,
+      createdByName: caller.displayName,
+      createdAt: nowIso,
+    };
+    this.promptVersions.set(caller.tenantId, [newVersion, ...existingVersions]);
+
     return updated;
+  }
+
+  public async listAssistantPromptVersions(
+    caller: V1CallerContext,
+  ): Promise<V1AssistantPromptVersionRecord[]> {
+    assertCallerPermission(caller, 'knowledge.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    return [...(this.promptVersions.get(caller.tenantId) ?? [])].sort(
+      (a, b) => b.versionNumber - a.versionNumber,
+    );
+  }
+
+  public async rollbackAssistantPromptVersion(
+    caller: V1CallerContext,
+    versionIdOrNumber: number | string,
+  ): Promise<V1AssistantConfigRecord> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const versions = this.promptVersions.get(caller.tenantId) ?? [];
+    const target = versions.find(
+      (v) =>
+        v.versionNumber === Number(versionIdOrNumber) ||
+        v.id === String(versionIdOrNumber),
+    );
+    if (!target) {
+      throw new V1AuthError(
+        404,
+        'PROMPT_VERSION_NOT_FOUND',
+        `نسخهٔ پرامپت (${versionIdOrNumber}) یافت نشد.`,
+      );
+    }
+    return this.updateAssistantConfig(caller, {
+      assistantName: target.assistantName,
+      personaInstructions: target.personaInstructions,
+      tone: target.tone,
+      confidenceThreshold: target.confidenceThreshold,
+      strictGroundingOnly: target.strictGroundingOnly,
+      priceDisclosureGuardrail: target.priceDisclosureGuardrail,
+      promptInjectionShield: target.promptInjectionShield,
+      autoCreateTicketOnHandoff: target.autoCreateTicketOnHandoff,
+      fallbackMessage: target.fallbackMessage,
+      escalationTriggers: target.escalationTriggers,
+      changeNote: `بازگشت (Rollback) به نسخه ${target.versionLabel} (#${target.versionNumber})`,
+    });
+  }
+
+  public async listAiRuns(caller: V1CallerContext): Promise<V1AiRunRecord[]> {
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    return Array.from(this.aiRuns.values())
+      .filter((r) => r.tenantId === caller.tenantId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   public async runAiAssistantQuery(
@@ -1818,6 +2291,21 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         };
         this.conversations.set(conv.id, updatedConv);
 
+        if (result.handoffTriggered) {
+          this.pushNotificationInternal({
+            tenantId: caller.tenantId,
+            recipientScope: 'operator',
+            recipientAppUserId: null,
+            recipientCustomerId: conv.customerId,
+            category: 'handoff',
+            severity: 'urgent',
+            title: `ارجاع خودکار گفتگو به کارشناس: ${conv.customerName}`,
+            body: result.handoffReason ?? input.queryText.slice(0, 140),
+            referenceType: 'conversation',
+            referenceId: conv.id,
+          });
+        }
+
         if (result.handoffTriggered && config.autoCreateTicketOnHandoff) {
           const autoTicket = await this.createTicket(
             {
@@ -1871,6 +2359,40 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     };
     this.widgetInstallations.set(caller.tenantId, updated);
     return updated;
+  }
+
+  public async getPublicWidgetConfigByKey(input: {
+    readonly publicWidgetKey: string;
+    readonly originDomain?: string;
+  }): Promise<{
+    readonly installation: V1PublicWidgetInstallationDto;
+    readonly allowedDomains: readonly string[];
+    readonly verifiedOrigin: string | null;
+  }> {
+    this.ensureTenantSeeded(DEFAULT_SANDBOX_TENANT_ID);
+    const key = (input.publicWidgetKey ?? '').trim();
+    if (!key) {
+      throw new V1AuthError(400, 'WIDGET_KEY_REQUIRED', 'کلید عمومی ویجت الزامی است.');
+    }
+    const installation = Array.from(this.widgetInstallations.values()).find(
+      (w) => w.publicWidgetKey === key && w.isActive,
+    );
+    if (!installation) {
+      throw new V1AuthError(404, 'WIDGET_NOT_FOUND', 'کلید عمومی ویجت معتبر نیست یا غیرفعال است.');
+    }
+    const cleanOrigin = input.originDomain ? normalizeOriginHostname(input.originDomain) : '';
+    if (cleanOrigin && !isWidgetOriginAllowed(installation.allowedDomains, cleanOrigin)) {
+      throw new V1AuthError(
+        403,
+        'WIDGET_ORIGIN_FORBIDDEN',
+        `دامنهٔ «${cleanOrigin}» در فهرست دامنه‌های مجاز این ویجت قرار ندارد.`,
+      );
+    }
+    return {
+      installation: sanitizePublicWidgetInstallation(installation),
+      allowedDomains: installation.allowedDomains,
+      verifiedOrigin: cleanOrigin || null,
+    };
   }
 
   public async createPublicWidgetSession(input: {
@@ -2452,6 +2974,49 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return record;
   }
 
+  public async updateTeamMember(
+    caller: V1CallerContext,
+    memberId: string,
+    patch: {
+      readonly roleName?: SystemRoleName;
+      readonly status?: 'active' | 'invited' | 'suspended';
+      readonly departmentFa?: string;
+    },
+  ): Promise<V1TeamMemberRecord> {
+    assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+
+    const existing = this.teamMembers.get(memberId);
+    if (!existing || existing.tenantId !== caller.tenantId) {
+      throw new V1AuthError(404, 'MEMBER_NOT_FOUND', 'عضو تیم مورد نظر یافت نشد.');
+    }
+
+    const roleTitles: Record<SystemRoleName, string> = {
+      tenant_owner: 'مالک مستأجر (Tenant Owner)',
+      tenant_admin: 'مدیر سیستم (Tenant Admin)',
+      sales_manager: 'مدیر فروش (Sales Manager)',
+      operations_manager: 'مدیر عملیات (Operations Manager)',
+      support_agent: 'کارشناس پشتیبانی (Support Agent)',
+      sales_agent: 'کارشناس فروش (Sales Agent)',
+      ai_supervisor: 'ناظر هوش مصنوعی (AI Supervisor)',
+      marketer: 'کارشناس بازاریابی (Marketer)',
+      viewer: 'مشاهده‌گر (Viewer)',
+    };
+
+    const nextRole = patch.roleName ?? existing.roleName;
+    const updated: V1TeamMemberRecord = {
+      ...existing,
+      roleName: nextRole,
+      roleTitleFa: roleTitles[nextRole] ?? existing.roleTitleFa,
+      permissions: ROLE_PERMISSION_MATRIX[nextRole] ?? existing.permissions,
+      status: patch.status ?? existing.status,
+      departmentFa: patch.departmentFa?.trim() || existing.departmentFa,
+      lastActiveAt: new Date().toISOString(),
+    };
+    this.teamMembers.set(memberId, updated);
+    return updated;
+  }
+
   public async getWorkspaceSettings(caller: V1CallerContext): Promise<V1WorkspaceSettingsRecord> {
     assertCallerPermission(caller, 'tenant.read', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
@@ -2472,6 +3037,860 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       updatedAt: new Date().toISOString(),
     };
     this.workspaceSettings.set(caller.tenantId, updated);
+    return updated;
+  }
+
+  public async listOperatorNotifications(
+    caller: V1CallerContext,
+  ): Promise<V1NotificationRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    return Array.from(this.notifications.values())
+      .filter((n) => n.tenantId === caller.tenantId && n.recipientScope === 'operator')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public async markOperatorNotificationRead(
+    caller: V1CallerContext,
+    notificationId: string,
+  ): Promise<V1NotificationRecord> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const nowIso = new Date().toISOString();
+    if (notificationId === 'all') {
+      let lastUpdated: V1NotificationRecord | null = null;
+      for (const [id, n] of this.notifications.entries()) {
+        if (n.tenantId === caller.tenantId && n.recipientScope === 'operator') {
+          const updated: V1NotificationRecord = { ...n, isRead: true, readAt: nowIso };
+          this.notifications.set(id, updated);
+          lastUpdated = updated;
+        }
+      }
+      if (lastUpdated) return lastUpdated;
+      return {
+        id: 'notif-all',
+        tenantId: caller.tenantId,
+        recipientScope: 'operator',
+        recipientAppUserId: null,
+        recipientCustomerId: null,
+        category: 'system',
+        severity: 'info',
+        title: 'همه اعلان‌ها خوانده شدند',
+        body: '',
+        referenceType: null,
+        referenceId: null,
+        isRead: true,
+        readAt: nowIso,
+        createdAt: nowIso,
+      };
+    }
+    const existing = this.notifications.get(notificationId);
+    if (
+      !existing ||
+      existing.tenantId !== caller.tenantId ||
+      existing.recipientScope !== 'operator'
+    ) {
+      throw new V1AuthError(404, 'NOTIFICATION_NOT_FOUND', 'اعلان مورد نظر یافت نشد.');
+    }
+    const updated: V1NotificationRecord = {
+      ...existing,
+      isRead: true,
+      readAt: nowIso,
+    };
+    this.notifications.set(notificationId, updated);
+    return updated;
+  }
+
+  public async getProductHealthReadinessMatrix(
+    caller: V1CallerContext,
+  ): Promise<V1ProductHealthReadinessMatrix> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const publishedDocs = Array.from(this.documents.values()).filter(
+      (d) =>
+        d.tenantId === caller.tenantId &&
+        d.status === 'published' &&
+        d.approvalState === 'published',
+    );
+    const totalChunksCount = Array.from(this.chunks.values()).filter(
+      (c) => c.tenantId === caller.tenantId,
+    ).length;
+    const widgetInstallation = this.widgetInstallations.get(caller.tenantId) ?? null;
+    const totalConversationsCount = Array.from(this.conversations.values()).filter(
+      (c) => c.tenantId === caller.tenantId,
+    ).length;
+    const totalTicketsCount = Array.from(this.tickets.values()).filter(
+      (t) => t.tenantId === caller.tenantId,
+    ).length;
+
+    return buildProductHealthReadinessMatrix({
+      tenantId: caller.tenantId,
+      runtimeMode: 'sandbox_memory',
+      env: process.env as ServerEnvironmentMap,
+      publishedDocs,
+      totalChunksCount,
+      widgetInstallation,
+      totalConversationsCount,
+      totalTicketsCount,
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Customer Portal (Application B) Operations in Sandbox Memory
+  // --------------------------------------------------------------------------
+
+  private buildPortalSystemCaller(
+    tenantId: string,
+    customerName: string,
+    email?: string,
+  ): V1CallerContext {
+    return {
+      tenantId,
+      appUserId: 'customer-portal-gateway',
+      firebaseUid: 'portal-gateway',
+      email: email ?? null,
+      displayName: customerName,
+      roleName: 'support_agent',
+      permissions: ROLE_PERMISSION_MATRIX.support_agent,
+      isSandboxMode: true,
+    };
+  }
+
+  public async associateOrGetCustomerPortalOverview(input: {
+    readonly tenantId: string;
+    readonly firebaseUid: string;
+    readonly customerId?: string;
+    readonly firebaseIdToken?: string;
+    readonly email?: string;
+    readonly phone?: string;
+    readonly fullName?: string;
+    readonly companyName?: string;
+    readonly city?: string;
+  }): Promise<V1CustomerPortalOverviewDto> {
+    const tenantId = (input.tenantId ?? '').trim() || DEFAULT_SANDBOX_TENANT_ID;
+    const firebaseUid = (input.firebaseUid ?? '').trim();
+    if (!firebaseUid) {
+      throw new V1AuthError(401, 'PORTAL_UNAUTHENTICATED', 'شناسه کاربری مشتری معتبر نیست.');
+    }
+    this.ensureTenantSeeded(tenantId);
+
+    const accountKey = `${tenantId}:${firebaseUid}`;
+    let account = this.portalAccounts.get(accountKey);
+
+    if (!account) {
+      const cleanEmail = (input.email ?? '').trim().toLowerCase();
+      const cleanPhone = (input.phone ?? '').trim();
+      const requestedCustId = (input.customerId ?? '').trim();
+
+      let matchedCustomer =
+        (requestedCustId ? this.customers.get(requestedCustId) : undefined) ??
+        Array.from(this.customers.values()).find(
+          (c) =>
+            c.tenantId === tenantId &&
+            ((cleanEmail && c.email.toLowerCase() === cleanEmail) ||
+              (cleanPhone && c.phone === cleanPhone)),
+        );
+
+      if (!matchedCustomer || matchedCustomer.tenantId !== tenantId) {
+        const sysCaller = this.buildPortalSystemCaller(
+          tenantId,
+          input.fullName?.trim() || 'مشتری درگاه آنلاین',
+          cleanEmail,
+        );
+        matchedCustomer = await this.createCustomer(sysCaller, {
+          fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
+          companyName: input.companyName?.trim() || 'مشتری درگاه آنلاین',
+          phone: cleanPhone || '09120000000',
+          email: cleanEmail || `${firebaseUid}@portal.arasb.ir`,
+          city: input.city?.trim() || 'تهران',
+          segment: 'owner_operator',
+          leadStage: 'new_lead',
+          interestedProduct: 'استعلام از درگاه مشتری',
+          tags: ['درگاه مشتری'],
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      account = {
+        id: `cpa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        tenantId,
+        customerId: matchedCustomer.id,
+        appUserId: null,
+        firebaseUid,
+        email: matchedCustomer.email,
+        phone: matchedCustomer.phone,
+        fullName: matchedCustomer.fullName,
+        companyName: matchedCustomer.companyName,
+        status: 'active',
+        locale: 'fa-IR',
+        preferredLanguage: 'fa-IR',
+        timezone: 'Asia/Tehran',
+        notificationPreferences: {
+          emailReplies: true,
+          inAppReplies: true,
+          ticketStatusUpdates: true,
+          emailAlerts: true,
+          smsAlerts: true,
+          inAppAlerts: true,
+        },
+        consentPreferences: {
+          aiConversationStorage: true,
+          voiceTranscriptStorage: true,
+          marketingFollowup: false,
+        },
+        recordingConsent: true,
+        privacyConsent: true,
+        deletionRequestedAt: null,
+        lastSeenAt: nowIso,
+        lastLoginAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.portalAccounts.set(accountKey, account);
+    }
+
+    if (account.status === 'suspended') {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_PORTAL_SUSPENDED',
+        'حساب کاربری شما در درگاه مشتریان به حالت تعلیق درآمده است.',
+      );
+    }
+
+    const customer = this.customers.get(account.customerId);
+    if (!customer || customer.tenantId !== tenantId) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری مرتبط یافت نشد.');
+    }
+
+    const ws = this.workspaceSettings.get(tenantId)!;
+    const myConvs = Array.from(this.conversations.values())
+      .filter((c) => c.tenantId === tenantId && c.customerId === customer.id)
+      .map((c) => sanitizeConversationForCustomerPortal(c))
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
+    const myTickets = Array.from(this.tickets.values())
+      .filter((t) => t.tenantId === tenantId && t.customerId === customer.id)
+      .map((t) => sanitizeTicketForCustomerPortal(t))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const myNotifs = Array.from(this.notifications.values())
+      .filter(
+        (n) =>
+          n.tenantId === tenantId &&
+          n.recipientScope === 'customer' &&
+          n.recipientCustomerId === customer.id,
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const myVoices = Array.from(this.voiceSessions.values()).filter(
+      (v) =>
+        v.tenantId === tenantId &&
+        (v.customerPhone === customer.phone || v.customerName === customer.fullName),
+    );
+
+    const openConversationsCount = myConvs.filter(
+      (c) => c.status !== 'resolved' && c.status !== 'closed',
+    ).length;
+    const openTicketsCount = myTickets.filter(
+      (t) => t.status !== 'resolved' && t.status !== 'closed',
+    ).length;
+    const resolvedTicketsCount = myTickets.filter(
+      (t) => t.status === 'resolved' || t.status === 'closed',
+    ).length;
+    const unreadNotificationsCount = myNotifs.filter((n) => !n.isRead).length;
+
+    return {
+      account,
+      customer,
+      tenantDisplayNameFa: ws.displayNameFa,
+      supportPhone: ws.supportPhone,
+      supportEmail: ws.supportEmail,
+      workingHoursFa: ws.workingHoursFa,
+      tenantBranding: {
+        tenantId: ws.tenantId,
+        tenantSlug: ws.tenantSlug,
+        displayNameFa: ws.displayNameFa,
+        supportPhone: ws.supportPhone,
+        supportEmail: ws.supportEmail,
+        workingHoursFa: ws.workingHoursFa,
+      },
+      stats: {
+        activeConversationsCount: openConversationsCount,
+        openConversationsCount,
+        totalConversationsCount: myConvs.length,
+        openTicketsCount,
+        resolvedTicketsCount,
+        totalTicketsCount: myTickets.length,
+        unreadNotificationsCount,
+        voiceSessionsCount: myVoices.length,
+      },
+      recentConversations: myConvs.slice(0, 5),
+      recentTickets: myTickets.slice(0, 5),
+      unreadNotifications: myNotifs.filter((n) => !n.isRead).slice(0, 5),
+    };
+  }
+
+  public async updateCustomerPortalProfile(
+    portalCaller: V1CustomerPortalCallerContext,
+    patch: Parameters<V1DomainRepository['updateCustomerPortalProfile']>[1],
+  ): Promise<V1CustomerPortalOverviewDto> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const accountKey = `${portalCaller.tenantId}:${portalCaller.firebaseUid}`;
+    const account = this.portalAccounts.get(accountKey);
+    if (!account || account.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به پروفایل مشتری دیگر مجاز نیست.',
+      );
+    }
+
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+    await this.updateCustomer(sysCaller, portalCaller.customerId, {
+      fullName: patch.fullName,
+      companyName: patch.companyName,
+      phone: patch.phone,
+      email: patch.email,
+      city: patch.city,
+      interestedProduct: patch.interestedProduct,
+    });
+
+    const nowIso = new Date().toISOString();
+    const updatedAccount: V1CustomerPortalAccountRecord = {
+      ...account,
+      fullName: patch.fullName?.trim() || account.fullName,
+      companyName:
+        patch.companyName !== undefined ? patch.companyName.trim() : account.companyName,
+      email: patch.email?.trim() || account.email,
+      phone: patch.phone?.trim() || account.phone,
+      locale: patch.locale ?? account.locale,
+      timezone: patch.timezone ?? account.timezone,
+      recordingConsent:
+        patch.recordingConsent !== undefined ? patch.recordingConsent : account.recordingConsent,
+      privacyConsent:
+        patch.privacyConsent !== undefined ? patch.privacyConsent : account.privacyConsent,
+      notificationPreferences: patch.notificationPreferences
+        ? { ...account.notificationPreferences, ...patch.notificationPreferences }
+        : account.notificationPreferences,
+      consentPreferences: patch.consentPreferences
+        ? { ...account.consentPreferences, ...patch.consentPreferences }
+        : account.consentPreferences,
+      status: patch.requestAccountDeletion ? 'deletion_requested' : account.status,
+      deletionRequestedAt: patch.requestAccountDeletion ? nowIso : account.deletionRequestedAt,
+      updatedAt: nowIso,
+    };
+    this.portalAccounts.set(accountKey, updatedAccount);
+
+    return this.associateOrGetCustomerPortalOverview({
+      tenantId: portalCaller.tenantId,
+      firebaseUid: portalCaller.firebaseUid,
+      customerId: portalCaller.customerId,
+    });
+  }
+
+  public async listCustomerPortalConversations(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1ConversationRecord[]> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    return Array.from(this.conversations.values())
+      .filter(
+        (c) =>
+          c.tenantId === portalCaller.tenantId && c.customerId === portalCaller.customerId,
+      )
+      .map((c) => sanitizeConversationForCustomerPortal(c))
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
+  }
+
+  public async createCustomerPortalConversation(
+    portalCaller: V1CustomerPortalCallerContext,
+    input: {
+      readonly subject: string;
+      readonly initialMessage: string;
+      readonly priority?: V1Priority;
+    },
+  ): Promise<{
+    readonly conversation: V1ConversationRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const customer = this.customers.get(portalCaller.customerId);
+    if (!customer || customer.tenantId !== portalCaller.tenantId) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری یافت نشد.');
+    }
+
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      customer.fullName,
+      customer.email,
+    );
+    const res = await this.createConversation(sysCaller, {
+      customerId: customer.id,
+      customerName: customer.fullName,
+      customerCompany: customer.companyName,
+      customerPhone: customer.phone,
+      subject: input.subject,
+      channel: 'customer_portal',
+      priority: input.priority ?? 'medium',
+      initialMessage: input.initialMessage,
+      autoAiReply: true,
+    });
+
+    return {
+      conversation: sanitizeConversationForCustomerPortal(res.conversation),
+      aiTurn: res.aiTurn,
+    };
+  }
+
+  public async appendCustomerPortalMessage(
+    portalCaller: V1CustomerPortalCallerContext,
+    conversationId: string,
+    input: {
+      readonly body: string;
+      readonly requestHumanHandoff?: boolean;
+    },
+  ): Promise<{
+    readonly conversation: V1ConversationRecord;
+    readonly addedMessage: V1MessageRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const conv = this.conversations.get(conversationId);
+    if (!conv) {
+      throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مورد نظر یافت نشد.');
+    }
+    if (conv.tenantId !== portalCaller.tenantId) {
+      throw new V1AuthError(
+        403,
+        'CROSS_TENANT_ACCESS_DENIED',
+        'دسترسی به گفتگوی مستأجر دیگر مجاز نیست.',
+      );
+    }
+    if (conv.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به گفتگوی مشتری دیگر مجاز نیست (نقض ایزولاسیون مالکیت مشتری).',
+      );
+    }
+
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+
+    const bodyText = input.requestHumanHandoff
+      ? `${(input.body ?? '').trim() || 'درخواست ارتباط مستقیم با کارشناس انسانی'}`
+      : (input.body ?? '').trim();
+
+    const res = await this.appendConversationMessage(sysCaller, conversationId, {
+      senderType: 'customer',
+      senderName: portalCaller.fullName,
+      body: bodyText,
+      triggerAiReply: !input.requestHumanHandoff,
+    });
+
+    if (input.requestHumanHandoff) {
+      const escalated = await this.updateConversationStatus(sysCaller, conversationId, {
+        status: 'handoff_pending',
+        assignedAgentName: 'صف ارجاع به کارشناس انسانی',
+        handoffReason: 'درخواست مستقیم مشتری در درگاه مشتریان',
+      });
+      await this.createTicket(sysCaller, {
+        title: `درخواست کارشناس از درگاه مشتری: ${conv.subject.slice(0, 60)}`,
+        description: bodyText,
+        category: 'general_inquiry',
+        priority: 'high',
+        customerId: portalCaller.customerId,
+        customerName: portalCaller.fullName,
+        linkedConversationId: conversationId,
+      });
+      this.pushNotificationInternal({
+        tenantId: portalCaller.tenantId,
+        recipientScope: 'operator',
+        recipientAppUserId: null,
+        recipientCustomerId: portalCaller.customerId,
+        category: 'handoff',
+        severity: 'urgent',
+        title: `درخواست اپراتور انسانی توسط ${portalCaller.fullName}`,
+        body: bodyText.slice(0, 140),
+        referenceType: 'conversation',
+        referenceId: conversationId,
+      });
+      return {
+        conversation: sanitizeConversationForCustomerPortal(escalated),
+        addedMessage: res.addedMessage,
+      };
+    }
+
+    return {
+      conversation: sanitizeConversationForCustomerPortal(res.conversation),
+      addedMessage: res.addedMessage,
+      aiTurn: res.aiTurn,
+    };
+  }
+
+  public async updateCustomerPortalConversationStatus(
+    portalCaller: V1CustomerPortalCallerContext,
+    conversationId: string,
+    patch: {
+      readonly status?: 'open' | 'resolved' | 'handoff_pending';
+      readonly action?: 'request_human_handoff' | 'mark_resolved';
+      readonly reason?: string;
+    },
+  ): Promise<V1ConversationRecord> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const conv = this.conversations.get(conversationId);
+    if (!conv) {
+      throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مورد نظر یافت نشد.');
+    }
+    if (conv.tenantId !== portalCaller.tenantId) {
+      throw new V1AuthError(
+        403,
+        'CROSS_TENANT_ACCESS_DENIED',
+        'دسترسی به گفتگوی مستأجر دیگر مجاز نیست.',
+      );
+    }
+    if (conv.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به گفتگوی مشتری دیگر مجاز نیست.',
+      );
+    }
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+    const nextStatus: V1ConversationStatus =
+      patch.action === 'request_human_handoff'
+        ? 'handoff_pending'
+        : patch.action === 'mark_resolved'
+          ? 'resolved'
+          : (patch.status ?? 'resolved');
+    const updated = await this.updateConversationStatus(sysCaller, conversationId, {
+      status: nextStatus,
+      handoffReason:
+        nextStatus === 'handoff_pending'
+          ? patch.reason?.trim() || 'درخواست مستقیم مشتری در درگاه مشتریان'
+          : undefined,
+    });
+    return sanitizeConversationForCustomerPortal(updated);
+  }
+
+  public async listCustomerPortalTickets(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1TicketRecord[]> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    return Array.from(this.tickets.values())
+      .filter(
+        (t) =>
+          t.tenantId === portalCaller.tenantId && t.customerId === portalCaller.customerId,
+      )
+      .map((t) => sanitizeTicketForCustomerPortal(t))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  public async createCustomerPortalTicket(
+    portalCaller: V1CustomerPortalCallerContext,
+    input: {
+      readonly title: string;
+      readonly description: string;
+      readonly category?: V1TicketCategory;
+      readonly priority?: V1Priority;
+      readonly linkedConversationId?: string | null;
+    },
+  ): Promise<V1TicketRecord> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    if (input.linkedConversationId) {
+      const linked = this.conversations.get(input.linkedConversationId);
+      if (
+        !linked ||
+        linked.tenantId !== portalCaller.tenantId ||
+        linked.customerId !== portalCaller.customerId
+      ) {
+        throw new V1AuthError(
+          403,
+          'CUSTOMER_OWNERSHIP_VIOLATION',
+          'گفتگوی مرتبط متعلق به این مشتری نیست.',
+        );
+      }
+    }
+
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+    const ticket = await this.createTicket(sysCaller, {
+      title: input.title,
+      description: input.description,
+      category: input.category ?? 'general_inquiry',
+      priority: input.priority ?? 'medium',
+      customerId: portalCaller.customerId,
+      customerName: portalCaller.fullName,
+      linkedConversationId: input.linkedConversationId ?? null,
+    });
+
+    this.pushNotificationInternal({
+      tenantId: portalCaller.tenantId,
+      recipientScope: 'operator',
+      recipientAppUserId: null,
+      recipientCustomerId: portalCaller.customerId,
+      category: 'ticket_update',
+      severity: 'info',
+      title: `تیکت جدید از درگاه مشتری (${ticket.ticketCode})`,
+      body: `${portalCaller.fullName}: ${ticket.title}`,
+      referenceType: 'ticket',
+      referenceId: ticket.id,
+    });
+
+    return sanitizeTicketForCustomerPortal(ticket);
+  }
+
+  public async replyCustomerPortalTicket(
+    portalCaller: V1CustomerPortalCallerContext,
+    ticketId: string,
+    input: {
+      readonly commentBody?: string;
+      readonly body?: string;
+      readonly status?: V1TicketStatus;
+      readonly reopenIfResolved?: boolean;
+    },
+  ): Promise<V1TicketRecord> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const existing = this.tickets.get(ticketId);
+    if (!existing) {
+      throw new V1AuthError(404, 'TICKET_NOT_FOUND', 'تیکت مورد نظر یافت نشد.');
+    }
+    if (existing.tenantId !== portalCaller.tenantId) {
+      throw new V1AuthError(
+        403,
+        'CROSS_TENANT_ACCESS_DENIED',
+        'دسترسی به تیکت مستأجر دیگر مجاز نیست.',
+      );
+    }
+    if (existing.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به تیکت مشتری دیگر مجاز نیست (نقض ایزولاسیون مالکیت مشتری).',
+      );
+    }
+
+    const commentText = (input.commentBody ?? input.body ?? '').trim();
+    const nowIso = new Date().toISOString();
+    const newEvents: V1TicketEventRecord[] = [...existing.events];
+    if (commentText) {
+      newEvents.push({
+        id: `tevt-${Date.now().toString(36)}-cr`,
+        tenantId: portalCaller.tenantId,
+        ticketId,
+        actorName: portalCaller.fullName,
+        eventType: 'customer_reply',
+        commentBody: commentText,
+        createdAt: nowIso,
+      });
+    }
+
+    const nextStatus: V1TicketStatus =
+      input.status ??
+      ((existing.status === 'resolved' ||
+        existing.status === 'closed' ||
+        existing.status === 'waiting_on_customer' ||
+        (existing.status as string) === 'waiting_customer') &&
+      input.reopenIfResolved !== false
+        ? 'in_progress'
+        : existing.status);
+
+    if (nextStatus !== existing.status) {
+      newEvents.push({
+        id: `tevt-${Date.now().toString(36)}-cs`,
+        tenantId: portalCaller.tenantId,
+        ticketId,
+        actorName: portalCaller.fullName,
+        eventType: nextStatus === 'resolved' ? 'resolved' : 'status_changed',
+        fromStatus: existing.status,
+        toStatus: nextStatus,
+        commentBody: `تغییر وضعیت توسط مشتری به ${nextStatus}`,
+        createdAt: nowIso,
+      });
+    }
+
+    const updated: V1TicketRecord = {
+      ...existing,
+      status: nextStatus,
+      updatedAt: nowIso,
+      events: newEvents,
+    };
+    this.tickets.set(ticketId, updated);
+
+    this.pushNotificationInternal({
+      tenantId: portalCaller.tenantId,
+      recipientScope: 'operator',
+      recipientAppUserId: null,
+      recipientCustomerId: portalCaller.customerId,
+      category: 'ticket_update',
+      severity: 'info',
+      title: `پاسخ جدید مشتری روی تیکت ${existing.ticketCode}`,
+      body: commentText || `وضعیت به ${updated.status} تغییر یافت.`,
+      referenceType: 'ticket',
+      referenceId: ticketId,
+    });
+
+    return sanitizeTicketForCustomerPortal(updated);
+  }
+
+  public async listCustomerPortalVoiceSessions(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1VoiceSessionRecord[]> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    return Array.from(this.voiceSessions.values())
+      .filter(
+        (v) =>
+          v.tenantId === portalCaller.tenantId &&
+          (v.customerPhone === portalCaller.phone || v.customerName === portalCaller.fullName),
+      )
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+
+  public async startCustomerPortalVoiceSession(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1VoiceSessionRecord> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+    return this.startVoiceSession(sysCaller, {
+      customerName: portalCaller.fullName,
+      customerPhone: portalCaller.phone,
+      direction: 'web_rtc',
+    });
+  }
+
+  public async processCustomerPortalVoiceTurn(
+    portalCaller: V1CustomerPortalCallerContext,
+    sessionId: string,
+    input: {
+      readonly spokenText: string;
+      readonly endSession?: boolean;
+    },
+  ): Promise<{
+    readonly session: V1VoiceSessionRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const existing = this.voiceSessions.get(sessionId);
+    if (!existing) {
+      throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی یافت نشد.');
+    }
+    if (existing.tenantId !== portalCaller.tenantId) {
+      throw new V1AuthError(
+        403,
+        'CROSS_TENANT_ACCESS_DENIED',
+        'دسترسی به نشست صوتی مستأجر دیگر مجاز نیست.',
+      );
+    }
+    if (
+      existing.customerName !== portalCaller.fullName &&
+      existing.customerPhone !== portalCaller.phone
+    ) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به نشست صوتی مشتری دیگر مجاز نیست.',
+      );
+    }
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+    return this.processVoiceTurn(sysCaller, sessionId, input);
+  }
+
+  public async listCustomerPortalNotifications(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1NotificationRecord[]> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    return Array.from(this.notifications.values())
+      .filter(
+        (n) =>
+          n.tenantId === portalCaller.tenantId &&
+          n.recipientScope === 'customer' &&
+          n.recipientCustomerId === portalCaller.customerId,
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public async markCustomerPortalNotificationRead(
+    portalCaller: V1CustomerPortalCallerContext,
+    notificationId: string,
+  ): Promise<V1NotificationRecord> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const nowIso = new Date().toISOString();
+    if (notificationId === 'all') {
+      let lastUpdated: V1NotificationRecord | null = null;
+      for (const [id, n] of this.notifications.entries()) {
+        if (
+          n.tenantId === portalCaller.tenantId &&
+          n.recipientScope === 'customer' &&
+          n.recipientCustomerId === portalCaller.customerId
+        ) {
+          const updated: V1NotificationRecord = { ...n, isRead: true, readAt: nowIso };
+          this.notifications.set(id, updated);
+          lastUpdated = updated;
+        }
+      }
+      if (lastUpdated) return lastUpdated;
+      return {
+        id: 'notif-portal-all',
+        tenantId: portalCaller.tenantId,
+        recipientScope: 'customer',
+        recipientAppUserId: null,
+        recipientCustomerId: portalCaller.customerId,
+        category: 'system',
+        severity: 'info',
+        title: 'همه اعلان‌ها خوانده شدند',
+        body: '',
+        referenceType: null,
+        referenceId: null,
+        isRead: true,
+        readAt: nowIso,
+        createdAt: nowIso,
+      };
+    }
+    const existing = this.notifications.get(notificationId);
+    if (!existing) {
+      throw new V1AuthError(404, 'NOTIFICATION_NOT_FOUND', 'اعلان مورد نظر یافت نشد.');
+    }
+    if (existing.tenantId !== portalCaller.tenantId) {
+      throw new V1AuthError(
+        403,
+        'CROSS_TENANT_ACCESS_DENIED',
+        'دسترسی به اعلان مستأجر دیگر مجاز نیست.',
+      );
+    }
+    if (
+      existing.recipientScope !== 'customer' ||
+      existing.recipientCustomerId !== portalCaller.customerId
+    ) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به اعلان مشتری دیگر مجاز نیست.',
+      );
+    }
+    const updated: V1NotificationRecord = {
+      ...existing,
+      isRead: true,
+      readAt: nowIso,
+    };
+    this.notifications.set(notificationId, updated);
     return updated;
   }
 
@@ -2540,7 +3959,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   /**
    * Uses caller's Firebase ID Token + Supabase Publishable Key (RLS-enforced) whenever available;
-   * otherwise uses server-only service-role after `assertCallerPermission` or for public gateway routes.
+   * NEVER silently falls back to service-role when a user-scoped caller token is provided.
+   * Only uses server-only service-role when `preferServiceRole === true` (e.g. verified public
+   * widget/portal gateways) or when `caller?.firebaseIdToken` is absent.
    */
   private getHeaders(
     caller?: V1CallerContext,
@@ -2554,8 +3975,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           supabaseUrl: scoped.supabaseUrl,
           headers: { ...scoped.headers, ...extra },
         };
-      } catch {
-        // Fall through to server-verified admin client when publishable key isn't present in server env
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'USER_SCOPE_CONFIG_ERROR';
+        throw new V1AuthError(
+          503,
+          'SUPABASE_USER_SCOPE_UNAVAILABLE',
+          `امکان ایجاد نشست RLS کاربر وجود ندارد و بازگشت خاموش به service_role مجاز نیست (SUPABASE_USER_SCOPE_UNAVAILABLE: ${detail}).`,
+        );
       }
     }
 
@@ -3508,7 +4934,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           tenant_id: caller.tenantId,
           ticket_id: ticketId,
           actor_name: caller.displayName,
-          event_type: 'internal_comment',
+          event_type:
+            patch.commentVisibility === 'public' ? 'customer_reply' : 'internal_comment',
           comment_body: patch.commentBody.trim(),
         }),
       });
@@ -3577,6 +5004,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'خطا در پردازش سند';
+      if (msg.includes('ERR_STORAGE_UPLOAD_FAILED')) {
+        throw new V1AuthError(502, 'STORAGE_UPLOAD_FAILED', msg);
+      }
       throw new V1AuthError(400, 'INGESTION_VALIDATION_FAILED', msg);
     }
 
@@ -3768,17 +5198,20 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   public async updateAssistantConfig(
     caller: V1CallerContext,
-    patch: Partial<Omit<V1AssistantConfigRecord, 'tenantId' | 'updatedAt'>>,
+    patch: Partial<Omit<V1AssistantConfigRecord, 'tenantId' | 'updatedAt'>> & {
+      readonly changeNote?: string;
+    },
   ): Promise<V1AssistantConfigRecord> {
     assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
     const existingRows = await this.restRequest<any[]>(
       `assistant_configurations?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
       { caller },
     );
+    const { changeNote, ...configPatch } = patch;
     const current = this.mapAssistantConfigRow(existingRows[0], caller.tenantId);
     const merged: V1AssistantConfigRecord = {
       ...current,
-      ...patch,
+      ...configPatch,
       tenantId: caller.tenantId,
       updatedAt: new Date().toISOString(),
     };
@@ -3802,6 +5235,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       updated_at: merged.updatedAt,
     };
 
+    let savedConfig: V1AssistantConfigRecord;
     if (existingRows[0]) {
       const rows = await this.restRequest<any[]>(
         `assistant_configurations?tenant_id=eq.${caller.tenantId}`,
@@ -3812,16 +5246,139 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           body: JSON.stringify(payload),
         },
       );
-      return this.mapAssistantConfigRow(rows[0], caller.tenantId);
+      savedConfig = this.mapAssistantConfigRow(rows[0], caller.tenantId);
+    } else {
+      const rows = await this.restRequest<any[]>('assistant_configurations', {
+        method: 'POST',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({ id: randomUUID(), ...payload }),
+      });
+      savedConfig = this.mapAssistantConfigRow(rows[0], caller.tenantId);
     }
 
-    const rows = await this.restRequest<any[]>('assistant_configurations', {
+    const verRows = await this.restRequest<any[]>(
+      `assistant_prompt_versions?tenant_id=eq.${caller.tenantId}&select=version_number&order=version_number.desc&limit=1`,
+      { caller },
+    );
+    const nextNum = Number(verRows[0]?.version_number ?? 0) + 1;
+    await this.restRequest<any[]>('assistant_prompt_versions', {
       method: 'POST',
       caller,
-      extraHeaders: { Prefer: 'return=representation' },
-      body: JSON.stringify({ id: randomUUID(), ...payload }),
+      body: JSON.stringify({
+        id: randomUUID(),
+        tenant_id: caller.tenantId,
+        version_number: nextNum,
+        version_label: `v1.${nextNum - 1}`,
+        assistant_name: savedConfig.assistantName,
+        persona_instructions: savedConfig.personaInstructions,
+        tone: savedConfig.tone,
+        confidence_threshold: savedConfig.confidenceThreshold,
+        strict_grounding_only: savedConfig.strictGroundingOnly,
+        price_disclosure_guardrail: savedConfig.priceDisclosureGuardrail,
+        prompt_injection_shield: savedConfig.promptInjectionShield,
+        auto_create_ticket_on_handoff: savedConfig.autoCreateTicketOnHandoff,
+        fallback_message: savedConfig.fallbackMessage,
+        escalation_triggers: [...savedConfig.escalationTriggers],
+        change_note:
+          (changeNote ?? '').trim() || `به‌روزرسانی پیکربندی دستیار به نسخه v1.${nextNum - 1}`,
+        created_by_name: caller.displayName,
+      }),
     });
-    return this.mapAssistantConfigRow(rows[0], caller.tenantId);
+
+    return savedConfig;
+  }
+
+  public async listAssistantPromptVersions(
+    caller: V1CallerContext,
+  ): Promise<V1AssistantPromptVersionRecord[]> {
+    assertCallerPermission(caller, 'knowledge.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `assistant_prompt_versions?tenant_id=eq.${caller.tenantId}&select=*&order=version_number.desc`,
+      { caller },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      versionNumber: Number(r.version_number),
+      versionLabel: r.version_label,
+      assistantName: r.assistant_name,
+      personaInstructions: r.persona_instructions,
+      tone: r.tone,
+      confidenceThreshold: Number(r.confidence_threshold),
+      strictGroundingOnly: Boolean(r.strict_grounding_only),
+      priceDisclosureGuardrail: Boolean(r.price_disclosure_guardrail),
+      promptInjectionShield: Boolean(r.prompt_injection_shield),
+      autoCreateTicketOnHandoff: Boolean(r.auto_create_ticket_on_handoff),
+      fallbackMessage: r.fallback_message,
+      escalationTriggers: Array.isArray(r.escalation_triggers) ? r.escalation_triggers : [],
+      changeNote: r.change_note ?? '',
+      createdByName: r.created_by_name ?? 'سیستم',
+      createdAt: r.created_at,
+    }));
+  }
+
+  public async rollbackAssistantPromptVersion(
+    caller: V1CallerContext,
+    versionIdOrNumber: number | string,
+  ): Promise<V1AssistantConfigRecord> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    const versions = await this.listAssistantPromptVersions(caller);
+    const target = versions.find(
+      (v) =>
+        v.versionNumber === Number(versionIdOrNumber) ||
+        v.id === String(versionIdOrNumber),
+    );
+    if (!target) {
+      throw new V1AuthError(
+        404,
+        'PROMPT_VERSION_NOT_FOUND',
+        `نسخهٔ پرامپت (${versionIdOrNumber}) یافت نشد.`,
+      );
+    }
+    return this.updateAssistantConfig(caller, {
+      assistantName: target.assistantName,
+      personaInstructions: target.personaInstructions,
+      tone: target.tone,
+      confidenceThreshold: target.confidenceThreshold,
+      strictGroundingOnly: target.strictGroundingOnly,
+      priceDisclosureGuardrail: target.priceDisclosureGuardrail,
+      promptInjectionShield: target.promptInjectionShield,
+      autoCreateTicketOnHandoff: target.autoCreateTicketOnHandoff,
+      fallbackMessage: target.fallbackMessage,
+      escalationTriggers: target.escalationTriggers,
+      changeNote: `بازگشت (Rollback) به نسخه ${target.versionLabel} (#${target.versionNumber})`,
+    });
+  }
+
+  public async listAiRuns(caller: V1CallerContext): Promise<V1AiRunRecord[]> {
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `ai_runs?tenant_id=eq.${caller.tenantId}&select=*&order=created_at.desc&limit=50`,
+      { caller },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      conversationId: r.conversation_id ?? null,
+      queryText: r.query_text,
+      normalizedQuery: r.normalized_query,
+      modelUsed: r.model_used,
+      providerMode: r.provider_mode as V1AiProviderMode,
+      providerError: r.provider_error ?? null,
+      confidence: r.confidence === null || r.confidence === undefined ? null : Number(r.confidence),
+      abstained: Boolean(r.abstained),
+      handoffTriggered: Boolean(r.handoff_triggered),
+      handoffReason: r.handoff_reason ?? null,
+      promptInjectionDetected: Boolean(r.prompt_injection_detected),
+      responseText: r.response_text,
+      citations: [],
+      createdTicketId: null,
+      latencyMs: Number(r.latency_ms ?? 0),
+      inputTokens: Number(r.input_tokens ?? 0),
+      outputTokens: Number(r.output_tokens ?? 0),
+      createdAt: r.created_at,
+    }));
   }
 
   public async runAiAssistantQuery(
@@ -4095,6 +5652,41 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       },
     );
     return this.mapWidgetInstallationRow(rows[0]);
+  }
+
+  public async getPublicWidgetConfigByKey(input: {
+    readonly publicWidgetKey: string;
+    readonly originDomain?: string;
+  }): Promise<{
+    readonly installation: V1PublicWidgetInstallationDto;
+    readonly allowedDomains: readonly string[];
+    readonly verifiedOrigin: string | null;
+  }> {
+    const key = (input.publicWidgetKey ?? '').trim();
+    if (!key) {
+      throw new V1AuthError(400, 'WIDGET_KEY_REQUIRED', 'کلید عمومی ویجت الزامی است.');
+    }
+    const instRows = await this.restRequest<any[]>(
+      `widget_installations?public_widget_key=eq.${encodeURIComponent(key)}&is_active=eq.true&select=*&limit=1`,
+      { preferServiceRole: true },
+    );
+    if (!instRows[0]) {
+      throw new V1AuthError(404, 'WIDGET_NOT_FOUND', 'کلید عمومی ویجت معتبر نیست یا غیرفعال است.');
+    }
+    const installation = this.mapWidgetInstallationRow(instRows[0]);
+    const cleanOrigin = input.originDomain ? normalizeOriginHostname(input.originDomain) : '';
+    if (cleanOrigin && !isWidgetOriginAllowed(installation.allowedDomains, cleanOrigin)) {
+      throw new V1AuthError(
+        403,
+        'WIDGET_ORIGIN_FORBIDDEN',
+        `دامنهٔ «${cleanOrigin}» در فهرست دامنه‌های مجاز این ویجت قرار ندارد.`,
+      );
+    }
+    return {
+      installation: sanitizePublicWidgetInstallation(installation),
+      allowedDomains: installation.allowedDomains,
+      verifiedOrigin: cleanOrigin || null,
+    };
   }
 
   public async createPublicWidgetSession(input: {
@@ -4839,6 +6431,798 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
 
     return merged;
+  }
+
+  public async updateTeamMember(
+    caller: V1CallerContext,
+    membershipId: string,
+    patch: Parameters<V1DomainRepository['updateTeamMember']>[2],
+  ): Promise<V1TeamMemberRecord> {
+    assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+
+    const rows = await this.restRequest<any[]>(
+      `memberships?id=eq.${encodeURIComponent(membershipId)}&select=id,tenant_id,status,role_id&limit=1`,
+      { caller },
+    );
+    const existing = rows[0];
+    if (!existing) {
+      throw new V1AuthError(404, 'MEMBERSHIP_NOT_FOUND', 'عضویت همکار مورد نظر یافت نشد.');
+    }
+    assertTenantBoundary(caller, existing.tenant_id);
+
+    const updatePayload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.status) {
+      updatePayload.status = patch.status;
+    }
+    if (patch.roleName) {
+      const roleRows = await this.restRequest<any[]>(
+        `roles?tenant_id=eq.${caller.tenantId}&name=eq.${encodeURIComponent(patch.roleName)}&select=id&limit=1`,
+        { caller },
+      );
+      if (!roleRows[0]) {
+        throw new V1AuthError(400, 'ROLE_NOT_FOUND_IN_TENANT', 'نقش مورد نظر در مستأجر یافت نشد.');
+      }
+      updatePayload.role_id = roleRows[0].id;
+    }
+
+    await this.restRequest<any[]>(
+      `memberships?id=eq.${encodeURIComponent(membershipId)}&tenant_id=eq.${caller.tenantId}`,
+      {
+        method: 'PATCH',
+        caller,
+        body: JSON.stringify(updatePayload),
+      },
+    );
+
+    const allMembers = await this.listTeamMembers(caller);
+    const updated = allMembers.find((m) => m.id === membershipId);
+    if (!updated) {
+      throw new V1AuthError(404, 'MEMBERSHIP_NOT_FOUND', 'عضویت همکار پس از بروزرسانی یافت نشد.');
+    }
+    return updated;
+  }
+
+  public async listOperatorNotifications(caller: V1CallerContext): Promise<V1NotificationRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `notifications?tenant_id=eq.${caller.tenantId}&recipient_scope=eq.operator&select=*&order=created_at.desc&limit=50`,
+      { caller },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      recipientScope: 'operator',
+      recipientType: 'operator',
+      recipientAppUserId: r.recipient_app_user_id ?? null,
+      recipientUserId: r.recipient_app_user_id ?? null,
+      recipientCustomerId: r.recipient_customer_id ?? null,
+      category: r.category,
+      severity: r.severity,
+      title: r.title,
+      body: r.body,
+      actionUrl: r.action_url ?? null,
+      referenceType: r.reference_type ?? null,
+      referenceId: r.reference_id ?? null,
+      isRead: Boolean(r.is_read),
+      readAt: r.read_at ?? null,
+      createdAt: r.created_at,
+    }));
+  }
+
+  public async markOperatorNotificationRead(
+    caller: V1CallerContext,
+    notificationId: string,
+  ): Promise<V1NotificationRecord> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const nowIso = new Date().toISOString();
+    const filter =
+      notificationId === 'all'
+        ? `notifications?tenant_id=eq.${caller.tenantId}&recipient_scope=eq.operator&is_read=eq.false`
+        : `notifications?id=eq.${encodeURIComponent(notificationId)}&tenant_id=eq.${caller.tenantId}&recipient_scope=eq.operator`;
+    const rows = await this.restRequest<any[]>(filter, {
+      method: 'PATCH',
+      caller,
+      extraHeaders: { Prefer: 'return=representation' },
+      body: JSON.stringify({ is_read: true, read_at: nowIso }),
+    });
+    const r = rows[0];
+    return {
+      id: r?.id ?? notificationId,
+      tenantId: caller.tenantId,
+      recipientScope: 'operator',
+      recipientType: 'operator',
+      recipientAppUserId: r?.recipient_app_user_id ?? null,
+      recipientCustomerId: r?.recipient_customer_id ?? null,
+      category: r?.category ?? 'system',
+      severity: r?.severity ?? 'info',
+      title: r?.title ?? 'اعلان خوانده شد',
+      body: r?.body ?? '',
+      referenceType: r?.reference_type ?? null,
+      referenceId: r?.reference_id ?? null,
+      isRead: true,
+      readAt: nowIso,
+      createdAt: r?.created_at ?? nowIso,
+    };
+  }
+
+  public async getProductHealthReadinessMatrix(
+    caller: V1CallerContext,
+  ): Promise<V1ProductHealthReadinessMatrix> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const [docs, widgetInstallation, convs, tickets] = await Promise.all([
+      this.listKnowledgeDocuments(caller),
+      this.getWidgetInstallation(caller).catch(() => null),
+      this.listConversations(caller).catch(() => []),
+      this.listTickets(caller).catch(() => []),
+    ]);
+    const publishedDocs = docs.filter(
+      (d) => d.status === 'published' && d.approvalState === 'published',
+    );
+    const totalChunksCount = publishedDocs.reduce((acc, d) => acc + d.chunkCount, 0);
+    return buildProductHealthReadinessMatrix({
+      tenantId: caller.tenantId,
+      runtimeMode: 'live_supabase',
+      env: this.env,
+      publishedDocs,
+      totalChunksCount,
+      widgetInstallation,
+      totalConversationsCount: convs.length,
+      totalTicketsCount: tickets.length,
+    });
+  }
+
+  private createInternalPortalGatewayCaller(
+    tenantId: string,
+    fullName: string,
+    email?: string,
+    firebaseUid = 'portal-public-gateway',
+  ): V1CallerContext {
+    return {
+      tenantId,
+      appUserId: 'portal-public-gateway',
+      firebaseUid,
+      email: email ?? null,
+      displayName: fullName,
+      roleName: 'support_agent',
+      permissions: ROLE_PERMISSION_MATRIX.support_agent,
+      isSandboxMode: false,
+    };
+  }
+
+  private mapPortalAccountRow(r: any): V1CustomerPortalAccountRecord {
+    const notifPrefs = r.notification_preferences_json ?? r.notification_preferences ?? {};
+    const consentPrefs = r.consent_preferences_json ?? {};
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      customerId: r.customer_id,
+      appUserId: r.app_user_id ?? null,
+      firebaseUid: r.firebase_uid,
+      email: r.email ?? '',
+      phone: r.phone ?? '',
+      fullName: r.full_name ?? 'مشتری پرتال',
+      companyName: r.company_name ?? '',
+      status: r.status ?? 'active',
+      locale: r.locale ?? 'fa-IR',
+      preferredLanguage: 'fa-IR',
+      timezone: r.timezone ?? 'Asia/Tehran',
+      notificationPreferences: {
+        emailReplies: notifPrefs.emailReplies ?? true,
+        inAppReplies: notifPrefs.inAppReplies ?? true,
+        ticketStatusUpdates: notifPrefs.ticketStatusUpdates ?? true,
+        emailAlerts: notifPrefs.emailAlerts ?? true,
+        smsAlerts: notifPrefs.smsAlerts ?? true,
+        inAppAlerts: notifPrefs.inAppAlerts ?? true,
+      },
+      consentPreferences: {
+        aiConversationStorage: consentPrefs.aiConversationStorage ?? true,
+        voiceTranscriptStorage: consentPrefs.voiceTranscriptStorage ?? true,
+        marketingFollowup: consentPrefs.marketingFollowup ?? false,
+      },
+      recordingConsent: Boolean(r.recording_consent ?? true),
+      privacyConsent: Boolean(r.privacy_consent ?? true),
+      deletionRequestedAt: r.deletion_requested_at ?? null,
+      lastSeenAt: r.last_seen_at ?? r.updated_at,
+      lastLoginAt: r.last_login_at ?? r.last_seen_at ?? r.updated_at,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  public async associateOrGetCustomerPortalOverview(input: {
+    readonly tenantId: string;
+    readonly firebaseUid: string;
+    readonly customerId?: string;
+    readonly firebaseIdToken?: string;
+    readonly email?: string;
+    readonly phone?: string;
+    readonly fullName?: string;
+    readonly companyName?: string;
+    readonly city?: string;
+  }): Promise<V1CustomerPortalOverviewDto> {
+    const tenantId = (input.tenantId ?? '').trim() || DEFAULT_SANDBOX_TENANT_ID;
+    const firebaseUid = (input.firebaseUid ?? '').trim();
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      tenantId,
+      input.fullName ?? 'مشتری پرتال',
+      input.email,
+      firebaseUid,
+    );
+    const accountRows = await this.restRequest<any[]>(
+      `customer_portal_accounts?tenant_id=eq.${tenantId}&firebase_uid=eq.${encodeURIComponent(firebaseUid)}&select=*&limit=1`,
+      { preferServiceRole: true },
+    );
+
+    let accountRow = accountRows[0];
+    let customerId: string = accountRow?.customer_id ?? input.customerId ?? '';
+
+    const existingCustomers = await this.restRequest<any[]>(
+      `customers?tenant_id=eq.${tenantId}&deleted_at=is.null&select=*`,
+      { preferServiceRole: true },
+    );
+    let customerRow =
+      (customerId ? existingCustomers.find((c) => c.id === customerId) : undefined) ??
+      existingCustomers.find(
+        (c) =>
+          (input.email &&
+            String(c.email ?? '').toLowerCase() === input.email.toLowerCase()) ||
+          (input.phone && String(c.phone ?? '') === input.phone),
+      );
+
+    if (!customerRow) {
+      const createdCustomer = await this.createCustomer(gatewayCaller, {
+        fullName: input.fullName || 'مشتری پرتال آراسب دیزل',
+        companyName: input.companyName || 'مشتری پرتال آنلاین',
+        phone: input.phone || '09120000000',
+        email: input.email,
+        city: input.city || 'تهران',
+        segment: 'owner_operator',
+        leadStage: 'qualified',
+        interestedProduct: 'محصولات و خدمات پس از فروش آراسب دیزل',
+        tags: ['پرتال مشتری'],
+        notesSummary: 'حساب کاربری ایجادشده از طریق پرتال مشتریان (Application B)',
+      });
+      customerId = createdCustomer.id;
+      const reloaded = await this.restRequest<any[]>(
+        `customers?id=eq.${encodeURIComponent(customerId)}&select=*&limit=1`,
+        { preferServiceRole: true },
+      );
+      customerRow = reloaded[0];
+    } else {
+      customerId = customerRow.id;
+    }
+
+    if (!accountRow) {
+      const createdAccRows = await this.restRequest<any[]>('customer_portal_accounts', {
+        method: 'POST',
+        preferServiceRole: true,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          id: randomUUID(),
+          tenant_id: tenantId,
+          customer_id: customerId,
+          firebase_uid: firebaseUid,
+          email: (input.email ?? customerRow.email ?? '').toLowerCase(),
+          phone: input.phone || customerRow.phone || '',
+          status: 'active',
+        }),
+      });
+      accountRow = createdAccRows[0];
+    }
+
+    const account = this.mapPortalAccountRow({
+      ...accountRow,
+      full_name: accountRow.full_name ?? customerRow.full_name,
+      company_name: accountRow.company_name ?? customerRow.company_name,
+    });
+    const customer = this.mapCustomerRow(customerRow);
+    const resolvedPortalCaller: V1CustomerPortalCallerContext = {
+      tenantId,
+      portalAccountId: account.id,
+      customerId: customer.id,
+      firebaseUid: account.firebaseUid,
+      email: account.email,
+      phone: account.phone,
+      fullName: account.fullName,
+      companyName: account.companyName,
+      isSandboxMode: false,
+    };
+
+    const [conversations, tickets, notifications, voiceSessions, settings] = await Promise.all([
+      this.listCustomerPortalConversations(resolvedPortalCaller),
+      this.listCustomerPortalTickets(resolvedPortalCaller),
+      this.listCustomerPortalNotifications(resolvedPortalCaller),
+      this.listCustomerPortalVoiceSessions(resolvedPortalCaller),
+      this.getWorkspaceSettings(gatewayCaller),
+    ]);
+
+    const openConversationsCount = conversations.filter(
+      (c) => c.status !== 'resolved' && c.status !== 'closed',
+    ).length;
+    const openTicketsCount = tickets.filter(
+      (t) => t.status !== 'resolved' && t.status !== 'closed',
+    ).length;
+    const resolvedTicketsCount = tickets.filter(
+      (t) => t.status === 'resolved' || t.status === 'closed',
+    ).length;
+    const unreadNotificationsCount = notifications.filter((n) => !n.isRead).length;
+
+    return {
+      account,
+      customer,
+      tenantDisplayNameFa: settings.displayNameFa,
+      supportPhone: settings.supportPhone,
+      supportEmail: settings.supportEmail,
+      workingHoursFa: settings.workingHoursFa,
+      tenantBranding: {
+        tenantId: settings.tenantId,
+        tenantSlug: settings.tenantSlug,
+        displayNameFa: settings.displayNameFa,
+        supportPhone: settings.supportPhone,
+        supportEmail: settings.supportEmail,
+        workingHoursFa: settings.workingHoursFa,
+      },
+      stats: {
+        activeConversationsCount: openConversationsCount,
+        openConversationsCount,
+        totalConversationsCount: conversations.length,
+        openTicketsCount,
+        resolvedTicketsCount,
+        totalTicketsCount: tickets.length,
+        unreadNotificationsCount,
+        voiceSessionsCount: voiceSessions.length,
+      },
+      recentConversations: conversations.slice(0, 5),
+      recentTickets: tickets.slice(0, 5),
+      unreadNotifications: notifications.filter((n) => !n.isRead).slice(0, 5),
+    };
+  }
+
+  public async updateCustomerPortalProfile(
+    portalCaller: V1CustomerPortalCallerContext,
+    patch: Parameters<V1DomainRepository['updateCustomerPortalProfile']>[1],
+  ): Promise<V1CustomerPortalOverviewDto> {
+    const overview = await this.associateOrGetCustomerPortalOverview({
+      tenantId: portalCaller.tenantId,
+      firebaseUid: portalCaller.firebaseUid,
+      customerId: portalCaller.customerId,
+      email: portalCaller.email,
+      phone: portalCaller.phone,
+      fullName: portalCaller.fullName,
+      companyName: portalCaller.companyName,
+    });
+    const current = overview.account;
+    const nowIso = new Date().toISOString();
+
+    const nextFullName = patch.fullName?.trim() || current.fullName;
+    const nextCompanyName =
+      patch.companyName !== undefined ? patch.companyName.trim() : current.companyName;
+    const nextPhone = patch.phone?.trim() || current.phone;
+    const nextNotif = patch.notificationPreferences
+      ? { ...current.notificationPreferences, ...patch.notificationPreferences }
+      : current.notificationPreferences;
+
+    await this.restRequest<any[]>(
+      `customer_portal_accounts?id=eq.${encodeURIComponent(current.id)}&tenant_id=eq.${portalCaller.tenantId}`,
+      {
+        method: 'PATCH',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          phone: nextPhone,
+          notification_preferences: nextNotif,
+          recording_consent:
+            patch.recordingConsent !== undefined
+              ? patch.recordingConsent
+              : current.recordingConsent,
+          privacy_consent:
+            patch.privacyConsent !== undefined ? patch.privacyConsent : current.privacyConsent,
+          updated_at: nowIso,
+        }),
+      },
+    );
+
+    await this.restRequest<any[]>(
+      `customers?id=eq.${encodeURIComponent(current.customerId)}&tenant_id=eq.${portalCaller.tenantId}`,
+      {
+        method: 'PATCH',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          full_name: nextFullName,
+          company_name: nextCompanyName,
+          phone: nextPhone,
+          updated_at: nowIso,
+        }),
+      },
+    );
+
+    return this.associateOrGetCustomerPortalOverview({
+      tenantId: portalCaller.tenantId,
+      firebaseUid: portalCaller.firebaseUid,
+      customerId: current.customerId,
+    });
+  }
+
+  public async listCustomerPortalConversations(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1ConversationRecord[]> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const all = await this.listConversations(gatewayCaller);
+    return all
+      .filter((c) => c.customerId === portalCaller.customerId)
+      .map((c) => sanitizeConversationForCustomerPortal(c));
+  }
+
+  public async createCustomerPortalConversation(
+    portalCaller: V1CustomerPortalCallerContext,
+    input: Parameters<V1DomainRepository['createCustomerPortalConversation']>[1],
+  ): Promise<{
+    readonly conversation: V1ConversationRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const created = await this.createConversation(gatewayCaller, {
+      customerId: portalCaller.customerId,
+      customerName: portalCaller.fullName,
+      customerCompany: portalCaller.companyName,
+      customerPhone: portalCaller.phone,
+      subject: input.subject,
+      channel: 'customer_portal',
+      priority: input.priority ?? 'medium',
+      initialMessage: input.initialMessage,
+      autoAiReply: true,
+    });
+    return {
+      conversation: sanitizeConversationForCustomerPortal(created.conversation),
+      aiTurn: created.aiTurn,
+    };
+  }
+
+  public async appendCustomerPortalMessage(
+    portalCaller: V1CustomerPortalCallerContext,
+    conversationId: string,
+    input: { readonly body: string; readonly requestHumanHandoff?: boolean },
+  ): Promise<{
+    readonly conversation: V1ConversationRecord;
+    readonly addedMessage: V1MessageRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const existing = await this.getConversationByIdInternal(
+      portalCaller.tenantId,
+      conversationId,
+      gatewayCaller,
+    );
+    if (!existing) {
+      throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مورد نظر یافت نشد.');
+    }
+    if (existing.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'شما تنها مجاز به مشاهده و ارسال پیام در گفتگوهای متعلق به حساب خود هستید.',
+      );
+    }
+
+    const res = await this.appendConversationMessage(gatewayCaller, conversationId, {
+      senderType: 'customer',
+      senderName: portalCaller.fullName,
+      body: input.body,
+      isInternalNote: false,
+      triggerAiReply: !input.requestHumanHandoff && existing.status !== 'human_assigned',
+    });
+
+    if (input.requestHumanHandoff) {
+      const escalated = await this.updateConversationStatus(gatewayCaller, conversationId, {
+        status: 'handoff_pending',
+        handoffReason: 'درخواست مستقیم مشتری در درگاه مشتریان',
+      });
+      return {
+        conversation: sanitizeConversationForCustomerPortal(escalated),
+        addedMessage: res.addedMessage,
+      };
+    }
+
+    return {
+      conversation: sanitizeConversationForCustomerPortal(res.conversation),
+      addedMessage: res.addedMessage,
+      aiTurn: res.aiTurn,
+    };
+  }
+
+  public async updateCustomerPortalConversationStatus(
+    portalCaller: V1CustomerPortalCallerContext,
+    conversationId: string,
+    patch: {
+      readonly status?: 'open' | 'resolved' | 'handoff_pending';
+      readonly action?: 'request_human_handoff' | 'mark_resolved';
+      readonly reason?: string;
+    },
+  ): Promise<V1ConversationRecord> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const existing = await this.getConversationByIdInternal(
+      portalCaller.tenantId,
+      conversationId,
+      gatewayCaller,
+    );
+    if (!existing) {
+      throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مورد نظر یافت نشد.');
+    }
+    if (existing.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به گفتگوی سایر مشتریان مجاز نیست.',
+      );
+    }
+
+    const nextStatus: V1ConversationStatus =
+      patch.action === 'request_human_handoff'
+        ? 'handoff_pending'
+        : patch.action === 'mark_resolved'
+          ? 'resolved'
+          : (patch.status ?? 'resolved');
+    const updated = await this.updateConversationStatus(gatewayCaller, conversationId, {
+      status: nextStatus,
+      handoffReason:
+        nextStatus === 'handoff_pending'
+          ? patch.reason?.trim() || 'درخواست مستقیم مشتری برای گفتگو با کارشناس انسانی'
+          : null,
+    });
+    return sanitizeConversationForCustomerPortal(updated);
+  }
+
+  public async listCustomerPortalTickets(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1TicketRecord[]> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const all = await this.listTickets(gatewayCaller);
+    return all
+      .filter((t) => t.customerId === portalCaller.customerId)
+      .map((t) => sanitizeTicketForCustomerPortal(t));
+  }
+
+  public async createCustomerPortalTicket(
+    portalCaller: V1CustomerPortalCallerContext,
+    input: Parameters<V1DomainRepository['createCustomerPortalTicket']>[1],
+  ): Promise<V1TicketRecord> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    if (input.linkedConversationId) {
+      const conv = await this.getConversationByIdInternal(
+        portalCaller.tenantId,
+        input.linkedConversationId,
+        gatewayCaller,
+      );
+      if (conv && conv.customerId !== portalCaller.customerId) {
+        throw new V1AuthError(
+          403,
+          'CUSTOMER_OWNERSHIP_VIOLATION',
+          'امکان اتصال تیکت به گفتگوی متعلق به مشتری دیگر وجود ندارد.',
+        );
+      }
+    }
+
+    const ticket = await this.createTicket(gatewayCaller, {
+      title: input.title,
+      description: input.description,
+      category: input.category,
+      priority: input.priority ?? 'medium',
+      customerId: portalCaller.customerId,
+      customerName: portalCaller.fullName,
+      linkedConversationId: input.linkedConversationId ?? null,
+    });
+    return sanitizeTicketForCustomerPortal(ticket);
+  }
+
+  public async replyCustomerPortalTicket(
+    portalCaller: V1CustomerPortalCallerContext,
+    ticketId: string,
+    input: {
+      readonly commentBody?: string;
+      readonly body?: string;
+      readonly status?: V1TicketStatus;
+      readonly reopenIfResolved?: boolean;
+    },
+  ): Promise<V1TicketRecord> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const allTickets = await this.listTickets(gatewayCaller);
+    const existing = allTickets.find((t) => t.id === ticketId);
+    if (!existing) {
+      throw new V1AuthError(404, 'TICKET_NOT_FOUND', 'تیکت مورد نظر یافت نشد.');
+    }
+    if (existing.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'شما تنها مجاز به ثبت پاسخ روی تیکت‌های متعلق به خود هستید.',
+      );
+    }
+
+    const comment = (input.commentBody ?? input.body ?? '').trim();
+    if (!comment && !input.status) {
+      throw new V1AuthError(400, 'EMPTY_TICKET_REPLY', 'متن پاسخ تیکت نمی‌تواند خالی باشد.');
+    }
+
+    const nextStatus: V1TicketStatus =
+      input.status ??
+      ((existing.status === 'resolved' ||
+        existing.status === 'closed' ||
+        existing.status === 'waiting_on_customer' ||
+        (existing.status as string) === 'waiting_customer') &&
+      input.reopenIfResolved !== false
+        ? 'in_progress'
+        : existing.status);
+
+    const updated = await this.updateTicket(gatewayCaller, ticketId, {
+      status: nextStatus,
+      commentBody: comment || undefined,
+      commentVisibility: 'public',
+    });
+    return sanitizeTicketForCustomerPortal(updated);
+  }
+
+  public async listCustomerPortalVoiceSessions(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1VoiceSessionRecord[]> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const all = await this.listVoiceSessions(gatewayCaller);
+    return all.filter(
+      (vs) =>
+        vs.customerName === portalCaller.fullName ||
+        (portalCaller.phone && vs.customerPhone === portalCaller.phone),
+    );
+  }
+
+  public async startCustomerPortalVoiceSession(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1VoiceSessionRecord> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    return this.startVoiceSession(gatewayCaller, {
+      customerName: portalCaller.fullName,
+      customerPhone: portalCaller.phone || '09120000000',
+      direction: 'inbound',
+    });
+  }
+
+  public async processCustomerPortalVoiceTurn(
+    portalCaller: V1CustomerPortalCallerContext,
+    sessionId: string,
+    input: { readonly spokenText: string; readonly endSession?: boolean },
+  ): Promise<{
+    readonly session: V1VoiceSessionRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  }> {
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const sessions = await this.listVoiceSessions(gatewayCaller);
+    const existing = sessions.find((s) => s.id === sessionId);
+    if (!existing) {
+      throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
+    }
+    if (
+      existing.customerName !== portalCaller.fullName &&
+      (!portalCaller.phone || existing.customerPhone !== portalCaller.phone)
+    ) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_OWNERSHIP_VIOLATION',
+        'دسترسی به نشست صوتی سایر مشتریان مجاز نیست.',
+      );
+    }
+    return this.processVoiceTurn(gatewayCaller, sessionId, input);
+  }
+
+  public async listCustomerPortalNotifications(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1NotificationRecord[]> {
+    const rows = await this.restRequest<any[]>(
+      `notifications?tenant_id=eq.${portalCaller.tenantId}&recipient_scope=eq.customer&recipient_customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&select=*&order=created_at.desc&limit=50`,
+      { preferServiceRole: true },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      recipientScope: 'customer',
+      recipientType: 'customer_portal',
+      recipientAppUserId: r.recipient_app_user_id ?? null,
+      recipientUserId: r.recipient_app_user_id ?? null,
+      recipientCustomerId: r.recipient_customer_id ?? null,
+      category: r.category,
+      severity: r.severity,
+      title: r.title,
+      body: r.body,
+      actionUrl: r.action_url ?? null,
+      referenceType: r.reference_type ?? null,
+      referenceId: r.reference_id ?? null,
+      isRead: Boolean(r.is_read),
+      readAt: r.read_at ?? null,
+      createdAt: r.created_at,
+    }));
+  }
+
+  public async markCustomerPortalNotificationRead(
+    portalCaller: V1CustomerPortalCallerContext,
+    notificationId: string,
+  ): Promise<V1NotificationRecord> {
+    const nowIso = new Date().toISOString();
+    const filter =
+      notificationId === 'all'
+        ? `notifications?tenant_id=eq.${portalCaller.tenantId}&recipient_scope=eq.customer&recipient_customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&is_read=eq.false`
+        : `notifications?id=eq.${encodeURIComponent(notificationId)}&tenant_id=eq.${portalCaller.tenantId}&recipient_scope=eq.customer&recipient_customer_id=eq.${encodeURIComponent(portalCaller.customerId)}`;
+    const rows = await this.restRequest<any[]>(filter, {
+      method: 'PATCH',
+      preferServiceRole: true,
+      extraHeaders: { Prefer: 'return=representation' },
+      body: JSON.stringify({ is_read: true, read_at: nowIso }),
+    });
+    const r = rows[0];
+    return {
+      id: r?.id ?? notificationId,
+      tenantId: portalCaller.tenantId,
+      recipientScope: 'customer',
+      recipientType: 'customer_portal',
+      recipientAppUserId: null,
+      recipientCustomerId: portalCaller.customerId,
+      category: r?.category ?? 'system',
+      severity: r?.severity ?? 'info',
+      title: r?.title ?? 'اعلان خوانده شد',
+      body: r?.body ?? '',
+      referenceType: r?.reference_type ?? null,
+      referenceId: r?.reference_id ?? null,
+      isRead: true,
+      readAt: nowIso,
+      createdAt: r?.created_at ?? nowIso,
+    };
   }
 }
 

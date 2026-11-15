@@ -22,7 +22,17 @@ export type OperatorNavKey =
   | 'voice'
   | 'team'
   | 'settings'
+  | 'health'
   | 'identity';
+
+export type CustomerPortalNavKey =
+  | 'home'
+  | 'ai_chat'
+  | 'voice'
+  | 'conversations'
+  | 'tickets'
+  | 'notifications'
+  | 'profile';
 
 export type WorkspaceDataOrigin = 'live_empty_or_pending' | 'dev_sample_fixtures';
 

@@ -47,6 +47,12 @@ function radmuxLocalApiHealthPlugin(): Plugin {
   return {
     name: 'radmux-local-api-health',
     configureServer(server) {
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        process.env.RADMUX_ENABLE_V1_SANDBOX === undefined
+      ) {
+        process.env.RADMUX_ENABLE_V1_SANDBOX = 'true';
+      }
       attachMiddleware(server.middlewares);
     },
     configurePreviewServer(previewServer) {

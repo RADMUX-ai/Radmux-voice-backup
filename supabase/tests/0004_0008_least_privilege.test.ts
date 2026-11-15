@@ -18,6 +18,7 @@ const EXPECTED_MIGRATIONS = [
   '20261109082544_u0_2_postgres_default_table_privilege_hardening.sql',
   '20261115000000_v1_domain_crm_conversations_tickets_rag_ai_widget_voice.sql',
   '20261115010000_v1_least_privilege_and_security_remediation.sql',
+  '20261115020000_v1_customer_portal_notifications_and_readiness.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -82,13 +83,13 @@ test('7. Migration 0008 is the recorded idempotent postgres default-table ACL ha
   assert.doesNotMatch(sql, /ALTER\s+DEFAULT\s+PRIVILEGES\s+FOR\s+ROLE\s+supabase_admin/i);
 });
 
-test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 30 tables, and performs no mutations', () => {
+test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 33 tables, and performs no mutations', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
   const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
   assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(sql.trim(), /ROLLBACK;\s*$/i);
-  assert.match(sql, /v_table_count\s*<>\s*30/);
+  assert.match(sql, /v_table_count\s*<>\s*33/);
   assert.doesNotMatch(
     withoutStringLiterals,
     /^\s*(INSERT\s+INTO|UPDATE\b|DELETE\s+FROM|DROP\b|ALTER\b|CREATE\b)/im
@@ -112,4 +113,15 @@ test('10. V1 domain security and RLS SQL test suite is transaction-bounded and t
   assert.match(sql, /match_tenant_knowledge_chunks/);
   assert.match(sql, /widget_sessions/);
   assert.match(sql, /ai_response_evidence/);
+  assert.match(sql, /customer_portal_accounts/);
+  assert.match(sql, /notifications/);
+});
+
+test('11. V1 customer portal, notifications, and prompt versions migration enforces RLS and least privilege', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[10]), 'utf8');
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.customer_portal_accounts/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.notifications/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.assistant_prompt_versions/i);
+  assert.match(sql, /ALTER TABLE public\.customer_portal_accounts FORCE ROW LEVEL SECURITY/i);
+  assert.match(sql, /REVOKE UPDATE, DELETE ON TABLE public\.assistant_prompt_versions FROM PUBLIC, anon, authenticated/i);
 });

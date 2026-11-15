@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   ConversationPriority,
   OperatorNavKey,
+  SupportTicketRecord,
   TicketLifecycleStatus,
 } from '../../types/workspace.ts';
 import { SAMPLE_TICKETS } from '../fixtures/arasb-sample-data.ts';
@@ -15,6 +16,12 @@ import {
   ApiContractPendingBanner,
   EmptyWorkspaceState,
 } from '../../components/feedback/WorkspaceStates.tsx';
+import {
+  createV1TicketApi,
+  fetchV1Tickets,
+  updateV1TicketApi,
+  type V1TicketServerDto,
+} from '../../lib/api/v1-client.ts';
 
 const TICKET_STATUS_TABS: readonly {
   id: TicketLifecycleStatus | 'all';
@@ -30,40 +37,126 @@ const TICKET_STATUS_TABS: readonly {
   { id: 'closed', labelFa: 'بسته‌شده' },
 ];
 
+function mapServerTicketToUiRecord(srv: V1TicketServerDto): SupportTicketRecord {
+  const mappedPriority: ConversationPriority =
+    srv.priority === 'critical'
+      ? 'urgent'
+      : srv.priority === 'high'
+        ? 'high'
+        : srv.priority === 'low'
+          ? 'low'
+          : 'normal';
+
+  return {
+    id: srv.id,
+    code: srv.ticketCode,
+    titleFa: srv.title,
+    descriptionFa: srv.description,
+    customerId: srv.customerId ?? 'cust-arasb-101',
+    customerNameFa: srv.customerName,
+    customerCompanyFa: 'مشتری ارس‌ب دیزل',
+    priority: mappedPriority,
+    status: srv.status as TicketLifecycleStatus,
+    assignedAgentFa: srv.assigneeName,
+    createdAtFa: new Date(srv.createdAt).toLocaleDateString('fa-IR'),
+    updatedAtFa: new Date(srv.updatedAt).toLocaleTimeString('fa-IR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    dueDateFa: new Date(srv.slaDueAt).toLocaleDateString('fa-IR'),
+    relatedConversationCode: srv.linkedConversationId ?? 'CONV-PORTAL',
+    categoryFa: srv.category,
+    history: srv.events.map((ev) => ({
+      id: ev.id,
+      timestampFa: new Date(ev.createdAt).toLocaleTimeString('fa-IR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      actorFa: ev.actorName,
+      actionFa: ev.commentBody || `رویداد: ${ev.eventType}`,
+      visibility: ev.eventType === 'internal_comment' ? 'internal' : 'public',
+    })),
+  };
+}
+
 export function TicketsManagementSection(props: {
   demoFixturesEnabled: boolean;
   isDevRuntime: boolean;
   onEnableSampleFixtures: () => void;
   onNavigate: (target: OperatorNavKey) => void;
+  idToken?: string | null;
 }) {
-  const { demoFixturesEnabled, isDevRuntime, onEnableSampleFixtures, onNavigate } = props;
+  const { demoFixturesEnabled, isDevRuntime, onEnableSampleFixtures, onNavigate, idToken } =
+    props;
 
   const [statusFilter, setStatusFilter] = useState<TicketLifecycleStatus | 'all'>('all');
   const [priorityFilter, setPriorityFilter] = useState<ConversationPriority | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [liveTickets, setLiveTickets] = useState<readonly SupportTicketRecord[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string>(
     SAMPLE_TICKETS[0]?.id ?? '',
   );
+  const [showCreateForm, setShowCreateForm] = useState<boolean>(false);
+  const [newTitle, setNewTitle] = useState<string>('');
+  const [newCustomerName, setNewCustomerName] = useState<string>('');
+  const [newDescription, setNewDescription] = useState<string>('');
+  const [commentInput, setCommentInput] = useState<string>('');
+  const [commentVisibility, setCommentVisibility] = useState<'public' | 'internal'>(
+    'public',
+  );
+  const [actionBusy, setActionBusy] = useState<boolean>(false);
+  const [successToast, setSuccessToast] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<{
     endpoint: string;
     explanationFa: string;
   } | null>(null);
 
+  const refreshLiveTickets = useCallback(async () => {
+    try {
+      const rows = await fetchV1Tickets(idToken);
+      const mapped = rows.map(mapServerTicketToUiRecord);
+      setLiveTickets(mapped);
+      if (mapped.length > 0) {
+        setSelectedTicketId((prev) =>
+          prev && mapped.some((t) => t.id === prev) ? prev : mapped[0].id,
+        );
+      }
+    } catch {
+      // Keep fixture fallback if offline
+    }
+  }, [idToken]);
+
+  useEffect(() => {
+    void refreshLiveTickets();
+  }, [refreshLiveTickets]);
+
+  const combinedTickets = useMemo(() => {
+    if (liveTickets.length > 0 && !demoFixturesEnabled) {
+      return liveTickets;
+    }
+    if (demoFixturesEnabled) {
+      const liveIds = new Set(liveTickets.map((t) => t.id));
+      return [
+        ...liveTickets,
+        ...SAMPLE_TICKETS.filter((t) => !liveIds.has(t.id)),
+      ];
+    }
+    return [];
+  }, [liveTickets, demoFixturesEnabled]);
+
   const statusCounts = useMemo(
-    () => countTicketsByStatus(demoFixturesEnabled ? SAMPLE_TICKETS : []),
-    [demoFixturesEnabled],
+    () => countTicketsByStatus(combinedTickets),
+    [combinedTickets],
   );
 
   const filteredTickets = useMemo(
     () =>
-      demoFixturesEnabled
-        ? filterTickets(SAMPLE_TICKETS, {
-            status: statusFilter,
-            priority: priorityFilter,
-            searchQuery,
-          })
-        : [],
-    [demoFixturesEnabled, statusFilter, priorityFilter, searchQuery],
+      filterTickets(combinedTickets, {
+        status: statusFilter,
+        priority: priorityFilter,
+        searchQuery,
+      }),
+    [combinedTickets, statusFilter, priorityFilter, searchQuery],
   );
 
   const activeTicket = useMemo(
@@ -74,7 +167,72 @@ export function TicketsManagementSection(props: {
     [filteredTickets, selectedTicketId],
   );
 
-  if (!demoFixturesEnabled) {
+  const handleCreateTicketSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim() || !newCustomerName.trim() || actionBusy) return;
+    setActionBusy(true);
+    setSuccessToast(null);
+    setPendingNotice(null);
+    try {
+      const created = await createV1TicketApi(
+        {
+          title: newTitle.trim(),
+          customerName: newCustomerName.trim(),
+          description: newDescription.trim(),
+          priority: 'medium',
+        },
+        idToken,
+      );
+      setNewTitle('');
+      setNewCustomerName('');
+      setNewDescription('');
+      setShowCreateForm(false);
+      await refreshLiveTickets();
+      setSelectedTicketId(created.id);
+      setSuccessToast(`تیکت جدید با کد ${created.ticketCode} در سرور ثبت شد.`);
+    } catch (err) {
+      setPendingNotice({
+        endpoint: 'POST /api/v1/tickets',
+        explanationFa: err instanceof Error ? err.message : 'خطا در ثبت تیکت',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUpdateTicketAction = async (patch: {
+    status?: string;
+    assigneeName?: string;
+    commentBody?: string;
+    commentVisibility?: 'public' | 'internal';
+    resolutionSummary?: string;
+  }) => {
+    if (!activeTicket || actionBusy) return;
+    setActionBusy(true);
+    setSuccessToast(null);
+    setPendingNotice(null);
+    try {
+      await updateV1TicketApi(
+        {
+          id: activeTicket.id,
+          ...patch,
+        },
+        idToken,
+      );
+      setCommentInput('');
+      await refreshLiveTickets();
+      setSuccessToast('بروزرسانی تیکت در سرور ذخیره شد.');
+    } catch (err) {
+      setPendingNotice({
+        endpoint: 'PATCH /api/v1/tickets',
+        explanationFa: err instanceof Error ? err.message : 'خطا در بروزرسانی تیکت',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  if (!demoFixturesEnabled && liveTickets.length === 0) {
     return (
       <div className="space-y-5">
         <div className="border-b border-slate-200 pb-4">
@@ -111,18 +269,62 @@ export function TicketsManagementSection(props: {
 
         <button
           type="button"
-          onClick={() =>
-            setPendingNotice({
-              endpoint: 'POST /api/v1/tickets',
-              explanationFa:
-                'ایجاد تیکت جدید نیازمند تایید سرور در مسیر POST /api/v1/tickets است و تیکت جعلی در کلاینت ثبت نمی‌شود.',
-            })
-          }
+          onClick={() => setShowCreateForm((v) => !v)}
           className="px-3.5 py-2 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 cursor-pointer self-start whitespace-nowrap shrink-0"
         >
-          ثبت تیکت جدید (Pending API)
+          {showCreateForm ? 'انصراف از ثبت تیکت' : '+ ثبت تیکت جدید'}
         </button>
       </div>
+
+      {showCreateForm ? (
+        <form
+          onSubmit={(e) => void handleCreateTicketSubmit(e)}
+          className="rounded-lg border border-slate-200 bg-white p-4 space-y-3"
+        >
+          <h3 className="text-xs font-bold text-slate-900">فرم ثبت تیکت جدید در سرور</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input
+              type="text"
+              required
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="عنوان تیکت..."
+              className="rounded border border-slate-300 px-3 py-2 text-xs text-slate-900"
+            />
+            <input
+              type="text"
+              required
+              value={newCustomerName}
+              onChange={(e) => setNewCustomerName(e.target.value)}
+              placeholder="نام مشتری..."
+              className="rounded border border-slate-300 px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+          <textarea
+            rows={2}
+            value={newDescription}
+            onChange={(e) => setNewDescription(e.target.value)}
+            placeholder="شرح تیکت..."
+            className="w-full rounded border border-slate-300 p-2.5 text-xs text-slate-900"
+          />
+          <button
+            type="submit"
+            disabled={actionBusy}
+            className="rounded bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-600"
+          >
+            ذخیره تیکت در سرور
+          </button>
+        </form>
+      ) : null}
+
+      {successToast ? (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900"
+        >
+          {successToast}
+        </div>
+      ) : null}
 
       {pendingNotice ? (
         <ApiContractPendingBanner
@@ -315,38 +517,92 @@ export function TicketsManagementSection(props: {
                 </button>
               </div>
 
-              {/* Assignment & Status Mutation Affordances (Honest Pending API) */}
-              <div className="pt-3 border-t border-slate-200 space-y-2">
+              {/* Assignment, Status & Comment Actions */}
+              <div className="pt-3 border-t border-slate-200 space-y-3">
                 <h4 className="text-xs font-semibold text-slate-900">
-                  اقدامات عملیاتی روی تیکت (نیازمند تأیید سرور)
+                  اقدامات عملیاتی روی تیکت (متصل به PATCH /api/v1/tickets)
                 </h4>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={actionBusy}
                     onClick={() =>
-                      setPendingNotice({
-                        endpoint: `POST /api/v1/tickets/${activeTicket.id}/assign`,
-                        explanationFa:
-                          'تغییر مسئول تیکت نیازمند اجرای مسیر سرورلس POST /api/v1/tickets/:id/assign است.',
+                      void handleUpdateTicketAction({
+                        status: 'in_progress',
+                        assigneeName: 'اپراتور فروش و خدمات پس از فروش',
                       })
                     }
                     className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 cursor-pointer"
                   >
-                    تخصیص به کارشناس (Pending API)
+                    تخصیص به من (در حال پیگیری)
                   </button>
                   <button
                     type="button"
+                    disabled={actionBusy}
                     onClick={() =>
-                      setPendingNotice({
-                        endpoint: `POST /api/v1/tickets/${activeTicket.id}/resolve`,
-                        explanationFa:
-                          'ثبت وضعیت حل‌شده (Resolved) نیازمند تأیید سرور در مسیر POST /api/v1/tickets/:id/resolve است.',
+                      void handleUpdateTicketAction({
+                        status: 'resolved',
+                        resolutionSummary: 'رسیدگی و تایید نهایی توسط کارشناس واحد مربوطه',
                       })
                     }
-                    className="px-3 py-1.5 text-xs font-medium rounded bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+                    className="px-3 py-1.5 text-xs font-medium rounded bg-emerald-700 text-white hover:bg-emerald-600 cursor-pointer"
                   >
-                    ثبت حل‌شدن تیکت (Pending API)
+                    ثبت حل‌شدن تیکت (Resolved)
                   </button>
+                </div>
+
+                {/* Add Comment (Public vs Internal) */}
+                <div className="space-y-2 pt-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setCommentVisibility('public')}
+                      className={`px-2 py-1 rounded text-[11px] font-semibold ${
+                        commentVisibility === 'public'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      پاسخ عمومی (قابل مشاهده در پرتال مشتری)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCommentVisibility('internal')}
+                      className={`px-2 py-1 rounded text-[11px] font-semibold ${
+                        commentVisibility === 'internal'
+                          ? 'bg-amber-800 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      یادداشت داخلی اپراتور (محرمانه)
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={commentInput}
+                      onChange={(e) => setCommentInput(e.target.value)}
+                      placeholder={
+                        commentVisibility === 'internal'
+                          ? 'یادداشت داخلی محرمانه روی تیکت...'
+                          : 'پاسخ رسمی برای مشتری روی تیکت...'
+                      }
+                      className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      disabled={actionBusy || !commentInput.trim()}
+                      onClick={() =>
+                        void handleUpdateTicketAction({
+                          commentBody: commentInput.trim(),
+                          commentVisibility,
+                        })
+                      }
+                      className="rounded bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      ثبت
+                    </button>
+                  </div>
                 </div>
               </div>
 

@@ -34,7 +34,11 @@ import {
   V1AuthError,
   type V1DomainRepository,
 } from './domain-repository';
-import type { SystemRoleName, V1CallerContext } from './types';
+import type {
+  SystemRoleName,
+  V1CallerContext,
+  V1CustomerPortalCallerContext,
+} from './types';
 
 export interface V1ApiHttpRequest {
   readonly method?: string;
@@ -61,6 +65,20 @@ const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = {
   'Cache-Control': 'no-store, max-age=0',
   'X-Content-Type-Options': 'nosniff',
 };
+
+function buildPublicCorsHeaders(req: V1ApiHttpRequest): Readonly<Record<string, string>> {
+  const originHeader = readHeader(req.headers, 'origin')?.trim();
+  const allowOrigin =
+    originHeader && originHeader.toLowerCase() !== 'null' ? originHeader : '*';
+  return {
+    ...DEFAULT_JSON_HEADERS,
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Radmux-Widget-Key',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
 
 function readHeader(
   headers: Record<string, string | string[] | undefined> | undefined,
@@ -153,11 +171,19 @@ async function resolveCallerContext(
       );
     }
 
-    if (token.startsWith('wsession_')) {
+    if (token.startsWith('wsession_') || token.startsWith('wdg_tok_')) {
       throw new V1AuthError(
         403,
         'WIDGET_TOKEN_FORBIDDEN_ON_INTERNAL_API',
         'توکن عمومی ویجت اجازه دسترسی به APIهای داخلی محیط کار را ندارد.',
+      );
+    }
+
+    if (token.startsWith('test_portal_token_') || token.startsWith('portal_test_token_')) {
+      throw new V1AuthError(
+        403,
+        'PORTAL_TOKEN_FORBIDDEN_ON_ADMIN_API',
+        'توکن پرتال مشتریان مجاز به فراخوانی APIهای مدیریت داخلی نیست.',
       );
     }
 
@@ -277,6 +303,216 @@ async function resolveCallerContext(
   );
 }
 
+async function resolveCustomerPortalCallerContext(
+  req: V1ApiHttpRequest,
+  deps: V1ApiRouterDeps,
+  env: ServerEnvironmentMap,
+  repo: V1DomainRepository,
+): Promise<V1CustomerPortalCallerContext> {
+  const authHeader = readHeader(req.headers, 'authorization');
+  const sandboxHeader = readHeader(req.headers, 'x-radmux-dev-sandbox');
+  const requestedTenantHeader = readHeader(req.headers, 'x-radmux-tenant-id')?.trim();
+  const targetTenantHeader = readHeader(req.headers, 'x-radmux-target-tenant-id')?.trim();
+  const sandboxAllowed = isV1SandboxAllowed(env);
+
+  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      throw new V1AuthError(401, 'UNAUTHENTICATED', 'توکن احراز هویت پرتال مشتری خالی است.');
+    }
+
+    if (token.startsWith('wsession_') || token.startsWith('wdg_tok_')) {
+      throw new V1AuthError(
+        403,
+        'WIDGET_TOKEN_FORBIDDEN_ON_PORTAL_API',
+        'توکن عمومی ویجت مجاز به دسترسی به پرتال اختصاصی مشتریان نیست.',
+      );
+    }
+
+    if (
+      (token.startsWith('test_portal_token_') || token.startsWith('portal_test_token_')) &&
+      sandboxAllowed
+    ) {
+      const isPortalTestTokenPrefix = token.startsWith('portal_test_token_');
+      const parts = token
+        .replace(/^(test_portal_token_|portal_test_token_)/, '')
+        .split('__');
+      const tenantId = parts[0] || requestedTenantHeader || DEFAULT_SANDBOX_TENANT_ID;
+      if (targetTenantHeader && targetTenantHeader !== tenantId) {
+        throw new V1AuthError(
+          403,
+          'CROSS_TENANT_ACCESS_DENIED',
+          'دسترسی بین‌مستأجری در پرتال مشتری مسدود است.',
+        );
+      }
+      // Support both:
+      //  - portal_test_token_<tenantId>__<customerId>__<firebaseUid>
+      //  - test_portal_token_<tenantId>__<firebaseUid>__<customerId>__<email>__<fullName>
+      const customerId = isPortalTestTokenPrefix
+        ? parts[1] || 'cust-arasb-101'
+        : parts[2] || (parts[1]?.startsWith('cust-') ? parts[1] : 'cust-arasb-101');
+      const firebaseUid = isPortalTestTokenPrefix
+        ? parts[2] || `portal-${customerId}`
+        : parts[1] || 'portal-customer-arasb-101';
+      const email = parts[3] || `${firebaseUid}@example.ir`;
+      const fullName =
+        parts[4] ||
+        (customerId === 'cust-arasb-102'
+          ? 'مهندس کاوه نادری (معادن زاگرس)'
+          : 'حاج محمود رضایی (باربری رضایی)');
+      const overview = await repo.associateOrGetCustomerPortalOverview({
+        tenantId,
+        firebaseUid,
+        customerId,
+        email,
+        phone: customerId === 'cust-arasb-102' ? '09123334455' : '09123456789',
+        fullName,
+        companyName:
+          customerId === 'cust-arasb-102'
+            ? 'شرکت معادن و راه‌سازی زاگرس'
+            : 'باربری و حمل‌ونقل رضایی',
+      });
+      return {
+        tenantId: overview.account.tenantId,
+        portalAccountId: overview.account.id,
+        customerId: overview.account.customerId,
+        firebaseUid: overview.account.firebaseUid,
+        email: overview.account.email,
+        phone: overview.account.phone,
+        fullName: overview.account.fullName,
+        companyName: overview.account.companyName,
+        isSandboxMode: true,
+      };
+    }
+
+    const verifyFn = deps.verifyToken ?? verifyFirebaseIdToken;
+    let verified;
+    try {
+      verified = await verifyFn(token, { env });
+    } catch {
+      throw new V1AuthError(
+        401,
+        'INVALID_BEARER_TOKEN',
+        'توکن احراز هویت Firebase پرتال مشتری نامعتبر یا منقضی شده است.',
+      );
+    }
+
+    const tenantId = requestedTenantHeader || DEFAULT_SANDBOX_TENANT_ID;
+    if (targetTenantHeader && targetTenantHeader !== tenantId) {
+      throw new V1AuthError(
+        403,
+        'CROSS_TENANT_ACCESS_DENIED',
+        'دسترسی به مستأجر دیگر مجاز نیست.',
+      );
+    }
+
+    const decodeHeaderVal = (raw?: string): string | undefined => {
+      const trimmed = raw?.trim();
+      if (!trimmed) return undefined;
+      try {
+        return decodeURIComponent(trimmed);
+      } catch {
+        return trimmed;
+      }
+    };
+
+    const portalNameHeader = decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-name'));
+    const portalPhoneHeader = decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-phone'));
+    const portalCompanyHeader = decodeHeaderVal(
+      readHeader(req.headers, 'x-radmux-portal-company'),
+    );
+
+    const overview = await repo.associateOrGetCustomerPortalOverview({
+      tenantId,
+      firebaseUid: verified.sub,
+      email: verified.email ?? `${verified.sub}@portal.radmux.ir`,
+      phone: portalPhoneHeader ?? '',
+      fullName: portalNameHeader || verified.name || verified.email?.split('@')[0] || 'مشتری پرتال',
+      companyName: portalCompanyHeader ?? '',
+    });
+    return {
+      tenantId: overview.account.tenantId,
+      portalAccountId: overview.account.id,
+      customerId: overview.account.customerId,
+      firebaseUid: overview.account.firebaseUid,
+      firebaseIdToken: token,
+      email: overview.account.email,
+      phone: overview.account.phone,
+      fullName: overview.account.fullName,
+      companyName: overview.account.companyName,
+      isSandboxMode: false,
+    };
+  }
+
+  if (sandboxHeader === 'true' && sandboxAllowed) {
+    const decodeHeaderVal = (raw?: string): string | undefined => {
+      const trimmed = raw?.trim();
+      if (!trimmed) return undefined;
+      try {
+        return decodeURIComponent(trimmed);
+      } catch {
+        return trimmed;
+      }
+    };
+    const tenantId = requestedTenantHeader || DEFAULT_SANDBOX_TENANT_ID;
+    if (targetTenantHeader && targetTenantHeader !== tenantId) {
+      throw new V1AuthError(
+        403,
+        'CROSS_TENANT_ACCESS_DENIED',
+        'دسترسی به مستأجر دیگر مجاز نیست.',
+      );
+    }
+    const firebaseUid =
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-uid')) ||
+      'portal-customer-arasb-101';
+    const customerId =
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-customer-id')) ||
+      (firebaseUid === 'portal-customer-arasb-101' ? 'cust-arasb-101' : undefined);
+    const email =
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-email')) ||
+      (firebaseUid === 'portal-customer-arasb-101'
+        ? 'portal.customer@arasbdiesel.com'
+        : `${firebaseUid}@example.ir`);
+    const fullName =
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-name')) ||
+      (firebaseUid === 'portal-customer-arasb-101'
+        ? 'حاج محمود رضایی (باربری رضایی)'
+        : 'مشتری پرتال آنلاین');
+    const phone =
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-phone')) || '09123456789';
+    const companyName =
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-company')) ||
+      'باربری و حمل‌ونقل رضایی';
+
+    const overview = await repo.associateOrGetCustomerPortalOverview({
+      tenantId,
+      firebaseUid,
+      customerId,
+      email,
+      phone,
+      fullName,
+      companyName,
+    });
+    return {
+      tenantId: overview.account.tenantId,
+      portalAccountId: overview.account.id,
+      customerId: overview.account.customerId,
+      firebaseUid: overview.account.firebaseUid,
+      email: overview.account.email,
+      phone: overview.account.phone,
+      fullName: overview.account.fullName,
+      companyName: overview.account.companyName,
+      isSandboxMode: true,
+    };
+  }
+
+  throw new V1AuthError(
+    401,
+    'UNAUTHENTICATED',
+    'برای ورود به پرتال مشتریان، احراز هویت الزامی است.',
+  );
+}
+
 export async function evaluateV1ApiRequest(
   req: V1ApiHttpRequest,
   repoOrDeps?: V1DomainRepository | V1ApiRouterDeps,
@@ -290,6 +526,8 @@ export async function evaluateV1ApiRequest(
   const rawUrl = req.url ?? '/api/v1/dashboard/metrics';
   const parsedUrl = new URL(rawUrl, 'http://localhost:3000');
   const pathname = parsedUrl.pathname.replace(/\/+$/, '');
+  const isPublicEndpoint = pathname.startsWith('/api/v1/public/');
+  const responseHeaders = isPublicEndpoint ? buildPublicCorsHeaders(req) : DEFAULT_JSON_HEADERS;
 
   try {
     // ------------------------------------------------------------------------
@@ -307,11 +545,63 @@ export async function evaluateV1ApiRequest(
     const repo = deps.repo ?? getDefaultV1DomainRepository(env);
 
     // ------------------------------------------------------------------------
-    // 1. Public Website Widget & Portal Endpoints
+    // 1. Public Website Widget & Portal Endpoints (with CORS & OPTIONS preflight)
     // ------------------------------------------------------------------------
+    if (isPublicEndpoint && method === 'OPTIONS') {
+      const widgetKeyParam =
+        parsedUrl.searchParams.get('key')?.trim() ||
+        parsedUrl.searchParams.get('publicWidgetKey')?.trim() ||
+        readHeader(req.headers, 'x-radmux-widget-key')?.trim();
+      const trustedOrigin = extractTrustedOriginHostname(req);
+      if (widgetKeyParam && trustedOrigin) {
+        await repo.getPublicWidgetConfigByKey({
+          publicWidgetKey: widgetKeyParam,
+          originDomain: trustedOrigin,
+        });
+      }
+      return {
+        statusCode: 204,
+        headers: responseHeaders,
+        body: { ok: true },
+      };
+    }
+
+    if (pathname === '/api/v1/public/widget/config' && method === 'GET') {
+      const publicWidgetKey =
+        parsedUrl.searchParams.get('key')?.trim() ||
+        parsedUrl.searchParams.get('publicWidgetKey')?.trim() ||
+        readHeader(req.headers, 'x-radmux-widget-key')?.trim() ||
+        '';
+      if (!publicWidgetKey) {
+        throw new V1AuthError(
+          400,
+          'INVALID_WIDGET_KEY',
+          'کلید عمومی ویجت (key یا هدر X-Radmux-Widget-Key) الزامی است.',
+        );
+      }
+      const trustedOrigin = extractTrustedOriginHostname(req) || 'localhost';
+      const configRes = await repo.getPublicWidgetConfigByKey({
+        publicWidgetKey,
+        originDomain: trustedOrigin,
+      });
+      return {
+        statusCode: 200,
+        headers: responseHeaders,
+        body: {
+          ok: true,
+          installation: configRes.installation,
+          widget: configRes.installation,
+          allowedDomains: configRes.allowedDomains,
+          verifiedOrigin: configRes.verifiedOrigin,
+        },
+      };
+    }
+
     if (pathname === '/api/v1/public/widget/session' && method === 'POST') {
       const body = parseJsonBody(req.body);
-      const publicWidgetKey = String(body.publicWidgetKey ?? '').trim();
+      const publicWidgetKey = String(
+        body.publicWidgetKey ?? readHeader(req.headers, 'x-radmux-widget-key') ?? '',
+      ).trim();
       if (!publicWidgetKey) {
         throw new V1AuthError(400, 'INVALID_WIDGET_KEY', 'کلید عمومی ویجت (publicWidgetKey) الزامی است.');
       }
@@ -337,7 +627,7 @@ export async function evaluateV1ApiRequest(
 
       return {
         statusCode: 201,
-        headers: DEFAULT_JSON_HEADERS,
+        headers: responseHeaders,
         body: {
           ok: true,
           session: created.session,
@@ -365,7 +655,7 @@ export async function evaluateV1ApiRequest(
 
       return {
         statusCode: 200,
-        headers: DEFAULT_JSON_HEADERS,
+        headers: responseHeaders,
         body: {
           ok: true,
           conversation: result.conversation,
@@ -375,7 +665,11 @@ export async function evaluateV1ApiRequest(
       };
     }
 
-    if (pathname === '/api/v1/public/widget/session/revoke' && method === 'POST') {
+    if (
+      (pathname === '/api/v1/public/widget/session/revoke' ||
+        pathname === '/api/v1/public/widget/revoke') &&
+      method === 'POST'
+    ) {
       const body = parseJsonBody(req.body);
       const authHeader = readHeader(req.headers, 'authorization');
       const tokenFromHeader =
@@ -395,7 +689,7 @@ export async function evaluateV1ApiRequest(
         });
         return {
           statusCode: 200,
-          headers: DEFAULT_JSON_HEADERS,
+          headers: responseHeaders,
           body: { ok: true, ...revoked },
         };
       }
@@ -408,14 +702,16 @@ export async function evaluateV1ApiRequest(
       });
       return {
         statusCode: 200,
-        headers: DEFAULT_JSON_HEADERS,
+        headers: responseHeaders,
         body: { ok: true, ...revoked },
       };
     }
 
     if (pathname === '/api/v1/public/portal/tickets' && method === 'POST') {
       const body = parseJsonBody(req.body);
-      const publicWidgetKey = String(body.publicWidgetKey ?? '').trim();
+      const publicWidgetKey = String(
+        body.publicWidgetKey ?? readHeader(req.headers, 'x-radmux-widget-key') ?? '',
+      ).trim();
       if (!publicWidgetKey) {
         throw new V1AuthError(
           400,
@@ -446,18 +742,259 @@ export async function evaluateV1ApiRequest(
 
       return {
         statusCode: 201,
-        headers: DEFAULT_JSON_HEADERS,
+        headers: responseHeaders,
         body: { ok: true, ticket },
       };
     }
 
     // ------------------------------------------------------------------------
-    // Authenticate & Authorize Internal Workspace Caller
+    // 1B. Customer Portal Application Endpoints (/api/v1/portal/*)
+    // ------------------------------------------------------------------------
+    if (pathname.startsWith('/api/v1/portal/')) {
+      const portalCaller = await resolveCustomerPortalCallerContext(req, deps, env, repo);
+
+      if (
+        (pathname === '/api/v1/portal/me' && method === 'GET') ||
+        (pathname === '/api/v1/portal/overview' && method === 'GET') ||
+        (pathname === '/api/v1/portal/auth/associate' && method === 'POST')
+      ) {
+        const overview = await repo.associateOrGetCustomerPortalOverview({
+          tenantId: portalCaller.tenantId,
+          firebaseUid: portalCaller.firebaseUid,
+          customerId: portalCaller.customerId,
+          email: portalCaller.email,
+          phone: portalCaller.phone,
+          fullName: portalCaller.fullName,
+          companyName: portalCaller.companyName,
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, overview },
+        };
+      }
+
+      if (pathname === '/api/v1/portal/profile' && (method === 'PATCH' || method === 'PUT')) {
+        const body = parseJsonBody(req.body);
+        const overview = await repo.updateCustomerPortalProfile(portalCaller, body as any);
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, overview, account: overview.account },
+        };
+      }
+
+      if (pathname === '/api/v1/portal/conversations') {
+        if (method === 'GET') {
+          const conversations = await repo.listCustomerPortalConversations(portalCaller);
+          return {
+            statusCode: 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, conversations },
+          };
+        }
+        if (method === 'POST') {
+          const body = parseJsonBody(req.body);
+          const created = await repo.createCustomerPortalConversation(portalCaller, {
+            subject: String(body.subject ?? ''),
+            initialMessage: String(body.initialMessage ?? ''),
+            priority: body.priority as any,
+          });
+          return {
+            statusCode: 201,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, ...created },
+          };
+        }
+        if (method === 'PATCH') {
+          const body = parseJsonBody(req.body);
+          const conversationId = String(body.conversationId ?? body.id ?? '');
+          const conversation = await repo.updateCustomerPortalConversationStatus(
+            portalCaller,
+            conversationId,
+            {
+              action:
+                body.action === 'mark_resolved' ? 'mark_resolved' : 'request_human_handoff',
+              reason: body.reason ? String(body.reason) : undefined,
+            },
+          );
+          return {
+            statusCode: 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, conversation },
+          };
+        }
+      }
+
+      if (pathname === '/api/v1/portal/conversations/messages' && method === 'POST') {
+        const body = parseJsonBody(req.body);
+        const conversationId = String(body.conversationId ?? '');
+        const result = await repo.appendCustomerPortalMessage(portalCaller, conversationId, {
+          body: String(body.body ?? ''),
+          requestHumanHandoff: Boolean(body.requestHumanHandoff),
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, ...result },
+        };
+      }
+
+      if (pathname === '/api/v1/portal/tickets') {
+        if (method === 'GET') {
+          const rawTickets = await repo.listCustomerPortalTickets(portalCaller);
+          const tickets = rawTickets.map((t) => ({
+            ...t,
+            comments: (t.events ?? [])
+              .filter((e) => Boolean(e.commentBody))
+              .map((e) => ({
+                id: e.id,
+                body: e.commentBody ?? '',
+                visibility: e.eventType === 'internal_comment' ? 'internal_comment' : 'public',
+                actorName: e.actorName,
+                createdAt: e.createdAt,
+              })),
+          }));
+          return {
+            statusCode: 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, tickets },
+          };
+        }
+        if (method === 'POST') {
+          const body = parseJsonBody(req.body);
+          const rawTicket = await repo.createCustomerPortalTicket(portalCaller, {
+            title: String(body.title ?? ''),
+            description: String(body.description ?? ''),
+            category: (body.category as any) ?? 'general_inquiry',
+            priority: (body.priority as any) ?? 'medium',
+            linkedConversationId: body.linkedConversationId
+              ? String(body.linkedConversationId)
+              : null,
+          });
+          const ticket = {
+            ...rawTicket,
+            comments: (rawTicket.events ?? [])
+              .filter((e) => Boolean(e.commentBody))
+              .map((e) => ({
+                id: e.id,
+                body: e.commentBody ?? '',
+                visibility: e.eventType === 'internal_comment' ? 'internal_comment' : 'public',
+                actorName: e.actorName,
+                createdAt: e.createdAt,
+              })),
+          };
+          return {
+            statusCode: 201,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, ticket },
+          };
+        }
+      }
+
+      if (pathname === '/api/v1/portal/tickets/reply' && method === 'POST') {
+        const body = parseJsonBody(req.body);
+        const ticketId = String(body.ticketId ?? body.id ?? '');
+        const rawTicket = await repo.replyCustomerPortalTicket(portalCaller, ticketId, {
+          commentBody: String(body.commentBody ?? body.body ?? ''),
+          reopenIfResolved: body.reopenIfResolved !== false,
+        });
+        const ticket = {
+          ...rawTicket,
+          comments: (rawTicket.events ?? [])
+            .filter((e) => Boolean(e.commentBody))
+            .map((e) => ({
+              id: e.id,
+              body: e.commentBody ?? '',
+              visibility: e.eventType === 'internal_comment' ? 'internal_comment' : 'public',
+              actorName: e.actorName,
+              createdAt: e.createdAt,
+            })),
+        };
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, ticket },
+        };
+      }
+
+      if (pathname === '/api/v1/portal/voice/sessions') {
+        if (method === 'GET') {
+          const sessions = await repo.listCustomerPortalVoiceSessions(portalCaller);
+          return {
+            statusCode: 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, sessions },
+          };
+        }
+        if (method === 'POST') {
+          const session = await repo.startCustomerPortalVoiceSession(portalCaller);
+          return {
+            statusCode: 201,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, session },
+          };
+        }
+      }
+
+      if (pathname === '/api/v1/portal/voice/turns' && method === 'POST') {
+        const body = parseJsonBody(req.body);
+        const sessionId = String(body.sessionId ?? '');
+        const turnResult = await repo.processCustomerPortalVoiceTurn(portalCaller, sessionId, {
+          spokenText: String(body.spokenText ?? body.callerTranscript ?? ''),
+          endSession: Boolean(body.endSession),
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, ...turnResult },
+        };
+      }
+
+      if (pathname === '/api/v1/portal/notifications') {
+        if (method === 'GET') {
+          const notifications = await repo.listCustomerPortalNotifications(portalCaller);
+          return {
+            statusCode: 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, notifications },
+          };
+        }
+        if (method === 'PATCH') {
+          const body = parseJsonBody(req.body);
+          const notificationId = String(body.id ?? body.notificationId ?? 'all');
+          const res = await repo.markCustomerPortalNotificationRead(
+            portalCaller,
+            notificationId,
+          );
+          return {
+            statusCode: 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, ...res },
+          };
+        }
+      }
+
+      return {
+        statusCode: 404,
+        headers: DEFAULT_JSON_HEADERS,
+        body: {
+          ok: false,
+          error: {
+            code: 'PORTAL_ENDPOINT_NOT_FOUND',
+            message: `مسیر پرتال مشتریان (${method} ${pathname}) یافت نشد.`,
+          },
+        },
+      };
+    }
+
+    // ------------------------------------------------------------------------
+    // Authenticate & Authorize Internal Workspace Caller (Application A)
     // ------------------------------------------------------------------------
     const caller = await resolveCallerContext(req, deps, env);
 
     // ------------------------------------------------------------------------
-    // 2. Dashboard Metrics (GET /api/v1/dashboard/metrics)
+    // 2. Dashboard Metrics & Product Readiness
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/dashboard/metrics' && method === 'GET') {
       const metrics = await repo.getDashboardMetrics(caller);
@@ -465,6 +1002,15 @@ export async function evaluateV1ApiRequest(
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,
         body: { ok: true, metrics },
+      };
+    }
+
+    if (pathname === '/api/v1/health/product-readiness' && method === 'GET') {
+      const readiness = await repo.getProductHealthReadinessMatrix(caller);
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, readiness, matrix: readiness },
       };
     }
 
@@ -541,6 +1087,27 @@ export async function evaluateV1ApiRequest(
 
       if (method === 'POST') {
         const body = parseJsonBody(req.body);
+        if (body.conversationId) {
+          const result = await repo.appendConversationMessage(
+            caller,
+            String(body.conversationId),
+            {
+              senderType:
+                body.senderType === 'internal_note'
+                  ? 'system_note'
+                  : ((body.senderType as any) ?? 'human_agent'),
+              senderName: body.senderName ? String(body.senderName) : undefined,
+              body: String(body.body ?? ''),
+              isInternalNote: Boolean(body.isInternalNote || body.senderType === 'internal_note'),
+              triggerAiReply: Boolean(body.triggerAiReply),
+            },
+          );
+          return {
+            statusCode: 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: { ok: true, ...result },
+          };
+        }
         const created = await repo.createConversation(caller, {
           customerId: body.customerId ? String(body.customerId) : null,
           customerName: String(body.customerName ?? ''),
@@ -640,6 +1207,8 @@ export async function evaluateV1ApiRequest(
           priority: body.priority as any,
           assigneeName: body.assigneeName ? String(body.assigneeName) : undefined,
           commentBody: body.commentBody ? String(body.commentBody) : undefined,
+          commentVisibility:
+            body.commentVisibility === 'public' ? 'public' : 'internal',
           resolutionSummary: body.resolutionSummary ? String(body.resolutionSummary) : undefined,
         });
         return {
@@ -680,13 +1249,14 @@ export async function evaluateV1ApiRequest(
 
     if (pathname === '/api/v1/knowledge/ingest' && method === 'POST') {
       const body = parseJsonBody(req.body);
+      const rawBase64 = body.fileBytesBase64 ?? body.base64Data;
       const ingestion = await repo.ingestKnowledgeDocument(caller, {
         code: String(body.code ?? ''),
         title: String(body.title ?? ''),
         category: (body.category as any) ?? 'general',
         fileType: String(body.fileType ?? 'MD'),
         content: body.content !== undefined ? String(body.content) : undefined,
-        fileBytesBase64: body.fileBytesBase64 ? String(body.fileBytesBase64) : undefined,
+        fileBytesBase64: rawBase64 ? String(rawBase64) : undefined,
         fileName: body.fileName ? String(body.fileName) : undefined,
         mimeType: body.mimeType ? String(body.mimeType) : undefined,
         version: body.version ? String(body.version) : '1.0',
@@ -699,7 +1269,7 @@ export async function evaluateV1ApiRequest(
       return {
         statusCode: 201,
         headers: DEFAULT_JSON_HEADERS,
-        body: { ok: true, ingestion },
+        body: { ok: true, deduplicated: ingestion.deduplicated, ingestion },
       };
     }
 
@@ -718,7 +1288,7 @@ export async function evaluateV1ApiRequest(
     }
 
     // ------------------------------------------------------------------------
-    // 7. AI Assistant Config & Orchestration (/api/v1/assistant/*)
+    // 7. AI Assistant Config, Versioning, Runs & Orchestration (/api/v1/assistant/*)
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/assistant/config') {
       if (method === 'GET') {
@@ -731,13 +1301,51 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'PUT' || method === 'PATCH') {
         const body = parseJsonBody(req.body);
-        const config = await repo.updateAssistantConfig(caller, body as any);
+        const config = await repo.updateAssistantConfig(caller, {
+          ...(body as any),
+          changeNote:
+            body.changeNote ?? body.changeSummary
+              ? String(body.changeNote ?? body.changeSummary)
+              : undefined,
+        });
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
           body: { ok: true, config },
         };
       }
+    }
+
+    if (pathname === '/api/v1/assistant/versions' && method === 'GET') {
+      const versions = await repo.listAssistantPromptVersions(caller);
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, versions },
+      };
+    }
+
+    if (pathname === '/api/v1/assistant/versions/rollback' && method === 'POST') {
+      const body = parseJsonBody(req.body);
+      const targetVersion =
+        typeof body.versionNumber === 'number'
+          ? body.versionNumber
+          : String(body.versionId ?? body.id ?? '');
+      const config = await repo.rollbackAssistantPromptVersion(caller, targetVersion);
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, config },
+      };
+    }
+
+    if (pathname === '/api/v1/assistant/runs' && method === 'GET') {
+      const runs = await repo.listAiRuns(caller);
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, runs },
+      };
     }
 
     if (pathname === '/api/v1/assistant/respond' && method === 'POST') {
@@ -819,7 +1427,7 @@ export async function evaluateV1ApiRequest(
     }
 
     // ------------------------------------------------------------------------
-    // 10. Team Memberships & Workspace Settings (/api/v1/team/memberships & /api/v1/settings/workspace)
+    // 10. Team Memberships, Notifications & Workspace Settings
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/team/memberships') {
       if (method === 'GET') {
@@ -827,7 +1435,7 @@ export async function evaluateV1ApiRequest(
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
-          body: { ok: true, members },
+          body: { ok: true, members, memberships: members },
         };
       }
       if (method === 'POST') {
@@ -841,7 +1449,42 @@ export async function evaluateV1ApiRequest(
         return {
           statusCode: 201,
           headers: DEFAULT_JSON_HEADERS,
-          body: { ok: true, member },
+          body: { ok: true, member, membership: member },
+        };
+      }
+      if (method === 'PATCH') {
+        const body = parseJsonBody(req.body);
+        const membershipId = String(body.id ?? body.membershipId ?? '');
+        const member = await repo.updateTeamMember(caller, membershipId, {
+          roleName: body.roleName ? (body.roleName as SystemRoleName) : undefined,
+          status: body.status as any,
+          departmentFa: body.departmentFa ? String(body.departmentFa) : undefined,
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, member, membership: member },
+        };
+      }
+    }
+
+    if (pathname === '/api/v1/notifications') {
+      if (method === 'GET') {
+        const notifications = await repo.listOperatorNotifications(caller);
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, notifications },
+        };
+      }
+      if (method === 'PATCH') {
+        const body = parseJsonBody(req.body);
+        const notificationId = String(body.id ?? body.notificationId ?? 'all');
+        const notification = await repo.markOperatorNotificationRead(caller, notificationId);
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, notification },
         };
       }
     }
@@ -871,6 +1514,7 @@ export async function evaluateV1ApiRequest(
       headers: DEFAULT_JSON_HEADERS,
       body: {
         ok: false,
+        code: 'ENDPOINT_NOT_FOUND',
         error: {
           code: 'ENDPOINT_NOT_FOUND',
           message: `مسیر درخواستی (${method} ${pathname}) در API نسخه ۱ یافت نشد.`,
@@ -881,9 +1525,10 @@ export async function evaluateV1ApiRequest(
     if (err instanceof V1AuthError) {
       return {
         statusCode: err.statusCode,
-        headers: DEFAULT_JSON_HEADERS,
+        headers: responseHeaders,
         body: {
           ok: false,
+          code: err.errorCode,
           error: {
             code: err.errorCode,
             message: err.message,
@@ -893,11 +1538,27 @@ export async function evaluateV1ApiRequest(
     }
 
     const message = err instanceof Error ? err.message : 'خطای داخلی سرور';
+    if (message.startsWith('ERR_STORAGE_UPLOAD_FAILED:')) {
+      return {
+        statusCode: 502,
+        headers: responseHeaders,
+        body: {
+          ok: false,
+          code: 'STORAGE_UPLOAD_FAILED',
+          error: {
+            code: 'STORAGE_UPLOAD_FAILED',
+            message,
+          },
+        },
+      };
+    }
+
     return {
       statusCode: 500,
-      headers: DEFAULT_JSON_HEADERS,
+      headers: responseHeaders,
       body: {
         ok: false,
+        code: 'INTERNAL_SERVER_ERROR',
         error: {
           code: 'INTERNAL_SERVER_ERROR',
           message,

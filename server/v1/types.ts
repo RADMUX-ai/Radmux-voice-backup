@@ -154,6 +154,7 @@ export interface V1TicketEventRecord {
     | 'assigned'
     | 'internal_comment'
     | 'public_reply'
+    | 'customer_reply'
     | 'resolved';
   readonly fromStatus?: V1TicketStatus;
   readonly toStatus?: V1TicketStatus;
@@ -487,3 +488,186 @@ export interface V1CallerContext {
   readonly permissions: readonly PermissionKey[];
   readonly isSandboxMode: boolean;
 }
+
+// ----------------------------------------------------------------------------
+// 11. Customer Portal, Notifications, Prompt Versions & Product Health Matrix
+// ----------------------------------------------------------------------------
+
+export interface V1CustomerPortalAccountRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly appUserId: string | null;
+  readonly firebaseUid: string;
+  readonly email: string;
+  readonly phone: string;
+  readonly fullName: string;
+  readonly companyName: string;
+  readonly status: 'active' | 'suspended' | 'deletion_requested' | 'pending_verification';
+  readonly locale: string;
+  readonly preferredLanguage: 'fa-IR';
+  readonly timezone: string;
+  readonly notificationPreferences: {
+    readonly emailReplies: boolean;
+    readonly inAppReplies: boolean;
+    readonly ticketStatusUpdates: boolean;
+    readonly emailAlerts: boolean;
+    readonly smsAlerts: boolean;
+    readonly inAppAlerts: boolean;
+  };
+  readonly consentPreferences: {
+    readonly aiConversationStorage: boolean;
+    readonly voiceTranscriptStorage: boolean;
+    readonly marketingFollowup: boolean;
+  };
+  readonly recordingConsent: boolean;
+  readonly privacyConsent: boolean;
+  readonly deletionRequestedAt: string | null;
+  readonly lastSeenAt: string;
+  readonly lastLoginAt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface V1CustomerPortalCallerContext {
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly portalAccountId: string;
+  readonly firebaseUid: string;
+  readonly firebaseIdToken?: string;
+  readonly email: string;
+  readonly phone: string;
+  readonly fullName: string;
+  readonly companyName?: string;
+  readonly isSandboxMode: boolean;
+}
+
+export interface V1CustomerPortalOverviewDto {
+  readonly account: V1CustomerPortalAccountRecord;
+  readonly customer: V1CustomerRecord;
+  readonly tenantDisplayNameFa: string;
+  readonly supportPhone: string;
+  readonly supportEmail: string;
+  readonly workingHoursFa: string;
+  readonly tenantBranding: {
+    readonly tenantId: string;
+    readonly tenantSlug: string;
+    readonly displayNameFa: string;
+    readonly supportPhone: string;
+    readonly supportEmail: string;
+    readonly workingHoursFa: string;
+  };
+  readonly stats: {
+    readonly activeConversationsCount: number;
+    readonly openConversationsCount: number;
+    readonly totalConversationsCount: number;
+    readonly openTicketsCount: number;
+    readonly resolvedTicketsCount: number;
+    readonly totalTicketsCount: number;
+    readonly unreadNotificationsCount: number;
+    readonly voiceSessionsCount: number;
+  };
+  readonly recentConversations: readonly V1ConversationRecord[];
+  readonly recentTickets: readonly V1TicketRecord[];
+  readonly unreadNotifications: readonly V1NotificationRecord[];
+}
+
+export interface V1NotificationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly recipientScope: 'operator' | 'customer';
+  readonly recipientType?: 'operator' | 'customer_portal';
+  readonly recipientAppUserId: string | null;
+  readonly recipientUserId?: string | null;
+  readonly recipientCustomerId: string | null;
+  readonly category:
+    | 'handoff'
+    | 'human_reply'
+    | 'conversation_reply'
+    | 'ticket_update'
+    | 'knowledge_review'
+    | 'security'
+    | 'system';
+  readonly severity: 'info' | 'warning' | 'urgent' | 'success';
+  readonly title: string;
+  readonly body: string;
+  readonly actionUrl?: string | null;
+  readonly referenceType: string | null;
+  readonly referenceId: string | null;
+  readonly isRead: boolean;
+  readonly readAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface V1AssistantPromptVersionRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly versionNumber: number;
+  readonly versionLabel: string;
+  readonly assistantName: string;
+  readonly personaInstructions: string;
+  readonly tone: V1AssistantConfigRecord['tone'];
+  readonly confidenceThreshold: number;
+  readonly strictGroundingOnly: boolean;
+  readonly priceDisclosureGuardrail: boolean;
+  readonly promptInjectionShield: boolean;
+  readonly autoCreateTicketOnHandoff: boolean;
+  readonly fallbackMessage: string;
+  readonly escalationTriggers: readonly string[];
+  readonly changeNote: string;
+  readonly createdByName: string;
+  readonly createdAt: string;
+}
+
+export type V1ProductCapabilityStatus =
+  | 'LIVE'
+  | 'PARTIAL'
+  | 'DEMO'
+  | 'BLOCKED'
+  | 'NOT_BUILT';
+
+export interface V1ProductHealthCapabilityItem {
+  readonly id: string;
+  readonly capabilityId: string;
+  readonly domain:
+    | 'auth_tenancy'
+    | 'admin_workspace'
+    | 'customer_portal'
+    | 'ai_rag_voice'
+    | 'widget_channels'
+    | 'database_ops';
+  readonly domainLabelFa: string;
+  readonly nameFa: string;
+  readonly nameEn: string;
+  readonly completionPercent: number;
+  readonly missingDependencies: readonly string[];
+  readonly nextActionFa: string;
+  readonly application: 'business_admin' | 'customer_portal' | 'shared_platform';
+  readonly categoryFa: string;
+  readonly titleFa: string;
+  readonly status: V1ProductCapabilityStatus;
+  readonly summaryFa: string;
+  readonly verificationEvidence: string;
+  readonly missingDependency: string | null;
+  readonly nextEngineeringActionFa: string;
+}
+
+export interface V1ProductHealthReadinessMatrix {
+  readonly generatedAt: string;
+  readonly tenantId: string;
+  readonly runtimeMode: 'live_supabase' | 'sandbox_memory';
+  readonly overallReadinessPercent: number;
+  readonly counts: {
+    readonly live: number;
+    readonly partial: number;
+    readonly demo: number;
+    readonly blocked: number;
+    readonly notBuilt: number;
+    readonly total: number;
+  };
+  readonly summaryCounts: Record<V1ProductCapabilityStatus, number>;
+  readonly capabilities: readonly V1ProductHealthCapabilityItem[];
+  readonly modules: readonly V1ProductHealthCapabilityItem[];
+}
+
+

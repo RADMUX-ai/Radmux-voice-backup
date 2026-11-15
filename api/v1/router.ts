@@ -57,6 +57,14 @@ export default async function v1RouterHandler(
     }
   }
 
+  if (outcome.statusCode === 204) {
+    res.statusCode = 204;
+    if (typeof res.end === 'function') {
+      res.end();
+    }
+    return;
+  }
+
   if (typeof res.status === 'function' && typeof res.json === 'function') {
     const statusTarget = res.status(outcome.statusCode);
     if (typeof statusTarget?.json === 'function') {

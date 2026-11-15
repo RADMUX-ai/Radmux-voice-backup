@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   ConversationChannel,
   ConversationFolderFilter,
   ConversationPriority,
   OperatorNavKey,
+  SupportConversationRecord,
 } from '../../types/workspace.ts';
 import { SAMPLE_CONVERSATIONS, SAMPLE_CUSTOMERS } from '../fixtures/arasb-sample-data.ts';
 import { filterConversations, getPriorityMeta } from '../../utils/workspace-domain.ts';
@@ -11,21 +12,99 @@ import {
   ApiContractPendingBanner,
   EmptyWorkspaceState,
 } from '../../components/feedback/WorkspaceStates.tsx';
+import {
+  appendV1ConversationMessageApi,
+  fetchV1Conversations,
+  updateV1ConversationStatusApi,
+  type V1ConversationServerDto,
+} from '../../lib/api/v1-client.ts';
 
 type MobileInboxPane = 'list' | 'thread' | 'context';
+
+function mapServerConversationToUiRecord(
+  srv: V1ConversationServerDto,
+): SupportConversationRecord {
+  const mappedChannel: ConversationChannel =
+    srv.channel === 'voice'
+      ? 'voice_call'
+      : srv.channel === 'portal'
+        ? 'portal_ticket'
+        : 'web_chat';
+  const mappedStatus: SupportConversationRecord['status'] =
+    srv.status === 'resolved'
+      ? 'resolved'
+      : srv.status === 'needs_human'
+        ? 'escalated'
+        : 'open';
+
+  return {
+    id: srv.id,
+    code: srv.code,
+    customerId: srv.customerId ?? 'cust-arasb-101',
+    customerNameFa: srv.customerName,
+    customerCompanyFa: srv.customerCompany || 'مشتری ارس‌ب دیزل',
+    customerPhone: srv.customerPhone || '09120000000',
+    customerEmail: 'customer@arasbdiesel.com',
+    subjectFa: srv.subject,
+    channel: mappedChannel,
+    status: mappedStatus,
+    priority: srv.priority,
+    unreadCount: srv.unreadCount,
+    assignedToMe: Boolean(srv.assignedAgentName),
+    assignedOperatorFa: srv.assignedAgentName,
+    lastActivityFa: new Date(srv.updatedAt).toLocaleTimeString('fa-IR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    lastMessagePreviewFa: srv.lastMessagePreview,
+    vehicleInterestFa: srv.subject,
+    relatedTicketIds: [],
+    tagsFa: [srv.channel, srv.status],
+    messages: srv.messages.map((m) => ({
+      id: m.id,
+      senderType: m.isInternalNote
+        ? 'internal_note'
+        : m.senderType === 'human_agent'
+          ? 'human_operator'
+          : m.senderType === 'ai_assistant'
+            ? 'ai_assistant'
+            : 'customer',
+      senderNameFa: m.senderName,
+      createdAtFa: new Date(m.createdAt).toLocaleTimeString('fa-IR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      createdAtIso: m.createdAt,
+      bodyFa: m.body,
+      citations: m.citations.map((c, idx) => ({
+        sourceId: c.sourceCode,
+        documentTitle: c.sourceTitle,
+        versionLabel: 'v1.0',
+        chunkRef: c.chunkId ?? `CHK-${idx + 1}`,
+        approvalStatus: 'published' as const,
+        excerptFa: c.excerpt,
+      })),
+    })),
+  };
+}
 
 export function ConversationsInboxSection(props: {
   demoFixturesEnabled: boolean;
   isDevRuntime: boolean;
   onEnableSampleFixtures: () => void;
   onNavigate: (target: OperatorNavKey) => void;
+  idToken?: string | null;
 }) {
-  const { demoFixturesEnabled, isDevRuntime, onEnableSampleFixtures, onNavigate } = props;
+  const { demoFixturesEnabled, isDevRuntime, onEnableSampleFixtures, onNavigate, idToken } =
+    props;
 
   const [folderFilter, setFolderFilter] = useState<ConversationFolderFilter>('all');
   const [priorityFilter, setPriorityFilter] = useState<ConversationPriority | 'all'>('all');
   const [channelFilter, setChannelFilter] = useState<ConversationChannel | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [liveConversations, setLiveConversations] = useState<
+    readonly SupportConversationRecord[]
+  >([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string>(
     SAMPLE_CONVERSATIONS[0]?.id ?? '',
   );
@@ -33,23 +112,56 @@ export function ConversationsInboxSection(props: {
     'public_reply',
   );
   const [draftText, setDraftText] = useState<string>('');
+  const [actionBusy, setActionBusy] = useState<boolean>(false);
+  const [actionSuccessToast, setActionSuccessToast] = useState<string | null>(null);
   const [pendingActionNotice, setPendingActionNotice] = useState<{
     endpoint: string;
     explanationFa: string;
   } | null>(null);
   const [mobilePane, setMobilePane] = useState<MobileInboxPane>('list');
 
+  const refreshLiveConversations = useCallback(async () => {
+    try {
+      const rows = await fetchV1Conversations(idToken);
+      const mapped = rows.map(mapServerConversationToUiRecord);
+      setLiveConversations(mapped);
+      if (mapped.length > 0) {
+        setSelectedConversationId((prev) =>
+          prev && mapped.some((c) => c.id === prev) ? prev : mapped[0].id,
+        );
+      }
+    } catch {
+      // Keep fixture fallback if offline
+    }
+  }, [idToken]);
+
+  useEffect(() => {
+    void refreshLiveConversations();
+  }, [refreshLiveConversations]);
+
+  const combinedConversations = useMemo(() => {
+    if (liveConversations.length > 0 && !demoFixturesEnabled) {
+      return liveConversations;
+    }
+    if (demoFixturesEnabled) {
+      const liveIds = new Set(liveConversations.map((c) => c.id));
+      return [
+        ...liveConversations,
+        ...SAMPLE_CONVERSATIONS.filter((c) => !liveIds.has(c.id)),
+      ];
+    }
+    return [];
+  }, [liveConversations, demoFixturesEnabled]);
+
   const filteredConversations = useMemo(
     () =>
-      demoFixturesEnabled
-        ? filterConversations(SAMPLE_CONVERSATIONS, {
-            folder: folderFilter,
-            priority: priorityFilter,
-            channel: channelFilter,
-            searchQuery,
-          })
-        : [],
-    [demoFixturesEnabled, folderFilter, priorityFilter, channelFilter, searchQuery],
+      filterConversations(combinedConversations, {
+        folder: folderFilter,
+        priority: priorityFilter,
+        channel: channelFilter,
+        searchQuery,
+      }),
+    [combinedConversations, folderFilter, priorityFilter, channelFilter, searchQuery],
   );
 
   const activeConversation = useMemo(
@@ -68,7 +180,74 @@ export function ConversationsInboxSection(props: {
     [activeConversation],
   );
 
-  if (!demoFixturesEnabled) {
+  const handleSendMessageOrNote = async () => {
+    if (!activeConversation || !draftText.trim() || actionBusy) return;
+    setActionBusy(true);
+    setActionSuccessToast(null);
+    setPendingActionNotice(null);
+    try {
+      await appendV1ConversationMessageApi(
+        {
+          conversationId: activeConversation.id,
+          senderType: composerMode === 'internal_note' ? 'system_note' : 'human_agent',
+          senderName: 'اپراتور پشتیبانی ارس‌ب دیزل',
+          body: draftText.trim(),
+          isInternalNote: composerMode === 'internal_note',
+        },
+        idToken,
+      );
+      setDraftText('');
+      await refreshLiveConversations();
+      setActionSuccessToast(
+        composerMode === 'internal_note'
+          ? 'یادداشت داخلی اپراتور در سرور ذخیره شد (محرمانه و غیرقابل مشاهده برای مشتری).'
+          : 'پاسخ عمومی کارشناس در سرور ثبت شد و در پرتال مشتری قابل مشاهده است.',
+      );
+    } catch (err) {
+      setPendingActionNotice({
+        endpoint: 'POST /api/v1/conversations/messages',
+        explanationFa: err instanceof Error ? err.message : 'خطا در ارسال پیام',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUpdateConvStatus = async (
+    nextStatus: 'assigned_human' | 'resolved',
+    reason?: string,
+  ) => {
+    if (!activeConversation || actionBusy) return;
+    setActionBusy(true);
+    setActionSuccessToast(null);
+    try {
+      await updateV1ConversationStatusApi(
+        {
+          id: activeConversation.id,
+          status: nextStatus,
+          assignedAgentName:
+            nextStatus === 'assigned_human' ? 'اپراتور فروش و پشتیبانی' : undefined,
+          handoffReason: reason,
+        },
+        idToken,
+      );
+      await refreshLiveConversations();
+      setActionSuccessToast(
+        nextStatus === 'resolved'
+          ? 'گفتگو در سرور به وضعیت «حل‌شده» تغییر یافت.'
+          : 'گفتگو به کارشناس انسانی اختصاص یافت.',
+      );
+    } catch (err) {
+      setPendingActionNotice({
+        endpoint: 'PATCH /api/v1/conversations',
+        explanationFa: err instanceof Error ? err.message : 'خطا در تغییر وضعیت گفتگو',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  if (!demoFixturesEnabled && liveConversations.length === 0) {
     return (
       <div className="space-y-5">
         <div className="border-b border-slate-200 pb-4">
@@ -134,6 +313,15 @@ export function ConversationsInboxSection(props: {
           ))}
         </div>
       </div>
+
+      {actionSuccessToast ? (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900"
+        >
+          {actionSuccessToast}
+        </div>
+      ) : null}
 
       {pendingActionNotice ? (
         <ApiContractPendingBanner
@@ -381,29 +569,24 @@ export function ConversationsInboxSection(props: {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      disabled={actionBusy}
                       onClick={() =>
-                        setPendingActionNotice({
-                          endpoint: `POST /api/v1/conversations/${activeConversation.id}/handoff`,
-                          explanationFa:
-                            'عملیات ارجاع به اپراتور (Handoff) نیازمند پیاده‌سازی مسیر سرورلس در فاز بک‌اند است و وضعیت جعلی ثبت نمی‌شود.',
-                        })
+                        void handleUpdateConvStatus(
+                          'assigned_human',
+                          'تخصیص مستقیم به اپراتور در صندوق گفتگوها',
+                        )
                       }
                       className="px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      ارجاع به کارشناس (Pending API)
+                      پذیرش و تخصیص به من
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setPendingActionNotice({
-                          endpoint: `POST /api/v1/conversations/${activeConversation.id}/close`,
-                          explanationFa:
-                            'بستن و نهایی‌سازی گفتگو نیازمند تایید سرور در مسیر POST /api/v1/conversations/:id/close است.',
-                        })
-                      }
-                      className="px-2.5 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+                      disabled={actionBusy}
+                      onClick={() => void handleUpdateConvStatus('resolved')}
+                      className="px-2.5 py-1.5 text-xs font-medium rounded border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      بستن گفتگو (Pending API)
+                      بستن و حل‌شدن گفتگو
                     </button>
                   </div>
                 </div>
@@ -565,18 +748,15 @@ export function ConversationsInboxSection(props: {
 
                   <button
                     type="button"
-                    onClick={() =>
-                      setPendingActionNotice({
-                        endpoint: `POST /api/v1/conversations/${activeConversation.id}/messages`,
-                        explanationFa:
-                          'ارسال پیام بدون تایید ذخیره‌سازی در سرور انجام نمی‌شود (Section 9.2: A message send action must not show "sent" unless the backend confirms persistence). پیش‌نویس شما حفظ شد.',
-                      })
-                    }
-                    className="px-4 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+                    disabled={actionBusy || !draftText.trim()}
+                    onClick={() => void handleSendMessageOrNote()}
+                    className="px-4 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                   >
-                    {composerMode === 'internal_note'
-                      ? 'ثبت یادداشت داخلی (نیازمند API سرور)'
-                      : 'ارسال پاسخ به مشتری (نیازمند API سرور)'}
+                    {actionBusy
+                      ? 'در حال ثبت...'
+                      : composerMode === 'internal_note'
+                        ? 'ثبت یادداشت داخلی محرمانه'
+                        : 'ارسال پاسخ رسمی به مشتری'}
                   </button>
                 </div>
               </div>
