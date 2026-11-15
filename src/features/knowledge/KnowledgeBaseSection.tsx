@@ -1,6 +1,10 @@
-import { type FormEvent, useMemo, useState } from 'react';
+import { type ChangeEvent, type FormEvent, useEffect, useMemo, useState } from 'react';
 import { EmptyWorkspaceState } from '../../components/feedback/WorkspaceStates.tsx';
-import { ingestV1KnowledgeDocumentApi } from '../../lib/api/v1-client.ts';
+import {
+  fetchV1KnowledgeDocuments,
+  ingestV1KnowledgeDocumentApi,
+  type V1KnowledgeDocumentServerDto,
+} from '../../lib/api/v1-client.ts';
 import type {
   KnowledgeCategory,
   KnowledgeDocumentRecord,
@@ -14,6 +18,7 @@ import {
 
 interface KnowledgeBaseSectionProps {
   documents: readonly KnowledgeDocumentRecord[];
+  idToken?: string | null;
   isSampleDataActive: boolean;
   isDevelopmentBuild: boolean;
   onEnableSampleData: () => void;
@@ -43,18 +48,151 @@ const STATUS_OPTIONS: readonly {
   { key: 'archived', labelFa: 'بایگانی‌شده (Archived)' },
 ];
 
+function formatFileSizeFa(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '۰ بایت';
+  if (bytes < 1024) return `${bytes} بایت`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} کیلوبایت`;
+  return `${(kb / 1024).toFixed(2)} مگابایت`;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function detectFileTypeFromName(fileName: string): 'PDF' | 'DOCX' | 'CSV' | 'TXT' | 'MD' {
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'pdf') return 'PDF';
+  if (ext === 'docx') return 'DOCX';
+  if (ext === 'csv') return 'CSV';
+  if (ext === 'txt') return 'TXT';
+  return 'MD';
+}
+
+function mapServerCategoryToUi(cat: string): {
+  category: Exclude<KnowledgeCategory, 'all'>;
+  labelFa: string;
+} {
+  switch (cat) {
+    case 'vehicle_catalog':
+      return { category: 'vehicle_catalog', labelFa: 'کاتالوگ فنی خودروها' };
+    case 'parts_catalog':
+    case 'warranty_terms':
+      return { category: 'parts_warranty', labelFa: 'قطعات یدکی و گارانتی' };
+    case 'price_policy':
+    case 'sales_campaign':
+      return { category: 'sales_circular', labelFa: 'بخشنامه‌های فروش و لیزینگ' };
+    case 'website_page':
+      return { category: 'website_corpus', labelFa: 'پیکره وب‌سایت و کاتالوگ' };
+    default:
+      return { category: 'company_brochure', labelFa: 'معرفی شرکت و بروشور' };
+  }
+}
+
+function mapServerStatusToUi(status: string): KnowledgeDocumentStatus {
+  if (status === 'published') return 'indexed';
+  if (status === 'draft') return 'needs_review';
+  if (status === 'processing') return 'processing';
+  if (status === 'failed') return 'failed';
+  if (status === 'archived') return 'archived';
+  return 'uploaded';
+}
+
+function mapServerDocumentToUi(
+  doc: V1KnowledgeDocumentServerDto,
+  chunks: readonly {
+    readonly id: string;
+    readonly headingContext: string;
+    readonly content: string;
+  }[] = [],
+): KnowledgeDocumentRecord {
+  const catMeta = mapServerCategoryToUi(doc.category);
+  const sha = doc.checksumSha256 || '';
+  return {
+    id: doc.id,
+    sourceId: doc.code,
+    titleFa: doc.title,
+    fileName: doc.storagePath?.split('/').pop() || `${doc.code.toLowerCase()}.${doc.fileType.toLowerCase()}`,
+    category: catMeta.category,
+    categoryLabelFa: catMeta.labelFa,
+    version: `v${doc.version}`,
+    status: mapServerStatusToUi(doc.status),
+    approvalState:
+      doc.approvalState === 'published'
+        ? 'published'
+        : doc.approvalState === 'archived'
+          ? 'archived'
+          : doc.approvalState === 'rejected'
+            ? 'blocked_conflict'
+            : 'pending_human_review',
+    customerEligible: doc.approvalState === 'published',
+    fileType: (doc.fileType === 'TXT' ? 'MD' : doc.fileType) as KnowledgeDocumentRecord['fileType'],
+    fileSizeLabel: formatFileSizeFa(doc.fileSizeBytes),
+    chunksCount: doc.chunkCount,
+    embeddingStatusFa: `${doc.embeddingProvider} · ${doc.embeddingModel} (${doc.embeddingDimension}d)`,
+    updatedAtFa: doc.updatedAt,
+    sha256Preview: sha.length > 20 ? `${sha.slice(0, 14)}...${sha.slice(-6)}` : sha || '—',
+    provenanceFa: doc.storagePath
+      ? `ذخیره‌شده در مخزن سرور (${doc.storagePath})`
+      : 'ثبت مستقیم در پایگاه دانش سرور',
+    limitationsFa: [],
+    sampleChunksFa: chunks.slice(0, 6).map((c) => ({
+      chunkId: c.id,
+      headingFa: c.headingContext,
+      contentFa: c.content,
+    })),
+  };
+}
+
 export function KnowledgeBaseSection({
   documents,
+  idToken,
   isSampleDataActive,
   isDevelopmentBuild,
   onEnableSampleData,
   onNavigate,
 }: KnowledgeBaseSectionProps) {
-  const [ingestedDocs, setIngestedDocs] = useState<KnowledgeDocumentRecord[]>([]);
-  const allDocuments = useMemo(
-    () => [...ingestedDocs, ...documents],
-    [ingestedDocs, documents],
-  );
+  const [serverDocs, setServerDocs] = useState<KnowledgeDocumentRecord[]>([]);
+  const [serverLoadError, setServerLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!idToken) return;
+    let active = true;
+    void fetchV1KnowledgeDocuments(idToken)
+      .then((docs) => {
+        if (!active) return;
+        setServerLoadError(null);
+        setServerDocs(docs.map((d) => mapServerDocumentToUi(d)));
+      })
+      .catch((err) => {
+        if (!active) return;
+        setServerLoadError(
+          err instanceof Error ? err.message : 'خطا در واکشی اسناد پایگاه دانش از سرور',
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [idToken]);
+
+  const allDocuments = useMemo(() => {
+    const merged = new Map<string, KnowledgeDocumentRecord>();
+    for (const d of serverDocs) {
+      merged.set(d.sourceId, d);
+    }
+    for (const d of documents) {
+      if (!merged.has(d.sourceId)) {
+        merged.set(d.sourceId, d);
+      }
+    }
+    return Array.from(merged.values());
+  }, [serverDocs, documents]);
 
   const [categoryFilter, setCategoryFilter] = useState<KnowledgeCategory>('all');
   const [statusFilter, setStatusFilter] = useState<KnowledgeDocumentStatus | 'all'>('all');
@@ -64,74 +202,105 @@ export function KnowledgeBaseSection({
   );
   const [showUploadNotice, setShowUploadNotice] = useState<boolean>(false);
 
-  // Live 13-stage ingestion form state
+  // Live 13-stage ingestion form state (supports real binary PDF/DOCX/CSV/TXT/MD + text fallback)
   const [uploadCode, setUploadCode] = useState('SRC-ARASB-NEW-105');
   const [uploadTitle, setUploadTitle] = useState('ضوابط تحویل و گارانتی زمستانی کشنده‌های شاکمن');
-  const [uploadFileType, setUploadFileType] = useState('MD');
+  const [uploadFileType, setUploadFileType] = useState<'PDF' | 'DOCX' | 'CSV' | 'TXT' | 'MD'>('MD');
   const [uploadContent, setUploadContent] = useState(
     '# ضوابط تحویل زمستانی شاکمن X5000\nکلیه کشنده‌های تحویلی در فصل زمستان به ضدیخ منفی ۳۵ درجه، گرمکن سوخت و باتری ۲۰۰ آمپرساعت مجهز می‌شوند.',
   );
+  const [selectedFileMeta, setSelectedFileMeta] = useState<{
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly sizeBytes: number;
+    readonly base64: string;
+  } | null>(null);
   const [ingesting, setIngesting] = useState(false);
-  const [ingestFeedback, setIngestFeedback] = useState<string | null>(null);
+  const [ingestFeedback, setIngestFeedback] = useState<{
+    readonly kind: 'success' | 'error';
+    readonly message: string;
+  } | null>(null);
+
+  const handleBinaryFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setSelectedFileMeta(null);
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const base64 = arrayBufferToBase64(buffer);
+      const detectedType = detectFileTypeFromName(file.name);
+      setUploadFileType(detectedType);
+      setSelectedFileMeta({
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        base64,
+      });
+      if (!uploadTitle.trim()) {
+        setUploadTitle(file.name.replace(/\.[^.]+$/, ''));
+      }
+      setIngestFeedback(null);
+    } catch {
+      setIngestFeedback({
+        kind: 'error',
+        message: 'خواندن بایت‌های فایل انتخاب‌شده با خطا مواجه شد.',
+      });
+    }
+  };
 
   const handleIngestSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!uploadCode.trim() || !uploadTitle.trim() || !uploadContent.trim()) {
-      setIngestFeedback('خطا: کد سند، عنوان و متن سند الزامی است.');
+    if (!uploadCode.trim() || !uploadTitle.trim()) {
+      setIngestFeedback({
+        kind: 'error',
+        message: 'کد منبع و عنوان رسمی سند الزامی است.',
+      });
       return;
     }
+    if (!selectedFileMeta && !uploadContent.trim()) {
+      setIngestFeedback({
+        kind: 'error',
+        message: 'فایل سند را انتخاب کنید یا متن محتوا را وارد نمایید.',
+      });
+      return;
+    }
+
     setIngesting(true);
     setIngestFeedback(null);
     try {
-      const res = await ingestV1KnowledgeDocumentApi({
-        code: uploadCode.trim(),
-        title: uploadTitle.trim(),
-        category: 'warranty_terms',
-        fileType: uploadFileType,
-        content: uploadContent.trim(),
-        publishImmediately: true,
-      });
-
-      const newDoc: KnowledgeDocumentRecord = {
-        id: `ingested-${Date.now()}`,
-        sourceId: res.code,
-        titleFa: res.title,
-        fileName: `${res.code.toLowerCase()}.${uploadFileType.toLowerCase()}`,
-        category: 'parts_warranty',
-        categoryLabelFa: 'قطعات یدکی و گارانتی',
-        version: 'v1.0',
-        status: 'indexed',
-        approvalState: 'published',
-        customerEligible: true,
-        fileType: (uploadFileType === 'TXT' ? 'MD' : uploadFileType) as
-          | 'PDF'
-          | 'DOCX'
-          | 'MD'
-          | 'JSON'
-          | 'CSV',
-        fileSizeLabel: '۴.۲ کیلوبایت',
-        chunksCount: res.chunkCount,
-        embeddingStatusFa: 'نمایه‌شده (pgvector 64d)',
-        updatedAtFa: 'هم‌اکنون (پایپ‌لاین ۱۳ مرحله‌ای)',
-        sha256Preview: 'e3b0c44298fc...855',
-        provenanceFa: 'بارگذاری مستقیم در پایپ‌لاین ۱۳ مرحله‌ای V1',
-        limitationsFa: [],
-        sampleChunksFa: [
-          {
-            chunkId: `${res.code}-CHK-01`,
-            headingFa: res.title,
-            contentFa: uploadContent.trim(),
-          },
-        ],
-      };
-
-      setIngestedDocs((prev) => [newDoc, ...prev]);
-      setSelectedDocId(newDoc.id);
-      setIngestFeedback(
-        `سند «${res.title}» با موفقیت در پایپ‌لاین ۱۳ مرحله‌ای نمایه‌سازی شد (${res.chunkCount} قطعه برداری).`,
+      const ingestion = await ingestV1KnowledgeDocumentApi(
+        {
+          code: uploadCode.trim(),
+          title: uploadTitle.trim(),
+          category: 'warranty_terms',
+          fileType: uploadFileType,
+          content: selectedFileMeta ? undefined : uploadContent.trim(),
+          fileBytesBase64: selectedFileMeta?.base64,
+          fileName: selectedFileMeta?.fileName,
+          mimeType: selectedFileMeta?.mimeType,
+          publishImmediately: true,
+        },
+        idToken,
       );
+
+      const newDoc = mapServerDocumentToUi(ingestion.document, ingestion.chunks);
+      setServerDocs((prev) => [
+        newDoc,
+        ...prev.filter((item) => item.sourceId !== newDoc.sourceId),
+      ]);
+      setSelectedDocId(newDoc.id);
+      setSelectedFileMeta(null);
+      setIngestFeedback({
+        kind: 'success',
+        message: `سند «${ingestion.document.title}» پردازش و با مدل ${ingestion.embeddingModel} (${ingestion.embeddingDimension}d) نمایه‌سازی شد (${ingestion.chunks.length} قطعه).`,
+      });
     } catch (err) {
-      setIngestFeedback(err instanceof Error ? err.message : 'خطا در بارگذاری سند');
+      setIngestFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'خطا در بارگذاری و پردازش سند',
+      });
     } finally {
       setIngesting(false);
     }
@@ -168,7 +337,7 @@ export function KnowledgeBaseSection({
     return counts;
   }, [allDocuments]);
 
-  if (allDocuments.length === 0) {
+  if (allDocuments.length === 0 && !showUploadNotice) {
     return (
       <div className="space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -177,14 +346,27 @@ export function KnowledgeBaseSection({
               پایگاه دانش و پایپ‌لاین اسناد (<bdi dir="ltr">RAG Knowledge Base</bdi>)
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              مدیریت منابع رسمی آراسب دیزل، نسخه‌بندی، استخراج قطعات معنایی (<bdi dir="ltr">pgvector</bdi>) و سیاست انتشار قیمت
+              مدیریت منابع رسمی آراسب دیزل، استخراج واقعی PDF/DOCX/CSV و نمایه‌سازی برداری (<bdi dir="ltr">pgvector 64d</bdi>)
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowUploadNotice(true)}
+            className="px-3.5 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 cursor-pointer self-start"
+          >
+            + بارگذاری سند یا فایل جدید
+          </button>
         </div>
 
+        {serverLoadError ? (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+            {serverLoadError}
+          </div>
+        ) : null}
+
         <EmptyWorkspaceState
-          titleFa="هنوز سندی از دیتابیس زنده بارگذاری نشده است"
-          descriptionFa="جداول knowledge_sources، knowledge_documents و knowledge_chunks در PostgreSQL 17 آماده هستند. پس از پیاده‌سازی مسیرهای سرورلس /api/v1/knowledge/* یا فعال‌سازی حالت نمونه توسعه، چرخه کامل وضعیت اسناد و پیش‌نمایش قطعات نمایه شده نمایش داده می‌شود."
+          titleFa="هنوز سندی از پایگاه دانش سرور بارگذاری نشده است"
+          descriptionFa="برای دریافت اسناد واقعی از Supabase PostgreSQL، از بخش احراز هویت با عضویت فعال وارد شوید یا روی دکمه بارگذاری سند کلیک کنید."
           primaryActionLabelFa="مشاهده وضعیت سیستم و احراز هویت"
           onPrimaryAction={() => onNavigate('identity')}
           secondaryActionLabelFa={
@@ -216,9 +398,7 @@ export function KnowledgeBaseSection({
             ) : null}
           </div>
           <p className="text-xs text-slate-600 mt-0.5">
-            تطبیق دقیق با اسناد ممیزی‌شده <bdi dir="ltr">SRC-BROCHURE-ARASB-6P</bdi>،{' '}
-            <bdi dir="ltr">SRC-KAM-064</bdi>، <bdi dir="ltr">SRC-SHA-061</bdi> و{' '}
-            <bdi dir="ltr">SRC-SAI-081</bdi> به همراه سیاست منع حدس ارقام مبهم
+            پشتیبانی واقعی از استخراج متن PDF، DOCX، CSV، TXT و MD با هم‌خوانی فضای برداری و کنترل انتشار
           </p>
         </div>
 
@@ -233,6 +413,12 @@ export function KnowledgeBaseSection({
         </div>
       </div>
 
+      {serverLoadError ? (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+          {serverLoadError}
+        </div>
+      ) : null}
+
       {showUploadNotice ? (
         <form
           onSubmit={(e) => void handleIngestSubmit(e)}
@@ -240,9 +426,11 @@ export function KnowledgeBaseSection({
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
             <h3 className="text-xs font-bold text-slate-900">
-              پایپ‌لاین ۱۳ مرحله‌ای بارگذاری، نرمال‌سازی فارسی و نمایه‌سازی برداری (POST /api/v1/knowledge/ingest)
+              پایپ‌لاین ۱۳ مرحله‌ای بارگذاری فایل و متن (POST /api/v1/knowledge/ingest)
             </h3>
-            <span className="text-[11px] text-emerald-700 font-medium">متصل به سرور</span>
+            <span className="text-[11px] text-slate-600 font-medium">
+              {idToken ? 'توکن احراز هویت فعال' : 'نیازمند ورود یا حالت Sandbox'}
+            </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
@@ -277,7 +465,9 @@ export function KnowledgeBaseSection({
               <select
                 id="kb-upload-type"
                 value={uploadFileType}
-                onChange={(e) => setUploadFileType(e.target.value)}
+                onChange={(e) =>
+                  setUploadFileType(e.target.value as 'PDF' | 'DOCX' | 'CSV' | 'TXT' | 'MD')
+                }
                 className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               >
                 <option value="MD">Markdown (MD)</option>
@@ -288,30 +478,58 @@ export function KnowledgeBaseSection({
               </select>
             </div>
           </div>
-          <div>
-            <label htmlFor="kb-upload-content" className="block text-[11px] font-medium text-slate-700 mb-1">
-              متن کامل سند جهت نرمال‌سازی، قطعه‌بندی معنایی و تولید Embedding
+
+          <div className="rounded border border-dashed border-slate-300 bg-slate-50 p-3 space-y-1.5">
+            <label htmlFor="kb-upload-file" className="block text-[11px] font-semibold text-slate-800">
+              انتخاب فایل واقعی (PDF، DOCX، CSV، TXT، MD — حداکثر ۵ مگابایت)
             </label>
-            <textarea
-              id="kb-upload-content"
-              rows={3}
-              value={uploadContent}
-              onChange={(e) => setUploadContent(e.target.value)}
-              className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+            <input
+              id="kb-upload-file"
+              type="file"
+              accept=".pdf,.docx,.csv,.txt,.md"
+              onChange={(e) => void handleBinaryFileChange(e)}
+              className="block w-full text-xs text-slate-700 file:ml-3 file:rounded file:border file:border-slate-300 file:bg-white file:px-3 file:py-1 file:text-xs file:font-semibold"
             />
+            {selectedFileMeta ? (
+              <p className="text-[11px] text-slate-700">
+                فایل انتخاب‌شده: <bdi dir="ltr">{selectedFileMeta.fileName}</bdi> ({formatFileSizeFa(selectedFileMeta.sizeBytes)})
+              </p>
+            ) : null}
           </div>
+
+          {!selectedFileMeta ? (
+            <div>
+              <label htmlFor="kb-upload-content" className="block text-[11px] font-medium text-slate-700 mb-1">
+                یا درج مستقیم متن سند (برای فرمت‌های متنی MD / TXT / CSV)
+              </label>
+              <textarea
+                id="kb-upload-content"
+                rows={3}
+                value={uploadContent}
+                onChange={(e) => setUploadContent(e.target.value)}
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+          ) : null}
+
           {ingestFeedback ? (
-            <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">
-              {ingestFeedback}
+            <p
+              className={`text-xs font-medium rounded px-3 py-2 border ${
+                ingestFeedback.kind === 'error'
+                  ? 'text-rose-900 bg-rose-50 border-rose-200'
+                  : 'text-emerald-800 bg-emerald-50 border-emerald-200'
+              }`}
+            >
+              {ingestFeedback.message}
             </p>
           ) : null}
           <div className="flex justify-end">
             <button
               type="submit"
               disabled={ingesting}
-              className="px-4 py-1.5 rounded bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+              className="px-4 py-1.5 rounded bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
             >
-              {ingesting ? 'در حال پردازش و تولید بردار...' : 'اجرای پایپ‌لاین نمایه‌سازی و انتشار'}
+              {ingesting ? 'در حال استخراج و تولید بردار...' : 'اجرای پایپ‌لاین نمایه‌سازی و انتشار'}
             </button>
           </div>
         </form>
@@ -546,7 +764,7 @@ export function KnowledgeBaseSection({
               {/* Metadata Grid */}
               <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-md p-3.5 text-xs">
                 <div>
-                  <dt className="text-slate-500">نام فایل اصلی</dt>
+                  <dt className="text-slate-500">نام فایل</dt>
                   <dd dir="ltr" className="font-mono font-semibold text-slate-900 mt-0.5 text-right break-all">
                     {activeDocument.fileName}
                   </dd>
@@ -558,8 +776,8 @@ export function KnowledgeBaseSection({
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">وضعیت نمایه‌سازی برداری</dt>
-                  <dd className="font-semibold text-slate-900 mt-0.5">
+                  <dt className="text-slate-500">مدل برداری (Embedding)</dt>
+                  <dd dir="ltr" className="font-mono font-semibold text-slate-900 mt-0.5 text-right">
                     {activeDocument.embeddingStatusFa}
                   </dd>
                 </div>
@@ -570,7 +788,7 @@ export function KnowledgeBaseSection({
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500">بروزرسانی ممیزی</dt>
+                  <dt className="text-slate-500">آخرین بروزرسانی</dt>
                   <dd className="font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
                     {activeDocument.updatedAtFa}
                   </dd>
@@ -609,7 +827,7 @@ export function KnowledgeBaseSection({
 
                 {activeDocument.sampleChunksFa.length === 0 ? (
                   <div className="p-4 rounded-md border border-slate-200 bg-slate-50 text-xs text-slate-600">
-                    برای این سند در وضعیت فعلی (<bdi dir="ltr">{activeDocument.status}</bdi>) قطعه نمایه‌شده فعالی جهت بازیابی وجود ندارد.
+                    پیش‌نمایش قطعات این سند در بارگذاری بعدی نمایش داده می‌شود؛ تعداد کل قطعات نمایه‌شده در پایگاه داده: {activeDocument.chunksCount}.
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -632,30 +850,6 @@ export function KnowledgeBaseSection({
                     ))}
                   </div>
                 )}
-              </div>
-
-              {/* Governance Actions (Read-Only / Pending API) */}
-              <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-[11px] text-slate-500">
-                  تغییر وضعیت انتشار (<code dir="ltr">approval_state</code>) نیازمند نقش{' '}
-                  <code dir="ltr">tenant_owner</code> یا <code dir="ltr">tenant_admin</code> و مسیر سرورلس است.
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowUploadNotice(true)}
-                    className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    بازسازی نمایه‌ها (Re-index)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowUploadNotice(true)}
-                    className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    تغییر وضعیت تایید سند
-                  </button>
-                </div>
               </div>
             </>
           ) : null}

@@ -3,7 +3,12 @@ import test from 'node:test';
 import { evaluateV1ApiRequest } from './api-router';
 import { InMemoryV1DomainRepository } from './domain-repository';
 
-test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Grounded Chat -> Website Widget -> Human Handoff -> Ticket Resolution -> Dashboard Metrics', async () => {
+const SANDBOX_ENV = {
+  NODE_ENV: 'test',
+  RADMUX_ENABLE_V1_SANDBOX: 'true',
+};
+
+test('[In-Memory Sandbox Contract E2E] CRM -> Knowledge Ingestion -> AI Grounded Chat -> Website Widget -> Human Handoff -> Ticket Resolution -> Dashboard Metrics', async () => {
   const repo = new InMemoryV1DomainRepository(true);
   const ownerHeader = {
     authorization: 'Bearer test_token_tenant-arasb-001__tenant_owner__owner-1',
@@ -24,7 +29,7 @@ test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Groun
         interestedProduct: 'کشنده شاکمن X5000',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(custRes.statusCode, 201);
   const createdCustomer = (custRes.body as any).customer;
@@ -46,7 +51,7 @@ test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Groun
         publishImmediately: true,
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(ingestRes.statusCode, 201);
 
@@ -60,7 +65,7 @@ test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Groun
         queryText: 'کشنده‌های تحویلی در فصل زمستان در پایانه شهریار به چه ضدیخ و باتری مجهز می‌شوند؟',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(aiRes.statusCode, 200);
   const aiOutcome = (aiRes.body as any).result;
@@ -81,7 +86,7 @@ test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Groun
         visitorPhone: '09128887766',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(widgetSessionRes.statusCode, 201);
   const sessionToken = (widgetSessionRes.body as any).session.sessionToken;
@@ -91,16 +96,18 @@ test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Groun
     {
       method: 'POST',
       url: '/api/v1/public/widget/messages',
+      headers: { origin: 'http://localhost:3000' },
       body: {
         sessionToken,
         body: 'سلام، برای خرید ۱۰ دستگاه کشنده شاکمن درخواست تخفیف ویژه سازمانی و صحبت با کارشناس فروش انسانی دارم.',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(widgetMsgRes.statusCode, 200);
   const widgetConv = (widgetMsgRes.body as any).conversation;
   assert.equal(widgetConv.status, 'handoff_pending');
+  assert.equal(widgetConv.handoffTriggered, true);
   assert.ok((widgetMsgRes.body as any).aiTurn.handoffTriggered);
   assert.ok((widgetMsgRes.body as any).aiTurn.aiRun.createdTicketId);
 
@@ -119,7 +126,7 @@ test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Groun
         resolutionSummary: 'صدور پیش‌فاکتور ناوگانی انجام شد.',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(resolveTicketRes.statusCode, 200);
   assert.equal((resolveTicketRes.body as any).ticket.status, 'resolved');
@@ -131,7 +138,7 @@ test('End-to-End V1 Operational Workflow: CRM -> Knowledge Ingestion -> AI Groun
       url: '/api/v1/dashboard/metrics',
       headers: ownerHeader,
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(metricsRes.statusCode, 200);
   const metrics = (metricsRes.body as any).metrics;

@@ -52,6 +52,7 @@ jobs:
           test -n "$db_container" || { echo "::error::Local Supabase PostgreSQL container was not found."; exit 1; }
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0002_u0_2_security_and_rls_test.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0004_0008_least_privilege_test.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0009_v1_domain_security_and_rls_test.sql
       - name: Lint the reconstructed local database
         run: supabase db lint --fail-on error
       - name: Stop local Supabase database
@@ -104,5 +105,17 @@ jobs:
         run: bun run src/lib/supabase/client.test.ts
       - name: Firebase App Check cryptographic tests
         run: bun run server/auth/verify-app-check.test.ts
+      - name: V1 authentication, membership resolution, and sandbox gate tests
+        run: bun test server/v1/auth-and-membership.test.ts
+      - name: V1 cross-tenant security and RBAC tests
+        run: bun test server/v1/cross-tenant-security.test.ts
+      - name: V1 Supabase persistent repository contract tests
+        run: bun test server/v1/supabase-repository.test.ts
+      - name: V1 website widget security and session tests
+        run: bun test server/v1/widget-security.test.ts
+      - name: V1 RAG binary parsing, AI orchestration, and voice honesty tests
+        run: bun test server/v1/rag-and-ai-engine.test.ts server/v1/rag-files-and-ai.test.ts
+      - name: V1 sandbox E2E contract tests
+        run: bun test server/v1/e2e-v1-workflow.test.ts
       - name: API liveness test
         run: bun run api/health.test.ts

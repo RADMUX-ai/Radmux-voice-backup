@@ -167,6 +167,7 @@ export default function App() {
   const [providerProbeLoading, setProviderProbeLoading] = useState<boolean>(true);
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [firebaseIdToken, setFirebaseIdToken] = useState<string | null>(null);
   const [authInitialized, setAuthInitialized] = useState<boolean>(false);
   const [authActionBusy, setAuthActionBusy] = useState<boolean>(false);
   const [lastSignInAttempt, setLastSignInAttempt] =
@@ -283,6 +284,8 @@ export default function App() {
 
         setHandshakeResult(outcome);
         setMeSnapshot(outcome.me);
+        const refreshedToken = await activeUser.getIdToken();
+        if (activeAuthUidRef.current === uid) setFirebaseIdToken(refreshedToken);
 
         // RLS is strictly sequenced after bootstrap, possible forced token refresh,
         // the single retry, and GET /me.
@@ -437,11 +440,24 @@ export default function App() {
       setSupabaseRlsLoading(false);
 
       if (currentUser) {
+        void currentUser
+          .getIdToken()
+          .then((token) => {
+            if (active && activeAuthUidRef.current === currentUser.uid) {
+              setFirebaseIdToken(token);
+            }
+          })
+          .catch(() => {
+            if (active && activeAuthUidRef.current === currentUser.uid) {
+              setFirebaseIdToken(null);
+            }
+          });
         if (processedAuthUidRef.current === currentUser.uid) return;
         processedAuthUidRef.current = currentUser.uid;
         void executeIdentityHandshakeForUser(currentUser);
       } else {
         processedAuthUidRef.current = null;
+        setFirebaseIdToken(null);
         setHandshakeResult(null);
         setMeSnapshot(null);
         setHandshakeError(null);
@@ -493,6 +509,7 @@ export default function App() {
       activeAuthUidRef.current = null;
       processedAuthUidRef.current = null;
       setFirebaseUser(null);
+      setFirebaseIdToken(null);
       setHandshakeLoading(false);
       setSupabaseRlsLoading(false);
       setLastSignInAttempt(null);
@@ -1034,6 +1051,7 @@ export default function App() {
             {activeNav === 'knowledge' ? (
               <KnowledgeBaseSection
                 documents={demoFixturesEnabled ? SAMPLE_KNOWLEDGE_DOCUMENTS : []}
+                idToken={firebaseIdToken}
                 isSampleDataActive={demoFixturesEnabled}
                 isDevelopmentBuild={isDevRuntime}
                 onEnableSampleData={() => setDevFixturesRequested(true)}
@@ -1044,6 +1062,7 @@ export default function App() {
             {activeNav === 'assistant' ? (
               <AiAssistantSection
                 documents={demoFixturesEnabled ? SAMPLE_KNOWLEDGE_DOCUMENTS : []}
+                idToken={firebaseIdToken}
                 isSampleDataActive={demoFixturesEnabled}
                 onNavigate={handleSelectNav}
               />
@@ -1057,6 +1076,7 @@ export default function App() {
                   </div>
                 ) : null}
                 <WebsiteWidgetSection
+                  idToken={firebaseIdToken}
                   onNotify={(msg) => setWidgetToastMessage(msg)}
                 />
               </div>
@@ -1067,6 +1087,7 @@ export default function App() {
                 sampleTranscript={
                   demoFixturesEnabled ? SAMPLE_VOICE_TRANSCRIPT_FIXTURE : []
                 }
+                idToken={firebaseIdToken}
                 isSampleDataActive={demoFixturesEnabled}
                 isDevelopmentBuild={isDevRuntime}
                 onEnableSampleData={() => setDevFixturesRequested(true)}

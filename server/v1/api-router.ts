@@ -1,38 +1,38 @@
 /**
  * RADMUX V1 Unified API Router & Request Evaluator
  *
- * Handles all `/api/v1/*` operational endpoints (excluding `/api/v1/identity/*` which has dedicated U0-1/U0-3 handlers):
- *  - GET  /api/v1/diagnostics/env
- *  - GET  /api/v1/dashboard/metrics
- *  - GET | POST | PATCH /api/v1/customers
- *  - GET | POST | PATCH /api/v1/conversations
- *  - POST /api/v1/conversations/messages
- *  - GET | POST | PATCH /api/v1/tickets
- *  - GET  /api/v1/knowledge/documents
- *  - POST /api/v1/knowledge/ingest
- *  - PATCH /api/v1/knowledge/documents
- *  - POST /api/v1/knowledge/retrieve
- *  - GET | PUT /api/v1/assistant/config
- *  - POST /api/v1/assistant/respond
- *  - GET | PUT /api/v1/widget/config
- *  - POST /api/v1/public/widget/session
- *  - POST /api/v1/public/widget/messages
- *  - POST /api/v1/public/portal/tickets
- *  - GET | POST /api/v1/voice/sessions
- *  - POST /api/v1/voice/turns
- *  - GET | POST /api/v1/team/memberships
- *  - GET | PUT /api/v1/settings/workspace
+ * Remediated Security & Persistence Guarantees (R1, R2, R4, R5, R6, R7):
+ *  - Cryptographically verifies Firebase ID Tokens (no `x-radmux-role` trust, no silent owner fallback)
+ *  - Resolves real `app_users` + active `memberships` from `FoundationRepositoryPort` (Supabase PostgreSQL)
+ *  - Gates test tokens & dev sandbox strictly behind `NODE_ENV !== 'production' && RADMUX_ENABLE_V1_SANDBOX === 'true'`
+ *  - Uses trusted HTTP `Origin`/`Referer` headers (ignoring spoofable `body.originDomain`) for Widget & Portal
+ *  - Supports binary PDF/DOCX/CSV/TXT/MD upload payloads in `/api/v1/knowledge/ingest`
+ *  - Supports public widget session revocation (`POST /api/v1/public/widget/session/revoke`)
+ *  - Awaits all persistent `V1DomainRepository` operations
  */
 
-import { evaluateEnvironmentDiagnostics } from '../config/env-diagnostics';
+import { randomUUID } from 'node:crypto';
+import {
+  resolveTenantContext,
+  TenantAuthorizationError,
+} from '../auth/authorize-tenant';
+import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 import { verifyFirebaseIdToken } from '../auth/verify-token';
+import { evaluateEnvironmentDiagnostics } from '../config/env-diagnostics';
+import {
+  type FoundationRepositoryPort,
+  SupabaseAdminRestRepository,
+  SupabaseConfigError,
+} from '../supabase/admin-client';
 import {
   assertTenantBoundary,
   DEFAULT_SANDBOX_TENANT_ID,
   getDefaultV1DomainRepository,
-  InMemoryV1DomainRepository,
+  isV1SandboxAllowed,
+  normalizeOriginHostname,
   ROLE_PERMISSION_MATRIX,
   V1AuthError,
+  type V1DomainRepository,
 } from './domain-repository';
 import type { SystemRoleName, V1CallerContext } from './types';
 
@@ -47,6 +47,13 @@ export interface V1ApiHttpResponse {
   readonly statusCode: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Record<string, unknown>;
+}
+
+export interface V1ApiRouterDeps {
+  readonly repo?: V1DomainRepository;
+  readonly foundationRepo?: FoundationRepositoryPort;
+  readonly verifyToken?: typeof verifyFirebaseIdToken;
+  readonly env?: ServerEnvironmentMap;
 }
 
 const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = {
@@ -84,17 +91,67 @@ function parseJsonBody(rawBody: unknown): Record<string, unknown> {
   }
 }
 
-async function resolveCallerContext(req: V1ApiHttpRequest): Promise<V1CallerContext> {
+function extractTrustedOriginHostname(req: V1ApiHttpRequest): string {
+  const originHeader = readHeader(req.headers, 'origin')?.trim();
+  if (originHeader && originHeader.toLowerCase() !== 'null') {
+    const host = normalizeOriginHostname(originHeader);
+    if (host) return host;
+  }
+  const refererHeader = readHeader(req.headers, 'referer')?.trim();
+  if (refererHeader) {
+    const host = normalizeOriginHostname(refererHeader);
+    if (host) return host;
+  }
+  return '';
+}
+
+function extractClientIp(req: V1ApiHttpRequest): string | undefined {
+  const forwardedFor = readHeader(req.headers, 'x-forwarded-for');
+  if (forwardedFor) {
+    const firstHop = forwardedFor.split(',')[0]?.trim();
+    if (firstHop) return firstHop;
+  }
+  const realIp = readHeader(req.headers, 'x-real-ip')?.trim();
+  return realIp || undefined;
+}
+
+function isV1DomainRepo(candidate: unknown): candidate is V1DomainRepository {
+  return (
+    typeof candidate === 'object' &&
+    candidate !== null &&
+    typeof (candidate as V1DomainRepository).getDashboardMetrics === 'function'
+  );
+}
+
+function mapRoleSlugToSystemRoleName(slug: string): SystemRoleName {
+  if (slug in ROLE_PERMISSION_MATRIX) {
+    return slug as SystemRoleName;
+  }
+  return 'viewer';
+}
+
+async function resolveCallerContext(
+  req: V1ApiHttpRequest,
+  deps: V1ApiRouterDeps,
+  env: ServerEnvironmentMap,
+): Promise<V1CallerContext> {
   const authHeader = readHeader(req.headers, 'authorization');
   const sandboxHeader = readHeader(req.headers, 'x-radmux-dev-sandbox');
   const requestedTenantHeader = readHeader(req.headers, 'x-radmux-tenant-id')?.trim();
+  const requestedTenantSlugHeader = readHeader(req.headers, 'x-radmux-tenant-slug')?.trim();
   const targetTenantHeader = readHeader(req.headers, 'x-radmux-target-tenant-id')?.trim();
-  const requestedRoleHeader = readHeader(req.headers, 'x-radmux-role')?.trim() as
-    | SystemRoleName
-    | undefined;
+
+  const sandboxAllowed = isV1SandboxAllowed(env);
 
   if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
     const token = authHeader.slice(7).trim();
+    if (!token) {
+      throw new V1AuthError(
+        401,
+        'UNAUTHENTICATED',
+        'توکن Bearer در هدر Authorization خالی است.',
+      );
+    }
 
     if (token.startsWith('wsession_')) {
       throw new V1AuthError(
@@ -104,12 +161,11 @@ async function resolveCallerContext(req: V1ApiHttpRequest): Promise<V1CallerCont
       );
     }
 
-    // Deterministic test tokens for automated security & E2E test suites
-    if (token.startsWith('test_token_') && process.env.NODE_ENV !== 'production') {
-      // Format: test_token_<tenantId>__<roleName>__<userId>
+    // Deterministic test tokens: ONLY permitted when sandbox is explicitly enabled outside production
+    if (token.startsWith('test_token_') && sandboxAllowed) {
       const parts = token.replace(/^test_token_/, '').split('__');
       const tenantId = parts[0] || DEFAULT_SANDBOX_TENANT_ID;
-      const roleName = (parts[1] as SystemRoleName) || 'tenant_owner';
+      const roleName = mapRoleSlugToSystemRoleName(parts[1] || 'viewer');
       const userId = parts[2] || `user-${tenantId}`;
       const caller: V1CallerContext = {
         tenantId,
@@ -118,7 +174,7 @@ async function resolveCallerContext(req: V1ApiHttpRequest): Promise<V1CallerCont
         email: `${userId}@example.ir`,
         displayName: `کاربر تست (${roleName})`,
         roleName,
-        permissions: ROLE_PERMISSION_MATRIX[roleName] ?? ROLE_PERMISSION_MATRIX.viewer,
+        permissions: ROLE_PERMISSION_MATRIX[roleName],
         isSandboxMode: true,
       };
       if (targetTenantHeader) {
@@ -127,45 +183,76 @@ async function resolveCallerContext(req: V1ApiHttpRequest): Promise<V1CallerCont
       return caller;
     }
 
-    // Real Firebase ID Token verification
+    // Real cryptographic Firebase ID Token verification + Database Membership & RBAC resolution
+    const verifyFn = deps.verifyToken ?? verifyFirebaseIdToken;
+    let verified;
     try {
-      const verified = await verifyFirebaseIdToken(token);
-      const roleName: SystemRoleName =
-        requestedRoleHeader && ROLE_PERMISSION_MATRIX[requestedRoleHeader]
-          ? requestedRoleHeader
-          : 'tenant_owner';
-      const tenantId = requestedTenantHeader || DEFAULT_SANDBOX_TENANT_ID;
+      verified = await verifyFn(token, { env });
+    } catch {
+      throw new V1AuthError(
+        401,
+        'INVALID_BEARER_TOKEN',
+        'توکن احراز هویت Firebase نامعتبر یا منقضی شده است.',
+      );
+    }
+
+    let foundationRepo: FoundationRepositoryPort;
+    try {
+      foundationRepo = deps.foundationRepo ?? new SupabaseAdminRestRepository(env);
+    } catch (err) {
+      if (err instanceof SupabaseConfigError) {
+        throw new V1AuthError(
+          503,
+          'V1_STORAGE_UNAVAILABLE',
+          'پایگاه داده Supabase برای راستی‌آزمایی عضویت و مجوزهای کاربر در سرور تنظیم نشده است.',
+        );
+      }
+      throw err;
+    }
+
+    try {
+      const tenantCtx = await resolveTenantContext({
+        requestId: randomUUID(),
+        tokenClaims: verified,
+        repository: foundationRepo,
+        requestedTenantId: requestedTenantHeader || null,
+        requestedTenantSlug: requestedTenantSlugHeader || null,
+      });
+
+      const roleName = mapRoleSlugToSystemRoleName(tenantCtx.activeMembership.role_slug);
       const caller: V1CallerContext = {
-        tenantId,
-        appUserId: `appuser-${verified.sub.slice(0, 12)}`,
-        firebaseUid: verified.sub,
-        email: verified.email ?? null,
-        displayName: verified.name ?? verified.email ?? 'کاربر احرازهویت‌شده',
+        tenantId: tenantCtx.activeMembership.tenant_id,
+        appUserId: tenantCtx.user.id,
+        firebaseUid: tenantCtx.user.firebase_uid,
+        firebaseIdToken: token,
+        email: tenantCtx.user.email,
+        displayName: tenantCtx.user.display_name,
         roleName,
-        permissions: ROLE_PERMISSION_MATRIX[roleName],
+        permissions: tenantCtx.activeMembership.permissions,
         isSandboxMode: false,
       };
+
       if (targetTenantHeader) {
         assertTenantBoundary(caller, targetTenantHeader);
       }
       return caller;
-    } catch {
-      if (sandboxHeader !== 'true' || process.env.NODE_ENV === 'production') {
-        throw new V1AuthError(
-          401,
-          'INVALID_BEARER_TOKEN',
-          'توکن احراز هویت Firebase نامعتبر یا منقضی شده است.',
-        );
+    } catch (err) {
+      if (err instanceof TenantAuthorizationError) {
+        if (err.code === 'NO_ACTIVE_TENANT_MEMBERSHIP') {
+          throw new V1AuthError(
+            403,
+            'ACCESS_PENDING',
+            'حساب کاربری شما احراز هویت شده اما هنوز عضویت فعالی در هیچ مستأجری ندارد.',
+          );
+        }
+        throw new V1AuthError(403, err.code, err.message);
       }
+      throw err;
     }
   }
 
-  // Explicit Development Sandbox Mode (allowed only when NODE_ENV !== 'production')
-  if (sandboxHeader === 'true' && process.env.NODE_ENV !== 'production') {
-    const roleName: SystemRoleName =
-      requestedRoleHeader && ROLE_PERMISSION_MATRIX[requestedRoleHeader]
-        ? requestedRoleHeader
-        : 'tenant_owner';
+  // Explicit Development Sandbox Header (allowed ONLY when NODE_ENV !== 'production' AND RADMUX_ENABLE_V1_SANDBOX === 'true')
+  if (sandboxHeader === 'true' && sandboxAllowed) {
     const tenantId = requestedTenantHeader || DEFAULT_SANDBOX_TENANT_ID;
     const caller: V1CallerContext = {
       tenantId,
@@ -173,8 +260,8 @@ async function resolveCallerContext(req: V1ApiHttpRequest): Promise<V1CallerCont
       firebaseUid: 'sandbox-fb-uid-01',
       email: 'operator@arasbdiesel.com',
       displayName: 'اپراتور محیط کار (Sandbox)',
-      roleName,
-      permissions: ROLE_PERMISSION_MATRIX[roleName],
+      roleName: 'tenant_owner',
+      permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
       isSandboxMode: true,
     };
     if (targetTenantHeader) {
@@ -186,14 +273,19 @@ async function resolveCallerContext(req: V1ApiHttpRequest): Promise<V1CallerCont
   throw new V1AuthError(
     401,
     'UNAUTHENTICATED',
-    'برای دسترسی به این سرویس، هدر Authorization معتبر الزامی است.',
+    'برای دسترسی به این سرویس، هدر Authorization (توکن Firebase معتبر) الزامی است.',
   );
 }
 
 export async function evaluateV1ApiRequest(
   req: V1ApiHttpRequest,
-  repo: InMemoryV1DomainRepository = getDefaultV1DomainRepository(),
+  repoOrDeps?: V1DomainRepository | V1ApiRouterDeps,
 ): Promise<V1ApiHttpResponse> {
+  const deps: V1ApiRouterDeps = isV1DomainRepo(repoOrDeps)
+    ? { repo: repoOrDeps }
+    : (repoOrDeps ?? {});
+  const env: ServerEnvironmentMap = deps.env ?? (process.env as ServerEnvironmentMap);
+
   const method = (req.method ?? 'GET').toUpperCase();
   const rawUrl = req.url ?? '/api/v1/dashboard/metrics';
   const parsedUrl = new URL(rawUrl, 'http://localhost:3000');
@@ -204,7 +296,7 @@ export async function evaluateV1ApiRequest(
     // 0. Environment & Provider Diagnostics (GET /api/v1/diagnostics/env)
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/diagnostics/env' && method === 'GET') {
-      const report = evaluateEnvironmentDiagnostics();
+      const report = evaluateEnvironmentDiagnostics(env);
       return {
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,
@@ -212,22 +304,35 @@ export async function evaluateV1ApiRequest(
       };
     }
 
+    const repo = deps.repo ?? getDefaultV1DomainRepository(env);
+
     // ------------------------------------------------------------------------
-    // 1. Public Website Widget & Portal Endpoints (No internal session required)
+    // 1. Public Website Widget & Portal Endpoints
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/public/widget/session' && method === 'POST') {
       const body = parseJsonBody(req.body);
-      const originHeader =
-        readHeader(req.headers, 'origin') ||
-        readHeader(req.headers, 'host') ||
-        String(body.originDomain ?? 'localhost');
+      const publicWidgetKey = String(body.publicWidgetKey ?? '').trim();
+      if (!publicWidgetKey) {
+        throw new V1AuthError(400, 'INVALID_WIDGET_KEY', 'کلید عمومی ویجت (publicWidgetKey) الزامی است.');
+      }
 
-      const created = repo.createPublicWidgetSession({
-        publicWidgetKey: String(body.publicWidgetKey ?? 'wdg_arasb_live_v1'),
-        originDomain: String(body.originDomain ?? originHeader),
+      // Strictly derive Origin from trusted HTTP headers (ignore spoofable body.originDomain)
+      const trustedOrigin = extractTrustedOriginHostname(req);
+      if (!trustedOrigin) {
+        throw new V1AuthError(
+          403,
+          'WIDGET_ORIGIN_REQUIRED',
+          'هدر معتبر Origin یا Referer برای شروع نشست عمومی ویجت الزامی است.',
+        );
+      }
+
+      const created = await repo.createPublicWidgetSession({
+        publicWidgetKey,
+        originDomain: trustedOrigin,
         visitorName: String(body.visitorName ?? 'بازدیدکننده وب‌سایت'),
-        visitorPhone: String(body.visitorPhone ?? '09120000000'),
+        visitorPhone: String(body.visitorPhone ?? ''),
         visitorEmail: body.visitorEmail ? String(body.visitorEmail) : undefined,
+        clientIp: extractClientIp(req),
       });
 
       return {
@@ -249,11 +354,13 @@ export async function evaluateV1ApiRequest(
         authHeader && authHeader.toLowerCase().startsWith('bearer ')
           ? authHeader.slice(7).trim()
           : undefined;
-      const sessionToken = String(body.sessionToken ?? tokenFromHeader ?? '');
+      const sessionToken = String(tokenFromHeader ?? body.sessionToken ?? '').trim();
+      const trustedOrigin = extractTrustedOriginHostname(req);
 
       const result = await repo.sendPublicWidgetMessage({
         sessionToken,
         body: String(body.body ?? ''),
+        originDomain: trustedOrigin || undefined,
       });
 
       return {
@@ -268,25 +375,75 @@ export async function evaluateV1ApiRequest(
       };
     }
 
+    if (pathname === '/api/v1/public/widget/session/revoke' && method === 'POST') {
+      const body = parseJsonBody(req.body);
+      const authHeader = readHeader(req.headers, 'authorization');
+      const tokenFromHeader =
+        authHeader && authHeader.toLowerCase().startsWith('bearer ')
+          ? authHeader.slice(7).trim()
+          : undefined;
+      const candidateWidgetToken =
+        tokenFromHeader && tokenFromHeader.startsWith('wsession_')
+          ? tokenFromHeader
+          : body.sessionToken
+            ? String(body.sessionToken).trim()
+            : undefined;
+
+      if (candidateWidgetToken) {
+        const revoked = await repo.revokePublicWidgetSession({
+          sessionToken: candidateWidgetToken,
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, ...revoked },
+        };
+      }
+
+      const caller = await resolveCallerContext(req, deps, env);
+      const sessionId = String(body.sessionId ?? '').trim();
+      const revoked = await repo.revokePublicWidgetSession({
+        sessionId,
+        caller,
+      });
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, ...revoked },
+      };
+    }
+
     if (pathname === '/api/v1/public/portal/tickets' && method === 'POST') {
       const body = parseJsonBody(req.body);
-      const portalCaller: V1CallerContext = {
-        tenantId: DEFAULT_SANDBOX_TENANT_ID,
-        appUserId: 'portal-visitor',
-        firebaseUid: 'portal-visitor',
-        email: body.customerEmail ? String(body.customerEmail) : null,
-        displayName: String(body.customerName ?? 'مشتری پرتال'),
-        roleName: 'support_agent',
-        permissions: ROLE_PERMISSION_MATRIX.support_agent,
-        isSandboxMode: true,
-      };
-      const ticket = repo.createTicket(portalCaller, {
+      const publicWidgetKey = String(body.publicWidgetKey ?? '').trim();
+      if (!publicWidgetKey) {
+        throw new V1AuthError(
+          400,
+          'INVALID_WIDGET_KEY',
+          'ثبت تیکت عمومی بدون کلید معتبر نصب ویجت (publicWidgetKey) مجاز نیست.',
+        );
+      }
+
+      const trustedOrigin = extractTrustedOriginHostname(req);
+      if (!trustedOrigin) {
+        throw new V1AuthError(
+          403,
+          'WIDGET_ORIGIN_REQUIRED',
+          'هدر معتبر Origin یا Referer برای ثبت تیکت پرتال عمومی الزامی است.',
+        );
+      }
+
+      const ticket = await repo.createPublicPortalTicket({
+        publicWidgetKey,
+        originDomain: trustedOrigin,
         title: String(body.title ?? ''),
-        description: String(body.description ?? ''),
+        description: body.description ? String(body.description) : undefined,
         category: (body.category as any) ?? 'general_inquiry',
         priority: (body.priority as any) ?? 'medium',
         customerName: String(body.customerName ?? ''),
+        customerEmail: body.customerEmail ? String(body.customerEmail) : undefined,
       });
+
       return {
         statusCode: 201,
         headers: DEFAULT_JSON_HEADERS,
@@ -297,13 +454,13 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     // Authenticate & Authorize Internal Workspace Caller
     // ------------------------------------------------------------------------
-    const caller = await resolveCallerContext(req);
+    const caller = await resolveCallerContext(req, deps, env);
 
     // ------------------------------------------------------------------------
     // 2. Dashboard Metrics (GET /api/v1/dashboard/metrics)
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/dashboard/metrics' && method === 'GET') {
-      const metrics = repo.getDashboardMetrics(caller);
+      const metrics = await repo.getDashboardMetrics(caller);
       return {
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,
@@ -318,14 +475,14 @@ export async function evaluateV1ApiRequest(
       if (method === 'GET') {
         const customerId = parsedUrl.searchParams.get('id');
         if (customerId) {
-          const customer = repo.getCustomerById(caller, customerId);
+          const customer = await repo.getCustomerById(caller, customerId);
           return {
             statusCode: 200,
             headers: DEFAULT_JSON_HEADERS,
             body: { ok: true, customer },
           };
         }
-        const customers = repo.listCustomers(caller);
+        const customers = await repo.listCustomers(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -338,7 +495,7 @@ export async function evaluateV1ApiRequest(
         if (body.tenantId && String(body.tenantId) !== caller.tenantId) {
           assertTenantBoundary(caller, String(body.tenantId));
         }
-        const customer = repo.createCustomer(caller, {
+        const customer = await repo.createCustomer(caller, {
           fullName: String(body.fullName ?? ''),
           companyName: body.companyName ? String(body.companyName) : undefined,
           phone: String(body.phone ?? ''),
@@ -360,7 +517,7 @@ export async function evaluateV1ApiRequest(
       if (method === 'PATCH') {
         const body = parseJsonBody(req.body);
         const customerId = String(body.id ?? parsedUrl.searchParams.get('id') ?? '');
-        const customer = repo.updateCustomer(caller, customerId, body as any);
+        const customer = await repo.updateCustomer(caller, customerId, body as any);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -374,7 +531,7 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/conversations') {
       if (method === 'GET') {
-        const conversations = repo.listConversations(caller);
+        const conversations = await repo.listConversations(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -405,10 +562,15 @@ export async function evaluateV1ApiRequest(
       if (method === 'PATCH') {
         const body = parseJsonBody(req.body);
         const conversationId = String(body.id ?? parsedUrl.searchParams.get('id') ?? '');
-        const conversation = repo.updateConversationStatus(caller, conversationId, {
+        const conversation = await repo.updateConversationStatus(caller, conversationId, {
           status: body.status as any,
           assignedAgentName: body.assignedAgentName ? String(body.assignedAgentName) : undefined,
-          handoffReason: body.handoffReason !== undefined ? String(body.handoffReason) : undefined,
+          handoffReason:
+            body.handoffReason !== undefined
+              ? body.handoffReason === null
+                ? null
+                : String(body.handoffReason)
+              : undefined,
           priority: body.priority as any,
         });
         return {
@@ -441,7 +603,7 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/tickets') {
       if (method === 'GET') {
-        const tickets = repo.listTickets(caller);
+        const tickets = await repo.listTickets(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -451,7 +613,7 @@ export async function evaluateV1ApiRequest(
 
       if (method === 'POST') {
         const body = parseJsonBody(req.body);
-        const ticket = repo.createTicket(caller, {
+        const ticket = await repo.createTicket(caller, {
           title: String(body.title ?? ''),
           description: body.description ? String(body.description) : undefined,
           category: body.category as any,
@@ -473,7 +635,7 @@ export async function evaluateV1ApiRequest(
       if (method === 'PATCH') {
         const body = parseJsonBody(req.body);
         const ticketId = String(body.id ?? parsedUrl.searchParams.get('id') ?? '');
-        const ticket = repo.updateTicket(caller, ticketId, {
+        const ticket = await repo.updateTicket(caller, ticketId, {
           status: body.status as any,
           priority: body.priority as any,
           assigneeName: body.assigneeName ? String(body.assigneeName) : undefined,
@@ -493,7 +655,7 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/knowledge/documents') {
       if (method === 'GET') {
-        const documents = repo.listKnowledgeDocuments(caller);
+        const documents = await repo.listKnowledgeDocuments(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -504,7 +666,7 @@ export async function evaluateV1ApiRequest(
       if (method === 'PATCH') {
         const body = parseJsonBody(req.body);
         const documentId = String(body.id ?? '');
-        const document = repo.updateKnowledgeDocumentState(caller, documentId, {
+        const document = await repo.updateKnowledgeDocumentState(caller, documentId, {
           status: body.status as any,
           approvalState: body.approvalState as any,
         });
@@ -523,7 +685,10 @@ export async function evaluateV1ApiRequest(
         title: String(body.title ?? ''),
         category: (body.category as any) ?? 'general',
         fileType: String(body.fileType ?? 'MD'),
-        content: String(body.content ?? ''),
+        content: body.content !== undefined ? String(body.content) : undefined,
+        fileBytesBase64: body.fileBytesBase64 ? String(body.fileBytesBase64) : undefined,
+        fileName: body.fileName ? String(body.fileName) : undefined,
+        mimeType: body.mimeType ? String(body.mimeType) : undefined,
         version: body.version ? String(body.version) : '1.0',
         summary: body.summary ? String(body.summary) : undefined,
         authoritativeFor: Array.isArray(body.authoritativeFor)
@@ -540,7 +705,7 @@ export async function evaluateV1ApiRequest(
 
     if (pathname === '/api/v1/knowledge/retrieve' && method === 'POST') {
       const body = parseJsonBody(req.body);
-      const matches = repo.retrieveKnowledgeForTenant(
+      const matches = await repo.retrieveKnowledgeForTenant(
         caller,
         String(body.query ?? ''),
         typeof body.topK === 'number' ? body.topK : 4,
@@ -557,7 +722,7 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/assistant/config') {
       if (method === 'GET') {
-        const config = repo.getAssistantConfig(caller);
+        const config = await repo.getAssistantConfig(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -566,7 +731,7 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'PUT' || method === 'PATCH') {
         const body = parseJsonBody(req.body);
-        const config = repo.updateAssistantConfig(caller, body as any);
+        const config = await repo.updateAssistantConfig(caller, body as any);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -594,7 +759,7 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/widget/config') {
       if (method === 'GET') {
-        const installation = repo.getWidgetInstallation(caller);
+        const installation = await repo.getWidgetInstallation(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -603,7 +768,7 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'PUT' || method === 'PATCH') {
         const body = parseJsonBody(req.body);
-        const installation = repo.updateWidgetInstallation(caller, body as any);
+        const installation = await repo.updateWidgetInstallation(caller, body as any);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -617,7 +782,7 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/voice/sessions') {
       if (method === 'GET') {
-        const sessions = repo.listVoiceSessions(caller);
+        const sessions = await repo.listVoiceSessions(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -626,7 +791,7 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'POST') {
         const body = parseJsonBody(req.body);
-        const session = repo.startVoiceSession(caller, {
+        const session = await repo.startVoiceSession(caller, {
           customerName: String(body.customerName ?? 'مشتری تماس صوتی'),
           customerPhone: body.customerPhone ? String(body.customerPhone) : undefined,
           direction: body.direction as any,
@@ -658,7 +823,7 @@ export async function evaluateV1ApiRequest(
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/team/memberships') {
       if (method === 'GET') {
-        const members = repo.listTeamMembers(caller);
+        const members = await repo.listTeamMembers(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -667,7 +832,7 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'POST') {
         const body = parseJsonBody(req.body);
-        const member = repo.inviteTeamMember(caller, {
+        const member = await repo.inviteTeamMember(caller, {
           fullName: String(body.fullName ?? ''),
           email: String(body.email ?? ''),
           roleName: (body.roleName as SystemRoleName) ?? 'support_agent',
@@ -683,7 +848,7 @@ export async function evaluateV1ApiRequest(
 
     if (pathname === '/api/v1/settings/workspace') {
       if (method === 'GET') {
-        const settings = repo.getWorkspaceSettings(caller);
+        const settings = await repo.getWorkspaceSettings(caller);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -692,7 +857,7 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'PUT' || method === 'PATCH') {
         const body = parseJsonBody(req.body);
-        const settings = repo.updateWorkspaceSettings(caller, body as any);
+        const settings = await repo.updateWorkspaceSettings(caller, body as any);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,

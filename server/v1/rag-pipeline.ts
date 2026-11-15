@@ -1,26 +1,23 @@
 /**
  * RADMUX V1 Knowledge Base & RAG Ingestion Pipeline (13 Stages)
  *
- * Implements:
- *  1. Upload authorization verification
- *  2. File-type validation (PDF, DOCX, CSV, TXT, MD)
- *  3. File-size & non-empty validation
- *  4. Storage metadata generation
- *  5. Text extraction
- *  6. Persian/Arabic text normalization
- *  7. SHA-256 checksum & metadata extraction
- *  8. Deterministic semantic chunking
- *  9. Embedding generation (Server-side @google/genai `gemini-embedding-2` + deterministic normalized vector)
- * 10. Vector chunk preparation
- * 11. Index verification
- * 12. Publication state control (draft / processing / published / failed / archived)
- * 13. Tenant-isolated published-only hybrid retrieval (Cosine + Lexical overlap)
+ * Remediated R4 Guarantees:
+ *  - Real binary file byte validation (MIME allowlist + magic bytes + size limits)
+ *  - Real native text extraction for PDF (FlateDecode + text operators + CMap/UTF-16BE),
+ *    DOCX (OOXML ZIP central-directory/local-entry inflate + word/document.xml text runs),
+ *    CSV (RFC 4180 structured row parsing), TXT, and MD (zero extra npm deps)
+ *  - Configurable Gemini timeout + AbortController cancellation
+ *  - Strict vector space consistency: document indexing and query retrieval MUST use
+ *    the exact same embedding provider/model/dimension (never mix Gemini vectors with
+ *    deterministic hash vectors via cosine similarity)
  */
 
 import { createHash } from 'node:crypto';
+import { inflateRawSync, inflateSync } from 'node:zlib';
 import { GoogleGenAI } from '@google/genai';
 import type {
   V1CitationItem,
+  V1EmbeddingProviderId,
   V1KnowledgeApprovalState,
   V1KnowledgeChunkRecord,
   V1KnowledgeDocumentCategory,
@@ -37,7 +34,38 @@ export const ALLOWED_KNOWLEDGE_FILE_TYPES: readonly V1KnowledgeFileType[] = [
   'MD',
 ];
 
+export const ALLOWED_MIME_TYPES_BY_FILE_TYPE: Readonly<
+  Record<V1KnowledgeFileType, readonly string[]>
+> = {
+  PDF: ['application/pdf', 'application/x-pdf'],
+  DOCX: [
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/zip',
+    'application/octet-stream',
+  ],
+  CSV: ['text/csv', 'application/csv', 'text/plain'],
+  TXT: ['text/plain'],
+  MD: ['text/markdown', 'text/x-markdown', 'text/plain'],
+};
+
+export const EMBEDDING_DIMENSION = 64;
 export const MAX_DOCUMENT_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+export function resolveRagTimeoutMs(env: Record<string, string | undefined> = process.env): number {
+  const parsed = Number(env.RADMUX_GEMINI_TIMEOUT_MS);
+  if (Number.isFinite(parsed) && parsed >= 300 && parsed <= 60_000) {
+    return Math.floor(parsed);
+  }
+  return 8_000;
+}
+
+export interface EmbeddingProviderAdapter {
+  embedText(params: {
+    text: string;
+    dimension: number;
+    signal: AbortSignal;
+  }): Promise<readonly number[]>;
+}
 
 export interface DocumentIngestionInput {
   readonly tenantId: string;
@@ -45,11 +73,22 @@ export interface DocumentIngestionInput {
   readonly title: string;
   readonly category: V1KnowledgeDocumentCategory;
   readonly fileType: string;
-  readonly content: string;
+  readonly content?: string;
+  readonly fileBytesBase64?: string;
+  readonly fileBuffer?: Uint8Array | Buffer;
+  readonly fileName?: string;
+  readonly mimeType?: string;
   readonly version?: string;
   readonly summary?: string;
   readonly authoritativeFor?: readonly string[];
   readonly publishImmediately?: boolean;
+  readonly embedAdapter?: EmbeddingProviderAdapter;
+  readonly storageUploader?: (params: {
+    tenantId: string;
+    storagePath: string;
+    bytes: Buffer;
+    contentType: string;
+  }) => Promise<string | null>;
 }
 
 export interface DocumentIngestionStageLog {
@@ -64,7 +103,9 @@ export interface DocumentIngestionResult {
   readonly chunks: readonly V1KnowledgeChunkRecord[];
   readonly deduplicated: boolean;
   readonly stages: readonly DocumentIngestionStageLog[];
-  readonly embeddingProvider: 'gemini_embedding_2' | 'deterministic_hybrid_64d';
+  readonly embeddingProvider: V1EmbeddingProviderId;
+  readonly embeddingModel: string;
+  readonly embeddingDimension: number;
 }
 
 export interface RetrievalQueryInput {
@@ -72,12 +113,14 @@ export interface RetrievalQueryInput {
   readonly query: string;
   readonly topK?: number;
   readonly minScore?: number;
+  readonly embedAdapter?: EmbeddingProviderAdapter;
 }
 
 export interface RetrievedChunkMatch {
   readonly chunk: V1KnowledgeChunkRecord;
   readonly document: V1KnowledgeDocumentRecord;
   readonly similarityScore: number;
+  readonly vectorSpaceMatched: boolean;
   readonly citation: V1CitationItem;
 }
 
@@ -110,27 +153,43 @@ const PERSIAN_DIGIT_MAP: Record<string, string> = {
 export function normalizePersianKnowledgeText(raw: string): string {
   if (!raw) return '';
   let text = raw
-    .replace(/\u200c+/g, ' ') // convert ZWNJ to space for token matching consistency
+    .replace(/\u200c+/g, ' ')
     .replace(/[يیئ]/g, 'ی')
     .replace(/[كک]/g, 'ک')
     .replace(/[ةه]/g, 'ه')
     .replace(/[أإآ]/g, 'ا')
-    .replace(/[\u064B-\u065F\u0670]/g, ''); // strip Arabic diacritics
+    .replace(/[\u064B-\u065F\u0670]/g, '');
 
   text = text.replace(/[۰-۹٠-٩]/g, (ch) => PERSIAN_DIGIT_MAP[ch] ?? ch);
   return text.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
 }
 
-export function computeSha256Hex(input: string): string {
-  return createHash('sha256').update(input, 'utf8').digest('hex');
+export function computeSha256Hex(input: string | Buffer | Uint8Array): string {
+  return createHash('sha256').update(input).digest('hex');
+}
+
+function l2Normalize(values: readonly number[], dimension: number): readonly number[] {
+  const sliced = values.slice(0, dimension);
+  if (sliced.length < dimension) {
+    throw new Error(`EMBEDDING_DIMENSION_MISMATCH: expected at least ${dimension}, got ${values.length}`);
+  }
+  let norm = 0;
+  for (let i = 0; i < dimension; i += 1) {
+    const v = sliced[i]!;
+    norm += v * v;
+  }
+  norm = Math.sqrt(norm);
+  if (norm === 0) {
+    return Array.from({ length: dimension }, (_, idx) => (idx === 0 ? 1 : 0));
+  }
+  return sliced.map((v) => Number((v / norm).toFixed(6)));
 }
 
 /**
  * Deterministic 64-dimensional unit vector embedding using character & token n-gram feature hashing.
- * Used as a fast local vector representation and fallback when external embedding API is offline.
  */
 export function computeDeterministicVector64(normalizedText: string): readonly number[] {
-  const dim = 64;
+  const dim = EMBEDDING_DIMENSION;
   const vec = new Float64Array(dim);
   const clean = normalizedText.toLowerCase();
   const tokens = clean.split(/[\s،,.;:!?()[\]{}"'«»\-_/\\]+/).filter((t) => t.length >= 2);
@@ -141,7 +200,6 @@ export function computeDeterministicVector64(normalizedText: string): readonly n
     const signA = (hash[1]! & 1) === 0 ? 1 : -1;
     vec[bucketA] += signA * 1.5;
 
-    // Also hash character trigrams for morphological resilience in Persian
     for (let i = 0; i <= token.length - 3; i += 1) {
       const trigram = token.slice(i, i + 3);
       const th = createHash('md5').update(trigram, 'utf8').digest();
@@ -164,12 +222,11 @@ export function computeDeterministicVector64(normalizedText: string): readonly n
 }
 
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0) return 0;
+  if (a.length === 0 || a.length !== b.length) return 0;
   let dot = 0;
   let normA = 0;
   let normB = 0;
-  for (let i = 0; i < len; i += 1) {
+  for (let i = 0; i < a.length; i += 1) {
     const va = a[i] ?? 0;
     const vb = b[i] ?? 0;
     dot += va * vb;
@@ -183,25 +240,8 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
 
 export function lexicalOverlapScore(normalizedQuery: string, normalizedChunk: string): number {
   const stopWords = new Set([
-    'است',
-    'شود',
-    'می',
-    'در',
-    'به',
-    'از',
-    'که',
-    'این',
-    'آن',
-    'با',
-    'را',
-    'برای',
-    'یا',
-    'چه',
-    'چقدر',
-    'چند',
-    'آیا',
-    'لطفا',
-    'سلام',
+    'است', 'شود', 'می', 'در', 'به', 'از', 'که', 'این', 'آن', 'با', 'را', 'برای',
+    'یا', 'چه', 'چقدر', 'چند', 'آیا', 'لطفا', 'سلام',
   ]);
   const queryTokens = normalizedQuery
     .toLowerCase()
@@ -217,6 +257,479 @@ export function lexicalOverlapScore(normalizedQuery: string, normalizedChunk: st
     }
   }
   return matched / queryTokens.length;
+}
+
+// ============================================================================
+// Real Binary Validation & Format-Specific Text Extraction (Stage 2, 3, 5)
+// ============================================================================
+
+function containsDisallowedBinaryMagic(buf: Buffer): boolean {
+  if (buf.length >= 2 && buf[0] === 0x4d && buf[1] === 0x5a) return true; // PE / EXE / DLL ('MZ')
+  if (buf.length >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true; // ELF
+  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === '%PDF') return true;
+  if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) return true; // ZIP
+  let nullCount = 0;
+  const checkLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < checkLen; i += 1) {
+    if (buf[i] === 0x00) nullCount += 1;
+  }
+  return checkLen > 0 && nullCount / checkLen > 0.01;
+}
+
+function unescapeXmlEntities(xmlText: string): string {
+  return xmlText
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
+}
+
+/**
+ * Parses a ZIP buffer via End-of-Central-Directory + Central Directory headers using Node zlib.
+ */
+function readZipEntries(zipBuffer: Buffer): Map<string, Buffer> {
+  if (
+    zipBuffer.length < 22 ||
+    zipBuffer[0] !== 0x50 ||
+    zipBuffer[1] !== 0x4b ||
+    zipBuffer[2] !== 0x03 ||
+    zipBuffer[3] !== 0x04
+  ) {
+    throw new Error('ERR_INVALID_DOCX_MAGIC: فایل با امضای معتبر DOCX/ZIP شروع نمی‌شود.');
+  }
+
+  // Locate EOCD signature 0x06054b50 searching backwards from tail
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, zipBuffer.length - 65557);
+  for (let i = zipBuffer.length - 22; i >= minOffset; i -= 1) {
+    if (
+      zipBuffer[i] === 0x50 &&
+      zipBuffer[i + 1] === 0x4b &&
+      zipBuffer[i + 2] === 0x05 &&
+      zipBuffer[i + 3] === 0x06
+    ) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('ERR_CORRUPT_DOCX_ARCHIVE: ساختار فهرست مرکزی فایل DOCX نامعتبر است.');
+  }
+
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  const entries = new Map<string, Buffer>();
+
+  let cursor = cdOffset;
+  for (let idx = 0; idx < totalEntries && cursor + 46 <= zipBuffer.length; idx += 1) {
+    if (zipBuffer.readUInt32LE(cursor) !== 0x02014b50) break;
+    const compressionMethod = zipBuffer.readUInt16LE(cursor + 10);
+    const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
+    const fileNameLen = zipBuffer.readUInt16LE(cursor + 28);
+    const extraLen = zipBuffer.readUInt16LE(cursor + 30);
+    const commentLen = zipBuffer.readUInt16LE(cursor + 32);
+    const localHeaderOffset = zipBuffer.readUInt32LE(cursor + 42);
+    const fileName = zipBuffer.subarray(cursor + 46, cursor + 46 + fileNameLen).toString('utf8');
+    cursor += 46 + fileNameLen + extraLen + commentLen;
+
+    if (
+      localHeaderOffset + 30 <= zipBuffer.length &&
+      zipBuffer.readUInt32LE(localHeaderOffset) === 0x04034b50
+    ) {
+      const localNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
+      const localExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      const dataEnd = dataStart + compressedSize;
+      if (dataEnd <= zipBuffer.length) {
+        const compressedPayload = zipBuffer.subarray(dataStart, dataEnd);
+        if (compressionMethod === 0) {
+          entries.set(fileName, compressedPayload);
+        } else if (compressionMethod === 8) {
+          entries.set(fileName, inflateRawSync(compressedPayload));
+        }
+      }
+    }
+  }
+
+  return entries;
+}
+
+export function extractTextFromDocxBuffer(docxBuffer: Buffer): string {
+  const entries = readZipEntries(docxBuffer);
+  if (!entries.has('[Content_Types].xml') || !entries.has('word/document.xml')) {
+    throw new Error('ERR_INVALID_DOCX_STRUCTURE: فایل DOCX فاقد ساختار استاندارد word/document.xml است.');
+  }
+
+  const xmlFiles = Array.from(entries.keys())
+    .filter((name) => /^word\/(document|header\d+|footer\d+)\.xml$/i.test(name))
+    .sort((a, b) => (a === 'word/document.xml' ? -1 : b === 'word/document.xml' ? 1 : a.localeCompare(b)));
+
+  const paragraphs: string[] = [];
+  for (const xmlPath of xmlFiles) {
+    const xml = entries.get(xmlPath)!.toString('utf8');
+    const pMatches = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g) ?? [];
+    for (const pXml of pMatches) {
+      const withBreaks = pXml
+        .replace(/<w:tab\b[^>]*\/>/g, '\t')
+        .replace(/<w:br\b[^>]*\/>/g, '\n');
+      const runTexts: string[] = [];
+      const tRegex = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g;
+      let match: RegExpExecArray | null;
+      while ((match = tRegex.exec(withBreaks)) !== null) {
+        runTexts.push(unescapeXmlEntities(match[1]!));
+      }
+      const line = runTexts.join('').trim();
+      if (line) paragraphs.push(line);
+    }
+  }
+
+  const extracted = paragraphs.join('\n').trim();
+  if (!extracted) {
+    throw new Error('ERR_DOCX_TEXT_EMPTY: متن قابل استخراجی در فایل DOCX یافت نشد.');
+  }
+  return extracted;
+}
+
+function decodePdfLiteralString(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (ch !== '\\') {
+      out += ch;
+      continue;
+    }
+    const next = raw[i + 1];
+    if (!next) break;
+    i += 1;
+    if (next === 'n') out += '\n';
+    else if (next === 'r') out += '\r';
+    else if (next === 't') out += '\t';
+    else if (next === 'b') out += '\b';
+    else if (next === 'f') out += '\f';
+    else if (next === '(' || next === ')' || next === '\\') out += next;
+    else if (/[0-7]/.test(next)) {
+      let oct = next;
+      if (i + 1 < raw.length && /[0-7]/.test(raw[i + 1]!)) {
+        oct += raw[i + 1]!;
+        i += 1;
+      }
+      if (i + 1 < raw.length && /[0-7]/.test(raw[i + 1]!)) {
+        oct += raw[i + 1]!;
+        i += 1;
+      }
+      out += String.fromCharCode(parseInt(oct, 8));
+    } else if (next === '\n' || next === '\r') {
+      // escaped line continuation
+    } else {
+      out += next;
+    }
+  }
+  return out;
+}
+
+function decodePdfHexString(hexRaw: string, cmap: ReadonlyMap<string, string>): string {
+  const cleanHex = hexRaw.replace(/[^0-9a-fA-F]/g, '');
+  if (!cleanHex) return '';
+  const padded = cleanHex.length % 2 === 1 ? `${cleanHex}0` : cleanHex;
+  const bytes = Buffer.from(padded, 'hex');
+
+  // Check UTF-16BE BOM <FEFF...>
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let text = '';
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      text += String.fromCharCode((bytes[i]! << 8) | bytes[i + 1]!);
+    }
+    return text;
+  }
+
+  if (cmap.size > 0 && padded.length % 4 === 0) {
+    let mapped = '';
+    let hit = false;
+    for (let i = 0; i < padded.length; i += 4) {
+      const key = padded.slice(i, i + 4).toUpperCase();
+      const ch = cmap.get(key);
+      if (ch !== undefined) {
+        mapped += ch;
+        hit = true;
+      }
+    }
+    if (hit) return mapped;
+  }
+
+  return bytes.toString('latin1');
+}
+
+function parsePdfToUnicodeCMap(text: string): Map<string, string> {
+  const cmap = new Map<string, string>();
+  const bfcharBlocks = text.match(/beginbfchar([\s\S]*?)endbfchar/g) ?? [];
+  for (const block of bfcharBlocks) {
+    const pairRegex = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+    let m: RegExpExecArray | null;
+    while ((m = pairRegex.exec(block)) !== null) {
+      const src = m[1]!.toUpperCase().padStart(4, '0');
+      const dstHex = m[2]!;
+      let dst = '';
+      for (let i = 0; i + 3 < dstHex.length; i += 4) {
+        dst += String.fromCharCode(parseInt(dstHex.slice(i, i + 4), 16));
+      }
+      if (dst) cmap.set(src, dst);
+    }
+  }
+  return cmap;
+}
+
+function extractTextTokensFromPdfStream(streamText: string, cmap: ReadonlyMap<string, string>): string[] {
+  const chunks: string[] = [];
+  const btBlocks = streamText.match(/\bBT\b[\s\S]*?\bET\b/g) ?? [streamText];
+
+  for (const block of btBlocks) {
+    const lineFragments: string[] = [];
+    // Match TJ arrays [(...) -20 (...)] TJ and single Tj operators (...) Tj / <hex> Tj
+    const opRegex = /(\[(?:[^[\]]|\([^)]*\)|<[0-9a-fA-F\s]*>)*\]\s*TJ)|(\((?:\\.|[^\\()])*\)\s*(?:Tj|'|"))|(<[0-9a-fA-F\s]+>\s*(?:Tj|'|"))/g;
+    let match: RegExpExecArray | null;
+    while ((match = opRegex.exec(block)) !== null) {
+      const expr = match[0]!;
+      if (expr.endsWith('TJ')) {
+        const innerRegex = /\(((?:\\.|[^\\()])*)\)|<([0-9a-fA-F\s]+)>/g;
+        let inner: RegExpExecArray | null;
+        let parts = '';
+        while ((inner = innerRegex.exec(expr)) !== null) {
+          if (inner[1] !== undefined) parts += decodePdfLiteralString(inner[1]);
+          else if (inner[2] !== undefined) parts += decodePdfHexString(inner[2], cmap);
+        }
+        if (parts.trim()) lineFragments.push(parts);
+      } else if (expr.startsWith('(')) {
+        const lit = expr.slice(1, expr.lastIndexOf(')'));
+        const decoded = decodePdfLiteralString(lit);
+        if (decoded.trim()) lineFragments.push(decoded);
+      } else if (expr.startsWith('<')) {
+        const hex = expr.slice(1, expr.indexOf('>'));
+        const decoded = decodePdfHexString(hex, cmap);
+        if (decoded.trim()) lineFragments.push(decoded);
+      }
+    }
+    if (lineFragments.length > 0) {
+      chunks.push(lineFragments.join(' '));
+    }
+  }
+
+  return chunks;
+}
+
+export function extractTextFromPdfBuffer(pdfBuffer: Buffer): string {
+  if (pdfBuffer.length < 8 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    throw new Error('ERR_INVALID_PDF_MAGIC: فایل با امضای استاندارد %PDF- شروع نمی‌شود.');
+  }
+
+  const rawLatin1 = pdfBuffer.toString('latin1');
+  const decodedStreams: string[] = [];
+  const combinedCMap = new Map<string, string>();
+
+  // Extract all `stream ... endstream` blocks
+  let searchPos = 0;
+  while (searchPos < rawLatin1.length) {
+    const streamIdx = rawLatin1.indexOf('stream', searchPos);
+    if (streamIdx === -1) break;
+    const headerSlice = rawLatin1.slice(Math.max(0, streamIdx - 280), streamIdx);
+    let dataStart = streamIdx + 6;
+    if (rawLatin1[dataStart] === '\r' && rawLatin1[dataStart + 1] === '\n') dataStart += 2;
+    else if (rawLatin1[dataStart] === '\n' || rawLatin1[dataStart] === '\r') dataStart += 1;
+
+    const endIdx = rawLatin1.indexOf('endstream', dataStart);
+    if (endIdx === -1) break;
+    searchPos = endIdx + 9;
+
+    let streamEnd = endIdx;
+    if (rawLatin1[streamEnd - 1] === '\n') streamEnd -= 1;
+    if (rawLatin1[streamEnd - 1] === '\r') streamEnd -= 1;
+
+    const streamBytes = pdfBuffer.subarray(dataStart, Math.max(dataStart, streamEnd));
+    let streamStr = '';
+    if (/\/FlateDecode/i.test(headerSlice)) {
+      try {
+        streamStr = inflateSync(streamBytes).toString('latin1');
+      } catch {
+        continue;
+      }
+    } else {
+      streamStr = streamBytes.toString('latin1');
+    }
+
+    if (streamStr.includes('beginbfchar')) {
+      for (const [k, v] of parsePdfToUnicodeCMap(streamStr)) {
+        combinedCMap.set(k, v);
+      }
+    }
+    decodedStreams.push(streamStr);
+  }
+
+  // Fallback for uncompressed PDFs without stream boundaries around BT/ET
+  if (decodedStreams.length === 0) {
+    decodedStreams.push(rawLatin1);
+  }
+
+  const allFragments: string[] = [];
+  for (const s of decodedStreams) {
+    if (s.includes('Tj') || s.includes('TJ')) {
+      allFragments.push(...extractTextTokensFromPdfStream(s, combinedCMap));
+    }
+  }
+
+  const extracted = allFragments.join('\n').replace(/\s+\n/g, '\n').trim();
+  if (!extracted) {
+    throw new Error(
+      'ERR_PDF_TEXT_EXTRACTION_EMPTY: متن قابل استخراجی در PDF یافت نشد (احتمالاً فایل اسکن تصویری بدون لایه متنی است).',
+    );
+  }
+  return extracted;
+}
+
+export function parseCsvToStructuredText(rawCsv: string): string {
+  const clean = rawCsv.replace(/^\uFEFF/, '').trim();
+  if (!clean) {
+    throw new Error('ERR_EMPTY_CSV_CONTENT: محتوای فایل CSV خالی است.');
+  }
+
+  const firstLine = clean.split(/\r?\n/, 1)[0] ?? '';
+  const delimiter =
+    (firstLine.match(/;/g)?.length ?? 0) > (firstLine.match(/,/g)?.length ?? 0) ? ';' : ',';
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i]!;
+    if (inQuotes) {
+      if (ch === '"' && clean[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i += 1;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c.length > 0)) rows.push(row);
+
+  if (rows.length === 0) {
+    throw new Error('ERR_EMPTY_CSV_ROWS: هیچ ردیف داده‌ای در فایل CSV یافت نشد.');
+  }
+
+  if (rows.length === 1) {
+    return rows[0]!.join(' | ');
+  }
+
+  const headers = rows[0]!;
+  return rows
+    .slice(1)
+    .map((dataRow, rowIdx) => {
+      const pairs = headers.map((h, colIdx) => `${h || `col_${colIdx + 1}`}: ${dataRow[colIdx] ?? ''}`);
+      return `## ردیف ${rowIdx + 1}\n${pairs.join(' · ')}`;
+    })
+    .join('\n\n');
+}
+
+export function decodeAndExtractDocumentContent(input: DocumentIngestionInput): {
+  readonly fileType: V1KnowledgeFileType;
+  readonly mimeType: string;
+  readonly rawBytes: Buffer;
+  readonly extractedText: string;
+} {
+  const normalizedFileType = input.fileType.trim().toUpperCase() as V1KnowledgeFileType;
+  if (!ALLOWED_KNOWLEDGE_FILE_TYPES.includes(normalizedFileType)) {
+    throw new Error(
+      `ERR_UNSUPPORTED_DOCUMENT_TYPE: فرمت فایل «${input.fileType}» مجاز نیست. فرمت‌های مجاز: PDF, DOCX, CSV, TXT, MD.`,
+    );
+  }
+
+  const defaultMimeByType: Record<V1KnowledgeFileType, string> = {
+    PDF: 'application/pdf',
+    DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    CSV: 'text/csv',
+    TXT: 'text/plain',
+    MD: 'text/markdown',
+  };
+
+  const normalizedMime = (input.mimeType ?? defaultMimeByType[normalizedFileType])
+    .split(';')[0]!
+    .trim()
+    .toLowerCase();
+
+  if (
+    input.mimeType &&
+    !ALLOWED_MIME_TYPES_BY_FILE_TYPE[normalizedFileType].includes(normalizedMime)
+  ) {
+    throw new Error(
+      `ERR_MIME_TYPE_MISMATCH: نوع MIME «${normalizedMime}» با فرمت انتخابی «${normalizedFileType}» همخوانی ندارد.`,
+    );
+  }
+
+  let rawBytes: Buffer;
+  if (input.fileBuffer && input.fileBuffer.byteLength > 0) {
+    rawBytes = Buffer.from(input.fileBuffer);
+  } else if (input.fileBytesBase64 && input.fileBytesBase64.trim().length > 0) {
+    const cleanedB64 = input.fileBytesBase64.replace(/^data:[^;]+;base64,/i, '').trim();
+    rawBytes = Buffer.from(cleanedB64, 'base64');
+  } else {
+    const rawContent = (input.content ?? '').trim();
+    if (!rawContent) {
+      throw new Error('ERR_EMPTY_DOCUMENT_CONTENT: محتوای سند بارگذاری‌شده نمی‌تواند خالی باشد.');
+    }
+    rawBytes = Buffer.from(rawContent, 'utf8');
+  }
+
+  if (rawBytes.byteLength === 0) {
+    throw new Error('ERR_EMPTY_DOCUMENT_CONTENT: فایل بارگذاری‌شده خالی است.');
+  }
+  if (rawBytes.byteLength > MAX_DOCUMENT_SIZE_BYTES) {
+    throw new Error('ERR_DOCUMENT_TOO_LARGE: حجم سند بیش از حد مجاز (۵ مگابایت) است.');
+  }
+
+  let extractedText = '';
+  if (normalizedFileType === 'PDF') {
+    extractedText = extractTextFromPdfBuffer(rawBytes);
+  } else if (normalizedFileType === 'DOCX') {
+    extractedText = extractTextFromDocxBuffer(rawBytes);
+  } else {
+    if (containsDisallowedBinaryMagic(rawBytes)) {
+      throw new Error(
+        `ERR_BINARY_SPOOFING_REJECTED: بایت‌های فایل با فرمت متنی ${normalizedFileType} همخوانی ندارد و حاوی امضای باینری غیرمجاز است.`,
+      );
+    }
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes).replace(/^\uFEFF/, '');
+    if (!decoded.trim()) {
+      throw new Error('ERR_EMPTY_DOCUMENT_CONTENT: متن قابل خواندن در فایل یافت نشد.');
+    }
+    extractedText =
+      normalizedFileType === 'CSV' ? parseCsvToStructuredText(decoded) : decoded.trim();
+  }
+
+  return {
+    fileType: normalizedFileType,
+    mimeType: normalizedMime,
+    rawBytes,
+    extractedText: extractedText.trim(),
+  };
 }
 
 /**
@@ -317,75 +830,141 @@ export function splitDocumentIntoChunks(
   return finalChunks;
 }
 
-/**
- * Embedding Provider Adapter:
- * Uses @google/genai `gemini-embedding-2` on the server when a valid GEMINI_API_KEY is available,
- * projecting/normalizing to 64 dimensions, or falls back to deterministic 64D semantic hashing.
- */
-export async function generateChunkEmbedding64(
-  normalizedText: string,
-): Promise<{
-  readonly vector: readonly number[];
-  readonly provider: 'gemini_embedding_2' | 'deterministic_hybrid_64d';
-}> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const hasRealKey =
-    Boolean(apiKey) &&
-    apiKey !== 'MY_GEMINI_API_KEY' &&
-    !apiKey!.startsWith('YOUR_') &&
-    process.env.RADMUX_FORCE_DETERMINISTIC_AI !== 'true';
+function hasValidGeminiApiKey(env: Record<string, string | undefined> = process.env): string | null {
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (
+    !apiKey ||
+    apiKey === 'MY_GEMINI_API_KEY' ||
+    apiKey.startsWith('YOUR_') ||
+    env.RADMUX_FORCE_DETERMINISTIC_AI === 'true'
+  ) {
+    return null;
+  }
+  return apiKey;
+}
 
-  if (hasRealKey) {
+/**
+ * Embedding Provider Adapter with AbortController cancellation & provider locking:
+ *  - If `strictProvider === 'gemini_embedding_2'`, returns null vector on failure instead
+ *    of mixing deterministic vectors into Gemini vector space!
+ */
+export async function generateConsistentEmbedding(options: {
+  readonly normalizedText: string;
+  readonly preferredProvider?: V1EmbeddingProviderId;
+  readonly strictProvider?: boolean;
+  readonly timeoutMs?: number;
+  readonly embedAdapter?: EmbeddingProviderAdapter;
+}): Promise<{
+  readonly vector: readonly number[] | null;
+  readonly provider: V1EmbeddingProviderId;
+  readonly model: string;
+  readonly dimension: number;
+  readonly fallbackReason?: string;
+}> {
+  const timeoutMs = options.timeoutMs ?? resolveRagTimeoutMs();
+
+  if (options.preferredProvider === 'deterministic_hybrid_64d') {
+    return {
+      vector: computeDeterministicVector64(options.normalizedText),
+      provider: 'deterministic_hybrid_64d',
+      model: 'deterministic-hybrid-64d',
+      dimension: EMBEDDING_DIMENSION,
+    };
+  }
+
+  const apiKey = hasValidGeminiApiKey();
+  if (options.embedAdapter || apiKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('EMBED_TIMEOUT')), timeoutMs);
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
+      let rawValues: readonly number[] | undefined;
+      if (options.embedAdapter) {
+        rawValues = await options.embedAdapter.embedText({
+          text: options.normalizedText,
+          dimension: EMBEDDING_DIMENSION,
+          signal: controller.signal,
+        });
+      } else if (apiKey) {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
           },
-        },
-      });
-      const res = await Promise.race([
-        ai.models.embedContent({
+        });
+        const res = await ai.models.embedContent({
           model: 'gemini-embedding-2',
-          contents: normalizedText,
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('EMBED_TIMEOUT')), 1500),
-        ),
-      ]);
-      const rawValues = res.embeddings?.[0]?.values;
-      if (rawValues && rawValues.length >= 64) {
-        const sliced = rawValues.slice(0, 64);
-        let norm = Math.sqrt(sliced.reduce((acc, v) => acc + v * v, 0));
-        if (norm === 0) norm = 1;
+          contents: options.normalizedText,
+          config: {
+            outputDimensionality: EMBEDDING_DIMENSION,
+            abortSignal: controller.signal,
+          },
+        });
+        rawValues = res.embeddings?.[0]?.values;
+      }
+
+      if (rawValues && rawValues.length >= EMBEDDING_DIMENSION) {
         return {
-          vector: sliced.map((v) => Number((v / norm).toFixed(6))),
+          vector: l2Normalize(rawValues, EMBEDDING_DIMENSION),
           provider: 'gemini_embedding_2',
+          model: 'gemini-embedding-2',
+          dimension: EMBEDDING_DIMENSION,
         };
       }
-    } catch {
-      // Fall through to deterministic 64D vector so ingestion remains reliable offline
+      throw new Error('EMBED_EMPTY_OR_SHORT_VECTOR');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'EMBED_FAILED';
+      if (options.strictProvider) {
+        return {
+          vector: null,
+          provider: 'gemini_embedding_2',
+          model: 'gemini-embedding-2',
+          dimension: EMBEDDING_DIMENSION,
+          fallbackReason: reason,
+        };
+      }
+      return {
+        vector: computeDeterministicVector64(options.normalizedText),
+        provider: 'deterministic_hybrid_64d',
+        model: 'deterministic-hybrid-64d',
+        dimension: EMBEDDING_DIMENSION,
+        fallbackReason: reason,
+      };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
+  if (options.strictProvider && options.preferredProvider === 'gemini_embedding_2') {
+    return {
+      vector: null,
+      provider: 'gemini_embedding_2',
+      model: 'gemini-embedding-2',
+      dimension: EMBEDDING_DIMENSION,
+      fallbackReason: 'GEMINI_API_KEY_UNCONFIGURED',
+    };
+  }
+
   return {
-    vector: computeDeterministicVector64(normalizedText),
+    vector: computeDeterministicVector64(options.normalizedText),
     provider: 'deterministic_hybrid_64d',
+    model: 'deterministic-hybrid-64d',
+    dimension: EMBEDDING_DIMENSION,
   };
 }
 
 /**
- * Executes the complete 13-stage document ingestion pipeline.
+ * Executes the complete 13-stage document ingestion pipeline with consistent embeddings.
  */
 export async function runDocumentIngestionPipeline(
   input: DocumentIngestionInput,
-  existingDocuments: readonly V1KnowledgeDocumentRecord[],
-  existingChunks: readonly V1KnowledgeChunkRecord[],
+  existingDocuments: readonly V1KnowledgeDocumentRecord[] = [],
+  existingChunks: readonly V1KnowledgeChunkRecord[] = [],
 ): Promise<DocumentIngestionResult> {
   const stages: DocumentIngestionStageLog[] = [];
 
-  // Stage 1: Tenant & input presence check
+  // Stage 1: Tenant presence
   if (!input.tenantId || !input.tenantId.trim()) {
     throw new Error('ERR_MISSING_TENANT_ID: شناسه مستأجر برای بارگذاری سند الزامی است.');
   }
@@ -396,59 +975,58 @@ export async function runDocumentIngestionPipeline(
     detail: `Tenant boundary verified (${input.tenantId})`,
   });
 
-  // Stage 2: File-type validation
-  const normalizedFileType = input.fileType.trim().toUpperCase() as V1KnowledgeFileType;
-  if (!ALLOWED_KNOWLEDGE_FILE_TYPES.includes(normalizedFileType)) {
-    throw new Error(
-      `ERR_UNSUPPORTED_DOCUMENT_TYPE: فرمت فایل «${input.fileType}» مجاز نیست. فرمت‌های مجاز: PDF, DOCX, CSV, TXT, MD.`,
-    );
-  }
+  // Stages 2, 3, 5: File-type, MIME, magic bytes, file size & native text extraction
+  const decoded = decodeAndExtractDocumentContent(input);
   stages.push({
     stageNumber: 2,
     stageKey: 'file_type_validation',
     status: 'passed',
-    detail: `Validated file type: ${normalizedFileType}`,
+    detail: `Validated file type ${decoded.fileType} (${decoded.mimeType})`,
   });
-
-  // Stage 3: File-size & empty content validation
-  const rawTrimmed = (input.content ?? '').trim();
-  const byteSize = Buffer.byteLength(rawTrimmed, 'utf8');
-  if (!rawTrimmed || byteSize === 0) {
-    throw new Error('ERR_EMPTY_DOCUMENT_CONTENT: محتوای سند بارگذاری‌شده نمی‌تواند خالی باشد.');
-  }
-  if (byteSize > MAX_DOCUMENT_SIZE_BYTES) {
-    throw new Error('ERR_DOCUMENT_TOO_LARGE: حجم سند بیش از حد مجاز (۵ مگابایت) است.');
-  }
   stages.push({
     stageNumber: 3,
     stageKey: 'file_size_validation',
     status: 'passed',
-    detail: `Validated payload size (${byteSize} bytes)`,
+    detail: `Validated binary payload size (${decoded.rawBytes.byteLength} bytes)`,
   });
 
-  // Stage 4: Storage path & version metadata
+  // Stage 4: Metadata & optional Storage persistence
   const version = (input.version ?? '1.0').trim() || '1.0';
   const code = input.code.trim().toUpperCase();
   if (!code || !input.title.trim()) {
     throw new Error('ERR_INVALID_DOCUMENT_METADATA: کد سند و عنوان سند الزامی است.');
   }
+
+  const rawFileSha = computeSha256Hex(decoded.rawBytes).slice(0, 12);
+  const safeCodeSlug = code.replace(/[^A-Za-z0-9._-]/g, '_');
+  const defaultStoragePath = `${input.tenantId}/${safeCodeSlug}/v${version}/${rawFileSha}.${decoded.fileType.toLowerCase()}`;
+  let persistedStoragePath: string | null = null;
+  if (input.storageUploader) {
+    persistedStoragePath = await input.storageUploader({
+      tenantId: input.tenantId,
+      storagePath: defaultStoragePath,
+      bytes: decoded.rawBytes,
+      contentType: decoded.mimeType,
+    });
+  }
   stages.push({
     stageNumber: 4,
     stageKey: 'storage_metadata',
     status: 'passed',
-    detail: `Storage path prepared for ${code} v${version}`,
+    detail: persistedStoragePath
+      ? `Uploaded binary object to storage path ${persistedStoragePath}`
+      : `Prepared storage path ${defaultStoragePath}`,
   });
 
-  // Stage 5: Text extraction
   stages.push({
     stageNumber: 5,
     stageKey: 'text_extraction',
     status: 'passed',
-    detail: `Extracted ${rawTrimmed.length} characters from ${normalizedFileType}`,
+    detail: `Extracted ${decoded.extractedText.length} characters from ${decoded.fileType}`,
   });
 
   // Stage 6: Persian/Arabic normalization
-  const normalizedContent = normalizePersianKnowledgeText(rawTrimmed);
+  const normalizedContent = normalizePersianKnowledgeText(decoded.extractedText);
   stages.push({
     stageNumber: 6,
     stageKey: 'text_normalization',
@@ -456,7 +1034,7 @@ export async function runDocumentIngestionPipeline(
     detail: `Normalized Persian/Arabic text (${normalizedContent.length} chars)`,
   });
 
-  // Stage 7: Checksum & idempotency check
+  // Stage 7: Checksum & idempotency
   const checksumSha256 = computeSha256Hex(`${code}:${version}:${normalizedContent}`);
   const duplicateDoc = existingDocuments.find(
     (doc) => doc.tenantId === input.tenantId && doc.checksumSha256 === checksumSha256,
@@ -485,12 +1063,14 @@ export async function runDocumentIngestionPipeline(
           detail: 'Duplicate document checksum detected; returning existing indexed chunks.',
         },
       ],
-      embeddingProvider: 'deterministic_hybrid_64d',
+      embeddingProvider: duplicateDoc.embeddingProvider,
+      embeddingModel: duplicateDoc.embeddingModel,
+      embeddingDimension: duplicateDoc.embeddingDimension,
     };
   }
 
   // Stage 8: Deterministic chunking
-  const rawChunks = splitDocumentIntoChunks(rawTrimmed);
+  const rawChunks = splitDocumentIntoChunks(decoded.extractedText);
   stages.push({
     stageNumber: 8,
     stageKey: 'deterministic_chunking',
@@ -498,16 +1078,68 @@ export async function runDocumentIngestionPipeline(
     detail: `Split document into ${rawChunks.length} semantic chunks`,
   });
 
-  // Stage 9 & 10: Embedding generation & vector preparation
+  // Stage 9 & 10: Consistent Embedding Generation across ALL chunks of the document
   const docId = `doc-${computeSha256Hex(`${input.tenantId}:${code}:${version}:${Date.now()}`).slice(0, 12)}`;
   const nowIso = new Date().toISOString();
   const builtChunks: V1KnowledgeChunkRecord[] = [];
-  let embeddingProvider: 'gemini_embedding_2' | 'deterministic_hybrid_64d' =
-    'deterministic_hybrid_64d';
+
+  // Lock embedding provider on chunk 0 so all chunks in a document live in the exact same vector space
+  let lockedProvider: V1EmbeddingProviderId | undefined;
+  let embeddingModel = 'deterministic-hybrid-64d';
 
   for (const rawChunk of rawChunks) {
-    const emb = await generateChunkEmbedding64(rawChunk.normalizedContent);
-    embeddingProvider = emb.provider;
+    const emb = await generateConsistentEmbedding({
+      normalizedText: rawChunk.normalizedContent,
+      preferredProvider: lockedProvider,
+      strictProvider: Boolean(lockedProvider === 'gemini_embedding_2'),
+      embedAdapter: input.embedAdapter,
+    });
+
+    if (!lockedProvider) {
+      lockedProvider = emb.provider;
+      embeddingModel = emb.model;
+    }
+
+    // If a subsequent chunk fails Gemini while chunk 0 used Gemini, fall back entire document consistently
+    if (!emb.vector) {
+      const deterministicRetry = await generateConsistentEmbedding({
+        normalizedText: rawChunk.normalizedContent,
+        preferredProvider: 'deterministic_hybrid_64d',
+      });
+      lockedProvider = 'deterministic_hybrid_64d';
+      embeddingModel = deterministicRetry.model;
+      for (let i = 0; i < builtChunks.length; i += 1) {
+        const prev = builtChunks[i]!;
+        builtChunks[i] = {
+          ...prev,
+          embedding: computeDeterministicVector64(prev.normalizedContent),
+          embeddingProvider: 'deterministic_hybrid_64d',
+          embeddingModel: 'deterministic-hybrid-64d',
+          embeddingDimension: EMBEDDING_DIMENSION,
+        };
+      }
+      builtChunks.push({
+        id: `${docId}-chk-${rawChunk.chunkIndex + 1}`,
+        tenantId: input.tenantId,
+        documentId: docId,
+        documentCode: code,
+        documentTitle: input.title.trim(),
+        documentVersion: version,
+        chunkIndex: rawChunk.chunkIndex,
+        headingContext: rawChunk.headingContext,
+        content: rawChunk.content,
+        normalizedContent: rawChunk.normalizedContent,
+        tokenEstimate: rawChunk.tokenEstimate,
+        checksumSha256: rawChunk.checksumSha256,
+        embedding: deterministicRetry.vector!,
+        embeddingProvider: 'deterministic_hybrid_64d',
+        embeddingModel: 'deterministic-hybrid-64d',
+        embeddingDimension: EMBEDDING_DIMENSION,
+        createdAt: nowIso,
+      });
+      continue;
+    }
+
     builtChunks.push({
       id: `${docId}-chk-${rawChunk.chunkIndex + 1}`,
       tenantId: input.tenantId,
@@ -522,15 +1154,20 @@ export async function runDocumentIngestionPipeline(
       tokenEstimate: rawChunk.tokenEstimate,
       checksumSha256: rawChunk.checksumSha256,
       embedding: emb.vector,
+      embeddingProvider: emb.provider,
+      embeddingModel: emb.model,
+      embeddingDimension: emb.dimension,
       createdAt: nowIso,
     });
   }
+
+  const finalProvider: V1EmbeddingProviderId = lockedProvider ?? 'deterministic_hybrid_64d';
 
   stages.push({
     stageNumber: 9,
     stageKey: 'embedding_generation',
     status: 'passed',
-    detail: `Generated ${builtChunks.length} vectors via ${embeddingProvider}`,
+    detail: `Generated ${builtChunks.length} vectors via ${finalProvider} (${embeddingModel}, ${EMBEDDING_DIMENSION}d)`,
   });
 
   stages.push({
@@ -540,22 +1177,20 @@ export async function runDocumentIngestionPipeline(
     detail: `Prepared ${builtChunks.length} tenant-scoped vector records`,
   });
 
-  // Stage 11: Index verification
   stages.push({
     stageNumber: 11,
     stageKey: 'index_verification',
     status: 'passed',
-    detail: `Verified ${builtChunks.length} indexed chunks with non-zero embeddings`,
+    detail: `Verified ${builtChunks.length} indexed chunks in vector space ${finalProvider}`,
   });
 
-  // Stage 12: Publication state control
   const publishNow = input.publishImmediately !== false;
   const status: V1KnowledgeDocumentStatus = publishNow ? 'published' : 'draft';
   const approvalState: V1KnowledgeApprovalState = publishNow ? 'published' : 'draft';
 
   const summary =
     (input.summary ?? '').trim() ||
-    rawTrimmed.replace(/^#+\s*/gm, '').slice(0, 180).trim();
+    decoded.extractedText.replace(/^#+\s*/gm, '').slice(0, 180).trim();
 
   const documentRecord: V1KnowledgeDocumentRecord = {
     id: docId,
@@ -563,8 +1198,9 @@ export async function runDocumentIngestionPipeline(
     code,
     title: input.title.trim(),
     category: input.category,
-    fileType: normalizedFileType,
-    fileSizeBytes: byteSize,
+    fileType: decoded.fileType,
+    fileSizeBytes: decoded.rawBytes.byteLength,
+    storagePath: persistedStoragePath ?? defaultStoragePath,
     version,
     status,
     approvalState,
@@ -572,6 +1208,9 @@ export async function runDocumentIngestionPipeline(
     normalizedContent,
     summary,
     chunkCount: builtChunks.length,
+    embeddingProvider: finalProvider,
+    embeddingModel,
+    embeddingDimension: EMBEDDING_DIMENSION,
     authoritativeFor: input.authoritativeFor ?? [input.title.trim()],
     errorMessage: null,
     createdAt: nowIso,
@@ -599,23 +1238,22 @@ export async function runDocumentIngestionPipeline(
     chunks: builtChunks,
     deduplicated: false,
     stages,
-    embeddingProvider,
+    embeddingProvider: finalProvider,
+    embeddingModel,
+    embeddingDimension: EMBEDDING_DIMENSION,
   };
 }
 
 /**
- * Stage 13: Tenant-Isolated, Published-Only Hybrid Retrieval Service.
- * Strictly filters by:
- *   - document.tenantId === input.tenantId
- *   - document.status === 'published'
- *   - document.approvalState === 'published'
- *   - chunk.tenantId === input.tenantId
+ * Stage 13: Tenant-Isolated, Published-Only, Vector-Space-Consistent Hybrid Retrieval Service.
+ * Computes query embeddings using the SAME embedding provider as each candidate chunk;
+ * never compares incompatible vector spaces via cosine similarity.
  */
-export function retrieveTenantGroundedChunks(
+export async function retrieveTenantGroundedChunks(
   input: RetrievalQueryInput,
   allDocuments: readonly V1KnowledgeDocumentRecord[],
   allChunks: readonly V1KnowledgeChunkRecord[],
-): readonly RetrievedChunkMatch[] {
+): Promise<readonly RetrievedChunkMatch[]> {
   const normalizedQuery = normalizePersianKnowledgeText(input.query);
   if (!normalizedQuery || !input.tenantId) {
     return [];
@@ -636,24 +1274,50 @@ export function retrieveTenantGroundedChunks(
     return [];
   }
 
-  const queryVec = computeDeterministicVector64(normalizedQuery);
+  const candidateChunks = allChunks.filter(
+    (c) => c.tenantId === input.tenantId && publishedDocsById.has(c.documentId),
+  );
+  if (candidateChunks.length === 0) {
+    return [];
+  }
+
+  // Generate one query vector per distinct embeddingProvider present in candidate chunks
+  const queryVecByProvider = new Map<V1EmbeddingProviderId, readonly number[] | null>();
+  const distinctProviders = new Set<V1EmbeddingProviderId>(
+    candidateChunks.map((c) => c.embeddingProvider ?? 'deterministic_hybrid_64d'),
+  );
+
+  for (const provider of distinctProviders) {
+    const queryEmb = await generateConsistentEmbedding({
+      normalizedText: normalizedQuery,
+      preferredProvider: provider,
+      strictProvider: true,
+      embedAdapter: input.embedAdapter,
+    });
+    queryVecByProvider.set(provider, queryEmb.vector);
+  }
+
   const topK = input.topK ?? 4;
   const minScore = input.minScore ?? 0.14;
-
   const scored: RetrievedChunkMatch[] = [];
 
-  for (const chunk of allChunks) {
-    if (chunk.tenantId !== input.tenantId) continue;
-    const parentDoc = publishedDocsById.get(chunk.documentId);
-    if (!parentDoc) continue;
+  for (const chunk of candidateChunks) {
+    const parentDoc = publishedDocsById.get(chunk.documentId)!;
+    const chunkProvider = chunk.embeddingProvider ?? 'deterministic_hybrid_64d';
+    const matchingQueryVec = queryVecByProvider.get(chunkProvider) ?? null;
 
-    const vecScore = cosineSimilarity(queryVec, chunk.embedding);
+    const vectorSpaceMatched =
+      matchingQueryVec !== null && matchingQueryVec.length === chunk.embedding.length;
+    if (!vectorSpaceMatched) {
+      continue;
+    }
+
+    const vecScore = cosineSimilarity(matchingQueryVec!, chunk.embedding);
     const lexScore = lexicalOverlapScore(
       normalizedQuery,
       `${parentDoc.title} ${parentDoc.code} ${chunk.headingContext} ${chunk.normalizedContent}`,
     );
 
-    // Hybrid score combining lexical precision (critical for model codes like X5000, L3000, SRC-SHA-061) and semantic vector similarity
     const combinedScore = Number(Math.min(0.99, lexScore * 0.68 + vecScore * 0.32).toFixed(4));
 
     if (combinedScore >= minScore) {
@@ -661,6 +1325,7 @@ export function retrieveTenantGroundedChunks(
         chunk,
         document: parentDoc,
         similarityScore: combinedScore,
+        vectorSpaceMatched,
         citation: {
           sourceCode: parentDoc.code,
           sourceTitle: parentDoc.title,

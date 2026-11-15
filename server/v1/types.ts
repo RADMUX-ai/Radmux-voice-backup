@@ -8,9 +8,11 @@ export type PermissionKey = CanonicalPermissionKey;
 export type SystemRoleName =
   | 'tenant_owner'
   | 'tenant_admin'
+  | 'sales_manager'
   | 'operations_manager'
   | 'support_agent'
   | 'sales_agent'
+  | 'ai_supervisor'
   | 'marketer'
   | 'viewer';
 
@@ -112,7 +114,7 @@ export interface V1ConversationRecord {
   readonly priority: V1Priority;
   readonly assignedAgentName: string;
   readonly aiHandled: boolean;
-  readonly aiConfidence: number;
+  readonly aiConfidence: number | null;
   readonly handoffReason: string | null;
   readonly unreadCount: number;
   readonly tags: readonly string[];
@@ -204,6 +206,8 @@ export type V1KnowledgeApprovalState =
   | 'rejected'
   | 'archived';
 
+export type V1EmbeddingProviderId = 'gemini_embedding_2' | 'deterministic_hybrid_64d';
+
 export interface V1KnowledgeChunkRecord {
   readonly id: string;
   readonly tenantId: string;
@@ -218,6 +222,9 @@ export interface V1KnowledgeChunkRecord {
   readonly tokenEstimate: number;
   readonly checksumSha256: string;
   readonly embedding: readonly number[];
+  readonly embeddingProvider: V1EmbeddingProviderId;
+  readonly embeddingModel: string;
+  readonly embeddingDimension: number;
   readonly createdAt: string;
 }
 
@@ -229,6 +236,7 @@ export interface V1KnowledgeDocumentRecord {
   readonly category: V1KnowledgeDocumentCategory;
   readonly fileType: V1KnowledgeFileType;
   readonly fileSizeBytes: number;
+  readonly storagePath: string | null;
   readonly version: string;
   readonly status: V1KnowledgeDocumentStatus;
   readonly approvalState: V1KnowledgeApprovalState;
@@ -236,6 +244,9 @@ export interface V1KnowledgeDocumentRecord {
   readonly normalizedContent: string;
   readonly summary: string;
   readonly chunkCount: number;
+  readonly embeddingProvider: V1EmbeddingProviderId;
+  readonly embeddingModel: string;
+  readonly embeddingDimension: number;
   readonly authoritativeFor: readonly string[];
   readonly errorMessage: string | null;
   readonly createdAt: string;
@@ -261,6 +272,13 @@ export interface V1AssistantConfigRecord {
   readonly updatedAt: string;
 }
 
+export type V1AiProviderMode =
+  | 'gemini_live_api'
+  | 'deterministic_grounded_policy'
+  | 'deterministic_fallback'
+  | 'policy_guardrail'
+  | 'prompt_injection_shield';
+
 export interface V1AiRunRecord {
   readonly id: string;
   readonly tenantId: string;
@@ -268,8 +286,8 @@ export interface V1AiRunRecord {
   readonly queryText: string;
   readonly normalizedQuery: string;
   readonly modelUsed: string;
-  readonly providerMode: 'gemini_live_api' | 'deterministic_grounded_policy';
-  readonly confidence: number;
+  readonly providerMode: V1AiProviderMode;
+  readonly confidence: number | null;
   readonly abstained: boolean;
   readonly handoffTriggered: boolean;
   readonly handoffReason: string | null;
@@ -278,6 +296,9 @@ export interface V1AiRunRecord {
   readonly citations: readonly V1CitationItem[];
   readonly createdTicketId: string | null;
   readonly latencyMs: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly providerError?: string | null;
   readonly createdAt: string;
 }
 
@@ -298,19 +319,70 @@ export interface V1WidgetInstallationRecord {
   readonly updatedAt: string;
 }
 
+/** Sanitized widget installation returned to public website visitors (no tenantId/allowedDomains). */
+export interface V1PublicWidgetInstallationDto {
+  readonly id: string;
+  readonly publicWidgetKey: string;
+  readonly widgetTitle: string;
+  readonly welcomeMessage: string;
+  readonly primaryColor: string;
+  readonly accentColor: string;
+  readonly position: 'bottom-left' | 'bottom-right';
+  readonly enableVoiceBeta: boolean;
+  readonly enableProactiveGreeting: boolean;
+}
+
+export type V1WidgetSessionStatus = 'active' | 'revoked' | 'expired';
+
+/** Stored record: persists ONLY sessionTokenHash (never raw sessionToken). */
 export interface V1WidgetSessionRecord {
   readonly id: string;
   readonly tenantId: string;
   readonly widgetInstallationId: string;
-  readonly sessionToken: string;
+  readonly sessionTokenHash: string;
+  readonly status: V1WidgetSessionStatus;
+  readonly revokedAt: string | null;
   readonly visitorName: string;
   readonly visitorPhone: string;
   readonly visitorEmail: string;
   readonly originDomain: string;
   readonly conversationId: string;
   readonly messageCount: number;
+  readonly windowMessageCount: number;
+  readonly lastMessageWindowStart: string;
+  readonly clientIpHash: string | null;
+  readonly expiresAt: string;
+  readonly lastActiveAt: string;
+  readonly createdAt: string;
+}
+
+/** Returned ONLY once on session creation. */
+export interface V1CreatedWidgetSessionDto {
+  readonly id: string;
+  readonly widgetInstallationId: string;
+  readonly sessionToken: string;
+  readonly visitorName: string;
+  readonly originDomain: string;
+  readonly conversationId: string;
   readonly expiresAt: string;
   readonly createdAt: string;
+}
+
+export interface V1PublicWidgetMessageDto {
+  readonly id: string;
+  readonly senderType: 'customer' | 'ai_assistant' | 'human_agent';
+  readonly senderName: string;
+  readonly body: string;
+  readonly confidence: number | null;
+  readonly citations: readonly V1CitationItem[];
+  readonly createdAt: string;
+}
+
+export interface V1PublicWidgetConversationDto {
+  readonly id: string;
+  readonly status: V1ConversationStatus;
+  readonly handoffTriggered: boolean;
+  readonly messages: readonly V1PublicWidgetMessageDto[];
 }
 
 export interface V1VoiceTurnEntry {
@@ -319,9 +391,17 @@ export interface V1VoiceTurnEntry {
   readonly speakerLabel: string;
   readonly text: string;
   readonly timestamp: string;
-  readonly confidence?: number;
+  readonly confidence?: number | null;
   readonly citations?: readonly V1CitationItem[];
 }
+
+export type V1VoiceConnectionMode =
+  | 'live_ephemeral_session'
+  | 'live_server_relay'
+  | 'partial_text_relay'
+  | 'unconfigured';
+
+export type V1VoiceImplementationStatus = 'LIVE' | 'PARTIAL' | 'UNCONFIGURED';
 
 export interface V1VoiceSessionRecord {
   readonly id: string;
@@ -332,6 +412,10 @@ export interface V1VoiceSessionRecord {
   readonly direction: 'inbound' | 'outbound' | 'web_rtc';
   readonly status: 'active' | 'handoff_queued' | 'completed' | 'failed';
   readonly modelUsed: string;
+  readonly connectionMode: V1VoiceConnectionMode;
+  readonly implementationStatus: V1VoiceImplementationStatus;
+  readonly ephemeralTokenSupported: boolean;
+  readonly diagnosticReasonFa: string;
   readonly turnCount: number;
   readonly durationSeconds: number;
   readonly transcript: readonly V1VoiceTurnEntry[];
@@ -396,6 +480,7 @@ export interface V1CallerContext {
   readonly tenantId: string;
   readonly appUserId: string;
   readonly firebaseUid: string;
+  readonly firebaseIdToken?: string;
   readonly email: string | null;
   readonly displayName: string;
   readonly roleName: SystemRoleName;

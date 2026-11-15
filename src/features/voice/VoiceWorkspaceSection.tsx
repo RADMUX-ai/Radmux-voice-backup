@@ -1,5 +1,9 @@
-import { useState } from 'react';
-import { ApiContractPendingBanner } from '../../components/feedback/WorkspaceStates.tsx';
+import { type FormEvent, useState } from 'react';
+import {
+  sendV1VoiceTurn,
+  startV1VoiceSession,
+  type V1VoiceSessionDto,
+} from '../../lib/api/v1-client.ts';
 import type {
   MicrophonePermissionState,
   OperatorNavKey,
@@ -10,6 +14,7 @@ import { getVoiceConnectionStateMeta } from '../../utils/workspace-domain.ts';
 
 interface VoiceWorkspaceSectionProps {
   sampleTranscript: readonly VoiceTranscriptSegment[];
+  idToken?: string | null;
   isSampleDataActive: boolean;
   isDevelopmentBuild: boolean;
   onEnableSampleData: () => void;
@@ -29,6 +34,7 @@ const ALL_VOICE_STATES: readonly VoiceConnectionState[] = [
 
 export function VoiceWorkspaceSection({
   sampleTranscript,
+  idToken,
   isSampleDataActive,
   isDevelopmentBuild,
   onEnableSampleData,
@@ -42,6 +48,10 @@ export function VoiceWorkspaceSection({
     useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [sessionAttemptBanner, setSessionAttemptBanner] = useState<string | null>(null);
+  const [activeSession, setActiveSession] = useState<V1VoiceSessionDto | null>(null);
+  const [customerName, setCustomerName] = useState('مشتری تماس صوتی آراسب');
+  const [spokenTextInput, setSpokenTextInput] = useState('');
+  const [voiceBusy, setVoiceBusy] = useState(false);
 
   const stateMeta = getVoiceConnectionStateMeta(connectionState);
 
@@ -67,25 +77,73 @@ export function VoiceWorkspaceSection({
     }
   };
 
-  const handleStartLiveVoiceSession = () => {
+  const handleStartLiveVoiceSession = async () => {
     if (!recordingConsentAccepted) {
       setSessionAttemptBanner(
-        'برای آغاز تماس صوتی، تایید رضایت‌نامه ثبت رونوشت و قوانین حریم خصوصی (Consent) الزامی است.',
+        'برای آغاز نشست صوتی، تایید رضایت‌نامه ثبت رونوشت و قوانین حریم خصوصی (Consent) الزامی است.',
       );
       return;
     }
 
-    // Honest backend boundary: /api/v1/voice/sessions is not yet provisioned in Phase 0 / UI-A1.
-    // Never fake a live Gemini Live connection.
-    setConnectionState('failed');
-    setSessionAttemptBanner(
-      'مسیر سرورلس POST /api/v1/voice/sessions برای صدور توکن کوتاه‌مدت (Ephemeral Session Token) Gemini Live هنوز در بک‌اند فعال نشده است. طبق معماری امنیتی، هیچ اتصال مستقیم با کلید ثابت از مرورگر برقرار نمی‌شود.',
-    );
+    setVoiceBusy(true);
+    setConnectionState('connecting');
+    setSessionAttemptBanner(null);
+    try {
+      const created = await startV1VoiceSession(
+        {
+          customerName: customerName.trim() || 'مشتری تماس صوتی',
+          direction: 'web_rtc',
+        },
+        idToken,
+      );
+      setActiveSession(created);
+      setConnectionState('listening');
+      setSessionAttemptBanner(created.diagnosticReasonFa);
+    } catch (err) {
+      setConnectionState('failed');
+      setSessionAttemptBanner(
+        err instanceof Error ? err.message : 'خطا در شروع نشست از مسیر POST /api/v1/voice/sessions',
+      );
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  const handleSendVoiceTurn = async (e: FormEvent, endSession = false) => {
+    e.preventDefault();
+    if (!activeSession) return;
+    if (!endSession && !spokenTextInput.trim()) return;
+
+    setVoiceBusy(true);
+    setConnectionState('thinking');
+    try {
+      const res = await sendV1VoiceTurn(
+        {
+          sessionId: activeSession.id,
+          spokenText: endSession ? 'پایان تماس' : spokenTextInput.trim(),
+          endSession,
+        },
+        idToken,
+      );
+      setActiveSession(res.session);
+      if (!endSession) setSpokenTextInput('');
+      setConnectionState(
+        res.session.status === 'completed' ? 'finished' : 'listening',
+      );
+    } catch (err) {
+      setConnectionState('failed');
+      setSessionAttemptBanner(
+        err instanceof Error ? err.message : 'خطا در ثبت نوبت مکالمه صوتی',
+      );
+    } finally {
+      setVoiceBusy(false);
+    }
   };
 
   const handleResetVoiceState = () => {
     setConnectionState('disconnected');
     setSessionAttemptBanner(null);
+    setActiveSession(null);
   };
 
   return (
@@ -95,16 +153,23 @@ export function VoiceWorkspaceSection({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base sm:text-lg font-bold text-slate-900">
-              فضای تماس صوتی بی‌درنگ (<bdi dir="ltr">Gemini Live Voice Workspace</bdi>)
+              فضای تماس صوتی (<bdi dir="ltr">Voice Workspace</bdi>)
             </h2>
             <span
               className={`text-xs font-semibold px-2.5 py-0.5 rounded border ${stateMeta.badgeClass}`}
             >
               {stateMeta.labelFa}
             </span>
+            <span
+              dir="ltr"
+              className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-950"
+            >
+              STATUS: {activeSession?.implementationStatus ?? 'PARTIAL'} (Text-Relay)
+            </span>
           </div>
           <p className="text-xs text-slate-600">
-            پشتیبانی صوتی فارسی کم‌تأخیر با پشتیبانی از قطع جملات (<bdi dir="ltr">Barge-In</bdi>)، استناد به پایگاه دانش و ارجاع گرم به کارشناس فروش
+            متصل به <code dir="ltr">/api/v1/voice/sessions</code> و{' '}
+            <code dir="ltr">/api/v1/voice/turns</code> (نشست و رونوشت واقعی در حالت Text-Relay؛ اتصال صوتی دوجانبه WebSocket / Ephemeral Token در این نسخه فعال نیست)
           </p>
         </div>
 
@@ -119,25 +184,38 @@ export function VoiceWorkspaceSection({
         </div>
       </div>
 
-      <ApiContractPendingBanner
-        endpoint="POST /api/v1/voice/sessions & POST /api/v1/voice/sessions/:id/end"
-        actionLabelFa="صدور توکن جلسه کوتاه‌مدت (Ephemeral Token) و اتصال WebSocket به Gemini Live"
-      />
+      {/* Honest Implementation Boundary Banner */}
+      <div
+        role="status"
+        data-testid="voice-implementation-honesty-banner"
+        className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 space-y-1"
+      >
+        <p className="font-bold">
+          وضعیت صادقانه پیاده‌سازی سرویس صوتی (PARTIAL — Text-Relay &amp; Transcript Only)
+        </p>
+        <p className="leading-relaxed">
+          نشست‌های تماس و نوبت‌های گفتگو از طریق <code dir="ltr">/api/v1/voice/sessions</code> و{' '}
+          <code dir="ltr">/api/v1/voice/turns</code> به صورت واقعی ذخیره و توسط موتور RAG پردازش می‌شوند، اما صدور{' '}
+          <code dir="ltr">Ephemeral Token</code> و پخش استریم صوتی دوجانبه Gemini Live PCM WebSocket هنوز پیاده‌سازی نشده است.
+        </p>
+      </div>
 
       {sessionAttemptBanner ? (
         <div
           role="alert"
           data-testid="voice-session-honest-banner"
-          className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          className="rounded-lg border border-slate-300 bg-slate-50 p-4 text-xs sm:text-sm text-slate-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
         >
           <div className="space-y-1">
-            <p className="font-bold">وضعیت واقعی جلسه صوتی (Honest Backend Boundary)</p>
+            <p className="font-bold">
+              وضعیت نشست فعلی ({activeSession ? activeSession.connectionMode : 'پیام سرور'})
+            </p>
             <p className="leading-relaxed">{sessionAttemptBanner}</p>
           </div>
           <button
             type="button"
             onClick={handleResetVoiceState}
-            className="px-3 py-1.5 text-xs font-semibold rounded border border-amber-400 bg-white text-amber-950 hover:bg-amber-100 shrink-0 cursor-pointer"
+            className="px-3 py-1.5 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 shrink-0 cursor-pointer"
           >
             بازگشت به حالت آماده (Disconnected)
           </button>
@@ -151,14 +229,14 @@ export function VoiceWorkspaceSection({
           <div className="flex items-center justify-between border-b border-slate-200 pb-3">
             <div>
               <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                کنسول جلسه صوتی و مجوز میکروفون
+                کنسول نشست و مجوز میکروفون
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 {stateMeta.descriptionFa}
               </p>
             </div>
             <div className="text-left font-mono text-xs text-slate-700 tabular-nums" dir="ltr">
-              00:00 / MAX 10:00
+              {activeSession ? `TURNS: ${activeSession.turnCount}` : '00:00 / PARTIAL'}
             </div>
           </div>
 
@@ -169,7 +247,7 @@ export function VoiceWorkspaceSection({
                 className={`w-3 h-3 rounded-full ${
                   connectionState === 'listening' || connectionState === 'speaking'
                     ? 'bg-emerald-400 animate-pulse'
-                    : connectionState === 'connecting' || connectionState === 'reconnecting'
+                    : connectionState === 'connecting' || connectionState === 'reconnecting' || connectionState === 'thinking'
                       ? 'bg-amber-400 animate-pulse'
                       : connectionState === 'failed'
                         ? 'bg-red-400'
@@ -211,12 +289,25 @@ export function VoiceWorkspaceSection({
             <p className="text-xs text-slate-300 max-w-md leading-relaxed">
               {isMuted
                 ? 'میکروفون در حالت بی‌صدا (Mute) قرار دارد.'
-                : 'ارتباط صوتی صرفاً از طریق نشست احراز هویت‌شده سرورلس و بدون افشای کلید Gemini برقرار می‌شود.'}
+                : 'پشتیبانی نشست از طریق Text-Relay سرورلس با رونوشت و ارجاعات پایگاه دانش انجام می‌شود (بدون استریم صوتی WebRTC زنده).'}
             </p>
           </div>
 
           {/* Microphone Readiness & Consent Checklist */}
           <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-md p-4 text-xs">
+            <div>
+              <label htmlFor="voice-customer-name" className="block font-semibold text-slate-800 mb-1">
+                نام مشتری تماس‌گیرنده
+              </label>
+              <input
+                id="voice-customer-name"
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-200">
               <div>
                 <span className="font-bold text-slate-900 block">
@@ -254,7 +345,7 @@ export function VoiceWorkspaceSection({
                 className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
               />
               <span className="text-slate-700 leading-relaxed">
-                <strong>۲. رضایت‌نامه ثبت رونوشت تماس:</strong> مطلع هستم که متن گفتگو و خلاصه تماس جهت پیگیری درخواست در پرونده مشتری آراسب دیزل ثبت می‌شود و اطلاعات کارت بانکی یا رمز عبور نباید در تماس اعلام شود.
+                <strong>۲. رضایت‌نامه ثبت رونوشت تماس:</strong> مطلع هستم که متن گفتگو و خلاصه تماس جهت پیگیری درخواست در پرونده مشتری آراسب دیزل ثبت می‌شود و اطلاعات کارت بانکی یا رمز عبور نباید اعلام شود.
               </span>
             </label>
           </div>
@@ -265,10 +356,11 @@ export function VoiceWorkspaceSection({
               <button
                 type="button"
                 data-testid="start-voice-call-btn"
-                onClick={handleStartLiveVoiceSession}
-                className="px-4 py-2 text-xs sm:text-sm font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+                disabled={voiceBusy}
+                onClick={() => void handleStartLiveVoiceSession()}
+                className="px-4 py-2 text-xs sm:text-sm font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
               >
-                شروع جلسه صوتی زنده
+                {activeSession ? 'شروع نشست مجدد (Text-Relay)' : 'شروع نشست رونوشت (Text-Relay)'}
               </button>
 
               <button
@@ -292,6 +384,39 @@ export function VoiceWorkspaceSection({
               ارجاع فوری به کارشناس انسانی
             </button>
           </div>
+
+          {activeSession && activeSession.status !== 'completed' ? (
+            <form onSubmit={(e) => void handleSendVoiceTurn(e, false)} className="border-t border-slate-200 pt-3 space-y-2">
+              <label htmlFor="voice-turn-input" className="block text-xs font-semibold text-slate-800">
+                ارسال نوبت متنی در نشست صوتی (POST /api/v1/voice/turns)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="voice-turn-input"
+                  type="text"
+                  value={spokenTextInput}
+                  onChange={(e) => setSpokenTextInput(e.target.value)}
+                  placeholder="پرسش مشتری را بنویسید (مثلاً مشخصات شاکمن X5000)..."
+                  className="flex-1 rounded border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={voiceBusy || !spokenTextInput.trim()}
+                  className="px-3 py-1.5 rounded bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50"
+                >
+                  ثبت نوبت
+                </button>
+                <button
+                  type="button"
+                  disabled={voiceBusy}
+                  onClick={(e) => void handleSendVoiceTurn(e, true)}
+                  className="px-3 py-1.5 rounded border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50"
+                >
+                  پایان
+                </button>
+              </div>
+            </form>
+          ) : null}
 
           {/* DEV-Only 8-State Visual Machine Inspector */}
           {isDevelopmentBuild ? (
@@ -330,26 +455,66 @@ export function VoiceWorkspaceSection({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
             <div>
               <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                رونوشت لحظه‌ای تماس و خلاصه ارجاع (<bdi dir="ltr">Live Transcript &amp; Summary</bdi>)
+                رونوشت نشست و استنادات پایگاه دانش (<bdi dir="ltr">Transcript &amp; Summary</bdi>)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 ثبت گام‌به‌گام مکالمه مشتری و دستیار به همراه استناد به کد بخشنامه
               </p>
             </div>
-            {isSampleDataActive ? (
+            {isSampleDataActive && !activeSession ? (
               <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-violet-100 text-violet-900 border border-violet-300">
                 رونوشت نمونه (DEV Fixture)
               </span>
             ) : null}
           </div>
 
-          {sampleTranscript.length === 0 ? (
+          {activeSession ? (
+            <div className="space-y-3">
+              {activeSession.transcript.length === 0 ? (
+                <div className="p-6 rounded-md border border-slate-200 bg-slate-50 text-center text-xs text-slate-600">
+                  نشست با شناسه <code dir="ltr">{activeSession.id}</code> آماده دریافت نوبت متنی است.
+                </div>
+              ) : (
+                activeSession.transcript.map((turn) => (
+                  <div
+                    key={turn.id}
+                    className={`p-3.5 rounded-md border text-xs space-y-1.5 ${
+                      turn.speaker === 'customer'
+                        ? 'bg-slate-50 border-slate-200 text-slate-900'
+                        : 'bg-emerald-50/50 border-emerald-200 text-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold">{turn.speakerLabel}</span>
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {turn.timestamp}
+                      </span>
+                    </div>
+                    <p className="leading-relaxed whitespace-pre-line">{turn.text}</p>
+                    {turn.citations && turn.citations.length > 0 ? (
+                      <div className="pt-1 flex flex-wrap gap-1.5">
+                        {turn.citations.map((c, i) => (
+                          <code
+                            key={i}
+                            dir="ltr"
+                            className="font-mono text-[11px] bg-white border border-emerald-300 text-emerald-900 px-2 py-0.5 rounded"
+                          >
+                            {c.sourceCode}
+                          </code>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ))
+              )}
+            </div>
+          ) : sampleTranscript.length === 0 ? (
             <div className="p-8 rounded-md border border-slate-200 bg-slate-50 text-center space-y-3">
               <p className="text-xs sm:text-sm font-semibold text-slate-800">
-                هیچ جلسه صوتی فعالی در حال اجرا نیست
+                هیچ نشست صوتی فعالی در حال اجرا نیست
               </p>
               <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                پس از راه‌اندازی مسیر سرورلس <code dir="ltr">/api/v1/voice/sessions</code> و شروع تماس، رونوشت زنده مکالمه و خلاصه خودکار در این بخش نمایش داده می‌شود.
+                پس از تایید رضایت‌نامه و شروع نشست در حالت Text-Relay، رونوشت مکالمه و استنادات آن در این بخش ذخیره می‌شوند.
               </p>
               {isDevelopmentBuild && !isSampleDataActive ? (
                 <button
@@ -393,17 +558,6 @@ export function VoiceWorkspaceSection({
                   ) : null}
                 </div>
               ))}
-
-              <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50 space-y-1.5 text-xs">
-                <span className="font-bold text-slate-900 block">
-                  خلاصه خروجی تماس (Structured Call Outcome):
-                </span>
-                <p className="text-slate-700 leading-relaxed">
-                  تشخیص سوال مالی روی جدول دارای پرچم ابهام در بخشنامه{' '}
-                  <code dir="ltr">SRC-SHA-061</code> ← خودداری ایمن از حدس مبلغ چک ← ثبت خودکار تیکت{' '}
-                  <code dir="ltr">TCK-1405-880</code> برای سرپرست فروش تجاری.
-                </p>
-              </div>
             </div>
           )}
         </div>

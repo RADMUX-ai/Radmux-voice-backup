@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { deflateRawSync, deflateSync } from 'node:zlib';
+import { executeAiOrchestrationTurn } from './ai-orchestrator';
+import { evaluateV1ApiRequest } from './api-router';
+import { InMemoryV1DomainRepository } from './domain-repository';
+import {
+  retrieveTenantGroundedChunks,
+  runDocumentIngestionPipeline,
+} from './rag-pipeline';
+import type { V1AssistantConfigRecord } from './types';
+
+function buildMinimalPdfBuffer(textContent: string): Buffer {
+  const escaped = textContent.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const streamBody = `BT\n/F1 12 Tf\n72 720 Td\n(${escaped}) Tj\nET\n`;
+  const compressed = deflateSync(Buffer.from(streamBody, 'latin1'));
+  const objects: Buffer[] = [
+    Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'latin1'),
+    Buffer.from(
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 612 792] >>\nendobj\n',
+      'latin1',
+    ),
+    Buffer.concat([
+      Buffer.from(
+        `4 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`,
+        'latin1',
+      ),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]),
+  ];
+
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  let offset = chunks[0].length;
+  const offsets: number[] = [];
+  for (const obj of objects) {
+    offsets.push(offset);
+    chunks.push(obj);
+    offset += obj.length;
+  }
+  const xrefOffset = offset;
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const o of offsets) {
+    xref += `${String(o).padStart(10, '0')} 00000 n \n`;
+  }
+  const trailer = `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  chunks.push(Buffer.from(xref + trailer, 'latin1'));
+  return Buffer.concat(chunks);
+}
+
+function buildMinimalDocxBuffer(paragraphText: string): Buffer {
+  const entries: Array<{ name: string; content: Buffer }> = [
+    {
+      name: '[Content_Types].xml',
+      content: Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        'utf8',
+      ),
+    },
+    {
+      name: 'word/document.xml',
+      content: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${paragraphText}</w:t></w:r></w:p></w:body></w:document>`,
+        'utf8',
+      ),
+    },
+  ];
+
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const fileName = Buffer.from(entry.name, 'utf8');
+    const compressed = deflateRawSync(entry.content);
+
+    const localHeader = Buffer.alloc(30 + fileName.length);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(entry.content.length, 22);
+    localHeader.writeUInt16LE(fileName.length, 26);
+    fileName.copy(localHeader, 30);
+
+    const centralHeader = Buffer.alloc(46 + fileName.length);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(entry.content.length, 24);
+    centralHeader.writeUInt16LE(fileName.length, 28);
+    centralHeader.writeUInt32LE(offset, 42);
+    fileName.copy(centralHeader, 46);
+
+    localParts.push(localHeader, compressed);
+    centralParts.push(centralHeader);
+    offset += localHeader.length + compressed.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+const DEFAULT_ASSISTANT_CONFIG: V1AssistantConfigRecord = {
+  tenantId: 'tenant-r4-test',
+  assistantName: 'دستیار تست',
+  personaInstructions: 'فقط با استناد به دانش مستأجر پاسخ بده.',
+  tone: 'formal_technical',
+  primaryLanguage: 'fa-IR',
+  textModel: 'gemini-2.5-flash',
+  embeddingModel: 'gemini-embedding-001',
+  voiceModel: 'gemini-2.5-flash-native-audio-preview-09-2025',
+  confidenceThreshold: 0.65,
+  strictGroundingOnly: true,
+  priceDisclosureGuardrail: true,
+  promptInjectionShield: true,
+  autoCreateTicketOnHandoff: true,
+  fallbackMessage: 'اطلاعات کافی یافت نشد و به کارشناس انسانی ارجاع شد.',
+  escalationTriggers: [],
+  updatedAt: '2026-11-15T00:00:00Z',
+};
+
+test('R4 Real File Parsing: extracts native text from binary PDF, DOCX, and CSV and rejects spoofed executables & empty PDFs', async () => {
+  // 1. Real FlateDecode PDF
+  const pdfBuf = buildMinimalPdfBuffer('Shacman X5000 Engine Output 520 HP and FAST AMT Gearbox');
+  const pdfResult = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-r4-test',
+    code: 'PDF-REAL-01',
+    title: 'کاتالوگ PDF واقعی',
+    category: 'vehicle_catalog',
+    fileType: 'PDF',
+    mimeType: 'application/pdf',
+    fileBytesBase64: pdfBuf.toString('base64'),
+    publishImmediately: true,
+  });
+  assert.ok(pdfResult.chunks.length >= 1);
+  assert.match(pdfResult.chunks[0]!.content, /Shacman X5000 Engine Output 520 HP/);
+  assert.equal(pdfResult.document.fileSizeBytes, pdfBuf.length);
+
+  // 2. Real OOXML DOCX (ZIP deflated word/document.xml)
+  const docxBuf = buildMinimalDocxBuffer('بخشنامه گارانتی ۴۸ ماهه کشنده شاکمن ارس خودرو دیزل');
+  const docxResult = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-r4-test',
+    code: 'DOCX-REAL-01',
+    title: 'بخشنامه DOCX واقعی',
+    category: 'warranty_terms',
+    fileType: 'DOCX',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    fileBytesBase64: docxBuf.toString('base64'),
+    publishImmediately: true,
+  });
+  assert.ok(docxResult.chunks.length >= 1);
+  assert.match(docxResult.chunks[0]!.content, /۴۸ ماهه/);
+
+  // 3. Real RFC-4180 CSV
+  const csvText = 'model,horsepower,gearbox\n"Shacman X5000","520 HP","FAST 16-Speed"';
+  const csvResult = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-r4-test',
+    code: 'CSV-REAL-01',
+    title: 'کاتالوگ CSV واقعی',
+    category: 'vehicle_catalog',
+    fileType: 'CSV',
+    mimeType: 'text/csv',
+    fileBytesBase64: Buffer.from(csvText, 'utf8').toString('base64'),
+    publishImmediately: true,
+  });
+  assert.match(csvResult.chunks[0]!.content, /model: Shacman X5000/);
+  assert.match(csvResult.chunks[0]!.content, /gearbox: FAST 16-Speed/);
+
+  // 4. Reject spoofed EXE magic bytes masquerading as PDF or TXT
+  const fakeExe = Buffer.from('MZ\x90\x00This is an executable masquerading as document');
+  await assert.rejects(
+    () =>
+      runDocumentIngestionPipeline({
+        tenantId: 'tenant-r4-test',
+        code: 'SPOOF-01',
+        title: 'فایل جعلی',
+        category: 'general',
+        fileType: 'PDF',
+        fileBytesBase64: fakeExe.toString('base64'),
+      }),
+    /ERR_INVALID_PDF_MAGIC/,
+  );
+
+  await assert.rejects(
+    () =>
+      runDocumentIngestionPipeline({
+        tenantId: 'tenant-r4-test',
+        code: 'SPOOF-02',
+        title: 'فایل باینری متنی جعلی',
+        category: 'general',
+        fileType: 'TXT',
+        fileBytesBase64: fakeExe.toString('base64'),
+      }),
+    /ERR_BINARY_SPOOFING_REJECTED|ERR_BINARY_CONTENT_IN_TEXT_DOCUMENT/,
+  );
+});
+
+test('R4 Vector Space Consistency: chunks stay uniform when Gemini fails mid-document and retrieval filters mismatched embedding providers', async () => {
+  let callCount = 0;
+  const flakyEmbedAdapter = {
+    async embedText() {
+      callCount += 1;
+      if (callCount === 1) {
+        return Array.from({ length: 64 }, () => 0.125);
+      }
+      throw new Error('GEMINI_TRANSIENT_TIMEOUT');
+    },
+  };
+
+  // Multi-chunk text forcing 2+ chunks
+  const longText = `${'متن مشخصات فنی بخش اول کشنده شاکمن. '.repeat(25)}\n\n${'متن مشخصات فنی بخش دوم لیزینگ. '.repeat(25)}`;
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-r4-test',
+    code: 'UNIFORM-01',
+    title: 'تست یکنواختی بردار',
+    category: 'general',
+    fileType: 'MD',
+    content: longText,
+    embedAdapter: flakyEmbedAdapter,
+    publishImmediately: true,
+  });
+
+  // Because chunk 2 threw during Gemini embedding, pipeline falls back uniformly so ALL chunks use deterministic_hybrid_64d
+  assert.ok(ingested.chunks.length >= 2);
+  assert.equal(ingested.embeddingProvider, 'deterministic_hybrid_64d');
+  for (const ch of ingested.chunks) {
+    assert.equal(ch.embeddingProvider, 'deterministic_hybrid_64d');
+  }
+
+  // Suppose an existing chunk is stamped with gemini_embedding_2, while current query uses deterministic_hybrid_64d:
+  const mixedChunk = {
+    ...ingested.chunks[0]!,
+    embeddingProvider: 'gemini_embedding_2' as const,
+    embeddingModel: 'gemini-embedding-001',
+  };
+  const retrieved = await retrieveTenantGroundedChunks(
+    { tenantId: 'tenant-r4-test', query: 'شاکمن' },
+    [ingested.document],
+    [mixedChunk],
+  );
+  assert.equal(retrieved.length, 0);
+});
+
+test('R6 AI Orchestration Timeout & Fallback Honesty: AbortController cancels slow Gemini provider and records null confidence without fake numbers', async () => {
+  const ing = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-r4-test',
+    code: 'AI-TEST-DOC',
+    title: 'سند تست هوش مصنوعی',
+    category: 'vehicle_catalog',
+    fileType: 'MD',
+    content: 'موتور کامیونت آراسب دارای استاندارد آلایندگی یورو ۵ و قدرت ۲۱۰ اسب بخار است.',
+    publishImmediately: true,
+  });
+
+  let abortedObserved = false;
+  const hangingModelAdapter = {
+    generateContent({ signal }: { signal: AbortSignal }) {
+      return new Promise<{ text: string }>((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          abortedObserved = true;
+          reject(new Error('ABORTED_BY_TIMEOUT'));
+        });
+      });
+    },
+  };
+
+  const turn = await executeAiOrchestrationTurn({
+    tenantId: 'tenant-r4-test',
+    conversationId: null,
+    queryText: 'قدرت موتور کامیونت آراسب و استاندارد آلایندگی چیست؟',
+    assistantConfig: DEFAULT_ASSISTANT_CONFIG,
+    documents: [ing.document],
+    chunks: [...ing.chunks],
+    timeoutMs: 40,
+    modelAdapter: hangingModelAdapter,
+  });
+
+  assert.equal(abortedObserved, true);
+  assert.equal(turn.providerMode, 'deterministic_fallback');
+  assert.equal(turn.confidence, null);
+  assert.ok(turn.providerError);
+  assert.ok(turn.citations.length >= 1);
+});
+
+test('R7 Voice Honesty: startVoiceSession reports PARTIAL status and ephemeralTokenSupported=false while persisting turns cleanly', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const env = { NODE_ENV: 'test', RADMUX_ENABLE_V1_SANDBOX: 'true' };
+  const ownerHeader = {
+    authorization: 'Bearer test_token_tenant-arasb-001__tenant_owner__owner-1',
+  };
+
+  const startRes = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/sessions',
+      headers: ownerHeader,
+      body: { customerName: 'آقای رضایی' },
+    },
+    { repo, env },
+  );
+  assert.equal(startRes.statusCode, 201);
+  const session = (startRes.body as any).session;
+  assert.equal(session.implementationStatus, 'PARTIAL');
+  assert.equal(session.ephemeralTokenSupported, false);
+  assert.equal(session.connectionMode, 'partial_text_relay');
+  assert.match(session.diagnosticReasonFa, /Text-Relay/);
+
+  const turnRes = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/turns',
+      headers: ownerHeader,
+      body: {
+        sessionId: session.id,
+        spokenText: 'قدرت موتور شاکمن X5000 چقدر است؟',
+      },
+    },
+    { repo, env },
+  );
+  assert.equal(turnRes.statusCode, 200);
+  assert.equal((turnRes.body as any).session.turnCount, 1);
+  assert.equal((turnRes.body as any).session.transcript.length, 3);
+});

@@ -3,6 +3,11 @@ import test from 'node:test';
 import { evaluateV1ApiRequest } from './api-router';
 import { InMemoryV1DomainRepository } from './domain-repository';
 
+const SANDBOX_ENV = {
+  NODE_ENV: 'test',
+  RADMUX_ENABLE_V1_SANDBOX: 'true',
+};
+
 test('Cross-Tenant Security Suite: Tenant A can read/write its own records while Tenant B is strictly isolated', async () => {
   const repo = new InMemoryV1DomainRepository(false);
 
@@ -21,7 +26,7 @@ test('Cross-Tenant Security Suite: Tenant A can read/write its own records while
         companyName: 'شرکت آلفا ترابر',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(createCustRes.statusCode, 201);
   const createdCustomer = (createCustRes.body as any).customer;
@@ -34,7 +39,7 @@ test('Cross-Tenant Security Suite: Tenant A can read/write its own records while
       url: `/api/v1/customers?id=${createdCustomer.id}`,
       headers: { authorization: tokenTenantA },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(getCustARes.statusCode, 200);
 
@@ -45,7 +50,7 @@ test('Cross-Tenant Security Suite: Tenant A can read/write its own records while
       url: `/api/v1/customers?id=${createdCustomer.id}`,
       headers: { authorization: tokenTenantB },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(getCustBRes.statusCode, 403);
   assert.equal((getCustBRes.body as any).error.code, 'CROSS_TENANT_ACCESS_DENIED');
@@ -57,7 +62,7 @@ test('Cross-Tenant Security Suite: Tenant A can read/write its own records while
       url: '/api/v1/customers',
       headers: { authorization: tokenTenantB },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(listCustBRes.statusCode, 200);
   assert.equal(((listCustBRes.body as any).customers as unknown[]).length, 0);
@@ -73,7 +78,7 @@ test('Cross-Tenant Security Suite: Tenant A can read/write its own records while
         fullName: 'تلاش نفوذ مستأجر بتا',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(patchCustBRes.statusCode, 403);
   assert.equal((patchCustBRes.body as any).error.code, 'CROSS_TENANT_ACCESS_DENIED');
@@ -88,7 +93,7 @@ test('Cross-Tenant Security Suite: Unauthenticated requests are rejected with 40
       url: '/api/v1/customers',
       headers: {},
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
 
   assert.equal(res.statusCode, 401);
@@ -110,7 +115,7 @@ test('Cross-Tenant Security Suite: Public Website Widget session tokens cannot a
         visitorPhone: '09120001122',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(sessionRes.statusCode, 201);
   const widgetToken = (sessionRes.body as any).session.sessionToken;
@@ -123,7 +128,7 @@ test('Cross-Tenant Security Suite: Public Website Widget session tokens cannot a
       url: '/api/v1/customers',
       headers: { authorization: `Bearer ${widgetToken}` },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(internalAttempt.statusCode, 403);
   assert.equal(
@@ -144,7 +149,7 @@ test('Cross-Tenant Security Suite: RBAC enforces support_agent vs tenant_owner p
       url: '/api/v1/conversations',
       headers: { authorization: supportAgentToken },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(readConvRes.statusCode, 200);
 
@@ -156,7 +161,7 @@ test('Cross-Tenant Security Suite: RBAC enforces support_agent vs tenant_owner p
       headers: { authorization: supportAgentToken },
       body: { displayNameFa: 'تغییر غیرمجاز نام شرکت' },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(updateSettingsRes.statusCode, 403);
   assert.equal((updateSettingsRes.body as any).error.code, 'INSUFFICIENT_PERMISSION');
@@ -173,7 +178,7 @@ test('Cross-Tenant Security Suite: RBAC enforces support_agent vs tenant_owner p
         roleName: 'tenant_admin',
       },
     },
-    repo,
+    { repo, env: SANDBOX_ENV },
   );
   assert.equal(inviteRes.statusCode, 403);
   assert.equal((inviteRes.body as any).error.code, 'INSUFFICIENT_PERMISSION');

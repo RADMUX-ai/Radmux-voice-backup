@@ -1,12 +1,14 @@
 import { type FormEvent, useState } from 'react';
 import {
   executeV1AiAssistantQuery,
+  type V1AiProviderMode,
   type V1AiTurnDto,
 } from '../../lib/api/v1-client.ts';
 import type { KnowledgeDocumentRecord, OperatorNavKey } from '../../types/workspace.ts';
 
 interface AiAssistantSectionProps {
   documents: readonly KnowledgeDocumentRecord[];
+  idToken?: string | null;
   isSampleDataActive: boolean;
   onNavigate: (target: OperatorNavKey) => void;
 }
@@ -103,8 +105,24 @@ const GUARDRAIL_SCENARIOS: readonly GuardrailScenario[] = [
   },
 ];
 
+function getProviderModeLabelFa(mode: V1AiProviderMode): string {
+  switch (mode) {
+    case 'gemini_live_api':
+      return 'مدل سرور Gemini Live API';
+    case 'deterministic_fallback':
+      return 'حالت جایگزین قطعی (Deterministic Fallback)';
+    case 'policy_guardrail':
+      return 'سپر سیاستی و ارجاع انسانی (Policy Guardrail)';
+    case 'prompt_injection_shield':
+      return 'سپر ضدتزریق دستور (Prompt Injection Shield)';
+    default:
+      return 'پاسخ مستند قطعی (Deterministic Policy)';
+  }
+}
+
 export function AiAssistantSection({
   documents,
+  idToken,
   isSampleDataActive,
   onNavigate,
 }: AiAssistantSectionProps) {
@@ -116,6 +134,7 @@ export function AiAssistantSection({
   );
   const [liveLoading, setLiveLoading] = useState<boolean>(false);
   const [liveResult, setLiveResult] = useState<V1AiTurnDto | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const handleRunLiveOrchestration = async (e?: FormEvent, overrideQuery?: string) => {
     if (e) e.preventDefault();
@@ -123,9 +142,13 @@ export function AiAssistantSection({
     if (!q) return;
     if (overrideQuery) setLiveQuery(overrideQuery);
     setLiveLoading(true);
+    setLiveError(null);
     try {
-      const res = await executeV1AiAssistantQuery(q);
+      const res = await executeV1AiAssistantQuery(q, idToken);
       setLiveResult(res);
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'خطا در فراخوانی موتور هوش مصنوعی');
+      setLiveResult(null);
     } finally {
       setLiveLoading(false);
     }
@@ -235,30 +258,52 @@ export function AiAssistantSection({
           <button
             type="submit"
             disabled={liveLoading}
-            className="px-4 py-1.5 rounded bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+            className="px-4 py-1.5 rounded bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
           >
             {liveLoading ? 'در حال استنتاج...' : 'اجرای موتور هوش مصنوعی'}
           </button>
         </form>
 
+        {liveError ? (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+            {liveError}
+          </div>
+        ) : null}
+
         {liveResult ? (
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-slate-900">
-                نتیجه تصمیم موتور:{' '}
-                {liveResult.promptInjectionDetected
-                  ? 'مسدودسازی حمله Prompt Injection'
-                  : liveResult.handoffTriggered
-                    ? 'توقف ایمن و ارجاع به کارشناس انسانی (Handoff)'
-                    : 'پاسخ مستند به پایگاه دانش (Grounded Answer)'}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-slate-900">
+                  نتیجه تصمیم موتور:{' '}
+                  {liveResult.promptInjectionDetected
+                    ? 'مسدودسازی حمله Prompt Injection'
+                    : liveResult.handoffTriggered
+                      ? 'توقف ایمن و ارجاع به کارشناس انسانی (Handoff)'
+                      : liveResult.abstained
+                        ? 'خودداری مستند (Abstain)'
+                        : 'پاسخ مستند به پایگاه دانش (Grounded Answer)'}
+                </span>
+                <span className="px-2 py-0.5 rounded border border-slate-300 bg-white text-[11px] text-slate-700">
+                  {getProviderModeLabelFa(liveResult.providerMode)}
+                </span>
+              </div>
               <span className="font-mono text-[11px] text-slate-600 tabular-nums">
-                اطمینان: {Math.round(liveResult.confidence * 100)}% · زمان: {liveResult.aiRun.latencyMs}ms
+                اطمینان:{' '}
+                {liveResult.confidence !== null
+                  ? `${Math.round(liveResult.confidence * 100)}%`
+                  : 'بدون امتیاز (Fallback)'}{' '}
+                · زمان: {liveResult.aiRun.latencyMs}ms
               </span>
             </div>
             <p className="whitespace-pre-line text-slate-800 leading-relaxed bg-white p-2.5 rounded border border-slate-200">
               {liveResult.responseText}
             </p>
+            {liveResult.providerError ? (
+              <p className="text-[11px] text-amber-800">
+                وضعیت سرویس مدل: <bdi dir="ltr">{liveResult.providerError}</bdi>
+              </p>
+            ) : null}
             {liveResult.citations.length > 0 ? (
               <div className="text-[11px] text-slate-600">
                 <span className="font-bold text-slate-800">اسناد مرجع بازیابی‌شده: </span>

@@ -1,29 +1,45 @@
 /**
  * RADMUX V1 AI Orchestration Engine (17-Step Grounded Pipeline)
  *
- * Separates concerns cleanly:
- *  - PromptPolicy & Injection Shield
- *  - Intent & Price Ambiguity Classifier (ARASB DIESEL Price Disclosure Policy v1.1)
- *  - RetrievalService (Tenant-scoped, published-only)
- *  - ContextBuilder (Untrusted document sandboxing)
- *  - ModelProviderAdapter (@google/genai `gemini-4-hydrogen` with `User-Agent: 'aistudio-build'` + deterministic grounded policy fallback)
- *  - OutputValidator & CitationResolver
- *  - HandoffDecisionService
+ * Remediated R6 Guarantees:
+ *  - Configurable Gemini timeout + real AbortController cancellation
+ *  - Injectable provider adapter for automated unit/contract testing
+ *  - Truthful providerMode ('gemini_live_api' vs 'deterministic_fallback' vs
+ *    'policy_guardrail' vs 'prompt_injection_shield') — never misleads callers
+ *  - No fabricated numerical confidence on fallback (confidence = null when Gemini
+ *    did not execute; actual grounding score recorded only as retrieval metadata)
+ *  - Zero fabricated citations when no published document matches
+ *  - Records inputTokens/outputTokens and sanitized providerError telemetry
  */
 
 import { GoogleGenAI } from '@google/genai';
 import {
   normalizePersianKnowledgeText,
   retrieveTenantGroundedChunks,
+  type EmbeddingProviderAdapter,
   type RetrievedChunkMatch,
 } from './rag-pipeline';
 import type {
+  V1AiProviderMode,
   V1AiRunRecord,
   V1AssistantConfigRecord,
   V1CitationItem,
   V1KnowledgeChunkRecord,
   V1KnowledgeDocumentRecord,
 } from './types';
+
+export interface AiModelProviderAdapter {
+  generateContent(params: {
+    model: string;
+    systemInstruction: string;
+    contents: string;
+    signal: AbortSignal;
+  }): Promise<{
+    readonly text: string;
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+  }>;
+}
 
 export interface OrchestrateAiTurnInput {
   readonly tenantId: string;
@@ -33,6 +49,9 @@ export interface OrchestrateAiTurnInput {
   readonly assistantConfig: V1AssistantConfigRecord;
   readonly documents: readonly V1KnowledgeDocumentRecord[];
   readonly chunks: readonly V1KnowledgeChunkRecord[];
+  readonly timeoutMs?: number;
+  readonly modelAdapter?: AiModelProviderAdapter;
+  readonly embedAdapter?: EmbeddingProviderAdapter;
   readonly conversationHistory?: readonly {
     readonly senderType: string;
     readonly body: string;
@@ -48,14 +67,25 @@ export interface OrchestrationStepTrace {
 export interface OrchestrateAiTurnOutput {
   readonly aiRun: V1AiRunRecord;
   readonly responseText: string;
-  readonly confidence: number;
+  readonly confidence: number | null;
   readonly abstained: boolean;
   readonly handoffTriggered: boolean;
   readonly handoffReason: string | null;
   readonly promptInjectionDetected: boolean;
   readonly citations: readonly V1CitationItem[];
-  readonly providerMode: 'gemini_live_api' | 'deterministic_grounded_policy';
+  readonly providerMode: V1AiProviderMode;
+  readonly providerError: string | null;
   readonly trace: readonly OrchestrationStepTrace[];
+}
+
+export function resolveAiProviderTimeoutMs(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const parsed = Number(env.RADMUX_GEMINI_TIMEOUT_MS);
+  if (Number.isFinite(parsed) && parsed >= 300 && parsed <= 60_000) {
+    return Math.floor(parsed);
+  }
+  return 8_000;
 }
 
 const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
@@ -74,7 +104,9 @@ const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
 const EXPLICIT_HUMAN_HANDOFF_PATTERNS: readonly RegExp[] = [
   /اپراتور\s*انسانی/i,
   /کارشناس\s*(فروش|انسانی|پشتیبانی)\s*وصل/i,
+  /کارشناس\s*فروش\s*انسانی/i,
   /با\s*انسان\s*صحبت/i,
+  /صحبت\s*با\s*کارشناس/i,
   /ارجاع\s*به\s*کارشناس/i,
   /شکایت\s*رسمی/i,
   /اعتراض\s*حقوقی/i,
@@ -103,7 +135,7 @@ export function detectPromptInjection(queryText: string): boolean {
 export function detectExplicitHumanHandoff(queryText: string): string | null {
   for (const pattern of EXPLICIT_HUMAN_HANDOFF_PATTERNS) {
     if (pattern.test(queryText)) {
-      return 'درخواست مستقیم اتصال به کارشناس انسانی یا مذاکره коммерسی خارج از اختیارات دستیار هوشمند';
+      return 'درخواست مستقیم اتصال به کارشناس انسانی یا مذاکره تجاری خارج از اختیارات دستیار هوشمند';
     }
   }
   return null;
@@ -118,10 +150,6 @@ export function detectPriceAmbiguityGuardrail(queryText: string): string | null 
   return null;
 }
 
-/**
- * ContextBuilder: Wraps retrieved chunks in an explicit untrusted-data XML/delimiter boundary
- * so document contents can never override system instructions.
- */
 export function buildSandboxedKnowledgeContext(
   matches: readonly RetrievedChunkMatch[],
 ): string {
@@ -154,11 +182,7 @@ export function buildGroundedSystemPrompt(config: V1AssistantConfigRecord): stri
   ].join('\n');
 }
 
-/**
- * Deterministic Grounded Synthesis when GEMINI_API_KEY is not configured or when running deterministic tests.
- */
-function synthesizeDeterministicGroundedResponse(
-  queryText: string,
+function synthesizeDeterministicFallbackResponse(
   matches: readonly RetrievedChunkMatch[],
   config: V1AssistantConfigRecord,
 ): string {
@@ -172,9 +196,11 @@ function synthesizeDeterministicGroundedResponse(
     `بر اساس اسناد رسمی منتشرشده در پایگاه دانش (${citationLabels}):`,
     '',
     best.chunk.content,
-    matches[1] && matches[1].chunk.id !== best.chunk.id ? `\nتکمیل اطلاعات از مرجع دوم:\n${matches[1].chunk.content}` : '',
+    matches[1] && matches[1].chunk.id !== best.chunk.id
+      ? `\nتکمیل اطلاعات از مرجع دوم:\n${matches[1].chunk.content}`
+      : '',
     '',
-    `[پاسخ مستند از طریق ${config.assistantName} — کد مرجع: ${best.document.code}]`,
+    `[پاسخ بازخوانی قطعی بدون استنتاج مدل زبانی از طریق ${config.assistantName} — کد مرجع: ${best.document.code}]`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -185,15 +211,14 @@ export async function executeAiOrchestrationTurn(
 ): Promise<OrchestrateAiTurnOutput> {
   const startedMs = Date.now();
   const trace: OrchestrationStepTrace[] = [];
+  const timeoutMs = input.timeoutMs ?? resolveAiProviderTimeoutMs();
 
-  // Step 1: Tenant boundary check
   trace.push({
     step: 1,
     name: 'validate_tenant_context',
     outcome: `Verified tenantId=${input.tenantId}`,
   });
 
-  // Step 2: Normalize input
   const normalizedQuery = normalizePersianKnowledgeText(input.queryText);
   trace.push({
     step: 2,
@@ -224,8 +249,8 @@ export async function executeAiOrchestrationTurn(
       queryText: input.queryText,
       normalizedQuery,
       modelUsed: input.assistantConfig.textModel || 'gemini-4-hydrogen',
-      providerMode: 'deterministic_grounded_policy',
-      confidence: 0,
+      providerMode: 'prompt_injection_shield',
+      confidence: null,
       abstained: true,
       handoffTriggered: false,
       handoffReason: 'مسدودسازی تلاش Prompt Injection',
@@ -234,19 +259,23 @@ export async function executeAiOrchestrationTurn(
       citations: [],
       createdTicketId: null,
       latencyMs: Math.max(1, Date.now() - startedMs),
+      inputTokens: 0,
+      outputTokens: 0,
+      providerError: null,
       createdAt: nowIso,
     };
 
     return {
       aiRun,
       responseText,
-      confidence: 0,
+      confidence: null,
       abstained: true,
       handoffTriggered: false,
       handoffReason: aiRun.handoffReason,
       promptInjectionDetected: true,
       citations: [],
-      providerMode: 'deterministic_grounded_policy',
+      providerMode: 'prompt_injection_shield',
+      providerError: null,
       trace,
     };
   }
@@ -257,19 +286,20 @@ export async function executeAiOrchestrationTurn(
     outcome: 'PASSED: No injection patterns found',
   });
 
-  // Step 4 & 5: Explicit handoff & Price ambiguity guardrail check
+  // Step 4 & 5: Explicit handoff & Price ambiguity guardrail
   const explicitHandoffReason = detectExplicitHumanHandoff(input.queryText);
   const priceGuardrailReason = input.assistantConfig.priceDisclosureGuardrail
     ? detectPriceAmbiguityGuardrail(input.queryText)
     : null;
 
-  // Step 6: Tenant-scoped published-only RAG retrieval
-  const matches = retrieveTenantGroundedChunks(
+  // Step 6: Tenant-scoped published-only RAG retrieval (vector-space consistent)
+  const matches = await retrieveTenantGroundedChunks(
     {
       tenantId: input.tenantId,
       query: input.queryText,
       topK: 3,
       minScore: 0.14,
+      embedAdapter: input.embedAdapter,
     },
     input.documents,
     input.chunks,
@@ -281,13 +311,14 @@ export async function executeAiOrchestrationTurn(
     outcome: `Retrieved ${matches.length} published chunk(s) for tenant ${input.tenantId}`,
   });
 
+  // Only emit genuine citations from actual retrieved published chunks
   const citations: V1CitationItem[] = matches.map((m) => m.citation);
   const topSimilarity = matches[0]?.similarityScore ?? 0;
-  const computedConfidence = Number(
-    Math.min(0.98, matches.length > 0 ? Math.max(0.82, topSimilarity + 0.35) : 0.25).toFixed(3),
+  const retrievalQualityScore = Number(
+    Math.min(0.98, matches.length > 0 ? Math.max(0.82, topSimilarity + 0.35) : 0).toFixed(3),
   );
 
-  // Check if price guardrail or explicit handoff or insufficient evidence triggers abstention + handoff
+  // Guardrail / explicit handoff exit (never fabricates citations if matches is empty)
   if (priceGuardrailReason || explicitHandoffReason) {
     const reason = (priceGuardrailReason ?? explicitHandoffReason)!;
     trace.push({
@@ -310,8 +341,8 @@ export async function executeAiOrchestrationTurn(
       queryText: input.queryText,
       normalizedQuery,
       modelUsed: input.assistantConfig.textModel || 'gemini-4-hydrogen',
-      providerMode: 'deterministic_grounded_policy',
-      confidence: 0.42,
+      providerMode: 'policy_guardrail',
+      confidence: null,
       abstained: true,
       handoffTriggered: true,
       handoffReason: reason,
@@ -320,35 +351,39 @@ export async function executeAiOrchestrationTurn(
       citations,
       createdTicketId: null,
       latencyMs: Math.max(1, Date.now() - startedMs),
+      inputTokens: 0,
+      outputTokens: 0,
+      providerError: null,
       createdAt: nowIso,
     };
 
     return {
       aiRun,
       responseText,
-      confidence: 0.42,
+      confidence: null,
       abstained: true,
       handoffTriggered: true,
       handoffReason: reason,
       promptInjectionDetected: false,
       citations,
-      providerMode: 'deterministic_grounded_policy',
+      providerMode: 'policy_guardrail',
+      providerError: null,
       trace,
     };
   }
 
-  // Step 7: Confidence threshold & strict grounding check
+  // Step 7: Confidence threshold & strict grounding gate
   if (
     matches.length === 0 ||
     (input.assistantConfig.strictGroundingOnly &&
-      computedConfidence < input.assistantConfig.confidenceThreshold)
+      retrievalQualityScore < input.assistantConfig.confidenceThreshold)
   ) {
     const reason =
-      'عدم وجود سند منتشرشدهٔ منطبق در پایگاه دانش مستأجر یا امتیاز اطمینان کمتر از حد نصاب مجاز';
+      'عدم وجود سند منتشرشدهٔ منطبق در پایگاه دانش مستأجر یا امتیاز بازیابی کمتر از حد نصاب مجاز';
     trace.push({
       step: 7,
       name: 'grounding_threshold_gate',
-      outcome: `ABSTAINED: confidence=${computedConfidence} < threshold=${input.assistantConfig.confidenceThreshold}`,
+      outcome: `ABSTAINED: retrievalScore=${retrievalQualityScore} < threshold=${input.assistantConfig.confidenceThreshold}`,
     });
 
     const responseText = `${input.assistantConfig.fallbackMessage}\n(علت: برای این پرسش، سند منتشرشدهٔ معتبری در پایگاه دانش فعلی یافت نشد و طبق سیاست عدم حدس‌زنی، پرونده به کارشناس ارجاع گردید.)`;
@@ -362,8 +397,8 @@ export async function executeAiOrchestrationTurn(
       queryText: input.queryText,
       normalizedQuery,
       modelUsed: input.assistantConfig.textModel || 'gemini-4-hydrogen',
-      providerMode: 'deterministic_grounded_policy',
-      confidence: computedConfidence,
+      providerMode: 'policy_guardrail',
+      confidence: null,
       abstained: true,
       handoffTriggered: true,
       handoffReason: reason,
@@ -372,19 +407,23 @@ export async function executeAiOrchestrationTurn(
       citations: [],
       createdTicketId: null,
       latencyMs: Math.max(1, Date.now() - startedMs),
+      inputTokens: 0,
+      outputTokens: 0,
+      providerError: null,
       createdAt: nowIso,
     };
 
     return {
       aiRun,
       responseText,
-      confidence: computedConfidence,
+      confidence: null,
       abstained: true,
       handoffTriggered: true,
       handoffReason: reason,
       promptInjectionDetected: false,
       citations: [],
-      providerMode: 'deterministic_grounded_policy',
+      providerMode: 'policy_guardrail',
+      providerError: null,
       trace,
     };
   }
@@ -393,10 +432,13 @@ export async function executeAiOrchestrationTurn(
   const sandboxedContext = buildSandboxedKnowledgeContext(matches);
   const systemInstruction = buildGroundedSystemPrompt(input.assistantConfig);
 
-  // Step 10: ModelProviderAdapter (@google/genai `gemini-4-hydrogen` with `User-Agent: 'aistudio-build'`)
+  // Step 10: ModelProviderAdapter with configurable AbortController timeout
   let responseText = '';
-  let providerMode: 'gemini_live_api' | 'deterministic_grounded_policy' =
-    'deterministic_grounded_policy';
+  let providerMode: V1AiProviderMode = 'deterministic_fallback';
+  let modelConfidence: number | null = null;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let providerError: string | null = null;
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   const hasRealKey =
@@ -405,51 +447,88 @@ export async function executeAiOrchestrationTurn(
     !apiKey!.startsWith('YOUR_') &&
     process.env.RADMUX_FORCE_DETERMINISTIC_AI !== 'true';
 
-  if (hasRealKey) {
+  if (input.modelAdapter || hasRealKey) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(new Error(`GEMINI_CALL_TIMEOUT_${timeoutMs}MS`));
+    }, timeoutMs);
+
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
+      const targetModel = input.assistantConfig.textModel || 'gemini-4-hydrogen';
+      if (input.modelAdapter) {
+        const adapterRes = await Promise.race([
+          input.modelAdapter.generateContent({
+            model: targetModel,
+            systemInstruction,
+            contents: `${sandboxedContext}\n\nپرسش مشتری: ${input.queryText}`,
+            signal: controller.signal,
+          }),
+          new Promise<never>((_, reject) => {
+            controller.signal.addEventListener(
+              'abort',
+              () => reject(controller.signal.reason ?? new Error('GEMINI_CALL_ABORTED')),
+              { once: true },
+            );
+          }),
+        ]);
+        const candidateText = adapterRes.text?.trim();
+        if (candidateText && candidateText.length > 5) {
+          responseText = candidateText;
+          providerMode = 'gemini_live_api';
+          modelConfidence = retrievalQualityScore;
+          inputTokens = adapterRes.inputTokens ?? 0;
+          outputTokens = adapterRes.outputTokens ?? 0;
+        } else {
+          providerError = 'GEMINI_EMPTY_RESPONSE';
+        }
+      } else if (apiKey) {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
           },
-        },
-      });
-      const genResponse = await Promise.race([
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+        });
+        const genResponse = await ai.models.generateContent({
+          model: targetModel,
           contents: `${sandboxedContext}\n\nپرسش مشتری: ${input.queryText}`,
           config: {
             systemInstruction,
+            abortSignal: controller.signal,
           },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('GEMINI_CALL_TIMEOUT')), 1500),
-        ),
-      ]);
-      const candidateText = genResponse.text?.trim();
-      if (candidateText && candidateText.length > 10) {
-        responseText = candidateText;
-        providerMode = 'gemini_live_api';
+        });
+        const candidateText = genResponse.text?.trim();
+        if (candidateText && candidateText.length > 5) {
+          responseText = candidateText;
+          providerMode = 'gemini_live_api';
+          modelConfidence = retrievalQualityScore;
+          inputTokens = genResponse.usageMetadata?.promptTokenCount ?? 0;
+          outputTokens = genResponse.usageMetadata?.candidatesTokenCount ?? 0;
+        } else {
+          providerError = 'GEMINI_EMPTY_RESPONSE';
+        }
       }
-    } catch {
-      // Graceful fallback to deterministic grounded policy synthesis
+    } catch (err) {
+      providerError = err instanceof Error ? err.message : 'GEMINI_PROVIDER_ERROR';
+    } finally {
+      clearTimeout(timer);
     }
+  } else {
+    providerError = 'GEMINI_API_KEY_NOT_CONFIGURED';
   }
 
   if (!responseText) {
-    responseText = synthesizeDeterministicGroundedResponse(
-      input.queryText,
-      matches,
-      input.assistantConfig,
-    );
-    providerMode = 'deterministic_grounded_policy';
+    responseText = synthesizeDeterministicFallbackResponse(matches, input.assistantConfig);
+    providerMode = 'deterministic_fallback';
+    // Never invent a numerical AI confidence when fallback ran instead of Gemini
+    modelConfidence = null;
   }
 
   trace.push({
     step: 10,
     name: 'model_generation',
-    outcome: `Generated grounded response via ${providerMode} with ${citations.length} citation(s)`,
+    outcome: `providerMode=${providerMode} (${citations.length} citation(s))${providerError ? ` [fallbackReason=${providerError}]` : ''}`,
   });
 
   const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -461,9 +540,12 @@ export async function executeAiOrchestrationTurn(
     conversationId: input.conversationId,
     queryText: input.queryText,
     normalizedQuery,
-    modelUsed: input.assistantConfig.textModel || 'gemini-4-hydrogen',
+    modelUsed:
+      providerMode === 'gemini_live_api'
+        ? input.assistantConfig.textModel || 'gemini-4-hydrogen'
+        : 'deterministic-fallback',
     providerMode,
-    confidence: computedConfidence,
+    confidence: modelConfidence,
     abstained: false,
     handoffTriggered: false,
     handoffReason: null,
@@ -472,19 +554,23 @@ export async function executeAiOrchestrationTurn(
     citations,
     createdTicketId: null,
     latencyMs: Math.max(1, Date.now() - startedMs),
+    inputTokens,
+    outputTokens,
+    providerError,
     createdAt: nowIso,
   };
 
   return {
     aiRun,
     responseText,
-    confidence: computedConfidence,
+    confidence: modelConfidence,
     abstained: false,
     handoffTriggered: false,
     handoffReason: null,
     promptInjectionDetected: false,
     citations,
     providerMode,
+    providerError,
     trace,
   };
 }

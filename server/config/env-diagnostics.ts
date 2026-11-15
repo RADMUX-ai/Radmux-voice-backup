@@ -3,6 +3,8 @@
  * Evaluates server-side configuration readiness without ever exposing raw secrets.
  */
 
+import { isV1SandboxAllowed } from '../v1/domain-repository';
+
 export interface ProviderDiagnosticStatus {
   readonly configured: boolean;
   readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
@@ -42,9 +44,9 @@ export function evaluateEnvironmentDiagnostics(
   env: Record<string, string | undefined> = process.env,
 ): EnvironmentDiagnosticsReport {
   const nodeEnv = env.NODE_ENV?.trim() || 'development';
-  const allowDevSandbox = nodeEnv !== 'production';
+  const allowDevSandbox = isV1SandboxAllowed(env);
 
-  const hasFirebaseProjectId = isRealEnvValue(env.FIREBASE_PROJECT_ID) || true; // defaults to gen-lang-client-0822250250
+  const hasFirebaseProjectId = isRealEnvValue(env.FIREBASE_PROJECT_ID);
   const hasFirebaseClientEmail = isRealEnvValue(env.FIREBASE_CLIENT_EMAIL);
   const hasFirebasePrivateKey = isRealEnvValue(env.FIREBASE_PRIVATE_KEY);
   const firebaseConfigured = hasFirebaseProjectId && hasFirebaseClientEmail && hasFirebasePrivateKey;
@@ -73,7 +75,7 @@ export function evaluateEnvironmentDiagnostics(
       ],
       summaryFa: firebaseConfigured
         ? 'احراز هویت سرور Firebase و صدور Custom Claims فعال است.'
-        : 'کلاینت Firebase متصل است؛ کلید خصوصی سرور برای Custom Claims در این محیط تنظیم نشده است.',
+        : 'تنظیمات کامل حساب سرویس Firebase در سرور تکمیل نیست؛ راستی‌آزمایی توکن عمومی همچنان بر پایه JWKS پروژه بررسی می‌شود.',
     },
     supabaseDatabase: {
       configured: supabaseConfigured,
@@ -88,17 +90,19 @@ export function evaluateEnvironmentDiagnostics(
       ],
       summaryFa: supabaseConfigured
         ? 'پایگاه داده PostgreSQL/Supabase در حالت عملیاتی مستقیم قرار دارد.'
-        : 'متغیرهای سرور Supabase در این محیط تنظیم نشده‌اند؛ مخزن ایزولهٔ درون‌حافظه‌ای (Sandbox) برای تست کامل جریان‌های V1 فعال است.',
+        : allowDevSandbox
+          ? 'متغیرهای سرور Supabase تنظیم نشده‌اند؛ حالت صریح RADMUX_ENABLE_V1_SANDBOX=true فعال است.'
+          : 'متغیرهای سرور Supabase تنظیم نشده‌اند و حالت Sandbox غیرفعال است (مسیرهای V1 با کد 503 محافظت می‌شوند).',
     },
     geminiAi: {
       configured: hasGeminiKey,
-      operationalMode: hasGeminiKey ? 'live' : 'sandbox_fallback',
+      operationalMode: hasGeminiKey ? 'live' : 'unconfigured',
       requiredVariables: [
         { name: 'GEMINI_API_KEY', present: hasGeminiKey, scope: 'server_only' },
       ],
       summaryFa: hasGeminiKey
-        ? 'موتور Gemini API (مدل‌های gemini-4-hydrogen و gemini-embedding-2) در سمت سرور فعال است.'
-        : 'کلید GEMINI_API_KEY تنظیم نشده است؛ موتور استنتاج مستند و سیاست‌پذیر محلی (Deterministic Grounded Policy Engine) فعال است.',
+        ? 'کلید سرور GEMINI_API_KEY فعال است؛ پاسخ‌های متنی و برداری از طریق Gemini با گاردریل‌های سیاستی اجرا می‌شوند (تماس صوتی دوجانبه WebSocket در وضعیت PARTIAL).'
+        : 'کلید GEMINI_API_KEY تنظیم نشده است؛ موتور صرفاً پاسخ‌های گاردریل/Fallback قطعی بدون امتیاز اطمینان مصنوعی برمی‌گرداند.',
     },
   };
 }

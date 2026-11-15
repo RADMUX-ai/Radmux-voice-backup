@@ -6,6 +6,7 @@ import path from 'node:path';
 const MIGRATION_DIR = path.resolve(process.cwd(), 'supabase/migrations');
 const CONFIG_PATH = path.resolve(process.cwd(), 'supabase/config.toml');
 const SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0004_0008_least_privilege_test.sql');
+const V1_RLS_SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0009_v1_domain_security_and_rls_test.sql');
 const EXPECTED_MIGRATIONS = [
   '20261108222538_phase0_foundation_rbac_events.sql',
   '20261108225141_u0_2_identity_security_hardening.sql',
@@ -15,9 +16,11 @@ const EXPECTED_MIGRATIONS = [
   '20261109074515_restrict_trigger_only_function_execution.sql',
   '20261109082213_authenticated_default_table_acl_least_privilege.sql',
   '20261109082544_u0_2_postgres_default_table_privilege_hardening.sql',
+  '20261115000000_v1_domain_crm_conversations_tickets_rag_ai_widget_voice.sql',
+  '20261115010000_v1_least_privilege_and_security_remediation.sql',
 ];
 
-test('1. Supabase migration files match the live migration version order', () => {
+test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
   const actual = fs.readdirSync(MIGRATION_DIR).filter((file) => file.endsWith('.sql')).sort();
   assert.deepEqual(actual, EXPECTED_MIGRATIONS);
   for (const file of actual) {
@@ -79,14 +82,34 @@ test('7. Migration 0008 is the recorded idempotent postgres default-table ACL ha
   assert.doesNotMatch(sql, /ALTER\s+DEFAULT\s+PRIVILEGES\s+FOR\s+ROLE\s+supabase_admin/i);
 });
 
-test('8. PostgreSQL least-privilege regression SQL is transaction-bounded and read-only', () => {
+test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 30 tables, and performs no mutations', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
   const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
   assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(sql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(sql, /v_table_count\s*<>\s*30/);
   assert.doesNotMatch(
     withoutStringLiterals,
     /^\s*(INSERT\s+INTO|UPDATE\b|DELETE\s+FROM|DROP\b|ALTER\b|CREATE\b)/im
   );
+});
+
+test('9. V1 remediation migration revokes blanket DELETE from authenticated and defines embedding-consistent RPC', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[9]), 'utf8');
+  assert.match(sql, /REVOKE DELETE ON TABLE public\.%I FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /REVOKE UPDATE ON TABLE public\.%I FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.match_tenant_knowledge_chunks/i);
+  assert.match(sql, /SECURITY INVOKER/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.match_tenant_knowledge_chunks/i);
+  assert.match(sql, /NOTIFY pgrst,\s*'reload schema'/i);
+});
+
+test('10. V1 domain security and RLS SQL test suite is transaction-bounded and tests cross-tenant, draft, widget, and delete denial', () => {
+  const sql = fs.readFileSync(V1_RLS_SQL_TEST_PATH, 'utf8');
+  assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(sql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(sql, /match_tenant_knowledge_chunks/);
+  assert.match(sql, /widget_sessions/);
+  assert.match(sql, /ai_response_evidence/);
 });
