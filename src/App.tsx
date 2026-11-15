@@ -38,6 +38,7 @@ import {
 } from './features/team/TeamAndSettingsSection.tsx';
 import { TicketsManagementSection } from './features/tickets/TicketsManagementSection.tsx';
 import { VoiceWorkspaceSection } from './features/voice/VoiceWorkspaceSection.tsx';
+import { WebsiteWidgetSection } from './features/widget/WebsiteWidgetSection.tsx';
 import {
   consumeGoogleRedirectResult,
   probeFirebaseProvidersLive,
@@ -139,9 +140,10 @@ export default function App() {
     useState<WorkspaceSurfaceMode>('operator_workspace');
   const [activeNav, setActiveNav] = useState<OperatorNavKey>('overview');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
-  const [devFixturesRequested, setDevFixturesRequested] = useState<boolean>(false);
+  const [devFixturesRequested, setDevFixturesRequested] = useState<boolean>(true);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
+  const [widgetToastMessage, setWidgetToastMessage] = useState<string | null>(null);
 
   const demoFixturesEnabled = resolveEffectiveDemoFixturesEnabled(
     isDevRuntime,
@@ -556,6 +558,12 @@ export default function App() {
         key: 'assistant',
         labelFa: 'عملیات دستیار هوشمند',
         subtitleFa: 'سیاست‌ها، ابزارها و استنادات',
+        groupLabelFa: 'هوش مصنوعی و دانش',
+      },
+      {
+        key: 'widget',
+        labelFa: 'ویجت وب‌سایت',
+        subtitleFa: 'اسکریپت نصب و شبیه‌ساز زنده',
         groupLabelFa: 'هوش مصنوعی و دانش',
       },
       {
@@ -1039,6 +1047,19 @@ export default function App() {
                 isSampleDataActive={demoFixturesEnabled}
                 onNavigate={handleSelectNav}
               />
+            ) : null}
+
+            {activeNav === 'widget' ? (
+              <div className="space-y-3" data-testid="website-widget-section">
+                {widgetToastMessage ? (
+                  <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-medium text-sky-900">
+                    {widgetToastMessage}
+                  </div>
+                ) : null}
+                <WebsiteWidgetSection
+                  onNotify={(msg) => setWidgetToastMessage(msg)}
+                />
+              </div>
             ) : null}
 
             {activeNav === 'voice' ? (

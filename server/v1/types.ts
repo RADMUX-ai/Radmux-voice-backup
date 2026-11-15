@@ -1,0 +1,404 @@
+/**
+ * RADMUX V1 Operational Domain Contracts (Server & API Layer)
+ */
+
+import type { CanonicalPermissionKey } from '../types/foundation';
+
+export type PermissionKey = CanonicalPermissionKey;
+export type SystemRoleName =
+  | 'tenant_owner'
+  | 'tenant_admin'
+  | 'operations_manager'
+  | 'support_agent'
+  | 'sales_agent'
+  | 'marketer'
+  | 'viewer';
+
+export type CustomerSegment =
+  | 'fleet_enterprise'
+  | 'owner_operator'
+  | 'dealer_partner'
+  | 'prospect'
+  | 'general';
+
+export type CustomerLeadStage =
+  | 'new_lead'
+  | 'qualified'
+  | 'proforma_issued'
+  | 'financially_approved'
+  | 'after_sales';
+
+export interface V1CustomerRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly externalRef: string | null;
+  readonly fullName: string;
+  readonly companyName: string;
+  readonly phone: string;
+  readonly email: string;
+  readonly city: string;
+  readonly segment: CustomerSegment;
+  readonly leadStage: CustomerLeadStage;
+  readonly interestedProduct: string;
+  readonly tags: readonly string[];
+  readonly notesSummary: string;
+  readonly lastInteractionAt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface V1CustomerMemoryRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly memoryType: 'fact' | 'preference' | 'intent' | 'summary';
+  readonly content: string;
+  readonly confidence: number;
+  readonly createdAt: string;
+}
+
+export type V1ConversationChannel =
+  | 'web_chat'
+  | 'voice_live'
+  | 'whatsapp'
+  | 'phone_inbound'
+  | 'customer_portal'
+  | 'website_widget';
+
+export type V1ConversationStatus =
+  | 'open'
+  | 'ai_handling'
+  | 'handoff_pending'
+  | 'human_assigned'
+  | 'waiting_customer'
+  | 'resolved'
+  | 'closed';
+
+export type V1Priority = 'low' | 'medium' | 'high' | 'urgent';
+
+export interface V1CitationItem {
+  readonly sourceCode: string;
+  readonly sourceTitle: string;
+  readonly excerpt: string;
+  readonly documentId?: string;
+  readonly chunkId?: string;
+  readonly similarityScore?: number;
+}
+
+export interface V1MessageRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly conversationId: string;
+  readonly senderType: 'customer' | 'ai_assistant' | 'human_agent' | 'system_note';
+  readonly senderName: string;
+  readonly body: string;
+  readonly isInternalNote: boolean;
+  readonly confidence: number | null;
+  readonly citations: readonly V1CitationItem[];
+  readonly createdAt: string;
+}
+
+export interface V1ConversationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly customerId: string | null;
+  readonly customerName: string;
+  readonly customerCompany: string;
+  readonly customerPhone: string;
+  readonly customerEmail?: string;
+  readonly subject: string;
+  readonly channel: V1ConversationChannel;
+  readonly status: V1ConversationStatus;
+  readonly priority: V1Priority;
+  readonly assignedAgentName: string;
+  readonly aiHandled: boolean;
+  readonly aiConfidence: number;
+  readonly handoffReason: string | null;
+  readonly unreadCount: number;
+  readonly tags: readonly string[];
+  readonly lastMessagePreview: string;
+  readonly lastMessageAt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly messages: readonly V1MessageRecord[];
+}
+
+export type V1TicketStatus =
+  | 'open'
+  | 'in_progress'
+  | 'waiting_on_customer'
+  | 'waiting_on_ai'
+  | 'escalated'
+  | 'resolved'
+  | 'closed';
+
+export type V1TicketCategory =
+  | 'sales_proforma'
+  | 'warranty_service'
+  | 'spare_parts'
+  | 'leasing_finance'
+  | 'technical_escalation'
+  | 'general_inquiry';
+
+export interface V1TicketEventRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly ticketId: string;
+  readonly actorName: string;
+  readonly eventType:
+    | 'created'
+    | 'status_changed'
+    | 'priority_changed'
+    | 'assigned'
+    | 'internal_comment'
+    | 'public_reply'
+    | 'resolved';
+  readonly fromStatus?: V1TicketStatus;
+  readonly toStatus?: V1TicketStatus;
+  readonly commentBody?: string;
+  readonly createdAt: string;
+}
+
+export interface V1TicketRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly ticketCode: string;
+  readonly title: string;
+  readonly description: string;
+  readonly category: V1TicketCategory;
+  readonly priority: V1Priority;
+  readonly status: V1TicketStatus;
+  readonly customerId: string | null;
+  readonly customerName: string;
+  readonly linkedConversationId: string | null;
+  readonly assigneeName: string;
+  readonly slaDueAt: string;
+  readonly resolutionSummary: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly events: readonly V1TicketEventRecord[];
+}
+
+export type V1KnowledgeDocumentCategory =
+  | 'vehicle_catalog'
+  | 'parts_catalog'
+  | 'price_policy'
+  | 'sales_campaign'
+  | 'warranty_terms'
+  | 'website_page'
+  | 'general';
+
+export type V1KnowledgeFileType = 'PDF' | 'DOCX' | 'CSV' | 'TXT' | 'MD';
+
+export type V1KnowledgeDocumentStatus =
+  | 'draft'
+  | 'processing'
+  | 'published'
+  | 'failed'
+  | 'archived';
+
+export type V1KnowledgeApprovalState =
+  | 'draft'
+  | 'approved'
+  | 'published'
+  | 'rejected'
+  | 'archived';
+
+export interface V1KnowledgeChunkRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly documentId: string;
+  readonly documentCode: string;
+  readonly documentTitle: string;
+  readonly documentVersion: string;
+  readonly chunkIndex: number;
+  readonly headingContext: string;
+  readonly content: string;
+  readonly normalizedContent: string;
+  readonly tokenEstimate: number;
+  readonly checksumSha256: string;
+  readonly embedding: readonly number[];
+  readonly createdAt: string;
+}
+
+export interface V1KnowledgeDocumentRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly code: string;
+  readonly title: string;
+  readonly category: V1KnowledgeDocumentCategory;
+  readonly fileType: V1KnowledgeFileType;
+  readonly fileSizeBytes: number;
+  readonly version: string;
+  readonly status: V1KnowledgeDocumentStatus;
+  readonly approvalState: V1KnowledgeApprovalState;
+  readonly checksumSha256: string;
+  readonly normalizedContent: string;
+  readonly summary: string;
+  readonly chunkCount: number;
+  readonly authoritativeFor: readonly string[];
+  readonly errorMessage: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface V1AssistantConfigRecord {
+  readonly tenantId: string;
+  readonly assistantName: string;
+  readonly personaInstructions: string;
+  readonly tone: 'formal_technical' | 'consultative_sales' | 'empathetic_support';
+  readonly primaryLanguage: 'fa-IR';
+  readonly textModel: string;
+  readonly embeddingModel: string;
+  readonly voiceModel: string;
+  readonly confidenceThreshold: number;
+  readonly strictGroundingOnly: boolean;
+  readonly priceDisclosureGuardrail: boolean;
+  readonly promptInjectionShield: boolean;
+  readonly autoCreateTicketOnHandoff: boolean;
+  readonly fallbackMessage: string;
+  readonly escalationTriggers: readonly string[];
+  readonly updatedAt: string;
+}
+
+export interface V1AiRunRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly conversationId: string | null;
+  readonly queryText: string;
+  readonly normalizedQuery: string;
+  readonly modelUsed: string;
+  readonly providerMode: 'gemini_live_api' | 'deterministic_grounded_policy';
+  readonly confidence: number;
+  readonly abstained: boolean;
+  readonly handoffTriggered: boolean;
+  readonly handoffReason: string | null;
+  readonly promptInjectionDetected: boolean;
+  readonly responseText: string;
+  readonly citations: readonly V1CitationItem[];
+  readonly createdTicketId: string | null;
+  readonly latencyMs: number;
+  readonly createdAt: string;
+}
+
+export interface V1WidgetInstallationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly publicWidgetKey: string;
+  readonly widgetTitle: string;
+  readonly welcomeMessage: string;
+  readonly primaryColor: string;
+  readonly accentColor: string;
+  readonly position: 'bottom-left' | 'bottom-right';
+  readonly allowedDomains: readonly string[];
+  readonly enableVoiceBeta: boolean;
+  readonly enableProactiveGreeting: boolean;
+  readonly rateLimitPerMinute: number;
+  readonly isActive: boolean;
+  readonly updatedAt: string;
+}
+
+export interface V1WidgetSessionRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly widgetInstallationId: string;
+  readonly sessionToken: string;
+  readonly visitorName: string;
+  readonly visitorPhone: string;
+  readonly visitorEmail: string;
+  readonly originDomain: string;
+  readonly conversationId: string;
+  readonly messageCount: number;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+}
+
+export interface V1VoiceTurnEntry {
+  readonly id: string;
+  readonly speaker: 'customer' | 'ai_voice' | 'human_supervisor';
+  readonly speakerLabel: string;
+  readonly text: string;
+  readonly timestamp: string;
+  readonly confidence?: number;
+  readonly citations?: readonly V1CitationItem[];
+}
+
+export interface V1VoiceSessionRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly conversationId: string | null;
+  readonly customerName: string;
+  readonly customerPhone: string;
+  readonly direction: 'inbound' | 'outbound' | 'web_rtc';
+  readonly status: 'active' | 'handoff_queued' | 'completed' | 'failed';
+  readonly modelUsed: string;
+  readonly turnCount: number;
+  readonly durationSeconds: number;
+  readonly transcript: readonly V1VoiceTurnEntry[];
+  readonly detectedEntities: readonly string[];
+  readonly groundedCitations: readonly V1CitationItem[];
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+}
+
+export interface V1TeamMemberRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly fullName: string;
+  readonly email: string;
+  readonly roleName: SystemRoleName;
+  readonly roleTitleFa: string;
+  readonly departmentFa: string;
+  readonly status: 'active' | 'invited' | 'suspended';
+  readonly permissions: readonly PermissionKey[];
+  readonly activeConversations: number;
+  readonly lastActiveAt: string;
+}
+
+export interface V1WorkspaceSettingsRecord {
+  readonly tenantId: string;
+  readonly tenantSlug: string;
+  readonly displayNameFa: string;
+  readonly legalNameFa: string;
+  readonly supportPhone: string;
+  readonly supportEmail: string;
+  readonly workingHoursFa: string;
+  readonly primaryDomain: string;
+  readonly updatedAt: string;
+}
+
+export interface V1DashboardMetricsSnapshot {
+  readonly tenantId: string;
+  readonly dataMode: 'live_supabase' | 'sandbox_memory';
+  readonly totalConversations: number;
+  readonly activeConversations: number;
+  readonly aiHandledConversations: number;
+  readonly handoffPendingConversations: number;
+  readonly aiResolutionRatePercent: number;
+  readonly openTicketsCount: number;
+  readonly urgentTicketsCount: number;
+  readonly resolvedTicketsCount: number;
+  readonly totalCustomersCount: number;
+  readonly publishedDocumentsCount: number;
+  readonly totalKnowledgeChunksCount: number;
+  readonly activeVoiceSessionsCount: number;
+  readonly recentAiRunsCount: number;
+  readonly recentActivity: readonly {
+    readonly id: string;
+    readonly type: 'conversation' | 'ticket' | 'knowledge' | 'handoff' | 'voice';
+    readonly title: string;
+    readonly subtitle: string;
+    readonly timestamp: string;
+  }[];
+}
+
+export interface V1CallerContext {
+  readonly tenantId: string;
+  readonly appUserId: string;
+  readonly firebaseUid: string;
+  readonly email: string | null;
+  readonly displayName: string;
+  readonly roleName: SystemRoleName;
+  readonly permissions: readonly PermissionKey[];
+  readonly isSandboxMode: boolean;
+}

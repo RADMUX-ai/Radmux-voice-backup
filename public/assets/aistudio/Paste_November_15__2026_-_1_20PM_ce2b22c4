@@ -1,0 +1,1109 @@
+RADMUX — MASTER EXECUTION PROMPT
+
+Full Product Completion, Full-Stack Engineering, AI Engine & V1 Operational Release
+
+MISSION TYPE: EXECUTE — DO NOT JUST PLAN
+PROJECT: RADMUX AI Customer Support & Sales Platform
+REPOSITORY: RADMUX-ai/Radmux-voice-backup
+PRIMARY BRANCH: main
+LAST AUDITED BASELINE: 152e186ad75b4edd5cc81f9bb8c756e79cdc283f
+TARGET: A working, integrated, demonstrable first product release (V1).
+
+⸻
+
+0. YOUR MISSION
+
+You are now the principal product engineering team responsible for completing RADMUX.
+
+You are not being asked to produce another architecture proposal, a UI prototype, a list of recommendations, or a development roadmap.
+
+You must inspect the existing repository, understand its architecture and unfinished components, implement the missing functionality, integrate the application, run the available tests, fix the resulting failures, and deliver the most complete working V1 possible.
+
+You own the implementation of:
+
+* UI/UX and design system.
+* Frontend application.
+* Backend application code.
+* API endpoints.
+* Business logic.
+* Database application logic and migrations where required.
+* AI orchestration engine.
+* RAG and knowledge retrieval.
+* Document ingestion and processing.
+* Text AI assistant.
+* Browser-based voice assistant.
+* Customer support workflows.
+* Integrations between all application modules.
+* Automated tests and technical documentation.
+
+The infrastructure and security environment will be reviewed and coordinated separately by the project engineering overseer. However, you must write production-quality application code that correctly uses the existing infrastructure.
+
+Do not stop after inspecting the repository. Do not stop after completing UI. Do not stop after writing an implementation plan. Execute the work.
+
+Your target is a coherent application that can be opened, explored, tested, and demonstrated as a real product.
+
+⸻
+
+1. PROJECT CONTEXT AND EXISTING ARCHITECTURE
+
+RADMUX is a multi-tenant AI customer support and sales platform.
+
+Businesses should be able to create their own workspace, provide their company knowledge, deploy an AI assistant on their website, communicate with their customers through text and browser-based voice, and manage human handoffs from one centralized dashboard.
+
+The existing repository has already received significant foundational work.
+
+The last externally audited main commit was:
+
+152e186ad75b4edd5cc81f9bb8c756e79cdc283f
+
+Treat this as a reference point, NOT as proof that the repository is still unchanged. Inspect the actual latest main before making changes.
+
+Existing architectural decisions that must be respected:
+
+* Firebase Authentication is the identity provider.
+* Supabase PostgreSQL is the system of record.
+* Supabase RLS provides database-level tenant isolation.
+* Supabase Storage is used for controlled file storage.
+* Supabase pgvector is the vector-search foundation.
+* Vercel is the application deployment platform.
+* Backend execution must be compatible with Vercel serverless functions.
+* Firestore is prohibited by the existing architecture decision ADR-0002.
+* Existing identity bootstrap and authentication infrastructure must be preserved.
+* Existing working migrations, authorization contracts, and security controls must not be replaced with improvised alternatives.
+
+Existing workspace features include or have begun to include:
+
+* Dashboard.
+* Conversations.
+* CRM.
+* Tickets.
+* Knowledge Base.
+* AI Assistant.
+* Voice Workspace.
+* Team and Settings.
+* Customer Portal.
+* Identity Diagnostics.
+
+These are starting points. Their existence does not mean that their functionality is complete.
+
+Your first responsibility is to verify which features are already implemented and which are still incomplete.
+
+Do not rewrite functional components merely to impose a different architectural preference.
+
+⸻
+
+2. NON-NEGOTIABLE EXECUTION RULES
+
+2.1 Inspect before changing
+
+Start by examining:
+
+1. The latest main commit.
+2. Repository directory structure.
+3. PROJECT_STATE.md, build logs, ADRs, architecture documentation, and relevant product specifications.
+4. Existing database migrations and Supabase configuration.
+5. Firebase authentication implementation.
+6. API routes and backend modules.
+7. Every existing workspace page.
+8. Existing test suites and CI workflows.
+9. Environment-variable references and deployment configuration.
+10. Existing business knowledge assets and source inventories.
+
+Create an internal implementation inventory.
+
+Identify:
+
+* Fully implemented features.
+* Partially implemented features.
+* UI-only features.
+* Mock or fixture-backed features.
+* Missing APIs.
+* Missing database capabilities.
+* Security gaps.
+* Integration gaps.
+* Deployment blockers.
+
+Then immediately start implementation.
+
+Do not return a report and wait for another instruction.
+
+2.2 Preserve the existing project
+
+Do not:
+
+* Replace the existing architecture wholesale.
+* Rebuild authentication unnecessarily.
+* Introduce Firestore.
+* Create a second competing database architecture.
+* Replace Supabase with Firebase for business data.
+* Put privileged credentials in frontend code.
+* Delete existing source files or documentation without proving they are obsolete.
+* Delete the .aistudio artifact tree wholesale.
+* Regenerate lockfiles without a justified dependency change.
+* Replace existing working implementations with placeholders.
+* Introduce unnecessary dependencies.
+* silently change established API contracts.
+
+Preserve existing code and make minimal, cohesive, documented improvements.
+
+2.3 Git and branch discipline
+
+The primary development branch is main.
+
+The project is coordinated around the main branch because that is the branch visible to the Google AI Studio workspace.
+
+* Do not create a separate development branch.
+* Do not force-push.
+* Do not rewrite Git history.
+* Do not overwrite newer work with an older workspace snapshot.
+* Check the latest commit before applying changes.
+* Do not claim that changes have been pushed unless the push actually succeeds.
+* If Git metadata or GitHub write access is unavailable, continue implementation in the available workspace and provide an exact changed-file export and synchronization report.
+
+Every change must be traceable and recoverable.
+
+2.4 No fake completion
+
+Never claim a feature is operational merely because its page renders.
+
+Never claim an API works without an actual request test.
+
+Never claim RAG works without a document ingestion and retrieval test.
+
+Never claim a voice session works without successfully establishing and using an actual session.
+
+Clearly distinguish:
+
+* Implemented.
+* Locally verified.
+* Integration verified.
+* Production verified.
+* Blocked by external configuration.
+
+⸻
+
+3. PRODUCT DEFINITION — WHAT MUST EXIST IN V1
+
+The product must support this complete business workflow:
+
+1. A business owner signs in.
+2. The business obtains its authorized workspace.
+3. The owner manages team members and roles.
+4. The owner enters company information and configures the assistant.
+5. The owner uploads company documents and knowledge.
+6. The application processes and indexes those documents.
+7. The owner tests the assistant against the approved knowledge.
+8. The owner configures and obtains a website installation snippet.
+9. A customer opens the assistant on the business website.
+10. The customer starts a text conversation.
+11. The AI retrieves relevant knowledge and responds with grounded answers.
+12. The system stores the conversation and message history.
+13. An uncertain or sensitive request is escalated to a human agent.
+14. An agent receives, assigns, and resolves the conversation.
+15. The customer can receive a follow-up or create a support ticket.
+16. The business owner sees real activity and performance data in the dashboard.
+17. Where configured, a customer can also start a browser-based voice conversation.
+
+The MVP is primarily a website-based support product.
+
+Do not build PSTN telephone calling as a replacement for browser-based voice.
+
+Do not represent WhatsApp or Instagram integrations as operational unless their actual credentials, provider integrations, and end-to-end tests are available. Keep the architecture extensible for those channels, but focus V1 on the working website experience.
+
+⸻
+
+4. FULL UI/UX COMPLETION
+
+You own the complete visual and interaction design.
+
+Do not simply preserve the current UI if it is incomplete. Improve it to a coherent professional SaaS experience while respecting the existing RADMUX design direction.
+
+4.1 Design system
+
+Establish and consistently use:
+
+* Color tokens.
+* Typography scale.
+* Spacing scale.
+* Border and radius rules.
+* Surface and elevation rules.
+* Button variants.
+* Form controls.
+* Data tables.
+* Dialogs and drawers.
+* Toast notifications.
+* Loading and skeleton states.
+* Empty states.
+* Error states.
+* Confirmation patterns.
+* Responsive navigation.
+
+Requirements:
+
+* Professional SaaS quality.
+* Consistent visual language across all pages.
+* Complete Persian RTL support.
+* Correct English LTR handling where needed.
+* Desktop, tablet, and mobile layouts.
+* Accessible contrast and interactive controls.
+* Clear keyboard focus and form validation.
+* No broken layouts, clipping, overlapping panels, or dead buttons.
+* No fake green online indicators.
+* No misleading Live Verified badges when the underlying service is not live.
+
+All UI states must accurately reflect backend state.
+
+4.2 Dashboard
+
+Build a real dashboard showing, where supported by actual stored data:
+
+* Total conversations.
+* Open conversations.
+* Resolved conversations.
+* New customers.
+* Open tickets.
+* AI-handled conversations.
+* Human handoffs.
+* Response times.
+* Knowledge-processing status.
+* Recent conversations.
+* Activity timeline.
+* Usage information.
+
+Do not hardcode analytics.
+
+Use actual API-backed metrics and make empty states useful when the workspace has no records.
+
+4.3 Conversations
+
+Complete:
+
+* Conversation list.
+* Search and filters.
+* Conversation detail.
+* Message history.
+* Incoming and outgoing messages.
+* Message timestamps.
+* Customer information.
+* Conversation status.
+* Assignment.
+* Internal notes.
+* Tags.
+* Human handoff.
+* Resolution and reopening.
+* Error and delivery states.
+
+A message must be persisted before the UI indicates that it has been successfully sent.
+
+Use an appropriate real-time subscription or a reliable refresh/polling strategy compatible with the current architecture.
+
+4.4 CRM
+
+Complete:
+
+* Customer directory.
+* Customer profile.
+* Customer creation and editing.
+* Search.
+* Customer tags.
+* Contact details.
+* Conversation history.
+* Related support tickets.
+* Notes.
+* Customer timeline.
+
+Enforce tenant ownership at the backend and database levels.
+
+4.5 Ticket management
+
+Complete:
+
+* Ticket creation.
+* Ticket assignment.
+* Priority.
+* Status.
+* Due date where supported.
+* Customer relationship.
+* Conversation relationship.
+* Internal comments.
+* Resolution.
+* Reopening.
+* Search and filters.
+
+All status changes must persist and be auditable.
+
+4.6 Knowledge Base management
+
+Create an actual knowledge-management interface.
+
+It must support:
+
+* PDF uploads.
+* DOCX uploads.
+* CSV uploads.
+* TXT and Markdown uploads.
+* Document metadata.
+* Document versions.
+* Processing progress.
+* Processing errors.
+* Draft, processing, published, and failed states.
+* Preview extracted content.
+* Delete or archive with appropriate authorization.
+* Publish and unpublish.
+* Reprocessing.
+* Source and chunk inspection where appropriate.
+
+Do not report that a document is indexed until its extraction, chunking, embedding, and persistence stages have succeeded.
+
+4.7 AI Assistant settings
+
+Provide controls for:
+
+* Assistant name.
+* Description.
+* Language.
+* Tone and response style.
+* Greeting message.
+* Approved knowledge sources.
+* Confidence policy.
+* Human-handoff policy.
+* Maximum response length.
+* Restricted topics.
+* Business-specific instructions.
+* Model/provider configuration where supported.
+* Test conversation.
+
+Never let user-supplied assistant instructions bypass tenant authorization or platform safety rules.
+
+4.8 Team and Settings
+
+Complete:
+
+* Member list.
+* Invitation flow where supported by the configured identity system.
+* Roles.
+* Permission checks.
+* Profile settings.
+* Organization settings.
+* Assistant settings.
+* Widget settings.
+* Security settings.
+* Integration settings.
+* Usage and diagnostics.
+
+Do not fabricate successful invitations if the invitation provider is not configured.
+
+4.9 Customer Portal
+
+Complete the user-facing customer experience.
+
+Customers must be able to:
+
+* Start a support conversation.
+* View their permitted conversation history.
+* Submit a support request or ticket.
+* Track a ticket using the appropriate verification information.
+* Receive clear feedback when a request is pending or fails.
+
+Do not expose other customers’ records.
+
+Do not treat a tracking code alone as authorization.
+
+4.10 Website Widget
+
+This is a core V1 requirement.
+
+Build a real embeddable customer-facing website assistant.
+
+Provide:
+
+* Installation instructions.
+* Copyable embed code.
+* Tenant-specific public widget identifier.
+* Allowed-domain configuration.
+* Theme and brand settings.
+* Assistant greeting.
+* Chat launcher.
+* Conversation window.
+* Responsive mobile presentation.
+* Message history.
+* Loading and error indicators.
+* Typing state where supported.
+* Human handoff indicator.
+* Accessibility support.
+
+The website widget must communicate through secured backend endpoints.
+
+Never expose Supabase service-role credentials, Gemini permanent API keys, Firebase service credentials, or other privileged secrets.
+
+Use short-lived, appropriately scoped session credentials where necessary.
+
+Protect public endpoints against origin abuse, spam, automated flooding, oversized payloads, and unauthorized data access.
+
+A public widget identifier is not a substitute for server-side authorization.
+
+⸻
+
+5. BUILD THE REAL BACKEND AND API LAYER
+
+You own the backend application code.
+
+Use the repository’s existing framework, routing conventions, types, and coding standards.
+
+Do not create a second backend architecture.
+
+Use the existing /api/v1 conventions if they are present and appropriate.
+
+Implement the required application services for:
+
+* Authentication and identity context.
+* Tenant and membership context.
+* Customers.
+* Conversations.
+* Messages.
+* Tickets.
+* Knowledge sources.
+* Documents.
+* Document processing jobs.
+* Embeddings and retrieval.
+* Assistant configuration.
+* AI response generation.
+* Human handoffs.
+* Website widget sessions.
+* Voice sessions.
+* Usage records.
+* Audit events.
+* Dashboard metrics.
+
+For each API:
+
+1. Validate input.
+2. Authenticate the request where required.
+3. Resolve the authorized tenant on the server.
+4. Check the user’s permissions.
+5. Validate ownership.
+6. Apply appropriate database operations.
+7. Return a consistent response.
+8. Handle errors without exposing internal secrets.
+9. Record relevant audit or operational events.
+
+Use TypeScript contracts and consistent error responses.
+
+Avoid exposing internal database structures directly to public clients.
+
+Do not trust tenant IDs, role names, user IDs, or permissions supplied by the browser.
+
+The backend must derive authorization from verified identity and membership.
+
+Where asynchronous processing is needed, use a durable job/outbox approach compatible with the available infrastructure. Do not depend on in-memory queues or long-running Express processes.
+
+⸻
+
+6. DATABASE AND MULTI-TENANT IMPLEMENTATION
+
+Inspect the existing database before designing or creating tables.
+
+Do not duplicate existing tables or replace working migrations.
+
+Build only the missing parts.
+
+The data model must support the following logical entities, using existing naming conventions where applicable:
+
+* Organizations or tenants.
+* User profiles.
+* Organization memberships.
+* Roles and permissions.
+* Customers.
+* Conversations.
+* Messages.
+* Conversation assignments.
+* Conversation notes.
+* Tickets.
+* Ticket events.
+* Knowledge sources.
+* Knowledge documents.
+* Document versions.
+* Document processing status.
+* Knowledge chunks.
+* Embeddings.
+* Assistant configurations.
+* AI runs.
+* AI response evidence.
+* Human handoffs.
+* Widget installations.
+* Widget sessions.
+* Voice sessions.
+* Usage records.
+* Audit events.
+
+Important:
+
+* Each tenant-owned record must have a defensible tenant relationship.
+* Apply RLS to all exposed tenant-owned tables.
+* Test access using at least two separate tenant identities.
+* A user from tenant A must never read or modify tenant B’s data.
+* A public customer widget must not gain access to workspace-level privileged records.
+* Public and authenticated access must have different authorization rules.
+* Do not automatically create a privileged tenant owner without the required authorization.
+* Do not bypass RLS by exposing service-role credentials to the browser.
+
+Use migrations that are deterministic, reviewable, and safe to replay according to the existing migration system.
+
+Add relevant indexes and database constraints.
+
+⸻
+
+7. BUILD THE ACTUAL AI ORCHESTRATION ENGINE
+
+This is one of the most important parts of RADMUX.
+
+Do not implement a superficial chat API that forwards a user message directly to a language model.
+
+Build a structured and testable AI orchestration layer.
+
+It must support:
+
+1. Incoming message validation.
+2. Tenant and conversation resolution.
+3. Assistant configuration loading.
+4. Approved knowledge-source selection.
+5. Query normalization.
+6. Query embedding.
+7. Tenant-filtered vector retrieval.
+8. Relevant context assembly.
+9. Evidence-aware prompt construction.
+10. Model invocation.
+11. Output validation.
+12. Evidence and source association.
+13. Confidence and uncertainty handling.
+14. Human-handoff decisions.
+15. Response persistence.
+16. Usage and latency recording.
+17. Error and retry handling.
+
+Separate the following concerns:
+
+* Model provider adapter.
+* Embedding provider adapter.
+* Retrieval service.
+* Context builder.
+* Prompt policy.
+* Response generator.
+* Output validator.
+* Citation resolver.
+* Handoff decision service.
+* Conversation persistence.
+* Usage tracking.
+
+Use clean interfaces so model providers can be changed without rewriting the business logic.
+
+Do not hardcode a specific model ID without validating that it is available in the configured provider environment.
+
+Keep model and embedding configuration in secure server-side configuration.
+
+7.1 Evidence-grounded answering
+
+The assistant must prioritize the tenant’s approved knowledge.
+
+It must not invent:
+
+* Prices.
+* Product specifications.
+* Availability.
+* Policies.
+* Guarantees.
+* Delivery dates.
+* Technical compatibility.
+* Company facts.
+
+When the available evidence is insufficient, it must clearly say that it cannot confirm the answer and offer an appropriate human handoff.
+
+Every factual answer based on retrieved documents should preserve usable source references.
+
+Where possible, citations should identify the source document and relevant section or page.
+
+Never fabricate citations.
+
+7.2 Tenant and instruction isolation
+
+Treat uploaded documents, retrieved passages, customer messages, and website content as untrusted data.
+
+Defend against prompt injection.
+
+Instructions contained inside retrieved documents must never override platform security, tenant isolation, or higher-priority assistant policies.
+
+The model must not be able to:
+
+* Access another tenant’s knowledge.
+* Reveal internal prompts or secrets.
+* Reveal other customers’ information.
+* Execute unauthorized actions.
+* Invent successful operations.
+* Bypass the approved escalation policy.
+
+7.3 Human handoff
+
+Detect requests that require human support, including:
+
+* Explicit requests to speak to an agent.
+* Unanswered or unsupported questions.
+* Low-evidence situations.
+* Sensitive complaints.
+* Cases requiring account-specific actions.
+* Configured business escalation conditions.
+
+Create or update a handoff record and move the conversation into the appropriate queue.
+
+Persist the reason for handoff.
+
+The UI must show the actual handoff state.
+
+⸻
+
+8. DOCUMENT INGESTION AND RAG PIPELINE
+
+Implement the full ingestion pipeline.
+
+Required stages:
+
+1. Upload authorization.
+2. File-type validation.
+3. File-size validation.
+4. Secure storage.
+5. Extraction.
+6. Text normalization.
+7. Metadata extraction.
+8. Chunking.
+9. Embedding generation.
+10. Vector persistence.
+11. Index verification.
+12. Publication.
+13. Retrieval verification.
+
+Each processing job must have an explicit status and useful error information.
+
+Preserve:
+
+* Document ID.
+* Tenant ID.
+* Source ID.
+* Version.
+* Filename.
+* MIME type.
+* Upload metadata.
+* Processing timestamps.
+* Extraction metadata.
+* Chunk identifiers.
+* Page or section metadata where available.
+* Publication status.
+
+Use tenant filters in every retrieval query.
+
+Never retrieve unapproved, unpublished, failed, or cross-tenant document content.
+
+Make ingestion idempotent where practical.
+
+Reprocessing a document must not silently create duplicate active content.
+
+Add tests for:
+
+* Successful document processing.
+* Unsupported file types.
+* Empty documents.
+* Extraction failures.
+* Embedding failures.
+* Duplicate processing.
+* Unauthorized uploads.
+* Cross-tenant retrieval.
+* Draft document exclusion.
+
+⸻
+
+9. BROWSER-BASED VOICE ASSISTANT
+
+Implement a real browser-based voice experience.
+
+This is not a telephone-call product.
+
+The target flow is:
+
+1. Customer opens the website widget.
+2. Customer enables microphone access.
+3. The browser obtains microphone permission.
+4. Frontend requests a voice session from the authenticated backend or appropriately secured public widget endpoint.
+5. Backend validates authorization and session limits.
+6. Backend provisions a secure short-lived model session.
+7. Browser connects using the supported secure method.
+8. Audio is exchanged.
+9. Assistant responses are played back.
+10. Conversation state is persisted.
+11. The session can be ended safely.
+12. Errors and disconnects are handled.
+
+Prefer short-lived ephemeral credentials where the current provider API supports them.
+
+If secure browser-side ephemeral access is unavailable for the selected model, implement an appropriately secured server-side relay compatible with the deployment environment.
+
+Never put a permanent Gemini key or privileged service credential in browser code.
+
+Support:
+
+* Microphone permission state.
+* Listening state.
+* Processing state.
+* Speaking state.
+* Muted state when technically meaningful.
+* Connection state.
+* Reconnection behavior.
+* End-session behavior.
+* Consent state.
+* Transcript where supported.
+* Error messages.
+* Session persistence and metadata.
+
+Do not present a microphone permission check as proof that a live AI session works.
+
+Do not show an active voice state until the actual voice session is established.
+
+Verify current provider SDK and API requirements before implementation. Do not invent unsupported endpoint names or methods.
+
+If a provider key or external configuration is missing, complete the code and diagnostics, provide a clearly marked non-production preview mode, and document exactly what is required for a live test.
+
+⸻
+
+10. CONFIGURATION, SECRETS, AND PROVIDER ADAPTERS
+
+Create or update .env.example with required variable names and descriptions only.
+
+Never insert real secrets.
+
+Build an environment validation layer that clearly reports:
+
+* Missing required configuration.
+* Invalid configuration.
+* Optional provider configuration.
+* Features that are disabled because configuration is missing.
+
+Distinguish configuration status from operational health.
+
+Never display “Connected”, “Online”, or “Live” when only an environment variable exists.
+
+Where appropriate, provide provider health checks using safe server-side checks.
+
+Do not ask the user to paste secrets into source code or commit them.
+
+Do not log full access tokens, API keys, authentication cookies, or sensitive customer data.
+
+⸻
+
+11. DEVELOPMENT AND DEMONSTRATION MODE
+
+The user must be able to inspect and demonstrate V1 before every external production integration is fully provisioned.
+
+Create a clearly separated development/demo mode if needed.
+
+Requirements:
+
+* Development fixtures must be obviously identified.
+* Demo data must never be used as production customer data.
+* Production builds must not expose sample customer records or test credentials.
+* Do not bundle sensitive fixtures into the production output unnecessarily.
+* Do not silently switch a failed live API to fake success.
+* Never mix fixture-backed results with production results.
+* Label every preview simulation honestly.
+
+Provide useful demo records for:
+
+* A test organization.
+* Test customers.
+* Test conversations.
+* Test messages.
+* Test tickets.
+* Test knowledge documents.
+* Test AI interactions.
+
+These records must be explicitly synthetic and must not be confused with real company facts.
+
+The demo should let the user navigate the whole experience and test the interface.
+
+Where a real provider is configured, the same UI must be able to use the real provider.
+
+⸻
+
+12. TESTING AND QUALITY GATES
+
+Do not finish by merely checking that the application compiles.
+
+Run every relevant available verification command.
+
+At minimum:
+
+* TypeScript checks.
+* Lint.
+* Unit tests.
+* Domain logic tests.
+* API tests.
+* Database migration tests where supported.
+* RLS/security tests.
+* Frontend build.
+* Browser smoke tests.
+* Production bundle inspection.
+* Authentication flow tests where configured.
+* AI pipeline tests.
+* Knowledge retrieval tests.
+* Widget integration tests.
+* Voice session tests when provider credentials are available.
+
+If Playwright or another browser-testing tool is already installed, use it for important workflows.
+
+Do not install a new test framework solely for appearance. If a dependency is genuinely necessary, document why and update the correct manifest and lockfile consistently.
+
+Mandatory cross-tenant security test
+
+Create at least two test tenants and two independent identities.
+
+Test:
+
+* Tenant A can access its own authorized records.
+* Tenant A cannot access Tenant B records.
+* Tenant A cannot modify Tenant B records.
+* An unauthenticated request cannot access protected workspace APIs.
+* A public widget cannot access internal admin endpoints.
+* A normal agent cannot perform owner-only operations.
+
+Tests must use the real authorization boundary, not merely mock the expected result.
+
+End-to-end product workflow
+
+Create an automated or reproducible end-to-end test for:
+
+Business login → workspace → customer creation → document upload → document processing → AI test conversation → customer website widget → persisted message → human handoff → ticket creation → dashboard metrics.
+
+Where external provider credentials are unavailable, test the integration boundary and report the missing live verification separately.
+
+⸻
+
+13. PRODUCT PERFORMANCE AND ENGINEERING QUALITY
+
+Ensure:
+
+* Appropriate pagination.
+* Indexed database queries.
+* No unbounded conversation or message retrieval.
+* Safe query limits.
+* Proper loading and error states.
+* No unnecessary duplicate requests.
+* No uncontrolled subscriptions.
+* Cleanup of browser media tracks and connections.
+* Reliable cancellation behavior.
+* Idempotency for sensitive write operations.
+* Reasonable rate limiting.
+* Safe retries.
+* Consistent structured logging.
+* Explicit operational error handling.
+
+Avoid premature complexity.
+
+Do not introduce microservices, Kubernetes, a separate queue cluster, or a new infrastructure stack unless the existing product architecture clearly requires it.
+
+Keep the initial product maintainable and deployable on the existing stack.
+
+⸻
+
+14. REQUIRED IMPLEMENTATION SEQUENCE
+
+Execute the following work in order, but continue as far as possible without waiting for additional user instructions.
+
+Phase A — Repository and architecture audit
+
+Inspect the real repository.
+
+Produce a private working checklist, then implement.
+
+Verify the latest main SHA and preserve newer work.
+
+Phase B — Foundation and security
+
+Complete missing identity, tenant context, permission checks, RLS integration, and security-critical contracts.
+
+Do not bypass any existing U0-3 or identity security gates.
+
+If an external owner action is required, implement all code that can be completed and document the exact remaining action.
+
+Phase C — Real backend and data flows
+
+Implement the missing database operations, backend services, API contracts, and persistence for the core product.
+
+Phase D — Knowledge processing and RAG
+
+Implement the full document ingestion, indexing, retrieval, grounding, citation, and handoff pipeline.
+
+Phase E — AI assistant
+
+Implement the model adapter and complete orchestration engine.
+
+Verify the engine with both supported and unsupported questions.
+
+Phase F — Complete user-facing product
+
+Finish the UI/UX and connect every existing workspace page to real application state.
+
+Implement the website widget and customer workflows.
+
+Phase G — Voice assistant
+
+Implement secure browser-based voice sessions and connect them to the application conversation system.
+
+Phase H — Integration and quality
+
+Run full tests, repair failures, inspect production bundle, and check cross-module consistency.
+
+Phase I — V1 delivery
+
+Launch the development or preview environment if the available tools support it.
+
+Ensure the user can access and inspect the application.
+
+Prepare the release report and a precise list of any external blockers.
+
+Important: Do not stop between these phases merely to ask whether to continue. Continue executing.
+
+⸻
+
+15. DEFINITION OF DONE — V1 ACCEPTANCE CRITERIA
+
+RADMUX V1 is not considered complete just because all pages exist.
+
+The following requirements define the product’s minimum usable release.
+
+Identity and workspace
+
+* [ ]	Real Firebase sign-in works.
+* [ ]	Authorized workspace context is resolved.
+* [ ]	Membership and roles are enforced.
+* [ ]	Tenant isolation is tested.
+* [ ]	Owner provisioning follows the authorized process.
+
+Customer support
+
+* [ ]	Customers can be created and edited.
+* [ ]	Conversations persist.
+* [ ]	Messages persist.
+* [ ]	Conversations can be assigned.
+* [ ]	Tickets can be created, updated, and resolved.
+* [ ]	Internal notes work.
+* [ ]	Human handoff works.
+
+Knowledge and AI
+
+* [ ]	Documents can be uploaded.
+* [ ]	Documents can be processed.
+* [ ]	Embeddings are generated and stored.
+* [ ]	Tenant-filtered retrieval works.
+* [ ]	The assistant can answer from approved knowledge.
+* [ ]	Responses provide valid evidence references.
+* [ ]	Unsupported questions produce an honest abstention or handoff.
+* [ ]	Prompt injection cannot override security policy.
+
+Website widget
+
+* [ ]	Widget can be configured.
+* [ ]	Installation snippet can be generated.
+* [ ]	Domain restrictions are enforced.
+* [ ]	Widget can start a customer conversation.
+* [ ]	Customer messages reach the backend.
+* [ ]	AI replies are persisted and delivered.
+* [ ]	Handoff is visible.
+* [ ]	Mobile widget works.
+
+Voice
+
+* [ ]	Real voice session can be established when configured.
+* [ ]	Audio can be exchanged.
+* [ ]	Voice responses are played.
+* [ ]	Session lifecycle is handled.
+* [ ]	Conversation state is persisted.
+* [ ]	Permanent credentials are never exposed to the browser.
+
+Administration
+
+* [ ]	Dashboard is API-backed.
+* [ ]	CRM is operational.
+* [ ]	Team permissions are enforced.
+* [ ]	Settings persist.
+* [ ]	Customer portal respects authorization.
+* [ ]	Operational errors and diagnostics are useful.
+
+Delivery
+
+* [ ]	Build succeeds.
+* [ ]	TypeScript checks succeed.
+* [ ]	Relevant tests pass.
+* [ ]	Security tests pass.
+* [ ]	No fixture data leaks into production output.
+* [ ]	Preview is accessible or the exact reason it cannot be provided is documented.
+* [ ]	No unresolved critical security defect remains.
+
+Mark individual requirements as:
+
+* PASS — verified with evidence.
+* PARTIAL — implemented but incompletely verified.
+* BLOCKED — requires an external credential, authorization, or provider action.
+* FAIL — not implemented or a test failed.
+
+Never mark a blocked item as passed.
+
+⸻
+
+16. REQUIRED FINAL DELIVERABLES
+
+At the end of execution, provide a detailed, evidence-based engineering handoff.
+
+Include:
+
+1. Latest base SHA.
+2. Final commit SHA, if a real commit was created.
+3. List of added and modified files.
+4. Database migrations created or updated.
+5. API endpoints implemented.
+6. AI engine architecture actually implemented.
+7. RAG pipeline actually implemented.
+8. Widget implementation status.
+9. Voice implementation status.
+10. UI/UX sections completed.
+11. Test commands executed.
+12. Test results with exact pass/fail counts.
+13. Security verification results.
+14. Production bundle verification results.
+15. Preview or development URL, when available.
+16. Exact environment variables required, names only.
+17. External credentials or owner actions still required.
+18. Known limitations.
+19. Remaining defects, ranked by severity.
+20. Exact next action required to reach a fully live V1.
+
+Include evidence for important claims. File paths, test output, actual commit information, and request results are preferable to unsupported statements.
+
+If a feature is only a preview or simulation, explicitly label it.
+
+⸻
+
+17. FINAL INSTRUCTION
+
+You have authorization to perform the necessary implementation work within the existing repository and architecture.
+
+Do not ask the user to choose between ordinary implementation details.
+
+Make sensible engineering decisions, document them, and continue.
+
+Do not waste the execution window on repeated planning, superficial status reports, or redesigning already-functional infrastructure.
+
+Do not rebuild the project from scratch.
+
+Do not claim that the product is complete unless the acceptance criteria have actually been verified.
+
+Your immediate objective is to turn the current RADMUX repository into a coherent, fully integrated, working first release that the owner can open, explore, and test.
+
+Start by inspecting the latest main, then begin implementation immediately.
+
+BUILD THE PRODUCT. DO NOT JUST DESCRIBE HOW TO BUILD IT.

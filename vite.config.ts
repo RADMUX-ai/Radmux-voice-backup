@@ -7,6 +7,7 @@ import identityBootstrapHandler, {
   type NodeRequestWithBodyLike,
 } from './api/v1/identity/bootstrap.ts';
 import identityMeHandler from './api/v1/identity/me.ts';
+import v1RouterHandler from './api/v1/router.ts';
 
 function radmuxLocalApiHealthPlugin(): Plugin {
   const attachMiddleware = (middlewares: {
@@ -33,6 +34,10 @@ function radmuxLocalApiHealthPlugin(): Plugin {
       }
       if (requestPath === '/api/v1/identity/me' || requestPath === '/api/v1/identity/me/') {
         void identityMeHandler(req, res);
+        return;
+      }
+      if (requestPath.startsWith('/api/v1/')) {
+        void v1RouterHandler(req, res);
         return;
       }
       next();

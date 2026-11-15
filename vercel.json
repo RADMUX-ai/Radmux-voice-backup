@@ -2,5 +2,15 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": {
     "deploymentEnabled": false
-  }
+  },
+  "rewrites": [
+    {
+      "source": "/api/v1/:domain(dashboard|customers|conversations|tickets|knowledge|assistant|widget|public|voice|team|settings|diagnostics)/:path*",
+      "destination": "/api/v1/router"
+    },
+    {
+      "source": "/api/v1/:domain(customers|conversations|tickets)",
+      "destination": "/api/v1/router"
+    }
+  ]
 }

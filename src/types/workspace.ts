@@ -18,6 +18,7 @@ export type OperatorNavKey =
   | 'tickets'
   | 'knowledge'
   | 'assistant'
+  | 'widget'
   | 'voice'
   | 'team'
   | 'settings'

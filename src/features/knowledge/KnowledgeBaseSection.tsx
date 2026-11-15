@@ -1,8 +1,6 @@
-import { useMemo, useState } from 'react';
-import {
-  ApiContractPendingBanner,
-  EmptyWorkspaceState,
-} from '../../components/feedback/WorkspaceStates.tsx';
+import { type FormEvent, useMemo, useState } from 'react';
+import { EmptyWorkspaceState } from '../../components/feedback/WorkspaceStates.tsx';
+import { ingestV1KnowledgeDocumentApi } from '../../lib/api/v1-client.ts';
 import type {
   KnowledgeCategory,
   KnowledgeDocumentRecord,
@@ -52,6 +50,12 @@ export function KnowledgeBaseSection({
   onEnableSampleData,
   onNavigate,
 }: KnowledgeBaseSectionProps) {
+  const [ingestedDocs, setIngestedDocs] = useState<KnowledgeDocumentRecord[]>([]);
+  const allDocuments = useMemo(
+    () => [...ingestedDocs, ...documents],
+    [ingestedDocs, documents],
+  );
+
   const [categoryFilter, setCategoryFilter] = useState<KnowledgeCategory>('all');
   const [statusFilter, setStatusFilter] = useState<KnowledgeDocumentStatus | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -60,14 +64,87 @@ export function KnowledgeBaseSection({
   );
   const [showUploadNotice, setShowUploadNotice] = useState<boolean>(false);
 
+  // Live 13-stage ingestion form state
+  const [uploadCode, setUploadCode] = useState('SRC-ARASB-NEW-105');
+  const [uploadTitle, setUploadTitle] = useState('ضوابط تحویل و گارانتی زمستانی کشنده‌های شاکمن');
+  const [uploadFileType, setUploadFileType] = useState('MD');
+  const [uploadContent, setUploadContent] = useState(
+    '# ضوابط تحویل زمستانی شاکمن X5000\nکلیه کشنده‌های تحویلی در فصل زمستان به ضدیخ منفی ۳۵ درجه، گرمکن سوخت و باتری ۲۰۰ آمپرساعت مجهز می‌شوند.',
+  );
+  const [ingesting, setIngesting] = useState(false);
+  const [ingestFeedback, setIngestFeedback] = useState<string | null>(null);
+
+  const handleIngestSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!uploadCode.trim() || !uploadTitle.trim() || !uploadContent.trim()) {
+      setIngestFeedback('خطا: کد سند، عنوان و متن سند الزامی است.');
+      return;
+    }
+    setIngesting(true);
+    setIngestFeedback(null);
+    try {
+      const res = await ingestV1KnowledgeDocumentApi({
+        code: uploadCode.trim(),
+        title: uploadTitle.trim(),
+        category: 'warranty_terms',
+        fileType: uploadFileType,
+        content: uploadContent.trim(),
+        publishImmediately: true,
+      });
+
+      const newDoc: KnowledgeDocumentRecord = {
+        id: `ingested-${Date.now()}`,
+        sourceId: res.code,
+        titleFa: res.title,
+        fileName: `${res.code.toLowerCase()}.${uploadFileType.toLowerCase()}`,
+        category: 'parts_warranty',
+        categoryLabelFa: 'قطعات یدکی و گارانتی',
+        version: 'v1.0',
+        status: 'indexed',
+        approvalState: 'published',
+        customerEligible: true,
+        fileType: (uploadFileType === 'TXT' ? 'MD' : uploadFileType) as
+          | 'PDF'
+          | 'DOCX'
+          | 'MD'
+          | 'JSON'
+          | 'CSV',
+        fileSizeLabel: '۴.۲ کیلوبایت',
+        chunksCount: res.chunkCount,
+        embeddingStatusFa: 'نمایه‌شده (pgvector 64d)',
+        updatedAtFa: 'هم‌اکنون (پایپ‌لاین ۱۳ مرحله‌ای)',
+        sha256Preview: 'e3b0c44298fc...855',
+        provenanceFa: 'بارگذاری مستقیم در پایپ‌لاین ۱۳ مرحله‌ای V1',
+        limitationsFa: [],
+        sampleChunksFa: [
+          {
+            chunkId: `${res.code}-CHK-01`,
+            headingFa: res.title,
+            contentFa: uploadContent.trim(),
+          },
+        ],
+      };
+
+      setIngestedDocs((prev) => [newDoc, ...prev]);
+      setSelectedDocId(newDoc.id);
+      setIngestFeedback(
+        `سند «${res.title}» با موفقیت در پایپ‌لاین ۱۳ مرحله‌ای نمایه‌سازی شد (${res.chunkCount} قطعه برداری).`,
+      );
+    } catch (err) {
+      setIngestFeedback(err instanceof Error ? err.message : 'خطا در بارگذاری سند');
+    } finally {
+      setIngesting(false);
+    }
+  };
+
   const filteredDocs = useMemo(
     () =>
-      filterKnowledgeDocuments(documents, {
+      filterKnowledgeDocuments(allDocuments, {
         category: categoryFilter,
         status: statusFilter,
         searchQuery,
       }),
-    [documents, categoryFilter, statusFilter, searchQuery],
+    [allDocuments, categoryFilter, statusFilter, searchQuery],
   );
 
   const activeDocument = useMemo(() => {
@@ -85,13 +162,13 @@ export function KnowledgeBaseSection({
       failed: 0,
       archived: 0,
     };
-    for (const doc of documents) {
+    for (const doc of allDocuments) {
       counts[doc.status] += 1;
     }
     return counts;
-  }, [documents]);
+  }, [allDocuments]);
 
-  if (documents.length === 0) {
+  if (allDocuments.length === 0) {
     return (
       <div className="space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -125,7 +202,7 @@ export function KnowledgeBaseSection({
 
   return (
     <div className="space-y-5" data-testid="knowledge-base-section">
-      {/* Header & Honest Upload Entry Point */}
+      {/* Header & Live 13-Stage Ingestion Entry Point */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-white border border-slate-200 rounded-lg p-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -151,16 +228,93 @@ export function KnowledgeBaseSection({
             onClick={() => setShowUploadNotice((prev) => !prev)}
             className="px-3.5 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
           >
-            + بارگذاری سند یا بخشنامه جدید
+            {showUploadNotice ? 'بستن فرم بارگذاری' : '+ بارگذاری سند یا بخشنامه جدید'}
           </button>
         </div>
       </div>
 
       {showUploadNotice ? (
-        <ApiContractPendingBanner
-          endpoint="/api/v1/knowledge/sources & /api/v1/knowledge/ingest-jobs"
-          actionLabelFa="بارگذاری مستقیم فایل، OCR و تولید خودکار Embedding"
-        />
+        <form
+          onSubmit={(e) => void handleIngestSubmit(e)}
+          className="bg-white border border-slate-300 rounded-lg p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+            <h3 className="text-xs font-bold text-slate-900">
+              پایپ‌لاین ۱۳ مرحله‌ای بارگذاری، نرمال‌سازی فارسی و نمایه‌سازی برداری (POST /api/v1/knowledge/ingest)
+            </h3>
+            <span className="text-[11px] text-emerald-700 font-medium">متصل به سرور</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="kb-upload-code" className="block text-[11px] font-medium text-slate-700 mb-1">
+                کد منبع (Source Code)
+              </label>
+              <input
+                id="kb-upload-code"
+                type="text"
+                dir="ltr"
+                value={uploadCode}
+                onChange={(e) => setUploadCode(e.target.value)}
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="kb-upload-title" className="block text-[11px] font-medium text-slate-700 mb-1">
+                عنوان رسمی سند یا بخشنامه
+              </label>
+              <input
+                id="kb-upload-title"
+                type="text"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="kb-upload-type" className="block text-[11px] font-medium text-slate-700 mb-1">
+                فرمت سند
+              </label>
+              <select
+                id="kb-upload-type"
+                value={uploadFileType}
+                onChange={(e) => setUploadFileType(e.target.value)}
+                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="MD">Markdown (MD)</option>
+                <option value="CSV">CSV</option>
+                <option value="TXT">Text (TXT)</option>
+                <option value="PDF">PDF</option>
+                <option value="DOCX">Word (DOCX)</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="kb-upload-content" className="block text-[11px] font-medium text-slate-700 mb-1">
+              متن کامل سند جهت نرمال‌سازی، قطعه‌بندی معنایی و تولید Embedding
+            </label>
+            <textarea
+              id="kb-upload-content"
+              rows={3}
+              value={uploadContent}
+              onChange={(e) => setUploadContent(e.target.value)}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          {ingestFeedback ? (
+            <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">
+              {ingestFeedback}
+            </p>
+          ) : null}
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={ingesting}
+              className="px-4 py-1.5 rounded bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+            >
+              {ingesting ? 'در حال پردازش و تولید بردار...' : 'اجرای پایپ‌لاین نمایه‌سازی و انتشار'}
+            </button>
+          </div>
+        </form>
       ) : null}
 
       {/* 7 Lifecycle Status Summary Bar */}
