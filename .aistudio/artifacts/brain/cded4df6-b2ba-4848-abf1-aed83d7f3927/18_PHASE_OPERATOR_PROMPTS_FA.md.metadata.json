@@ -1,5 +1,0 @@
-{
-  "summary": "Updated Phase Operator Prompts v1.1 (18_PHASE_OPERATOR_PROMPTS_FA.md) adding standalone operator prompts for Phase 0B (Serverless Infrastructure Patterns: Outbox, Cron Lease, Idempotency) and Phase 9 (Security, Threat Model & Privacy Hardening), preserving strict phase separation and Gate stop rules.",
-  "updatedAt": "2026-11-03T21:44:25.815735011Z",
-  "userFacing": true
-}

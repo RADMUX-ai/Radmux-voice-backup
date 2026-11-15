@@ -1,5 +1,0 @@
-{
-  "summary": "Price-Related Regression Test Dataset and Results (ARASB_PRICE_REGRESSION_TESTS_v1.0.md) for Mission 002 (ARASB-PRICE-GOVERNANCE-002). Evaluates all 9 mandatory customer queries across retrieval predicate accuracy, IRR/Toman currency disclosure, circular date & condition attribution, validity & stock qualifications, abstention on unverified facts, and canonical Persian customer responses.",
-  "updatedAt": "2026-11-03T19:38:05.544655237Z",
-  "userFacing": true
-}

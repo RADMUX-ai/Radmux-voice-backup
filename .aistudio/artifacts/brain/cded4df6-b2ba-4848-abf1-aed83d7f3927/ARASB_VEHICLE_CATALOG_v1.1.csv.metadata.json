@@ -1,5 +1,0 @@
-{
-  "summary": "Canonical Vehicle Catalog v1.1 (95 records) with full ADR-0012 four-dimensional commercial governance columns, canonical_campaign_row_id crosswalk, documented_disclosure_price_irr separated from approved_price_irr (null), and deprecated legacy status fields.",
-  "updatedAt": "2026-11-03T21:30:00Z",
-  "userFacing": true
-}

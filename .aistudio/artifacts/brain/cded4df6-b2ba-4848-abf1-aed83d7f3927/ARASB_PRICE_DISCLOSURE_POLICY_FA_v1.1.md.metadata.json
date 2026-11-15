@@ -1,5 +1,0 @@
-{
-  "summary": "Canonical Price Disclosure Policy v1.1 (ADR-0012 & AUTH-DIR-ARASB-002) with unified four-dimensional enum dictionary, canonical CMP-ROW-001..009 to vehicle_id crosswalk, and strict separation of documented_disclosure_price_irr from approved_price_irr (null).",
-  "updatedAt": "2026-11-03T21:42:09.605051272Z",
-  "userFacing": true
-}

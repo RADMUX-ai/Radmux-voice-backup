@@ -1,5 +1,0 @@
-{
-  "summary": "Updated 23_FAST_CONTEXT_ROUTER_FA.md with two-stage routing, Promise.allSettled with independent per-lane timeouts, Priority 0 commercial gating, and deterministic Claim-to-Evidence validation.",
-  "updatedAt": "2026-11-03T07:47:58.262283826Z",
-  "userFacing": true
-}

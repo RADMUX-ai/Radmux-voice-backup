@@ -1,5 +1,0 @@
-{
-  "summary": "Updated Structured Commercial Facts Dataset (v1.2 in 25_ARASB_INITIAL_COMMERCIAL_FACTS_v1.1.json) incorporating Mission 002 (ARASB-PRICE-GOVERNANCE-002) Owner-Authorized Price Disclosure for circulars KAM-064, SAI-081, and SHA-061, four-dimensional governance separation (verification_status, business_approval_status, current_offer_validity_status, stock_verification_status), owner authorization evidence, normalized IRR/Toman amounts, and preserved conflicts/ambiguities.",
-  "updatedAt": "2026-11-03T19:21:02.015157127Z",
-  "userFacing": true
-}

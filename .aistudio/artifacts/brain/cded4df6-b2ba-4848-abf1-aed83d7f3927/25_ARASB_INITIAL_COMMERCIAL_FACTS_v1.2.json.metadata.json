@@ -1,5 +1,0 @@
-{
-  "summary": "Canonical Commercial Facts JSON v1.2 (Mission 003 Knowledge Freeze) with explicit canonical_campaign_row_id (CMP-ROW-001..009), vehicle_id foreign keys, documented_disclosure_price_irr separated from approved_active_offer_price_irr (null), and ADR-0012 governance metadata.",
-  "updatedAt": "2026-11-03T21:35:00Z",
-  "userFacing": true
-}

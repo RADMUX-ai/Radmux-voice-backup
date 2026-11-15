@@ -1,5 +1,0 @@
-{
-  "summary": "Updated 20_VERCEL_SERVERLESS_BACKEND_PATTERN_FA.md clarifying the separation between outbox_events (domain event fanout) and outbox_jobs (leased background job execution) without implicit unverified triggers.",
-  "updatedAt": "2026-11-03T07:47:07.183569002Z",
-  "userFacing": true
-}

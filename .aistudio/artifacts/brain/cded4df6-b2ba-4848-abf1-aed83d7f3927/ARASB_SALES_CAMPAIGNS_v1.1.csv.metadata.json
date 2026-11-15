@@ -1,5 +1,0 @@
-{
-  "summary": "Canonical Sales Campaigns dataset v1.1 (27 rows: CMP-ROW-001 to CMP-ROW-027) with explicit vehicle_id foreign keys, RFC-4180 quoted notes fields, and normalized ADR-0012 four-dimensional governance enums.",
-  "updatedAt": "2026-11-03T21:30:00Z",
-  "userFacing": true
-}

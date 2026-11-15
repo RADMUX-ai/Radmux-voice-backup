@@ -1,5 +1,0 @@
-{
-  "summary": "Updated forensic audit report of bun.lock incorporating owner canonical lockfile approval (3c6967e1...), historical baseline traceability hash (b68bdcc6...), confirmed Vite 8.3.5 -> 8.3.6 change, unverified transitive differences, and frozen-lockfile CI mitigation.",
-  "updatedAt": "2026-11-06T11:25:42.936152640Z",
-  "userFacing": true
-}
