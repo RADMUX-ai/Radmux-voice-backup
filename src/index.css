@@ -1,31 +1,162 @@
 @import "tailwindcss";
 
+:root {
+  /* Apple-Grade Surface & Canvas Hierarchy */
+  --rmx-canvas-primary: #F5F5F7;
+  --rmx-canvas-secondary: #FAFAFC;
+  --rmx-surface-elevated: #FFFFFF;
+  --rmx-surface-subtle: #F2F3F7;
+  --rmx-surface-interactive: #EBEDF2;
+  --rmx-surface-glass: rgba(255, 255, 255, 0.84);
+
+  /* Text Hierarchy */
+  --rmx-text-primary: #111827;
+  --rmx-text-secondary: #4B5563;
+  --rmx-text-muted: #6B7280;
+  --rmx-text-disabled: #9CA3AF;
+
+  /* Primary Brand & Accent (Restrained Apple-Grade Blue) */
+  --rmx-accent-primary: #0066CC;
+  --rmx-accent-hover: #0052A3;
+  --rmx-accent-subtle: rgba(0, 102, 204, 0.08);
+  --rmx-accent-ring: rgba(0, 102, 204, 0.24);
+
+  /* Semantic Status Colors */
+  --rmx-success: #059669;
+  --rmx-success-bg: #ECFDF5;
+  --rmx-warning: #D97706;
+  --rmx-warning-bg: #FFFBEB;
+  --rmx-danger: #DC2626;
+  --rmx-danger-bg: #FEF2F2;
+  --rmx-info: #0284C7;
+  --rmx-info-bg: #F0F9FF;
+
+  /* Borders & Dividers */
+  --rmx-border-hairline: rgba(15, 23, 42, 0.08);
+  --rmx-border-strong: rgba(15, 23, 42, 0.14);
+
+  /* Shadows & Elevation */
+  --rmx-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --rmx-shadow-panel: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --rmx-shadow-floating: 0 12px 32px -4px rgba(15, 23, 42, 0.10), 0 4px 12px -2px rgba(15, 23, 42, 0.05);
+  --rmx-shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.18), 0 0 1px rgba(15, 23, 42, 0.12);
+
+  /* Radii */
+  --rmx-radius-sm: 8px;
+  --rmx-radius-md: 10px;
+  --rmx-radius-lg: 14px;
+  --rmx-radius-xl: 18px;
+
+  /* Easing */
+  --rmx-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 @layer base {
   html {
     direction: rtl;
     font-family:
       'Vazirmatn',
-      'IRANSansX',
-      'Estedad',
-      'Tahoma',
-      'Segoe UI',
+      'Plus Jakarta Sans',
       -apple-system,
       BlinkMacSystemFont,
+      'Segoe UI',
       sans-serif;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background-color: var(--rmx-canvas-primary);
+    color: var(--rmx-text-primary);
   }
 
   body {
     margin: 0;
-    background-color: #f8fafc;
-    color: #0f172a;
-    line-height: 1.7;
+    background-color: var(--rmx-canvas-primary);
+    color: var(--rmx-text-primary);
+    line-height: 1.65;
+    overflow-x: hidden;
   }
 
   code,
   pre,
+  .font-mono {
+    font-family:
+      'JetBrains Mono',
+      ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Monaco,
+      Consolas,
+      monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Refined keyboard focus ring */
+  *:focus-visible {
+    outline: 2px solid var(--rmx-accent-primary);
+    outline-offset: 1px;
+  }
+}
+
+/* Custom utility classes for RADMUX Design System */
+.rmx-surface {
+  background-color: var(--rmx-surface-elevated);
+  border: 1px solid var(--rmx-border-hairline);
+  box-shadow: var(--rmx-shadow-panel);
+}
+
+.rmx-glass-header {
+  background-color: var(--rmx-surface-glass);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid var(--rmx-border-hairline);
+}
+
+.rmx-hairline-b {
+  border-bottom: 1px solid var(--rmx-border-hairline);
+}
+
+.rmx-hairline-t {
+  border-top: 1px solid var(--rmx-border-hairline);
+}
+
+.rmx-hairline-l {
+  border-left: 1px solid var(--rmx-border-hairline);
+}
+
+.rmx-hairline-r {
+  border-right: 1px solid var(--rmx-border-hairline);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.26);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

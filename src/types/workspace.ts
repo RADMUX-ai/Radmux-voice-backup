@@ -21,6 +21,8 @@ export type OperatorNavKey =
   | 'widget'
   | 'voice'
   | 'team'
+  | 'analytics'
+  | 'integrations'
   | 'settings'
   | 'health'
   | 'identity';

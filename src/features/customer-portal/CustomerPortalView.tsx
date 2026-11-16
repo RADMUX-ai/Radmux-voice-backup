@@ -1,24 +1,22 @@
-import React, { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import {
-  Bell,
-  CheckCircle2,
-  FileText,
-  Headphones,
-  Home,
-  MessageSquare,
-  Mic,
-  MicOff,
-  PhoneCall,
-  Plus,
-  RefreshCw,
-  Search,
-  Send,
-  Shield,
   Sparkles,
-  Ticket,
-  UserCheck,
-  UserCog,
+  MessageSquare,
+  TicketCheck,
+  PhoneCall,
+  Bell,
+  User,
+  Home,
+  Send,
+  Plus,
+  CheckCircle2,
+  BookOpen,
+  ShieldCheck,
+  Clock,
+  Headphones,
+  ChevronLeft,
 } from 'lucide-react';
+import type { CustomerPortalNavKey } from '../../types/workspace.ts';
 import {
   createV1CustomerPortalConversation,
   createV1CustomerPortalTicket,
@@ -26,1696 +24,1514 @@ import {
   fetchV1CustomerPortalNotifications,
   fetchV1CustomerPortalOverview,
   fetchV1CustomerPortalTickets,
-  fetchV1CustomerPortalVoiceSessions,
   markV1CustomerPortalNotificationRead,
-  type PortalCallerSessionOptions,
   replyV1CustomerPortalTicket,
   sendV1CustomerPortalMessage,
-  sendV1CustomerPortalVoiceTurn,
-  startV1CustomerPortalVoiceSession,
+  sendV1VoiceTurn,
+  startV1VoiceSession,
   updateV1CustomerPortalConversationStatus,
   updateV1CustomerPortalProfile,
+  type PortalCallerSessionOptions,
   type V1ConversationServerDto,
   type V1CustomerPortalOverviewDto,
   type V1NotificationDto,
   type V1TicketServerDto,
   type V1VoiceSessionDto,
 } from '../../lib/api/v1-client.ts';
-import type { CustomerPortalNavKey } from '../../types/workspace.ts';
+import {
+  InlineFeedbackBanner,
+  ModalDialog,
+  StatusDotText,
+} from '../../design-system/components/Primitives.tsx';
 
-interface CustomerPortalViewProps {
-  readonly onSwitchToOperatorWorkspace: () => void;
-  readonly idToken?: string | null;
-  readonly initialTab?: CustomerPortalNavKey;
-}
-
-interface DemoCustomerIdentityPreset {
-  readonly key: string;
-  readonly labelFa: string;
-  readonly portalUid: string;
-  readonly customerId: string;
-  readonly email: string;
-  readonly fullName: string;
-  readonly phone: string;
-  readonly companyName: string;
-}
-
-const DEMO_CUSTOMER_PRESETS: readonly DemoCustomerIdentityPreset[] = [
-  {
-    key: 'cust_101',
-    labelFa: 'حاج محمود رضایی — باربری رضایی (مشتری ۱)',
-    portalUid: 'portal-customer-arasb-101',
-    customerId: 'cust-arasb-101',
-    email: 'portal.customer@arasbdiesel.com',
-    fullName: 'حاج محمود رضایی (باربری رضایی)',
-    phone: '09123456789',
-    companyName: 'باربری و حمل‌ونقل رضایی',
-  },
-  {
-    key: 'cust_102',
-    labelFa: 'مهندس کاظمی — شرکت پخش البرز (مشتری ۲ ایزوله)',
-    portalUid: 'portal-customer-arasb-202',
-    customerId: 'cust-arasb-102',
-    email: 'kazemi@alborzdist.ir',
-    fullName: 'مهندس سهراب کاظمی',
-    phone: '09121112233',
-    companyName: 'شرکت پخش سراسری البرز',
-  },
-];
-
-const QUICK_PROMPTS_FA: readonly {
-  readonly id: string;
-  readonly titleFa: string;
-  readonly queryFa: string;
+const PORTAL_NAV_ITEMS: readonly {
+  id: CustomerPortalNavKey;
+  labelFa: string;
+  icon: typeof Home;
 }[] = [
+  { id: 'home', labelFa: 'پیشخوان', icon: Home },
+  { id: 'ai_chat', labelFa: 'مشاور هوشمند', icon: Sparkles },
+  { id: 'conversations', labelFa: 'گفتگوهای من', icon: MessageSquare },
+  { id: 'tickets', labelFa: 'تیکت‌های من', icon: TicketCheck },
+  { id: 'voice', labelFa: 'تماس صوتی', icon: PhoneCall },
+  { id: 'notifications', labelFa: 'اعلان‌ها', icon: Bell },
+  { id: 'profile', labelFa: 'پروفایل و حریم خصوصی', icon: User },
+];
+
+const QUICK_TOPICS: readonly { title: string; prompt: string; category: string }[] = [
   {
-    id: 'qp-kama',
-    titleFa: 'مشخصات فنی و شرایط فروش کامیونت کاما ۶ تن',
-    queryFa: 'مشخصات فنی کامیونت کاما ۶ تن و شرایط بخشنامه فروش اقساطی آن چیست؟',
+    title: 'مشخصات فنی کامیونت کاما ۶ تن و ۹ تن',
+    prompt: 'لطفاً مشخصات فنی موتور، گیربکس و تناژ کامیونت کاما ۶ تن را توضیح دهید.',
+    category: 'مشخصات فنی خودرو',
   },
   {
-    id: 'qp-shayan',
-    titleFa: 'مشخصات کشنده شایان و گارانتی',
-    queryFa: 'کشنده شایان چه مشخصات فنی و شرایط گارانتی در ارس‌ب دیزل دارد؟',
+    title: 'شرایط گارانتی و شبکه خدمات پس از فروش',
+    prompt: 'مدت گارانتی محصولات آراسب دیزل چند سال یا چند کیلومتر است و شامل چه قطعاتی می‌شود؟',
+    category: 'گارانتی و خدمات',
   },
   {
-    id: 'qp-parts',
-    titleFa: 'استعلام قطعات اصلی و خدمات پس از فروش',
-    queryFa: 'چطور می‌توانم با شماره شاسی موجودی قطعات اصلی و نوبت تعمیرگاه بگیرم؟',
+    title: 'بخشنامه‌های فروش اقساطی و لیزینگ ناوگانی',
+    prompt: 'شرایط خرید اقساطی و مدارک لازم برای ثبت‌نام کامیونت کاما چیست؟',
+    category: 'فروش و لیزینگ',
   },
 ];
 
-const NAV_ITEMS: readonly {
-  readonly key: CustomerPortalNavKey;
-  readonly labelFa: string;
-  readonly icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  { key: 'home', labelFa: 'پیشخوان مشتری', icon: Home },
-  { key: 'ai_chat', labelFa: 'پشتیبانی هوشمند (AI)', icon: Sparkles },
-  { key: 'voice', labelFa: 'پشتیبانی صوتی', icon: Headphones },
-  { key: 'conversations', labelFa: 'گفتگوهای من', icon: MessageSquare },
-  { key: 'tickets', labelFa: 'تیکت‌های من', icon: Ticket },
-  { key: 'notifications', labelFa: 'اعلان‌ها', icon: Bell },
-  { key: 'profile', labelFa: 'پروفایل و حریم خصوصی', icon: UserCog },
-];
+export function CustomerPortalView(props: {
+  idToken?: string | null;
+  firebaseUserEmail?: string | null;
+  firebaseUserUid?: string | null;
+  onSwitchToOperatorWorkspace: () => void;
+}) {
+  const { idToken, firebaseUserEmail, firebaseUserUid } = props;
 
-export function CustomerPortalView({
-  onSwitchToOperatorWorkspace,
-  idToken,
-  initialTab = 'home',
-}: CustomerPortalViewProps) {
-  const [activeNav, setActiveNav] = useState<CustomerPortalNavKey>(initialTab);
-  const [selectedPresetKey, setSelectedPresetKey] = useState<string>(
-    DEMO_CUSTOMER_PRESETS[0].key,
+  const [activeNav, setActiveNav] = useState<CustomerPortalNavKey>('home');
+  const [portalIdentityKey, setPortalIdentityKey] = useState<'hosseini' | 'karimi'>(
+    'hosseini',
   );
-
-  const activePreset = useMemo(
-    () =>
-      DEMO_CUSTOMER_PRESETS.find((p) => p.key === selectedPresetKey) ??
-      DEMO_CUSTOMER_PRESETS[0],
-    [selectedPresetKey],
-  );
-
-  const sessionOptions: PortalCallerSessionOptions = useMemo(
-    () => ({
-      idToken,
-      portalUid: activePreset.portalUid,
-      customerId: activePreset.customerId,
-      email: activePreset.email,
-      fullName: activePreset.fullName,
-      phone: activePreset.phone,
-      companyName: activePreset.companyName,
-    }),
-    [idToken, activePreset],
-  );
-
   const [overview, setOverview] = useState<V1CustomerPortalOverviewDto | null>(null);
   const [conversations, setConversations] = useState<readonly V1ConversationServerDto[]>([]);
+  const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [tickets, setTickets] = useState<readonly V1TicketServerDto[]>([]);
+  const [selectedTicketId, setSelectedTicketId] = useState<string>('');
   const [notifications, setNotifications] = useState<readonly V1NotificationDto[]>([]);
-  const [voiceSessions, setVoiceSessions] = useState<readonly V1VoiceSessionDto[]>([]);
-
+  const [voiceSession, setVoiceSession] = useState<V1VoiceSessionDto | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [actionBusy, setActionBusy] = useState<boolean>(false);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [feedback, setFeedback] = useState<{
+    message: string;
+    tone: 'success' | 'warning' | 'danger' | 'info';
+  } | null>(null);
 
-  // Active selection states
-  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
-  const [conversationSearch, setConversationSearch] = useState<string>('');
-  const [newChatSubject, setNewChatSubject] = useState<string>(
-    'استعلام شرایط فروش و مشخصات فنی',
+  // Chat & Conversation inputs
+  const [newSubject, setNewSubject] = useState<string>('');
+  const [newMessage, setNewMessage] = useState<string>('');
+  const [replyText, setReplyText] = useState<string>('');
+
+  // Ticket creation modal & inputs
+  const [ticketModalOpen, setTicketModalOpen] = useState<boolean>(false);
+  const [ticketTitle, setTicketTitle] = useState<string>('');
+  const [ticketCategory, setTicketCategory] = useState<string>('price_inquiry');
+  const [ticketPriority, setTicketPriority] = useState<'low' | 'medium' | 'high' | 'critical'>(
+    'medium',
   );
-  const [chatMessageInput, setChatMessageInput] = useState<string>('');
+  const [ticketDescription, setTicketDescription] = useState<string>('');
+  const [ticketReplyText, setTicketReplyText] = useState<string>('');
 
-  // Ticket states
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
-  const [ticketTitleInput, setTicketTitleInput] = useState<string>('');
-  const [ticketDescInput, setTicketDescInput] = useState<string>('');
-  const [ticketCategoryInput, setTicketCategoryInput] = useState<string>('price_inquiry');
-  const [ticketPriorityInput, setTicketPriorityInput] = useState<string>('medium');
-  const [ticketReplyInput, setTicketReplyInput] = useState<string>('');
+  // Voice input
+  const [voiceSpokenText, setVoiceSpokenText] = useState<string>(
+    'سلام، شرایط گارانتی و سرویس‌های دوره‌ای کامیونت کاما ۶ تن چیست؟',
+  );
 
-  // Voice states
-  const [activeVoiceSession, setActiveVoiceSession] = useState<V1VoiceSessionDto | null>(null);
-  const [voiceSpokenInput, setVoiceSpokenInput] = useState<string>('');
-  const [isSimulatedMicListening, setIsSimulatedMicListening] = useState<boolean>(false);
-
-  // Profile states
+  // Profile form inputs
   const [profileFullName, setProfileFullName] = useState<string>('');
-  const [profileCompanyName, setProfileCompanyName] = useState<string>('');
+  const [profileCompany, setProfileCompany] = useState<string>('');
   const [profilePhone, setProfilePhone] = useState<string>('');
-  const [notifEmail, setNotifEmail] = useState<boolean>(true);
-  const [notifSms, setNotifSms] = useState<boolean>(true);
-  const [notifInApp, setNotifInApp] = useState<boolean>(true);
-  const [consentAiChat, setConsentAiChat] = useState<boolean>(true);
-  const [consentVoice, setConsentVoice] = useState<boolean>(true);
-  const [consentMarketing, setConsentMarketing] = useState<boolean>(false);
+  const [emailAlerts, setEmailAlerts] = useState<boolean>(true);
+  const [smsAlerts, setSmsAlerts] = useState<boolean>(true);
+  const [inAppAlerts, setInAppAlerts] = useState<boolean>(true);
+  const [aiStorageConsent, setAiStorageConsent] = useState<boolean>(true);
+  const [voiceStorageConsent, setVoiceStorageConsent] = useState<boolean>(true);
+  const [marketingConsent, setMarketingConsent] = useState<boolean>(false);
 
-  const loadPortalData = useCallback(async () => {
+  const callerOptions = useCallback((): PortalCallerSessionOptions => {
+    if (firebaseUserUid) {
+      return {
+        idToken,
+        portalUid: firebaseUserUid,
+        email: firebaseUserEmail ?? undefined,
+      };
+    }
+    if (portalIdentityKey === 'karimi') {
+      return {
+        idToken,
+        portalUid: 'portal-uid-karimi-102',
+        customerId: 'cust-arasb-102',
+        email: 'karimi@foolad-tarabar.ir',
+        fullName: 'حاج محمود کریمی',
+        phone: '09131112233',
+        companyName: 'شرکت حمل و نقل فولاد ترابر اصفهان',
+      };
+    }
+    return {
+      idToken,
+      portalUid: 'portal-uid-hosseini-101',
+      customerId: 'cust-arasb-101',
+      email: 'hosseini@zagros-logistics.ir',
+      fullName: 'مهندس رضا حسینی',
+      phone: '09121112233',
+      companyName: 'شرکت پخش سراسری زاگرس لجستیک',
+    };
+  }, [idToken, firebaseUserUid, firebaseUserEmail, portalIdentityKey]);
+
+  const refreshPortalData = useCallback(async () => {
     setLoading(true);
-    setErrorBanner(null);
     try {
-      const [ov, convs, tks, notifs, vSessions] = await Promise.all([
-        fetchV1CustomerPortalOverview(sessionOptions),
-        fetchV1CustomerPortalConversations(sessionOptions),
-        fetchV1CustomerPortalTickets(sessionOptions),
-        fetchV1CustomerPortalNotifications(sessionOptions),
-        fetchV1CustomerPortalVoiceSessions(sessionOptions),
+      const opts = callerOptions();
+      const [ov, convs, tcks, notifs] = await Promise.all([
+        fetchV1CustomerPortalOverview(opts),
+        fetchV1CustomerPortalConversations(opts),
+        fetchV1CustomerPortalTickets(opts),
+        fetchV1CustomerPortalNotifications(opts),
       ]);
       setOverview(ov);
       setConversations(convs);
-      setTickets(tks);
+      setTickets(tcks);
       setNotifications(notifs);
-      setVoiceSessions(vSessions);
 
       if (convs.length > 0) {
-        setSelectedConversationId((prev) =>
+        setSelectedConvId((prev) =>
           prev && convs.some((c) => c.id === prev) ? prev : convs[0].id,
         );
       } else {
-        setSelectedConversationId(null);
+        setSelectedConvId('');
       }
 
-      if (tks.length > 0) {
+      if (tcks.length > 0) {
         setSelectedTicketId((prev) =>
-          prev && tks.some((t) => t.id === prev) ? prev : tks[0].id,
+          prev && tcks.some((t) => t.id === prev) ? prev : tcks[0].id,
         );
       } else {
-        setSelectedTicketId(null);
+        setSelectedTicketId('');
       }
 
-      if (vSessions.length > 0) {
-        setActiveVoiceSession((prev) =>
-          prev && vSessions.some((v) => v.id === prev.id) ? prev : vSessions[0],
-        );
-      } else {
-        setActiveVoiceSession(null);
-      }
-
-      // Sync profile inputs
       setProfileFullName(ov.account.fullName);
-      setProfileCompanyName(ov.account.companyName);
+      setProfileCompany(ov.account.companyName);
       setProfilePhone(ov.account.phone);
-      setNotifEmail(ov.account.notificationPreferences.emailAlerts);
-      setNotifSms(ov.account.notificationPreferences.smsAlerts);
-      setNotifInApp(ov.account.notificationPreferences.inAppAlerts);
-      setConsentAiChat(ov.account.consentPreferences.aiConversationStorage);
-      setConsentVoice(ov.account.consentPreferences.voiceTranscriptStorage);
-      setConsentMarketing(ov.account.consentPreferences.marketingFollowup);
+      setEmailAlerts(ov.account.notificationPreferences.emailAlerts);
+      setSmsAlerts(ov.account.notificationPreferences.smsAlerts);
+      setInAppAlerts(ov.account.notificationPreferences.inAppAlerts);
+      setAiStorageConsent(ov.account.consentPreferences.aiConversationStorage);
+      setVoiceStorageConsent(ov.account.consentPreferences.voiceTranscriptStorage);
+      setMarketingConsent(ov.account.consentPreferences.marketingFollowup);
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : 'خطا در بارگذاری اطلاعات پرتال مشتریان',
-      );
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در بارگذاری اطلاعات حساب کاربری',
+      });
     } finally {
       setLoading(false);
     }
-  }, [sessionOptions]);
+  }, [callerOptions]);
 
   useEffect(() => {
-    void loadPortalData();
-  }, [loadPortalData]);
+    void refreshPortalData();
+  }, [refreshPortalData]);
 
-  const selectedConversation = useMemo(
-    () =>
-      conversations.find((c) => c.id === selectedConversationId) ??
-      conversations[0] ??
-      null,
-    [conversations, selectedConversationId],
-  );
+  const activeConversation =
+    conversations.find((c) => c.id === selectedConvId) ?? conversations[0] ?? null;
 
-  const selectedTicket = useMemo(
-    () => tickets.find((t) => t.id === selectedTicketId) ?? tickets[0] ?? null,
-    [tickets, selectedTicketId],
-  );
+  const activeTicket =
+    tickets.find((t) => t.id === selectedTicketId) ?? tickets[0] ?? null;
 
-  const filteredConversations = useMemo(() => {
-    const q = conversationSearch.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter(
-      (c) =>
-        c.subject.toLowerCase().includes(q) ||
-        c.code.toLowerCase().includes(q) ||
-        c.lastMessagePreview.toLowerCase().includes(q),
-    );
-  }, [conversations, conversationSearch]);
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
-  const unreadNotificationsCount = useMemo(
-    () => notifications.filter((n) => !n.isRead).length,
-    [notifications],
-  );
-
-  const handleStartNewConversation = async (initialText?: string) => {
-    const msg = (initialText ?? chatMessageInput).trim();
-    if (!msg) return;
-    setActionBusy(true);
-    setErrorBanner(null);
-    setSuccessBanner(null);
+  const handleStartConversation = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newSubject.trim() || !newMessage.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
     try {
-      const created = await createV1CustomerPortalConversation(
+      const res = await createV1CustomerPortalConversation(
         {
-          subject: newChatSubject.trim() || msg.slice(0, 50),
-          initialMessage: msg,
+          subject: newSubject.trim(),
+          initialMessage: newMessage.trim(),
           priority: 'normal',
         },
-        sessionOptions,
+        callerOptions(),
       );
-      setChatMessageInput('');
-      await loadPortalData();
-      setSelectedConversationId(created.conversation.id);
-      setSuccessBanner('گفتگوی شما ثبت شد و پاسخ مستند دستیار هوشمند دریافت گردید.');
+      setNewSubject('');
+      setNewMessage('');
+      await refreshPortalData();
+      setSelectedConvId(res.conversation.id);
+      setActiveNav('conversations');
+      setFeedback({
+        tone: 'success',
+        message: `گفتگوی شما ثبت شد و پاسخ مشاور هوشمند دریافت گردید.`,
+      });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در شروع گفتگو');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ثبت گفتگو',
+      });
     } finally {
-      setActionBusy(false);
+      setBusy(false);
     }
   };
 
-  const handleSendPortalChatMessage = async (e: FormEvent) => {
+  const handleSendConversationReply = async (e: FormEvent) => {
     e.preventDefault();
-    const text = chatMessageInput.trim();
-    if (!text || actionBusy) return;
-
-    if (!selectedConversation) {
-      await handleStartNewConversation(text);
-      return;
-    }
-
-    setActionBusy(true);
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    if (!activeConversation || !replyText.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
     try {
-      const res = await sendV1CustomerPortalMessage(
+      await sendV1CustomerPortalMessage(
         {
-          conversationId: selectedConversation.id,
-          body: text,
+          conversationId: activeConversation.id,
+          body: replyText.trim(),
         },
-        sessionOptions,
+        callerOptions(),
       );
-      setChatMessageInput('');
-      setConversations((prev) =>
-        prev.map((c) => (c.id === res.conversation.id ? res.conversation : c)),
-      );
-      await loadPortalData();
+      setReplyText('');
+      await refreshPortalData();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در ارسال پیام');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ارسال پیام',
+      });
     } finally {
-      setActionBusy(false);
+      setBusy(false);
     }
   };
 
-  const handleRequestHumanHandoff = async (conversationId: string) => {
-    setActionBusy(true);
-    setErrorBanner(null);
-    setSuccessBanner(null);
+  const handleRequestHandoff = async () => {
+    if (!activeConversation || busy) return;
+    setBusy(true);
+    setFeedback(null);
     try {
       await updateV1CustomerPortalConversationStatus(
         {
-          conversationId,
+          conversationId: activeConversation.id,
           action: 'request_human_handoff',
-          reason: 'درخواست مستقیم مشتری از پرتال برای اتصال به کارشناس فروش/فنی',
+          reason: 'درخواست مستقیم مشتری از درگاه مشتریان جهت گفتگو با کارشناس فروش',
         },
-        sessionOptions,
+        callerOptions(),
       );
-      await loadPortalData();
-      setSuccessBanner(
-        'درخواست اتصال به کارشناس انسانی ثبت شد و در صندوق ورودی اپراتورها در اولویت قرار گرفت.',
-      );
+      await refreshPortalData();
+      setFeedback({
+        tone: 'info',
+        message: 'درخواست شما به واحد فروش ارجاع شد و کارشناس مربوطه به‌زودی پاسخ خواهد داد.',
+      });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در ثبت درخواست کارشناس');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ثبت درخواست کارشناس',
+      });
     } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleMarkConversationResolved = async (conversationId: string) => {
-    setActionBusy(true);
-    setErrorBanner(null);
-    try {
-      await updateV1CustomerPortalConversationStatus(
-        {
-          conversationId,
-          action: 'mark_resolved',
-        },
-        sessionOptions,
-      );
-      await loadPortalData();
-      setSuccessBanner('گفتگو با موفقیت به وضعیت «حل‌شده» تغییر یافت.');
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در بستن گفتگو');
-    } finally {
-      setActionBusy(false);
+      setBusy(false);
     }
   };
 
   const handleCreateTicket = async (e: FormEvent) => {
     e.preventDefault();
-    if (!ticketTitleInput.trim() || !ticketDescInput.trim() || actionBusy) return;
-    setActionBusy(true);
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    if (!ticketTitle.trim() || !ticketDescription.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
     try {
       const created = await createV1CustomerPortalTicket(
         {
-          title: ticketTitleInput.trim(),
-          description: ticketDescInput.trim(),
-          category: ticketCategoryInput,
-          priority: ticketPriorityInput,
-          linkedConversationId: selectedConversation?.id ?? null,
+          title: ticketTitle.trim(),
+          description: ticketDescription.trim(),
+          category: ticketCategory,
+          priority: ticketPriority,
         },
-        sessionOptions,
+        callerOptions(),
       );
-      setTicketTitleInput('');
-      setTicketDescInput('');
-      await loadPortalData();
+      setTicketTitle('');
+      setTicketDescription('');
+      setTicketModalOpen(false);
+      await refreshPortalData();
       setSelectedTicketId(created.id);
-      setSuccessBanner(`تیکت پشتیبانی با کد رهگیری ${created.ticketCode} ثبت گردید.`);
+      setActiveNav('tickets');
+      setFeedback({
+        tone: 'success',
+        message: `تیکت شما با شماره پیگیری ${created.ticketCode} ثبت گردید.`,
+      });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در ثبت تیکت');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ثبت تیکت',
+      });
     } finally {
-      setActionBusy(false);
+      setBusy(false);
     }
   };
 
   const handleReplyTicket = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedTicket || !ticketReplyInput.trim() || actionBusy) return;
-    setActionBusy(true);
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    if (!activeTicket || !ticketReplyText.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
     try {
       await replyV1CustomerPortalTicket(
         {
-          ticketId: selectedTicket.id,
-          commentBody: ticketReplyInput.trim(),
-          reopenIfResolved: true,
+          ticketId: activeTicket.id,
+          commentBody: ticketReplyText.trim(),
         },
-        sessionOptions,
+        callerOptions(),
       );
-      setTicketReplyInput('');
-      await loadPortalData();
-      setSuccessBanner('پاسخ شما در پرونده تیکت ثبت شد و به کارشناس مربوطه اطلاع داده شد.');
+      setTicketReplyText('');
+      await refreshPortalData();
+      setFeedback({
+        tone: 'success',
+        message: 'پاسخ شما در پرونده تیکت ثبت شد.',
+      });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در ثبت پاسخ تیکت');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ارسال پاسخ تیکت',
+      });
     } finally {
-      setActionBusy(false);
+      setBusy(false);
     }
   };
 
-  const handleStartVoiceCall = async () => {
-    setActionBusy(true);
-    setErrorBanner(null);
+  const handleStartPortalVoice = async () => {
+    setBusy(true);
+    setFeedback(null);
     try {
-      const session = await startV1CustomerPortalVoiceSession(sessionOptions);
-      setActiveVoiceSession(session);
-      await loadPortalData();
-      setSuccessBanner('نشست صوتی هوشمند آغاز شد. می‌توانید عبارت صوتی خود را ارسال کنید.');
+      const sess = await startV1VoiceSession(
+        {
+          customerName: overview?.account.fullName || 'مشتری درگاه آراسب دیزل',
+          customerPhone: overview?.account.phone || '09121112233',
+          direction: 'inbound',
+        },
+        idToken,
+      );
+      setVoiceSession(sess);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در شروع تماس صوتی');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در شروع تماس صوتی',
+      });
     } finally {
-      setActionBusy(false);
+      setBusy(false);
     }
   };
 
-  const handleSendVoiceTurn = async (e: FormEvent) => {
+  const handleSendPortalVoiceTurn = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeVoiceSession || !voiceSpokenInput.trim() || actionBusy) return;
-    setActionBusy(true);
-    setErrorBanner(null);
+    if (!voiceSession || !voiceSpokenText.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
     try {
-      const res = await sendV1CustomerPortalVoiceTurn(
+      const res = await sendV1VoiceTurn(
         {
-          sessionId: activeVoiceSession.id,
-          spokenText: voiceSpokenInput.trim(),
+          sessionId: voiceSession.id,
+          spokenText: voiceSpokenText.trim(),
         },
-        sessionOptions,
+        idToken,
       );
-      setVoiceSpokenInput('');
-      setActiveVoiceSession(res.session);
-      await loadPortalData();
+      setVoiceSession(res.session);
+      setVoiceSpokenText('');
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در ارسال نوبت صوتی');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ارسال پیام صوتی',
+      });
     } finally {
-      setActionBusy(false);
+      setBusy(false);
     }
   };
 
-  const handleEndVoiceCall = async () => {
-    if (!activeVoiceSession || actionBusy) return;
-    setActionBusy(true);
+  const handleMarkNotificationRead = async (id: string | 'all') => {
     try {
-      const res = await sendV1CustomerPortalVoiceTurn(
-        {
-          sessionId: activeVoiceSession.id,
-          spokenText: '',
-          endSession: true,
-        },
-        sessionOptions,
-      );
-      setActiveVoiceSession(res.session);
-      await loadPortalData();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در پایان تماس صوتی');
-    } finally {
-      setActionBusy(false);
+      await markV1CustomerPortalNotificationRead(id, callerOptions());
+      await refreshPortalData();
+    } catch {
+      // ignore
     }
   };
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
-    setActionBusy(true);
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
     try {
       await updateV1CustomerPortalProfile(
         {
           fullName: profileFullName.trim(),
-          companyName: profileCompanyName.trim(),
+          companyName: profileCompany.trim(),
           phone: profilePhone.trim(),
           notificationPreferences: {
-            emailAlerts: notifEmail,
-            smsAlerts: notifSms,
-            inAppAlerts: notifInApp,
+            emailAlerts,
+            smsAlerts,
+            inAppAlerts,
           },
           consentPreferences: {
-            aiConversationStorage: consentAiChat,
-            voiceTranscriptStorage: consentVoice,
-            marketingFollowup: consentMarketing,
+            aiConversationStorage: aiStorageConsent,
+            voiceTranscriptStorage: voiceStorageConsent,
+            marketingFollowup: marketingConsent,
           },
         },
-        sessionOptions,
+        callerOptions(),
       );
-      await loadPortalData();
-      setSuccessBanner('اطلاعات پروفایل و تنظیمات حریم خصوصی شما با موفقیت ذخیره شد.');
+      await refreshPortalData();
+      setFeedback({
+        tone: 'success',
+        message: 'اطلاعات پروفایل و تنظیمات حریم خصوصی شما ذخیره شد.',
+      });
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در ذخیره پروفایل');
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ذخیره پروفایل',
+      });
     } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleMarkNotificationsRead = async (id: string | 'all') => {
-    try {
-      await markV1CustomerPortalNotificationRead(id, sessionOptions);
-      await loadPortalData();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'خطا در بروزرسانی اعلان‌ها');
+      setBusy(false);
     }
   };
 
   return (
     <div
-      data-testid="customer-portal-view"
-      dir="rtl"
-      className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-6"
+      data-testid="customer-portal-application"
+      className="min-h-screen bg-[#FAFAFC] text-slate-900"
     >
-      {/* Top Customer Portal Identity & Brand Header */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 text-white shadow-sm">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-teal-500/40 bg-teal-950/80 px-2.5 py-1 text-xs font-semibold text-teal-300">
-                <span className="h-2 w-2 rounded-full bg-teal-400" />
-                <span>Application B — پرتال اختصاصی مشتریان رادموکس × ارس‌ب دیزل</span>
-              </span>
-              {overview && (
-                <span className="rounded-md bg-slate-800 px-2.5 py-1 font-mono text-[11px] text-slate-300">
-                  Customer ID: {overview.customer.id}
-                </span>
-              )}
+      {/* Consumer-Friendly Portal Header */}
+      <header className="bg-white/90 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-20">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-2xl bg-[#0066CC] text-white flex items-center justify-center shadow-xs">
+              <Headphones className="w-4 h-4" />
             </div>
-            <h2 className="mt-2 text-lg font-bold sm:text-xl">
-              {overview?.tenantDisplayNameFa ?? 'گروه صنعتی و خودرویی ارس‌ب دیزل'} — میز خدمت و پشتیبانی هوشمند مشتری
-            </h2>
-            <p className="mt-1 text-xs text-slate-300 sm:text-sm">
-              دسترسی یکپارچه به دستیار هوشمند فروش و فنی، تماس صوتی تحت وب، تاریخچه گفتگوها و پیگیری تیکت‌ها با ایزولاسیون کامل امنیتی
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Customer Account Switcher for verifying multi-customer isolation */}
-            <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-1.5">
-              <UserCheck className="h-4 w-4 text-teal-400" />
-              <label htmlFor="portal-customer-switcher" className="sr-only">
-                حساب مشتری فعال
-              </label>
-              <select
-                id="portal-customer-switcher"
-                data-testid="portal-customer-switcher"
-                aria-label="حساب مشتری فعال در پرتال"
-                value={selectedPresetKey}
-                onChange={(e) => setSelectedPresetKey(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-white focus:outline-none"
-              >
-                {DEMO_CUSTOMER_PRESETS.map((preset) => (
-                  <option key={preset.key} value={preset.key} className="text-slate-900">
-                    {preset.labelFa}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void loadPortalData()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>همگام‌سازی</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onSwitchToOperatorWorkspace}
-              className="rounded-lg border border-teal-500/50 bg-teal-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-500"
-            >
-              بازگشت به کنسول اپراتور (App A)
-            </button>
-          </div>
-        </div>
-
-        {/* Navigation Bar */}
-        <nav
-          aria-label="ناوبری پرتال مشتریان"
-          className="mt-5 flex flex-wrap gap-1.5 border-t border-slate-800 pt-4"
-        >
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeNav === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                data-testid={`portal-nav-${item.key}`}
-                onClick={() => {
-                  setActiveNav(item.key);
-                  setErrorBanner(null);
-                  setSuccessBanner(null);
-                }}
-                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
-                  isActive
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{item.labelFa}</span>
-                {item.key === 'notifications' && unreadNotificationsCount > 0 && (
-                  <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-black text-white tabular-nums">
-                    {unreadNotificationsCount}
-                  </span>
-                )}
-                {item.key === 'conversations' && conversations.length > 0 && (
-                  <span className="rounded-md bg-slate-700/80 px-1.5 py-0.2 text-[10px] text-slate-200 tabular-nums">
-                    {conversations.length}
-                  </span>
-                )}
-                {item.key === 'tickets' && tickets.length > 0 && (
-                  <span className="rounded-md bg-slate-700/80 px-1.5 py-0.2 text-[10px] text-slate-200 tabular-nums">
-                    {tickets.length}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
-      {/* Status Alerts */}
-      {errorBanner && (
-        <div
-          role="alert"
-          className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-800"
-        >
-          {errorBanner}
-        </div>
-      )}
-      {successBanner && (
-        <div
-          role="status"
-          className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-semibold text-emerald-900"
-        >
-          {successBanner}
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* TAB 1: HOME (Customer Dashboard) */}
-      {/* ===================================================================== */}
-      {activeNav === 'home' && overview && (
-        <div className="space-y-6">
-          {/* KPI Summary Cards */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>گفتگوهای فعال من</span>
-                <MessageSquare className="h-4 w-4 text-teal-600" />
-              </div>
-              <div className="mt-2 text-2xl font-black text-slate-900 tabular-nums">
-                {overview.stats.activeConversationsCount}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                متصل به دستیار هوشمند و کارشناسان فروش
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>تیکت‌های باز در جریان</span>
-                <Ticket className="h-4 w-4 text-amber-600" />
-              </div>
-              <div className="mt-2 text-2xl font-black text-slate-900 tabular-nums">
-                {overview.stats.openTicketsCount}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                در حال بررسی توسط واحد فروش و خدمات
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>درخواست‌های تکمیل‌شده</span>
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              </div>
-              <div className="mt-2 text-2xl font-black text-slate-900 tabular-nums">
-                {overview.stats.resolvedTicketsCount}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">تیکت‌های پاسخ‌داده‌شده</div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>اعلان‌های خوانده‌نشده</span>
-                <Bell className="h-4 w-4 text-rose-600" />
-              </div>
-              <div className="mt-2 text-2xl font-black text-slate-900 tabular-nums">
-                {overview.stats.unreadNotificationsCount}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">بروزرسانی‌های پرونده و تیکت</div>
+            <div>
+              <h1 className="text-sm sm:text-base font-semibold text-slate-900">
+                {overview?.tenantDisplayNameFa || 'گروه خودرویی آراسب دیزل'}
+              </h1>
+              <p className="text-[11px] text-slate-500">
+                درگاه خدمات مشتریان، پیگیری سفارشات و مشاوره هوشمند
+              </p>
             </div>
           </div>
 
-          {/* Quick Actions + Customer Info */}
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-            <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">
-                  شروع سریع مشاوره هوشمند بر اساس اسناد رسمی ارس‌ب دیزل
-                </h3>
+          <div className="flex items-center gap-2.5">
+            {!firebaseUserUid ? (
+              <div className="flex items-center gap-1.5 text-xs">
+                <label htmlFor="portal-identity-switcher" className="text-slate-400 hidden sm:inline">
+                  حساب مشتری:
+                </label>
+                <select
+                  id="portal-identity-switcher"
+                  data-testid="portal-identity-switcher"
+                  value={portalIdentityKey}
+                  onChange={(e) =>
+                    setPortalIdentityKey(e.target.value as 'hosseini' | 'karimi')
+                  }
+                  className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-[#0066CC] focus:outline-none"
+                >
+                  <option value="hosseini">مهندس رضا حسینی (زاگرس لجستیک)</option>
+                  <option value="karimi">حاج محمود کریمی (فولاد ترابر)</option>
+                </select>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Clean Consumer Navigation Bar */}
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 border-t border-slate-100">
+          <nav
+            aria-label="منوی درگاه مشتری"
+            className="flex items-center gap-1 overflow-x-auto py-2"
+          >
+            {PORTAL_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeNav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`portal-nav-${item.id}`}
+                  onClick={() => setActiveNav(item.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-[#0066CC] text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.labelFa}</span>
+                  {item.id === 'notifications' && unreadCount > 0 ? (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                        isActive
+                          ? 'bg-white text-[#0066CC]'
+                          : 'bg-[#0066CC] text-white'
+                      }`}
+                    >
+                      {unreadCount}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {feedback ? (
+          <InlineFeedbackBanner
+            message={feedback.message}
+            tone={feedback.tone}
+            onDismiss={() => setFeedback(null)}
+          />
+        ) : null}
+
+        {loading && !overview ? (
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-xs text-slate-500">
+            در حال آماده‌سازی درگاه اختصاصی شما...
+          </div>
+        ) : null}
+
+        {/* TAB 1: HOME DASHBOARD */}
+        {activeNav === 'home' && overview ? (
+          <div className="space-y-6" data-testid="portal-home-section">
+            {/* Welcoming Hero Card */}
+            <section className="bg-white rounded-2xl border border-slate-200/80 p-6 sm:p-8 shadow-2xs flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+              <div className="space-y-2 max-w-xl">
+                <StatusDotText label="حساب کاربری تاییدشده" tone="success" />
+                <h2 className="text-xl sm:text-2xl font-semibold text-slate-900">
+                  سلام، {overview.account.fullName}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+                  به درگاه اختصاصی مشتریان {overview.tenantDisplayNameFa} خوش آمدید. از این بخش
+                  می‌توانید به‌صورت مستقیم با مشاور هوشمند گفتگو کنید، تیکت‌های خود را پیگیری
+                  نمایید یا درخواست تماس کارشناس فروش ثبت کنید.
+                </p>
+                <div className="pt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
+                  <span>{overview.account.companyName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>ساعات پاسخگویی: {overview.workingHoursFa}</span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setActiveNav('ai_chat')}
-                  className="text-xs font-bold text-teal-700 hover:underline"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
                 >
-                  ورود به اتاق گفتگو ←
+                  <Sparkles className="w-4 h-4" />
+                  <span>شروع گفتگو با مشاور هوشمند</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTicketModalOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-slate-500" />
+                  <span>ثبت تیکت جدید</span>
                 </button>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {QUICK_PROMPTS_FA.map((qp) => (
-                  <button
-                    key={qp.id}
-                    type="button"
-                    onClick={() => {
-                      setChatMessageInput(qp.queryFa);
-                      setActiveNav('ai_chat');
-                    }}
-                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-right transition hover:border-teal-600 hover:bg-teal-50/30"
-                  >
-                    <div className="text-xs font-bold text-slate-900">{qp.titleFa}</div>
-                    <div className="mt-2 text-[11px] text-slate-600 line-clamp-2">
-                      {qp.queryFa}
-                    </div>
-                  </button>
-                ))}
-              </div>
+            </section>
 
-              {/* Recent Conversations */}
-              <div className="border-t border-slate-100 pt-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className="text-xs font-bold text-slate-800">آخرین گفتگوهای من</h4>
+            {/* Quick Summary Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                {
+                  label: 'گفتگوهای فعال من',
+                  value: overview.stats.activeConversationsCount,
+                  sub: 'پاسخگویی برخط',
+                  onClick: () => setActiveNav('conversations'),
+                },
+                {
+                  label: 'تیکت‌های در حال پیگیری',
+                  value: overview.stats.openTicketsCount,
+                  sub: 'در صف کارشناسان',
+                  onClick: () => setActiveNav('tickets'),
+                },
+                {
+                  label: 'تیکت‌های تکمیل‌شده',
+                  value: overview.stats.resolvedTicketsCount,
+                  sub: 'پرونده‌های مختومه',
+                  onClick: () => setActiveNav('tickets'),
+                },
+                {
+                  label: 'اعلان‌های جدید',
+                  value: overview.stats.unreadNotificationsCount,
+                  sub: 'پیام‌های سیستم و کارشناس',
+                  onClick: () => setActiveNav('notifications'),
+                },
+              ].map((stat) => (
+                <button
+                  key={stat.label}
+                  type="button"
+                  onClick={stat.onClick}
+                  className="bg-white rounded-2xl border border-slate-200/80 p-5 text-right hover:border-[#0066CC]/40 transition-colors cursor-pointer shadow-2xs"
+                >
+                  <span className="text-xs text-slate-500">{stat.label}</span>
+                  <div className="text-2xl font-semibold text-slate-900 mt-1.5 tabular-nums">
+                    {stat.value}
+                  </div>
+                  <span className="text-[11px] text-slate-400 mt-1 block">{stat.sub}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Recent Conversations & Recent Tickets */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
+                <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-900">آخرین گفتگوهای من</h3>
                   <button
                     type="button"
                     onClick={() => setActiveNav('conversations')}
-                    className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    className="text-xs font-medium text-[#0066CC] hover:underline cursor-pointer"
                   >
-                    مشاهده همه ({conversations.length})
+                    مشاهده همه
                   </button>
                 </div>
                 {conversations.length === 0 ? (
-                  <p className="text-xs text-slate-500">هنوز گفتگویی برای این حساب ثبت نشده است.</p>
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    هنوز گفتگویی ثبت نکرده‌اید.
+                  </div>
                 ) : (
-                  <div className="space-y-2">
-                    {conversations.slice(0, 3).map((conv) => (
-                      <div
-                        key={conv.id}
-                        className="flex items-center justify-between rounded-lg border border-slate-200 p-3 hover:bg-slate-50"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-[11px] text-slate-500">
-                              {conv.code}
-                            </span>
-                            <span className="text-xs font-bold text-slate-900">
-                              {conv.subject}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs text-slate-600 line-clamp-1">
-                            {conv.lastMessagePreview}
-                          </p>
-                        </div>
+                  <ul className="divide-y divide-slate-100 text-xs">
+                    {conversations.slice(0, 3).map((c) => (
+                      <li key={c.id}>
                         <button
                           type="button"
                           onClick={() => {
-                            setSelectedConversationId(conv.id);
+                            setSelectedConvId(c.id);
                             setActiveNav('conversations');
                           }}
-                          className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          className="w-full text-right px-5 py-4 hover:bg-slate-50/80 transition-colors flex items-center justify-between gap-3 cursor-pointer"
                         >
-                          باز کردن
+                          <div className="space-y-1 min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{c.subject}</p>
+                            <p className="text-slate-500 line-clamp-1">{c.lastMessagePreview}</p>
+                          </div>
+                          <ChevronLeft className="w-4 h-4 text-slate-400 shrink-0" />
                         </button>
-                      </div>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 )}
-              </div>
-            </div>
+              </section>
 
-            {/* Customer Profile Summary Card */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">پرونده تجاری شما در ارس‌ب دیزل</h3>
-                <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 border border-emerald-200">
-                  تأییدشده
-                </span>
-              </div>
-              <dl className="space-y-2.5 text-xs">
-                <div className="flex justify-between border-b border-slate-100 pb-2">
-                  <dt className="text-slate-500">نام و نام خانوادگی:</dt>
-                  <dd className="font-bold text-slate-900">{overview.account.fullName}</dd>
-                </div>
-                <div className="flex justify-between border-b border-slate-100 pb-2">
-                  <dt className="text-slate-500">شرکت / ناوگان:</dt>
-                  <dd className="font-semibold text-slate-800">
-                    {overview.account.companyName || '—'}
-                  </dd>
-                </div>
-                <div className="flex justify-between border-b border-slate-100 pb-2">
-                  <dt className="text-slate-500">شماره همراه:</dt>
-                  <dd className="font-mono text-slate-800" dir="ltr">
-                    {overview.account.phone}
-                  </dd>
-                </div>
-                <div className="flex justify-between border-b border-slate-100 pb-2">
-                  <dt className="text-slate-500">محصول مورد علاقه:</dt>
-                  <dd className="font-semibold text-teal-800">
-                    {overview.customer.interestedProduct}
-                  </dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">کارشناس پرونده:</dt>
-                  <dd className="font-semibold text-slate-800">
-                    {overview.customer.assignedOwnerName}
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600 space-y-1 border border-slate-200">
-                <div className="font-bold text-slate-800">ساعات پاسخگویی مستقیم:</div>
-                <div>{overview.workingHoursFa}</div>
-                <div dir="ltr" className="font-mono text-slate-700">
-                  {overview.supportPhone}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* TAB 2: AI SUPPORT CHAT (`ai_chat`) */}
-      {/* ===================================================================== */}
-      {activeNav === 'ai_chat' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          {/* Left/Main Chat Thread */}
-          <div className="lg:col-span-2 flex flex-col rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  {selectedConversation
-                    ? `گفتگوی فعال: ${selectedConversation.subject} (${selectedConversation.code})`
-                    : 'شروع گفتگوی جدید با دستیار هوشمند ارس‌ب دیزل'}
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  پاسخ‌ها مستقیماً با استناد به پایگاه دانش رسمی (RAG) و سیاست عدم اعلام قیمت تاییدنشده تولید می‌شوند.
-                </p>
-              </div>
-              {selectedConversation && (
-                <div className="flex items-center gap-2">
+              <section className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
+                <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-900">تیکت‌های پشتیبانی من</h3>
                   <button
                     type="button"
-                    disabled={actionBusy}
-                    onClick={() => void handleRequestHumanHandoff(selectedConversation.id)}
-                    className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                    onClick={() => setActiveNav('tickets')}
+                    className="text-xs font-medium text-[#0066CC] hover:underline cursor-pointer"
                   >
-                    اتصال به کارشناس انسانی
+                    مشاهده همه
                   </button>
+                </div>
+                {tickets.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    هیچ تیکتی ثبت نشده است.
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-slate-100 text-xs">
+                    {tickets.slice(0, 3).map((t) => (
+                      <li key={t.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTicketId(t.id);
+                            setActiveNav('tickets');
+                          }}
+                          className="w-full text-right px-5 py-4 hover:bg-slate-50/80 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <code dir="ltr" className="font-mono text-slate-500">
+                                {t.ticketCode}
+                              </code>
+                              <span className="font-semibold text-slate-900 truncate">
+                                {t.title}
+                              </span>
+                            </div>
+                            <p className="text-slate-500 line-clamp-1">{t.description}</p>
+                          </div>
+                          <StatusDotText
+                            label={t.status === 'resolved' ? 'حل‌شده' : 'در حال پیگیری'}
+                            tone={t.status === 'resolved' ? 'success' : 'brand'}
+                          />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+
+            {/* Helpful Topics */}
+            <section className="space-y-3">
+              <h3 className="text-xs font-semibold text-slate-500 px-1">
+                پرسش‌های پرتکرار و راهنمای سریع خرید
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {QUICK_TOPICS.map((item) => (
                   <button
+                    key={item.title}
                     type="button"
                     onClick={() => {
-                      setTicketTitleInput(`پیگیری گفتگو: ${selectedConversation.subject}`);
-                      setTicketDescInput(
-                        `درخواست بررسی تخصصی پیرو گفتگوی ${selectedConversation.code}`,
-                      );
-                      setActiveNav('tickets');
+                      setNewSubject(item.title);
+                      setNewMessage(item.prompt);
+                      setActiveNav('ai_chat');
                     }}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    className="bg-white rounded-2xl border border-slate-200/80 p-5 text-right hover:border-[#0066CC]/40 transition-all cursor-pointer space-y-2 shadow-2xs"
                   >
-                    ثبت تیکت از این گفتگو
+                    <span className="text-[11px] font-medium text-[#0066CC]">
+                      {item.category}
+                    </span>
+                    <h4 className="text-xs sm:text-sm font-semibold text-slate-900">
+                      {item.title}
+                    </h4>
+                    <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">
+                      {item.prompt}
+                    </p>
                   </button>
-                </div>
-              )}
+                ))}
+              </div>
+            </section>
+          </div>
+        ) : null}
+
+        {/* TAB 2: AI CHAT & NEW CONVERSATION */}
+        {activeNav === 'ai_chat' ? (
+          <div
+            className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200/80 p-6 sm:p-8 shadow-2xs space-y-6"
+            data-testid="portal-ai-chat-section"
+          >
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0066CC]">
+                <Sparkles className="w-4 h-4" />
+                <span>مشاور هوشمند آراسب دیزل</span>
+              </div>
+              <h2 className="text-lg sm:text-xl font-semibold text-slate-900">
+                پرسش خود را مطرح کنید
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+                پاسخ‌ها مستقیماً از کاتالوگ‌های رسمی خودرو، شرایط گارانتی و بخشنامه‌های معتبر
+                استخراج می‌شوند. در صورت نیاز به پیش‌فاکتور رسمی، گفتگو به کارشناس فروش ارجاع
+                می‌شود.
+              </p>
             </div>
 
-            {/* Messages Area */}
-            <div className="flex-1 space-y-4 overflow-y-auto p-5 max-h-[460px] bg-slate-50/40">
-              {!selectedConversation || selectedConversation.messages.length === 0 ? (
-                <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-600">
-                  سوال خود را درباره مشخصات فنی کامیونت کاما، کشنده شایان، بخشنامه‌های فروش یا قطعات یدکی در کادر پایین بنویسید.
-                </div>
-              ) : (
-                selectedConversation.messages.map((msg) => {
-                  const isCustomer = msg.senderType === 'customer';
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`flex ${isCustomer ? 'justify-start' : 'justify-end'}`}
-                    >
-                      <div
-                        className={`max-w-[85%] rounded-2xl p-4 text-xs leading-relaxed shadow-2xs ${
-                          isCustomer
-                            ? 'bg-slate-900 text-white'
-                            : 'border border-slate-200 bg-white text-slate-900'
-                        }`}
-                      >
-                        <div className="mb-1.5 flex items-center justify-between gap-3 text-[11px] opacity-80">
-                          <span className="font-bold">{msg.senderName}</span>
-                          {msg.confidence !== null && (
-                            <span className="rounded bg-teal-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-800">
-                              اطمینان: {Math.round(msg.confidence * 100)}%
-                            </span>
-                          )}
-                        </div>
-                        <p className="whitespace-pre-wrap">{msg.body}</p>
-                        {msg.citations && msg.citations.length > 0 && (
-                          <div className="mt-3 space-y-1.5 border-t border-slate-100 pt-2">
-                            <div className="text-[10px] font-bold text-teal-800">
-                              منابع رسمی مستند (RAG Citations):
-                            </div>
-                            {msg.citations.map((cit) => (
-                              <div
-                                key={`${msg.id}-${cit.sourceCode}`}
-                                className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700 border border-slate-200"
-                              >
-                                <span className="font-mono font-bold text-teal-700">
-                                  [{cit.sourceCode}]
-                                </span>{' '}
-                                <span className="font-semibold">{cit.sourceTitle}:</span>{' '}
-                                <span>{cit.excerpt}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Composer */}
-            <form
-              onSubmit={(e) => void handleSendPortalChatMessage(e)}
-              className="border-t border-slate-200 bg-white p-4 space-y-3"
-            >
-              <div className="flex gap-2">
+            <form onSubmit={(e) => void handleStartConversation(e)} className="space-y-4 text-xs">
+              <div>
+                <label
+                  htmlFor="portal-new-conv-subject"
+                  className="block font-medium text-slate-700 mb-1.5"
+                >
+                  موضوع گفتگو
+                </label>
                 <input
+                  id="portal-new-conv-subject"
                   type="text"
-                  aria-label="متن پیام به دستیار هوشمند"
-                  value={chatMessageInput}
-                  onChange={(e) => setChatMessageInput(e.target.value)}
-                  placeholder="سوال فنی، استعلام بخشنامه یا درخواست پیش‌فاکتور..."
-                  className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                  required
+                  value={newSubject}
+                  onChange={(e) => setNewSubject(e.target.value)}
+                  placeholder="مثال: مشخصات فنی و شرایط فروش کامیونت کاما ۶ تن"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-slate-900 focus:border-[#0066CC] focus:outline-none"
                 />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="portal-new-conv-message"
+                  className="block font-medium text-slate-700 mb-1.5"
+                >
+                  شرح پرسش یا درخواست شما
+                </label>
+                <textarea
+                  id="portal-new-conv-message"
+                  rows={4}
+                  required
+                  value={newMessage}
+                  onChange={(e) => setNewMessage(e.target.value)}
+                  placeholder="سوال خود را درباره مشخصات خودروها، شرایط اقساط، گارانتی یا قطعات بنویسید..."
+                  className="w-full rounded-xl border border-slate-200 p-3.5 text-slate-900 leading-relaxed focus:border-[#0066CC] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <span className="text-[11px] text-slate-400">
+                  پاسخ فوری به همراه ذکر منبع رسمی
+                </span>
                 <button
                   type="submit"
-                  disabled={actionBusy || !chatMessageInput.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-teal-600 disabled:opacity-50"
+                  disabled={busy}
+                  data-testid="portal-submit-new-conv-btn"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>{actionBusy ? 'در حال ارسال...' : 'ارسال پیام'}</span>
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{busy ? 'در حال دریافت پاسخ...' : 'ارسال و شروع گفتگو'}</span>
                 </button>
               </div>
             </form>
           </div>
+        ) : null}
 
-          {/* Right Sidebar: Conversation Switcher & New Thread */}
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            <h4 className="text-xs font-bold text-slate-900">شروع موضوع گفتگوی جدید</h4>
-            <div className="space-y-2">
-              <label htmlFor="new-portal-chat-subject" className="block text-[11px] text-slate-600">
-                موضوع گفتگو:
-              </label>
-              <input
-                id="new-portal-chat-subject"
-                type="text"
-                value={newChatSubject}
-                onChange={(e) => setNewChatSubject(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
-              />
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={() =>
-                  void handleStartNewConversation(
-                    chatMessageInput.trim() ||
-                      'سلام، لطفاً شرایط روز فروش و مشخصات فنی محصولات ارس‌ب دیزل را راهنمایی بفرمایید.',
-                  )
-                }
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-900 bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>ایجاد گفتگوی جدید</span>
-              </button>
-            </div>
-
-            <div className="border-t border-slate-200 pt-4 space-y-2">
-              <div className="text-xs font-bold text-slate-800">گفتگوهای فعال شما:</div>
-              {conversations.map((c) => (
+        {/* TAB 3: MY CONVERSATIONS */}
+        {activeNav === 'conversations' ? (
+          <div
+            className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+            data-testid="portal-conversations-section"
+          >
+            <section className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900">گفتگوهای من</h2>
                 <button
-                  key={c.id}
                   type="button"
-                  onClick={() => setSelectedConversationId(c.id)}
-                  className={`w-full rounded-lg border p-3 text-right transition ${
-                    selectedConversation?.id === c.id
-                      ? 'border-teal-600 bg-teal-50/60'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
-                  }`}
+                  onClick={() => setActiveNav('ai_chat')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#0066CC] hover:underline cursor-pointer"
                 >
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-mono font-semibold text-slate-500">{c.code}</span>
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                      {c.status}
-                    </span>
-                  </div>
-                  <div className="mt-1 text-xs font-bold text-slate-900">{c.subject}</div>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>گفتگوی جدید</span>
                 </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* TAB 3: VOICE SUPPORT (`voice`) */}
-      {/* ===================================================================== */}
-      {activeNav === 'voice' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  درگاه مکالمه صوتی هوشمند مشتری (Web Voice Support)
-                </h3>
-                <p className="mt-1 text-xs text-slate-600">
-                  پرسش و پاسخ صوتی زنده با دستیار رادموکس همراه با ثبت رونوشت مستند و ارجاع به کارشناس در صورت نیاز
-                </p>
               </div>
-              <div className="flex items-center gap-2">
-                {!activeVoiceSession || activeVoiceSession.status === 'completed' ? (
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={() => void handleStartVoiceCall()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-600"
-                  >
-                    <PhoneCall className="h-4 w-4" />
-                    <span>شروع تماس صوتی جدید</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={() => void handleEndVoiceCall()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-rose-500"
-                  >
-                    <MicOff className="h-4 w-4" />
-                    <span>پایان تماس صوتی</span>
-                  </button>
-                )}
-              </div>
-            </div>
 
-            {activeVoiceSession ? (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                    <span className="font-bold text-slate-900">
-                      وضعیت نشست: {activeVoiceSession.status}
-                    </span>
-                    <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                      حالت اتصال: {activeVoiceSession.implementationStatus} (
-                      {activeVoiceSession.connectionMode})
-                    </span>
-                  </div>
-                  <div className="font-mono text-xs text-slate-600 tabular-nums">
-                    نوبت‌ها: {activeVoiceSession.turnCount} | مدت:{' '}
-                    {activeVoiceSession.durationSeconds} ثانیه
-                  </div>
+              {conversations.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  هنوز گفتگویی ثبت نشده است.
                 </div>
+              ) : (
+                <ul className="divide-y divide-slate-100 text-xs max-h-[560px] overflow-y-auto">
+                  {conversations.map((conv) => {
+                    const isSelected = activeConversation?.id === conv.id;
+                    return (
+                      <li key={conv.id}>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedConvId(conv.id)}
+                          className={`w-full text-right p-4 transition-colors cursor-pointer space-y-1.5 relative ${
+                            isSelected ? 'bg-[#0066CC]/[0.06]' : 'hover:bg-slate-50/80'
+                          }`}
+                        >
+                          {isSelected ? (
+                            <span
+                              className="absolute right-0 top-2 bottom-2 w-1 rounded-l-full bg-[#0066CC]"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          <div className="flex items-center justify-between gap-2">
+                            <code dir="ltr" className="font-mono text-[11px] text-slate-400">
+                              {conv.code}
+                            </code>
+                            <StatusDotText
+                              label={
+                                conv.status === 'resolved'
+                                  ? 'حل‌شده'
+                                  : conv.status === 'needs_human'
+                                    ? 'در صف کارشناس'
+                                    : 'در جریان'
+                              }
+                              tone={
+                                conv.status === 'resolved'
+                                  ? 'success'
+                                  : conv.status === 'needs_human'
+                                    ? 'warning'
+                                    : 'brand'
+                              }
+                            />
+                          </div>
+                          <p className="font-semibold text-slate-900">{conv.subject}</p>
+                          <p className="text-slate-500 line-clamp-2 leading-relaxed">
+                            {conv.lastMessagePreview}
+                          </p>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
 
-                {/* Transcript */}
-                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4 max-h-80 overflow-y-auto">
-                  {activeVoiceSession.transcript.map((turn) => (
-                    <div
-                      key={turn.id}
-                      className={`rounded-xl p-3 text-xs ${
-                        turn.speaker === 'customer'
-                          ? 'bg-slate-900 text-white mr-8'
-                          : 'bg-white border border-slate-200 text-slate-900 ml-8'
-                      }`}
-                    >
-                      <div className="flex justify-between text-[11px] opacity-75 mb-1">
-                        <span className="font-bold">{turn.speakerLabel}</span>
-                        <span className="tabular-nums">{turn.timestamp}</span>
+            <section className="lg:col-span-8 bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs flex flex-col">
+              {activeConversation ? (
+                <>
+                  <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs text-slate-400 font-mono" dir="ltr">
+                        {activeConversation.code}
                       </div>
-                      <p className="leading-relaxed">{turn.text}</p>
+                      <h3 className="text-base font-semibold text-slate-900">
+                        {activeConversation.subject}
+                      </h3>
                     </div>
-                  ))}
-                </div>
 
-                {/* Voice Turn Input */}
-                {activeVoiceSession.status !== 'completed' && (
-                  <form
-                    onSubmit={(e) => void handleSendVoiceTurn(e)}
-                    className="flex flex-col gap-2 sm:flex-row"
-                  >
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsSimulatedMicListening((v) => !v);
-                        if (!voiceSpokenInput) {
-                          setVoiceSpokenInput(
-                            'شرایط گارانتی و سرویس اولیه کامیونت کاما ۶ تن به چه صورت است؟',
-                          );
-                        }
-                      }}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
-                        isSimulatedMicListening
-                          ? 'border-rose-300 bg-rose-50 text-rose-700'
-                          : 'border-slate-300 bg-slate-100 text-slate-800'
-                      }`}
+                      disabled={busy || activeConversation.status === 'needs_human'}
+                      data-testid="portal-request-handoff-btn"
+                      onClick={() => void handleRequestHandoff()}
+                      className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer disabled:opacity-50"
                     >
-                      <Mic className="h-4 w-4" />
-                      <span>
-                        {isSimulatedMicListening ? 'میکروفون فعال (گفتار نمونه)' : 'ورودی میکروفون'}
-                      </span>
+                      {activeConversation.status === 'needs_human'
+                        ? 'در صف بررسی کارشناس فروش'
+                        : 'درخواست گفتگو با کارشناس انسانی'}
                     </button>
+                  </div>
+
+                  <div className="p-6 space-y-4 max-h-[440px] overflow-y-auto bg-[#FAFAFC] text-xs sm:text-sm">
+                    {activeConversation.messages
+                      .filter((m) => !m.isInternalNote)
+                      .map((msg) => {
+                        const isCustomer = msg.senderType === 'customer';
+                        const isAi = msg.senderType === 'ai_assistant';
+                        return (
+                          <article
+                            key={msg.id}
+                            className={`rounded-2xl p-4 space-y-2 ${
+                              isCustomer
+                                ? 'bg-[#0066CC] text-white mr-8'
+                                : isAi
+                                  ? 'bg-white border border-slate-200/85 text-slate-900 ml-8 shadow-2xs'
+                                  : 'bg-emerald-50/90 border border-emerald-200 text-slate-900 ml-8'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[11px] opacity-80 tabular-nums">
+                              <span className="font-semibold">{msg.senderName}</span>
+                              <span>
+                                {new Date(msg.createdAt).toLocaleTimeString('fa-IR', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+                            <p className="leading-relaxed whitespace-pre-line">{msg.body}</p>
+                            {msg.citations && msg.citations.length > 0 ? (
+                              <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 flex items-center gap-1.5">
+                                <BookOpen className="w-3.5 h-3.5 text-[#0066CC]" />
+                                <span>
+                                  منبع:{' '}
+                                  {msg.citations.map((c) => c.sourceTitle).join(' · ')}
+                                </span>
+                              </div>
+                            ) : null}
+                          </article>
+                        );
+                      })}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => void handleSendConversationReply(e)}
+                    className="p-4 bg-white border-t border-slate-100 flex gap-2.5"
+                  >
                     <input
                       type="text"
-                      aria-label="متن گفتار صوتی مشتری"
-                      value={voiceSpokenInput}
-                      onChange={(e) => setVoiceSpokenInput(e.target.value)}
-                      placeholder="عبارت صوتی خود را وارد کنید یا دکمه میکروفون را بزنید..."
-                      className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-xs text-slate-900"
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      placeholder="پیام جدید خود را بنویسید..."
+                      className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-xs text-slate-900 focus:border-[#0066CC] focus:outline-none"
                     />
                     <button
                       type="submit"
-                      disabled={actionBusy || !voiceSpokenInput.trim()}
-                      className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                      disabled={busy || !replyText.trim()}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
                     >
-                      ارسال نوبت صوتی
+                      <Send className="w-3.5 h-3.5" />
+                      <span>ارسال</span>
                     </button>
                   </form>
+                </>
+              ) : null}
+            </section>
+          </div>
+        ) : null}
+
+        {/* TAB 4: MY TICKETS */}
+        {activeNav === 'tickets' ? (
+          <div className="space-y-5" data-testid="portal-tickets-section">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">تیکت‌های پشتیبانی من</h2>
+                <p className="text-xs text-slate-500">
+                  پیگیری شفاف درخواست‌های فروش، پیش‌فاکتور، گارانتی و خدمات پس از فروش
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTicketModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>ثبت تیکت جدید</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <section className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
+                {tickets.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    هنوز تیکتی ثبت نکرده‌اید.
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-slate-100 text-xs">
+                    {tickets.map((tck) => {
+                      const isSelected = activeTicket?.id === tck.id;
+                      return (
+                        <li key={tck.id}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTicketId(tck.id)}
+                            className={`w-full text-right p-4 transition-colors cursor-pointer space-y-1.5 relative ${
+                              isSelected ? 'bg-[#0066CC]/[0.06]' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
+                            {isSelected ? (
+                              <span
+                                className="absolute right-0 top-2 bottom-2 w-1 rounded-l-full bg-[#0066CC]"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                            <div className="flex items-center justify-between">
+                              <code dir="ltr" className="font-mono text-slate-500">
+                                {tck.ticketCode}
+                              </code>
+                              <StatusDotText
+                                label={tck.status === 'resolved' ? 'پاسخ داده‌شده' : 'در حال بررسی'}
+                                tone={tck.status === 'resolved' ? 'success' : 'brand'}
+                              />
+                            </div>
+                            <p className="font-semibold text-slate-900">{tck.title}</p>
+                            <div className="text-[11px] text-slate-400 tabular-nums">
+                              آخرین بروزرسانی:{' '}
+                              {new Date(tck.updatedAt).toLocaleDateString('fa-IR')}
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
-              </div>
-            ) : (
-              <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
-                برای شروع مکالمه صوتی با دستیار هوشمند ارس‌ب دیزل، روی دکمه «شروع تماس صوتی جدید» کلیک کنید.
-              </div>
-            )}
-          </div>
+              </section>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-            <h4 className="text-xs font-bold text-slate-900">تاریخچه تماس‌های صوتی شما</h4>
-            {voiceSessions.length === 0 ? (
-              <p className="text-xs text-slate-500">تماس صوتی ثبت‌شده‌ای وجود ندارد.</p>
-            ) : (
-              voiceSessions.map((vs) => (
-                <button
-                  key={vs.id}
-                  type="button"
-                  onClick={() => setActiveVoiceSession(vs)}
-                  className={`w-full rounded-lg border p-3 text-right text-xs ${
-                    activeVoiceSession?.id === vs.id
-                      ? 'border-teal-600 bg-teal-50/50'
-                      : 'border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex justify-between font-bold text-slate-900">
-                    <span>تماس صوتی ({vs.turnCount} نوبت)</span>
-                    <span className="text-[11px] text-teal-700">{vs.status}</span>
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-500">
-                    مدل: {vs.modelUsed}
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* TAB 4: MY CONVERSATIONS (`conversations`) */}
-      {/* ===================================================================== */}
-      {activeNav === 'conversations' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-2.5 right-3 h-4 w-4 text-slate-400" />
-              <input
-                type="search"
-                value={conversationSearch}
-                onChange={(e) => setConversationSearch(e.target.value)}
-                placeholder="جستجو در گفتگوهای من..."
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 pr-9 pl-3 text-xs text-slate-900"
-              />
-            </div>
-
-            <div className="space-y-2 max-h-[500px] overflow-y-auto">
-              {filteredConversations.map((conv) => (
-                <button
-                  key={conv.id}
-                  type="button"
-                  onClick={() => setSelectedConversationId(conv.id)}
-                  className={`w-full rounded-xl border p-3.5 text-right transition ${
-                    selectedConversation?.id === conv.id
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-white text-slate-900 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[11px] opacity-80">
-                    <span className="font-mono">{conv.code}</span>
-                    <span>{conv.status}</span>
-                  </div>
-                  <div className="mt-1 text-xs font-bold">{conv.subject}</div>
-                  <p className="mt-1 text-[11px] opacity-75 line-clamp-1">
-                    {conv.lastMessagePreview}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            {selectedConversation ? (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-teal-700">
-                        {selectedConversation.code}
-                      </span>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        {selectedConversation.subject}
+              <section className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-2xs space-y-5">
+                {activeTicket ? (
+                  <>
+                    <div className="pb-4 border-b border-slate-100 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs text-slate-400">
+                        <code dir="ltr" className="font-mono text-slate-600">
+                          {activeTicket.ticketCode}
+                        </code>
+                        <span>مسئول پیگیری: {activeTicket.assigneeName}</span>
+                      </div>
+                      <h3 className="text-base font-semibold text-slate-900">
+                        {activeTicket.title}
                       </h3>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {activeTicket.description}
+                      </p>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
-                      کانال: {selectedConversation.channel} | کارشناس مسئول:{' '}
-                      {selectedConversation.assignedAgentName || 'دستیار هوشمند رادموکس'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {selectedConversation.status !== 'resolved' && (
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={() =>
-                          void handleMarkConversationResolved(selectedConversation.id)
-                        }
-                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
-                      >
-                        تأیید حل‌شدن گفتگو
-                      </button>
-                    )}
-                  </div>
-                </div>
 
-                <div className="space-y-3 max-h-96 overflow-y-auto p-2">
-                  {selectedConversation.messages.map((m) => (
+                    <div className="space-y-3">
+                      <h4 className="text-xs font-semibold text-slate-900">
+                        سابقه پاسخ‌ها و اقدامات
+                      </h4>
+                      <ul className="space-y-2.5 text-xs">
+                        {activeTicket.events
+                          .filter((ev) => ev.eventType !== 'internal_comment')
+                          .map((ev) => (
+                            <li
+                              key={ev.id}
+                              className="rounded-xl bg-slate-50/80 border border-slate-200/75 p-3.5 space-y-1"
+                            >
+                              <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                                <span className="font-semibold text-slate-800">
+                                  {ev.actorName}
+                                </span>
+                                <span>
+                                  {new Date(ev.createdAt).toLocaleTimeString('fa-IR', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              </div>
+                              <p className="text-slate-700 leading-relaxed">
+                                {ev.commentBody || 'ثبت و بررسی در صف پشتیبانی'}
+                              </p>
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+
+                    <form
+                      onSubmit={(e) => void handleReplyTicket(e)}
+                      className="pt-3 border-t border-slate-100 flex gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={ticketReplyText}
+                        onChange={(e) => setTicketReplyText(e.target.value)}
+                        placeholder="ارسال توضیحات تکمیلی برای کارشناس..."
+                        className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-xs text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy || !ticketReplyText.trim()}
+                        className="px-4 py-2 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        ارسال پاسخ
+                      </button>
+                    </form>
+                  </>
+                ) : null}
+              </section>
+            </div>
+          </div>
+        ) : null}
+
+        {/* TAB 5: VOICE SUPPORT */}
+        {activeNav === 'voice' ? (
+          <div
+            className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200/80 p-6 sm:p-8 shadow-2xs space-y-5"
+            data-testid="portal-voice-section"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold text-slate-900">پشتیبانی صوتی و رونوشت زنده</h2>
+                <p className="text-xs text-slate-500">
+                  دریافت راهنمایی صوتی/متنی به همراه ثبت خودکار خلاصه گفتگو در حساب شما
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleStartPortalVoice()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                <span>{voiceSession ? 'شروع نشست جدید' : 'برقراری نشست صوتی'}</span>
+              </button>
+            </div>
+
+            {voiceSession ? (
+              <div className="space-y-4 text-xs">
+                <div className="space-y-2.5 max-h-72 overflow-y-auto p-4 rounded-xl bg-[#FAFAFC] border border-slate-200/80">
+                  {voiceSession.transcript.map((t) => (
                     <div
-                      key={m.id}
-                      className={`rounded-xl p-3.5 text-xs ${
-                        m.senderType === 'customer'
-                          ? 'bg-slate-900 text-white'
-                          : 'border border-slate-200 bg-slate-50 text-slate-900'
+                      key={t.id}
+                      className={`rounded-xl p-3 space-y-1 ${
+                        t.speaker === 'customer'
+                          ? 'bg-[#0066CC] text-white mr-6'
+                          : 'bg-white border border-slate-200/80 text-slate-900 ml-6'
                       }`}
                     >
-                      <div className="flex justify-between text-[11px] opacity-75 mb-1">
-                        <span className="font-bold">{m.senderName}</span>
-                        <span>{new Date(m.createdAt).toLocaleTimeString('fa-IR')}</span>
+                      <div className="font-semibold text-[11px] opacity-80">
+                        {t.speakerLabel}
                       </div>
-                      <p className="leading-relaxed">{m.body}</p>
+                      <p className="leading-relaxed">{t.text}</p>
                     </div>
                   ))}
                 </div>
 
-                <form
-                  onSubmit={(e) => void handleSendPortalChatMessage(e)}
-                  className="flex gap-2 border-t border-slate-200 pt-3"
-                >
+                <form onSubmit={(e) => void handleSendPortalVoiceTurn(e)} className="flex gap-2">
                   <input
                     type="text"
-                    value={chatMessageInput}
-                    onChange={(e) => setChatMessageInput(e.target.value)}
-                    placeholder="ارسال پیام جدید در این گفتگو..."
-                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                    value={voiceSpokenText}
+                    onChange={(e) => setVoiceSpokenText(e.target.value)}
+                    placeholder="سوال خود را بنویسید یا بیان کنید..."
+                    className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
                   />
                   <button
                     type="submit"
-                    disabled={actionBusy || !chatMessageInput.trim()}
-                    className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                    disabled={busy || !voiceSpokenText.trim()}
+                    className="px-4 py-2 rounded-xl bg-[#0066CC] text-white font-medium cursor-pointer"
                   >
-                    ارسال پاسخ
+                    ارسال
                   </button>
                 </form>
-              </>
-            ) : (
-              <p className="text-xs text-slate-500">گفتگویی انتخاب نشده است.</p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* TAB 5: MY TICKETS (`tickets`) */}
-      {/* ===================================================================== */}
-      {activeNav === 'tickets' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          {/* Create Ticket + List */}
-          <div className="space-y-4">
-            <form
-              onSubmit={(e) => void handleCreateTicket(e)}
-              className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
-            >
-              <h3 className="text-xs font-bold text-slate-900">ثبت تیکت پشتیبانی جدید</h3>
-              <input
-                type="text"
-                required
-                aria-label="عنوان تیکت مشتری"
-                value={ticketTitleInput}
-                onChange={(e) => setTicketTitleInput(e.target.value)}
-                placeholder="عنوان درخواست (مثلاً: پیش‌فاکتور کاما ۶ تن)"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  aria-label="دسته‌بندی تیکت"
-                  value={ticketCategoryInput}
-                  onChange={(e) => setTicketCategoryInput(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
-                >
-                  <option value="price_inquiry">استعلام قیمت و پیش‌فاکتور</option>
-                  <option value="leasing_Circular">شرایط لیزینگ و اقساط</option>
-                  <option value="spare_parts">قطعات یدکی اصلی</option>
-                  <option value="warranty_claim">گارانتی و خدمات پس از فروش</option>
-                  <option value="technical_support">مشاوره فنی</option>
-                </select>
-                <select
-                  aria-label="اولویت تیکت"
-                  value={ticketPriorityInput}
-                  onChange={(e) => setTicketPriorityInput(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
-                >
-                  <option value="low">عادی</option>
-                  <option value="medium">متوسط</option>
-                  <option value="high">فوری</option>
-                </select>
               </div>
-              <textarea
-                rows={3}
-                required
-                aria-label="شرح کامل تیکت مشتری"
-                value={ticketDescInput}
-                onChange={(e) => setTicketDescInput(e.target.value)}
-                placeholder="شرح دقیق درخواست، شماره شاسی یا تعداد ناوگان مورد نظر..."
-                className="w-full rounded-lg border border-slate-300 p-3 text-xs text-slate-900"
-              />
-              <button
-                type="submit"
-                disabled={actionBusy}
-                className="w-full rounded-lg bg-teal-700 py-2.5 text-xs font-bold text-white hover:bg-teal-600 disabled:opacity-50"
-              >
-                ثبت رسمی تیکت در ارس‌ب دیزل
-              </button>
-            </form>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-2">
-              <h4 className="text-xs font-bold text-slate-900">
-                فهرست تیکت‌های من ({tickets.length})
-              </h4>
-              {tickets.map((tk) => (
-                <button
-                  key={tk.id}
-                  type="button"
-                  onClick={() => setSelectedTicketId(tk.id)}
-                  className={`w-full rounded-lg border p-3 text-right transition ${
-                    selectedTicket?.id === tk.id
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-white text-slate-900 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[11px] opacity-80">
-                    <span className="font-mono font-bold">{tk.ticketCode}</span>
-                    <span>{tk.status}</span>
-                  </div>
-                  <div className="mt-1 text-xs font-bold">{tk.title}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Ticket Detail & Public Timeline */}
-          <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            {selectedTicket ? (
-              <>
-                <div className="border-b border-slate-200 pb-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="rounded-md bg-teal-50 px-2.5 py-1 font-mono text-xs font-bold text-teal-800 border border-teal-200">
-                      {selectedTicket.ticketCode}
-                    </span>
-                    <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-800">
-                      وضعیت: {selectedTicket.status} | اولویت: {selectedTicket.priority}
-                    </span>
-                  </div>
-                  <h3 className="mt-2 text-base font-bold text-slate-900">
-                    {selectedTicket.title}
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                    {selectedTicket.description}
-                  </p>
-                  <div className="mt-2 text-[11px] text-slate-500">
-                    واحد رسیدگی‌کننده: {selectedTicket.assigneeName}
-                  </div>
-                </div>
-
-                {/* Public Timeline (Internal operator notes are stripped by backend) */}
-                <div className="space-y-2.5">
-                  <h4 className="text-xs font-bold text-slate-800">
-                    تاریخچه رسیدگی و مکاتبات رسمی پرونده:
-                  </h4>
-                  {selectedTicket.events.map((ev) => (
-                    <div
-                      key={ev.id}
-                      className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
-                    >
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span className="font-bold text-slate-800">{ev.actorName}</span>
-                        <span>{new Date(ev.createdAt).toLocaleString('fa-IR')}</span>
-                      </div>
-                      <p className="mt-1 text-slate-700">
-                        {ev.commentBody || `رویداد: ${ev.eventType}`}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-
-                <form
-                  onSubmit={(e) => void handleReplyTicket(e)}
-                  className="border-t border-slate-200 pt-4 space-y-2"
-                >
-                  <label
-                    htmlFor="portal-ticket-reply-input"
-                    className="block text-xs font-bold text-slate-800"
-                  >
-                    ارسال توضیحات تکمیلی یا پاسخ به کارشناس (در صورت بسته‌بودن تیکت، مجدداً بازگشایی می‌شود):
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      id="portal-ticket-reply-input"
-                      type="text"
-                      value={ticketReplyInput}
-                      onChange={(e) => setTicketReplyInput(e.target.value)}
-                      placeholder="پیام یا شماره شاسی تکمیلی خود را بنویسید..."
-                      className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                    />
-                    <button
-                      type="submit"
-                      disabled={actionBusy || !ticketReplyInput.trim()}
-                      className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-                    >
-                      ارسال پاسخ تیکت
-                    </button>
-                  </div>
-                </form>
-              </>
             ) : (
-              <p className="text-xs text-slate-500">تیکتی انتخاب نشده است.</p>
+              <div className="p-8 text-center text-xs text-slate-500 space-y-2">
+                <PhoneCall className="w-7 h-7 text-[#0066CC] mx-auto" />
+                <p className="font-medium text-slate-800">آماده برقراری ارتباط با مشاور صوتی</p>
+                <p>روی دکمه «برقراری نشست صوتی» کلیک کنید تا گفتگو آغاز شود.</p>
+              </div>
             )}
           </div>
-        </div>
-      )}
+        ) : null}
 
-      {/* ===================================================================== */}
-      {/* TAB 6: NOTIFICATIONS (`notifications`) */}
-      {/* ===================================================================== */}
-      {activeNav === 'notifications' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">مرکز اعلان‌های مشتری</h3>
-              <p className="text-xs text-slate-500">
-                اطلاع‌رسانی لحظه‌ای درباره پاسخ کارشناسان، تغییر وضعیت تیکت‌ها و ارجاع گفتگوها
-              </p>
-            </div>
-            {unreadNotificationsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleMarkNotificationsRead('all')}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                علامت‌گذاری همه به‌عنوان خوانده‌شده
-              </button>
-            )}
-          </div>
-
-          {notifications.length === 0 ? (
-            <p className="text-xs text-slate-500">اعلانی برای حساب شما ثبت نشده است.</p>
-          ) : (
-            <div className="space-y-2.5">
-              {notifications.map((n) => (
-                <div
-                  key={n.id}
-                  className={`flex items-start justify-between gap-4 rounded-xl border p-4 ${
-                    n.isRead
-                      ? 'border-slate-200 bg-white'
-                      : 'border-teal-300 bg-teal-50/40'
-                  }`}
+        {/* TAB 6: NOTIFICATIONS */}
+        {activeNav === 'notifications' ? (
+          <div
+            className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs"
+            data-testid="portal-notifications-section"
+          >
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">اعلان‌ها و پیام‌های من</h2>
+                <p className="text-xs text-slate-500">
+                  اطلاع‌رسانی پاسخ کارشناسان و تغییر وضعیت تیکت‌ها
+                </p>
+              </div>
+              {unreadCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void handleMarkNotificationRead('all')}
+                  className="text-xs font-medium text-[#0066CC] hover:underline cursor-pointer"
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      {!n.isRead && (
-                        <span className="h-2 w-2 rounded-full bg-teal-600" />
-                      )}
-                      <span className="text-xs font-bold text-slate-900">{n.title}</span>
-                      <span className="text-[11px] text-slate-400">
-                        {new Date(n.createdAt).toLocaleString('fa-IR')}
+                  علامت‌گذاری همه به‌عنوان خوانده‌شده
+                </button>
+              ) : null}
+            </div>
+
+            {notifications.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-500">
+                هیچ اعلانی ثبت نشده است.
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 text-xs">
+                {notifications.map((n) => (
+                  <li
+                    key={n.id}
+                    className={`px-6 py-4 flex items-start justify-between gap-4 ${
+                      n.isRead ? 'bg-white' : 'bg-[#0066CC]/[0.04]'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        {!n.isRead ? (
+                          <span className="w-2 h-2 rounded-full bg-[#0066CC]" />
+                        ) : null}
+                        <span className="font-semibold text-slate-900">{n.title}</span>
+                      </div>
+                      <p className="text-slate-600 leading-relaxed">{n.body}</p>
+                      <span className="text-[11px] text-slate-400 inline-flex items-center gap-1 tabular-nums">
+                        <Clock className="w-3 h-3" />
+                        <span>{new Date(n.createdAt).toLocaleDateString('fa-IR')}</span>
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-slate-600">{n.body}</p>
-                  </div>
-                  {!n.isRead && (
-                    <button
-                      type="button"
-                      onClick={() => void handleMarkNotificationsRead(n.id)}
-                      className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      خوانده شد
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                    {!n.isRead ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkNotificationRead(n.id)}
+                        className="text-[11px] font-medium text-[#0066CC] hover:underline shrink-0 cursor-pointer"
+                      >
+                        خواندم
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
 
-      {/* ===================================================================== */}
-      {/* TAB 7: MY PROFILE & CONSENT SETTINGS (`profile`) */}
-      {/* ===================================================================== */}
-      {activeNav === 'profile' && overview && (
-        <form
-          onSubmit={(e) => void handleSaveProfile(e)}
-          className="grid grid-cols-1 gap-6 lg:grid-cols-2"
-        >
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">
-              مشخصات هویتی و سازمانی مشتری
-            </h3>
+        {/* TAB 7: PROFILE & PRIVACY */}
+        {activeNav === 'profile' ? (
+          <div
+            className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200/80 p-6 sm:p-8 shadow-2xs space-y-6"
+            data-testid="portal-profile-section"
+          >
+            <div className="space-y-1 pb-4 border-b border-slate-100">
+              <h2 className="text-lg font-semibold text-slate-900">
+                پروفایل کاربری و تنظیمات حریم خصوصی
+              </h2>
+              <p className="text-xs text-slate-500">
+                مدیریت مشخصات تماس، نحوه دریافت اطلاع‌رسانی‌ها و مجوزهای ذخیره‌سازی گفتگو
+              </p>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-6 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    نام و نام خانوادگی
+                  </label>
+                  <input
+                    type="text"
+                    value={profileFullName}
+                    onChange={(e) => setProfileFullName(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    نام شرکت یا سازمان
+                  </label>
+                  <input
+                    type="text"
+                    value={profileCompany}
+                    onChange={(e) => setProfileCompany(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">شماره همراه</label>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    value={profilePhone}
+                    onChange={(e) => setProfilePhone(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 font-mono text-right text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">پست الکترونیک</label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    readOnly
+                    value={overview?.account.email ?? ''}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-right text-slate-500"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-4 border-t border-slate-100">
+                <h3 className="font-semibold text-slate-900">تنظیمات دریافت اعلان‌ها</h3>
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smsAlerts}
+                    onChange={(e) => setSmsAlerts(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0066CC]"
+                  />
+                  <span>دریافت پیامک هنگام تغییر وضعیت تیکت یا صدور پیش‌فاکتور</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={emailAlerts}
+                    onChange={(e) => setEmailAlerts(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0066CC]"
+                  />
+                  <span>ارسال خلاصه مکاتبات و پاسخ‌های رسمی به ایمیل</span>
+                </label>
+              </div>
+
+              <div className="space-y-3 pt-4 border-t border-slate-100">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                  <ShieldCheck className="w-4 h-4 text-[#0066CC]" />
+                  <span>حریم خصوصی و مجوزهای هوش مصنوعی</span>
+                </div>
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiStorageConsent}
+                    onChange={(e) => setAiStorageConsent(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0066CC]"
+                  />
+                  <span>نگهداری سابقه گفتگوهای متنی جهت تسریع پیگیری‌های بعدی</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={voiceStorageConsent}
+                    onChange={(e) => setVoiceStorageConsent(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0066CC]"
+                  />
+                  <span>ذخیره رونوشت تماس‌های صوتی در پرونده کاربری من</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={marketingConsent}
+                    onChange={(e) => setMarketingConsent(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0066CC]"
+                  />
+                  <span>دریافت اطلاعیه بخشنامه‌های فروش ویژه و تسهیلات لیزینگ</span>
+                </label>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 flex items-center justify-end">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{busy ? 'در حال ذخیره...' : 'ذخیره تنظیمات حساب'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : null}
+      </main>
+
+      {/* Modal: Create Ticket from Portal */}
+      <ModalDialog
+        open={ticketModalOpen}
+        onClose={() => setTicketModalOpen(false)}
+        title="ثبت تیکت پشتیبانی جدید"
+        subtitle="درخواست شما مستقیماً در صف کارشناسان آراسب دیزل قرار می‌گیرد"
+      >
+        <form onSubmit={(e) => void handleCreateTicket(e)} className="space-y-4 text-xs">
+          <div>
+            <label
+              htmlFor="portal-ticket-title-input"
+              className="block font-medium text-slate-700 mb-1"
+            >
+              عنوان درخواست
+            </label>
+            <input
+              id="portal-ticket-title-input"
+              type="text"
+              required
+              value={ticketTitle}
+              onChange={(e) => setTicketTitle(e.target.value)}
+              placeholder="مثال: درخواست پیش‌فاکتور رسمی کامیونت کاما ۶ تن"
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label
-                htmlFor="portal-profile-fullname"
-                className="block text-xs font-semibold text-slate-700 mb-1"
+              <label className="block font-medium text-slate-700 mb-1">موضوع</label>
+              <select
+                value={ticketCategory}
+                onChange={(e) => setTicketCategory(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-800"
               >
-                نام و نام خانوادگی
-              </label>
-              <input
-                id="portal-profile-fullname"
-                type="text"
-                value={profileFullName}
-                onChange={(e) => setProfileFullName(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
-              />
+                <option value="price_inquiry">فروش و پیش‌فاکتور</option>
+                <option value="leasing_Circular">تسهیلات لیزینگ</option>
+                <option value="warranty_claim">گارانتی و خدمات</option>
+                <option value="spare_parts">قطعات یدکی</option>
+              </select>
             </div>
             <div>
-              <label
-                htmlFor="portal-profile-company"
-                className="block text-xs font-semibold text-slate-700 mb-1"
+              <label className="block font-medium text-slate-700 mb-1">فوریت</label>
+              <select
+                value={ticketPriority}
+                onChange={(e) =>
+                  setTicketPriority(
+                    e.target.value as 'low' | 'medium' | 'high' | 'critical',
+                  )
+                }
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-800"
               >
-                نام شرکت / باربری / ناوگان
-              </label>
-              <input
-                id="portal-profile-company"
-                type="text"
-                value={profileCompanyName}
-                onChange={(e) => setProfileCompanyName(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="portal-profile-phone"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                شماره تلفن همراه
-              </label>
-              <input
-                id="portal-profile-phone"
-                type="tel"
-                dir="ltr"
-                value={profilePhone}
-                onChange={(e) => setProfilePhone(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
-              />
+                <option value="medium">عادی</option>
+                <option value="high">بالا</option>
+                <option value="critical">فوری</option>
+              </select>
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">
-              تنظیمات اطلاع‌رسانی و رضایت‌نامه حریم خصوصی (AI & Voice Consent)
-            </h3>
+          <div>
+            <label
+              htmlFor="portal-ticket-desc-input"
+              className="block font-medium text-slate-700 mb-1"
+            >
+              توضیحات تکمیلی
+            </label>
+            <textarea
+              id="portal-ticket-desc-input"
+              rows={3}
+              required
+              value={ticketDescription}
+              onChange={(e) => setTicketDescription(e.target.value)}
+              placeholder="جزئیات درخواست، شماره شاسی یا تعداد خودروی مدنظر را وارد کنید..."
+              className="w-full rounded-xl border border-slate-200 p-3 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+            />
+          </div>
 
-            <div className="space-y-2.5 text-xs">
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notifInApp}
-                  onChange={(e) => setNotifInApp(e.target.checked)}
-                />
-                <span>دریافت اعلان‌های درون‌برنامه‌ای پرتال</span>
-              </label>
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notifSms}
-                  onChange={(e) => setNotifSms(e.target.checked)}
-                />
-                <span>اطلاع‌رسانی پیامکی تغییر وضعیت تیکت‌ها</span>
-              </label>
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notifEmail}
-                  onChange={(e) => setNotifEmail(e.target.checked)}
-                />
-                <span>ارسال رونوشت پاسخ‌های رسمی به ایمیل</span>
-              </label>
-            </div>
-
-            <div className="border-t border-slate-200 pt-3 space-y-2.5 text-xs">
-              <div className="font-bold text-slate-800">حریم خصوصی هوش مصنوعی:</div>
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={consentAiChat}
-                  onChange={(e) => setConsentAiChat(e.target.checked)}
-                />
-                <span>ذخیره تاریخچه گفتگوهای متنی هوشمند برای پیگیری بعدی</span>
-              </label>
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={consentVoice}
-                  onChange={(e) => setConsentVoice(e.target.checked)}
-                />
-                <span>ذخیره رونوشت متنی تماس‌های صوتی در پرونده مشتری</span>
-              </label>
-              <label className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={consentMarketing}
-                  onChange={(e) => setConsentMarketing(e.target.checked)}
-                />
-                <span>دریافت اطلاعیه بخشنامه‌های فروش اقساطی جدید ارس‌ب دیزل</span>
-              </label>
-            </div>
-
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setTicketModalOpen(false)}
+              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              انصراف
+            </button>
             <button
               type="submit"
-              disabled={actionBusy}
-              className="w-full rounded-xl bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              disabled={busy}
+              data-testid="portal-submit-ticket-btn"
+              className="px-5 py-2 rounded-xl bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
             >
-              ذخیره تغییرات پروفایل و حریم خصوصی
+              {busy ? 'در حال ثبت...' : 'ارسال تیکت'}
             </button>
           </div>
         </form>
-      )}
-
-      {/* Security Boundary Footer */}
-      <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-100 p-3.5 text-[11px] text-slate-600 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-2">
-          <Shield className="h-4 w-4 text-teal-700" />
-          <span>
-            تضمین ایزولاسیون پرتال مشتریان: تمام درخواست‌ها به{' '}
-            <code dir="ltr">customer_id</code> اختصاصی شما محدود بوده و یادداشت‌های داخلی اپراتورها در سطح سرور حذف می‌شوند.
-          </span>
-        </div>
-        <span dir="ltr" className="font-mono text-slate-500">
-          /api/v1/portal/* • RLS Enforced
-        </span>
-      </div>
+      </ModalDialog>
     </div>
   );
 }

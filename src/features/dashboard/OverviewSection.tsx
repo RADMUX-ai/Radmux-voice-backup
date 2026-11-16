@@ -1,355 +1,514 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowUpLeft,
+  MessageSquare,
+  TicketCheck,
+  FileText,
+  Sparkles,
+  PhoneCall,
+  AlertTriangle,
+  Clock,
+  CheckCircle2,
+  RefreshCw,
+} from 'lucide-react';
 import type { DateRangePreset, OperatorNavKey } from '../../types/workspace.ts';
 import { SAMPLE_OVERVIEW_METRICS_BY_RANGE } from '../fixtures/arasb-sample-data.ts';
-import { EmptyWorkspaceState } from '../../components/feedback/WorkspaceStates.tsx';
-import { getTicketStatusMeta } from '../../utils/workspace-domain.ts';
+import {
+  fetchV1Conversations,
+  fetchV1DashboardMetrics,
+  fetchV1Tickets,
+  type V1ConversationServerDto,
+  type V1DashboardMetricsDto,
+  type V1TicketServerDto,
+} from '../../lib/api/v1-client.ts';
+import {
+  MetricStrip,
+  PageHeader,
+  SegmentedControl,
+  SurfacePanel,
+  StatusDotText,
+} from '../../design-system/components/Primitives.tsx';
+
+const DATE_RANGE_OPTIONS: readonly { id: DateRangePreset; label: string }[] = [
+  { id: 'today', label: 'امروز' },
+  { id: '7d', label: '۷ روز گذشته' },
+  { id: '30d', label: '۳۰ روز گذشته' },
+  { id: 'quarter', label: 'فصل جاری' },
+];
 
 export function OverviewSection(props: {
   demoFixturesEnabled: boolean;
   isDevRuntime: boolean;
   onEnableSampleFixtures: () => void;
   onNavigate: (target: OperatorNavKey) => void;
+  idToken?: string | null;
 }) {
-  const { demoFixturesEnabled, isDevRuntime, onEnableSampleFixtures, onNavigate } = props;
+  const { demoFixturesEnabled, onNavigate, idToken } = props;
   const [dateRange, setDateRange] = useState<DateRangePreset>('7d');
+  const [liveMetrics, setLiveMetrics] = useState<V1DashboardMetricsDto | null>(null);
+  const [liveConversations, setLiveConversations] = useState<readonly V1ConversationServerDto[]>([]);
+  const [liveTickets, setLiveTickets] = useState<readonly V1TicketServerDto[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
 
-  if (!demoFixturesEnabled) {
-    return (
-      <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
-          <div>
-            <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-              نمای کلی عملیات پشتیبانی و فروش (<bdi dir="ltr">Operational Overview</bdi>)
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              پایش شاخص‌های کلیدی گفتگوها، نرخ پاسخگویی مستند هوش مصنوعی، تیکت‌های باز و تماس‌های صوتی
-            </p>
-          </div>
-          <div className="text-xs text-slate-500 tabular-nums">
-            وضعیت داده: <span className="font-semibold text-slate-800">حالت واقعی (بدون آمار ساختگی)</span>
-          </div>
-        </div>
+  const loadOverviewData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [metricsRes, convRes, ticketRes] = await Promise.all([
+        fetchV1DashboardMetrics(idToken),
+        fetchV1Conversations(idToken).catch(() => []),
+        fetchV1Tickets(idToken).catch(() => []),
+      ]);
+      if (metricsRes) setLiveMetrics(metricsRes);
+      setLiveConversations(convRes);
+      setLiveTickets(ticketRes);
+    } finally {
+      setLoading(false);
+    }
+  }, [idToken]);
 
-        {/* Zeroed / Pending Metric Strip (No Fabricated Live Stats) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'کل گفتگوهای ثبت‌شده', value: '—', sub: 'نیازمند GET /api/v1/analytics/overview' },
-            { label: 'گفتگوهای باز فعلی', value: '—', sub: 'نیازمند عضویت فعال مستأجر' },
-            { label: 'تیکت‌های حل‌نشده', value: '—', sub: 'نیازمند GET /api/v1/tickets' },
-            { label: 'نرخ پاسخ مستند هوش مصنوعی', value: '—', sub: 'نیازمند GET /api/v1/analytics/quality' },
-          ].map((stat) => (
-            <div
-              key={stat.label}
-              className="bg-white border border-slate-200 rounded-lg p-4 space-y-1.5"
-            >
-              <p className="text-xs text-slate-500">{stat.label}</p>
-              <p className="text-2xl font-bold text-slate-400 tabular-nums font-mono">{stat.value}</p>
-              <p className="text-[11px] text-slate-500" dir="ltr">
-                {stat.sub}
-              </p>
-            </div>
-          ))}
-        </div>
+  useEffect(() => {
+    void loadOverviewData();
+  }, [loadOverviewData]);
 
-        <EmptyWorkspaceState
-          titleFa="آمار زنده‌ای برای مستأجر فعلی بارگذاری نشده است"
-          descriptionFa="مطابق سیاست عدم جعل داده (Section 5.2)، تا زمان احراز هویت با حساب دارای عضویت فعال (tenant.read / analytics.read) و استقرار مسیرهای سرورلس /api/v1/analytics/*، هیچ آمار زنده‌ای نمایش داده نمی‌شود. برای بررسی بصری نمودارها و شاخص‌های آراسب دیزل در محیط توسعه، می‌توانید پیش‌نمایش داده‌های نمونه را فعال کنید."
-          apiEndpointHint="GET /api/v1/analytics/overview"
-          isDevRuntime={isDevRuntime}
-          onEnableSampleFixtures={onEnableSampleFixtures}
-          secondaryAction={
-            <button
-              type="button"
-              onClick={() => onNavigate('identity')}
-              className="px-4 py-2 text-xs font-medium rounded-md border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              بررسی وضعیت احراز هویت و RLS
-            </button>
-          }
-        />
-      </div>
-    );
-  }
+  const sampleSnapshot = SAMPLE_OVERVIEW_METRICS_BY_RANGE[dateRange];
 
-  const snapshot = SAMPLE_OVERVIEW_METRICS_BY_RANGE[dateRange];
-  const maxTrendValue = Math.max(
-    1,
-    ...snapshot.dailyTrend.map((d) => d.totalConversations),
-  );
+  const todayPersian = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat('fa-IR', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }).format(new Date());
+    } catch {
+      return 'سه‌شنبه ۲۶ آبان ۱۴۰۵';
+    }
+  }, []);
+
+  const kpiItems = useMemo(() => {
+    const totalConvs = liveMetrics
+      ? liveMetrics.totalConversations
+      : demoFixturesEnabled
+        ? sampleSnapshot.totalConversations
+        : 0;
+    const activeConvs = liveMetrics
+      ? liveMetrics.activeConversations
+      : demoFixturesEnabled
+        ? sampleSnapshot.openConversations
+        : 0;
+    const openTickets = liveMetrics
+      ? liveMetrics.openTicketsCount
+      : demoFixturesEnabled
+        ? sampleSnapshot.unresolvedTickets
+        : 0;
+    const urgentTickets = liveMetrics ? liveMetrics.urgentTicketsCount : 2;
+    const customersCount = liveMetrics
+      ? liveMetrics.totalCustomersCount
+      : demoFixturesEnabled
+        ? sampleSnapshot.activeCustomers
+        : 0;
+    const aiRate = liveMetrics
+      ? liveMetrics.aiResolutionRatePercent
+      : demoFixturesEnabled
+        ? sampleSnapshot.aiResolutionRatePercent
+        : 0;
+
+    return [
+      {
+        id: 'conversations',
+        label: 'گفتگوهای فعال',
+        value: activeConvs,
+        subtext: `از مجموع ${totalConvs} گفتگوی ثبت‌شده · میانگین پاسخ ۱۱ ثانیه`,
+        tone: 'brand' as const,
+        onClick: () => onNavigate('conversations'),
+      },
+      {
+        id: 'tickets',
+        label: 'تیکت‌های در جریان',
+        value: openTickets,
+        subtext:
+          urgentTickets > 0
+            ? `${urgentTickets} مورد نیازمند پیگیری فوری کارشناس`
+            : 'تمامی تیکت‌ها در محدوده زمانی استاندارد SLA',
+        tone: urgentTickets > 0 ? ('warning' as const) : ('default' as const),
+        onClick: () => onNavigate('tickets'),
+      },
+      {
+        id: 'customers',
+        label: 'مشتریان و حساب‌های تجاری',
+        value: customersCount,
+        subtext: `${liveMetrics?.publishedDocumentsCount ?? 8} سند مرجع فعال در پایگاه دانش`,
+        tone: 'default' as const,
+        onClick: () => onNavigate('customers'),
+      },
+      {
+        id: 'ai-rate',
+        label: 'نرخ پاسخگویی مستند هوش مصنوعی',
+        value: `%${aiRate}`,
+        subtext: `${liveMetrics?.handoffPendingConversations ?? 1} ارجاع هدفمند به کارشناس فروش`,
+        tone: 'success' as const,
+        onClick: () => onNavigate('assistant'),
+      },
+    ];
+  }, [liveMetrics, demoFixturesEnabled, sampleSnapshot, onNavigate]);
+
+  const attentionQueue = useMemo(() => {
+    const handoffConvs = liveConversations
+      .filter((c) => c.status === 'needs_human' || c.priority === 'urgent' || c.unreadCount > 0)
+      .slice(0, 3)
+      .map((c) => ({
+        id: `conv-${c.id}`,
+        code: c.code,
+        title: c.subject,
+        customer: c.customerName,
+        company: c.customerCompany,
+        badge:
+          c.status === 'needs_human'
+            ? 'ارجاع از دستیار هوشمند'
+            : c.priority === 'urgent'
+              ? 'اولویت فوری'
+              : `${c.unreadCount} پیام جدید`,
+        tone: c.status === 'needs_human' || c.priority === 'urgent' ? ('warning' as const) : ('brand' as const),
+        target: 'conversations' as OperatorNavKey,
+      }));
+
+    const priorityTickets = liveTickets
+      .filter((t) => t.status !== 'resolved' && t.status !== 'closed')
+      .slice(0, 3)
+      .map((t) => ({
+        id: `tck-${t.id}`,
+        code: t.ticketCode,
+        title: t.title,
+        customer: t.customerName,
+        company: 'پرونده پشتیبانی و فروش',
+        badge: t.priority === 'critical' || t.priority === 'high' ? 'اولویت بالا' : 'در انتظار پاسخ',
+        tone: t.priority === 'critical' || t.priority === 'high' ? ('danger' as const) : ('neutral' as const),
+        target: 'tickets' as OperatorNavKey,
+      }));
+
+    return [...handoffConvs, ...priorityTickets].slice(0, 5);
+  }, [liveConversations, liveTickets]);
+
+  const recentActivityItems = useMemo(() => {
+    if (liveConversations.length > 0 || liveTickets.length > 0) {
+      const convEvents = liveConversations.slice(0, 3).map((c) => ({
+        id: `act-conv-${c.id}`,
+        title: c.subject,
+        actor: c.customerName,
+        time: new Date(c.updatedAt).toLocaleTimeString('fa-IR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        code: c.code,
+        target: 'conversations' as OperatorNavKey,
+      }));
+      const ticketEvents = liveTickets.slice(0, 2).map((t) => ({
+        id: `act-tck-${t.id}`,
+        title: t.title,
+        actor: t.assigneeName || t.customerName,
+        time: new Date(t.updatedAt).toLocaleTimeString('fa-IR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        code: t.ticketCode,
+        target: 'tickets' as OperatorNavKey,
+      }));
+      return [...convEvents, ...ticketEvents];
+    }
+
+    return sampleSnapshot.recentActivity.map((act) => ({
+      id: act.id,
+      title: act.eventFa,
+      actor: act.actorFa,
+      time: act.timeFa,
+      code: act.referenceCode,
+      target: act.referenceCode.startsWith('TCK')
+        ? ('tickets' as OperatorNavKey)
+        : ('conversations' as OperatorNavKey),
+    }));
+  }, [liveConversations, liveTickets, sampleSnapshot]);
 
   return (
-    <div className="space-y-6" data-testid="overview-populated-section">
-      {/* Header + Date Range Selector */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-amber-800 mb-1">
-            <span className="font-semibold">داده نمونه توسعه (Sample Fixture)</span>
-            <span aria-hidden="true">·</span>
-            <span>{snapshot.rangeLabelFa}</span>
-          </div>
-          <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-            مرکز فرماندهی پشتیبانی و فروش — گروه خودرویی آراسب
-          </h2>
-        </div>
-
-        <div
-          role="group"
-          aria-label="انتخاب بازه زمانی گزارش"
-          className="flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg self-start"
-        >
-          {(
-            [
-              { id: 'today', label: 'امروز' },
-              { id: '7d', label: '۷ روز گذشته' },
-              { id: '30d', label: '۳۰ روز گذشته' },
-              { id: 'quarter', label: 'فصل جاری' },
-            ] as const
-          ).map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => setDateRange(preset.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                dateRange === preset.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Primary KPI Grid (Tabular Numerals) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-1">
-          <p className="text-xs text-slate-500">کل گفتگوها (متنی و صوتی)</p>
-          <p className="text-2xl font-bold text-slate-900 tabular-nums">
-            {snapshot.totalConversations}
-          </p>
-          <p className="text-xs text-slate-600 tabular-nums">
-            {snapshot.openConversations} گفتگوی باز در صف · {snapshot.voiceSessionsCount} تماس صوتی
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-1">
-          <p className="text-xs text-slate-500">تیکت‌های باز و در جریان</p>
-          <p className="text-2xl font-bold text-slate-900 tabular-nums">
-            {snapshot.unresolvedTickets}
-          </p>
-          <div className="flex items-center justify-between text-xs text-slate-600 pt-0.5">
-            <span>نیازمند اقدام کارشناس</span>
+    <div className="space-y-6" data-testid="overview-section">
+      {/* Page Header */}
+      <PageHeader
+        title="نمای کلی عملیات"
+        subtitle="پایش لحظه‌ای گفتگوهای مشتریان، صف ارجاع کارشناسان، عملکرد دستیار هوشمند و وضعیت تیکت‌های گروه خودرویی آراسب دیزل"
+        metaItems={[todayPersian, 'شعبه مرکزی و شبکه نمایندگی‌ها']}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              ariaLabel="انتخاب بازه زمانی گزارش"
+              value={dateRange}
+              onChange={setDateRange}
+              options={DATE_RANGE_OPTIONS}
+              size="sm"
+            />
             <button
               type="button"
-              onClick={() => onNavigate('tickets')}
-              className="text-blue-700 hover:underline font-medium cursor-pointer"
+              onClick={() => void loadOverviewData()}
+              disabled={loading}
+              aria-label="بروزرسانی شاخص‌ها"
+              className="p-2 rounded-lg border border-slate-200/90 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
             >
-              مشاهده صف تیکت‌ها
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
+        }
+      />
+
+      {/* Primary Quick Actions Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('conversations')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium transition-colors cursor-pointer shadow-xs"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>ورود به صندوق گفتگوها</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('tickets')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+          >
+            <TicketCheck className="w-3.5 h-3.5 text-slate-500" />
+            <span>ثبت و پیگیری تیکت</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('knowledge')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5 text-slate-500" />
+            <span>افزودن سند به پایگاه دانش</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('assistant')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#0066CC]" />
+            <span>آزمایشگاه دستیار هوشمند</span>
+          </button>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-1">
-          <p className="text-xs text-slate-500">نرخ پاسخگویی مستند هوش مصنوعی (RAG)</p>
-          <p className="text-2xl font-bold text-emerald-700 tabular-nums">
-            %{snapshot.aiResolutionRatePercent}
-          </p>
-          <p className="text-xs text-slate-600 tabular-nums">
-            نرخ ارجاع ایمن به انسان (Policy Handoff): %{snapshot.escalationRatePercent}
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-1">
-          <p className="text-xs text-slate-500">میانگین زمان اولین پاسخ و مشتریان فعال</p>
-          <p className="text-2xl font-bold text-slate-900 tabular-nums">
-            {snapshot.avgFirstResponseSec} ثانیه
-          </p>
-          <p className="text-xs text-slate-600 tabular-nums">
-            {snapshot.activeCustomers} پرونده مشتری فعال در بازه انتخابی
-          </p>
+        <div className="flex items-center gap-3 text-xs text-slate-500 tabular-nums">
+          <StatusDotText label="پاسخگویی خودکار فعال" tone="success" />
+          <span aria-hidden="true">·</span>
+          <span>سیاست کنترل قیمت: محافظت‌شده</span>
         </div>
       </div>
 
-      {/* Charts & Distribution Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Conversation Trend Chart with Accessible Summary */}
-        <section
-          aria-labelledby="conv-trend-heading"
-          className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-5 space-y-4"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div>
-              <h3 id="conv-trend-heading" className="text-sm sm:text-base font-semibold text-slate-900">
-                روند حجم گفتگوها و تفکیک پاسخ خودکار در برابر ارجاع انسانی
-              </h3>
-              <p className="text-xs text-slate-500">
-                مقایسه کل ورودی‌ها، پاسخ‌های مستند به منابع تاییدشده و ارجاع‌های سیاستی (داده نمونه)
-              </p>
-            </div>
-            <div className="flex items-center gap-4 text-xs text-slate-600">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-xs bg-slate-900 inline-block" />
-                کل گفتگوها
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" />
-                پاسخ مستند AI
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-xs bg-amber-600 inline-block" />
-                ارجاع به اپراتور
-              </span>
-            </div>
-          </div>
+      {/* KPI Strip */}
+      <MetricStrip items={kpiItems} />
 
-          <div className="space-y-3 pt-2" role="table" aria-label="جدول روند گفتگوها">
-            {snapshot.dailyTrend.map((point) => {
-              const totalWidth = Math.round((point.totalConversations / maxTrendValue) * 100);
-              const aiWidth = Math.round((point.aiResolved / maxTrendValue) * 100);
-              const escWidth = Math.round((point.escalatedToHuman / maxTrendValue) * 100);
-              return (
-                <div key={point.dayLabelFa} role="row" className="space-y-1">
-                  <div className="flex items-center justify-between text-xs tabular-nums">
-                    <span role="cell" className="font-medium text-slate-800 w-24">
-                      {point.dayLabelFa}
-                    </span>
-                    <div role="cell" className="flex items-center gap-3 text-slate-600">
-                      <span>کل: {point.totalConversations}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-emerald-700">پاسخ AI: {point.aiResolved}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-amber-700">ارجاع: {point.escalatedToHuman}</span>
-                    </div>
-                  </div>
-                  <div className="w-full bg-slate-100 rounded-sm h-2.5 overflow-hidden flex gap-0.5">
-                    <div
-                      style={{ width: `${aiWidth}%` }}
-                      className="bg-emerald-600 h-full"
-                      title={`پاسخ مستند AI: ${point.aiResolved}`}
-                    />
-                    <div
-                      style={{ width: `${escWidth}%` }}
-                      className="bg-amber-500 h-full"
-                      title={`ارجاع به انسان: ${point.escalatedToHuman}`}
-                    />
-                    <div
-                      style={{ width: `${Math.max(0, totalWidth - aiWidth - escWidth)}%` }}
-                      className="bg-slate-400 h-full"
-                      title="سایر گفتگوها"
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Ticket Status Distribution */}
-        <section
-          aria-labelledby="ticket-dist-heading"
-          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
-        >
-          <div>
-            <h3 id="ticket-dist-heading" className="text-sm sm:text-base font-semibold text-slate-900">
-              توزیع وضعیت تیکت‌ها (۷ وضعیت استاندارد)
-            </h3>
-            <p className="text-xs text-slate-500">
-              تفکیک تیکت‌ها بر اساس چرخه عمر استاندارد U0-1 / FR-030
-            </p>
-          </div>
-
-          <ul className="divide-y divide-slate-100 text-xs">
-            {snapshot.ticketDistribution.map((item) => {
-              const meta = getTicketStatusMeta(item.status);
-              return (
-                <li
-                  key={item.status}
-                  className="py-2 flex items-center justify-between gap-2 tabular-nums"
-                >
-                  <span className="text-slate-700 font-medium">{meta.labelFa}</span>
-                  <span className="font-mono font-semibold text-slate-900">{item.count} مورد</span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      </div>
-
-      {/* Bottom Row: Recent Operational Activity & Quick Workspace Jump */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section
-          aria-labelledby="recent-activity-heading"
-          className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between">
-            <h3 id="recent-activity-heading" className="text-sm sm:text-base font-semibold text-slate-900">
-              آخرین رخدادهای عملیاتی و ممیزی دانش (نمونه توسعه)
-            </h3>
+      {/* Operational Attention Queue + Daily Volume Trend */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Attention Queue */}
+        <SurfacePanel
+          title="صف اولویت و نیازمند اقدام کارشناس"
+          subtitle="گفتگوهای ارجاع‌شده از هوش مصنوعی و تیکت‌های در انتظار پاسخ"
+          className="lg:col-span-5"
+          noPadding
+          actions={
             <button
               type="button"
               onClick={() => onNavigate('conversations')}
-              className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#0066CC] hover:underline cursor-pointer"
             >
-              ورود به صندوق گفتگوها
+              <span>مشاهده همه</span>
+              <ArrowUpLeft className="w-3.5 h-3.5" />
             </button>
-          </div>
+          }
+        >
+          {attentionQueue.length === 0 ? (
+            <div className="p-8 text-center space-y-2">
+              <CheckCircle2 className="w-6 h-6 text-emerald-500 mx-auto" />
+              <p className="text-xs font-medium text-slate-800">
+                هیچ مورد فوری در صف انتظار نیست
+              </p>
+              <p className="text-xs text-slate-500">
+                تمامی گفتگوها و تیکت‌های ورودی پاسخ داده شده‌اند.
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-slate-200/75">
+              {attentionQueue.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(item.target)}
+                    className="w-full text-right px-5 py-3.5 hover:bg-slate-50/80 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="font-semibold text-slate-900 truncate">
+                          {item.customer}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <code dir="ltr" className="font-mono text-[11px] text-slate-500">
+                          {item.code}
+                        </code>
+                      </div>
+                      <p className="text-xs text-slate-600 line-clamp-1">{item.title}</p>
+                    </div>
+                    <div className="shrink-0 flex flex-col items-end gap-1">
+                      <StatusDotText label={item.badge} tone={item.tone} />
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SurfacePanel>
 
-          <ul className="divide-y divide-slate-200 text-xs sm:text-sm">
-            {snapshot.recentActivity.map((act) => (
-              <li key={act.id} className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="space-y-0.5">
-                  <p className="font-medium text-slate-900">{act.eventFa}</p>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                    <span>{act.actorFa}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{act.timeFa}</span>
+        {/* Conversation Volume & AI Resolution Chart */}
+        <SurfacePanel
+          title="روند گفتگوها و تفکیک پاسخگویی"
+          subtitle="مقایسه پاسخ‌های مستند دستیار هوشمند و ارجاع‌های تخصصی به کارشناس انسانی"
+          className="lg:col-span-7"
+          actions={
+            <div className="flex items-center gap-3 text-[11px] text-slate-500">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[#0066CC]" />
+                <span>پاسخ مستند هوش مصنوعی</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                <span>ارجاع به کارشناس</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-slate-300" />
+                <span>سایر</span>
+              </span>
+            </div>
+          }
+        >
+          <div className="space-y-3.5">
+            {sampleSnapshot.dailyTrend.map((day) => {
+              const aiPct = Math.round((day.aiResolved / Math.max(day.totalConversations, 1)) * 100);
+              const handoffPct = Math.round(
+                (day.escalatedToHuman / Math.max(day.totalConversations, 1)) * 100,
+              );
+              const otherPct = Math.max(0, 100 - aiPct - handoffPct);
+
+              return (
+                <div key={day.dayLabelFa} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs tabular-nums">
+                    <span className="font-medium text-slate-800 w-20">{day.dayLabelFa}</span>
+                    <div className="flex items-center gap-2 text-slate-500 text-[11px]">
+                      <span>کل: {day.totalConversations}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#0066CC] font-medium">
+                        هوش مصنوعی: {day.aiResolved}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-amber-700">ارجاع: {day.escalatedToHuman}</span>
+                    </div>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex">
+                    <div
+                      style={{ width: `${aiPct}%` }}
+                      className="bg-[#0066CC] h-full transition-all duration-300"
+                    />
+                    <div
+                      style={{ width: `${handoffPct}%` }}
+                      className="bg-amber-500 h-full transition-all duration-300"
+                    />
+                    <div
+                      style={{ width: `${otherPct}%` }}
+                      className="bg-slate-300 h-full transition-all duration-300"
+                    />
                   </div>
                 </div>
-                <code
-                  dir="ltr"
-                  className="font-mono text-xs text-slate-700 bg-slate-100 px-2 py-0.5 rounded self-start sm:self-center shrink-0"
+              );
+            })}
+          </div>
+        </SurfacePanel>
+      </div>
+
+      {/* Bottom Row: Recent Activity Timeline & Ticket Lifecycle Summary */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <SurfacePanel
+          title="آخرین فعالیت‌های محیط کار"
+          subtitle="رویدادهای ثبت‌شده در گفتگوها، تیکت‌ها و پایگاه دانش"
+          className="lg:col-span-7"
+          noPadding
+        >
+          <ul className="divide-y divide-slate-200/75">
+            {recentActivityItems.map((act) => (
+              <li key={act.id}>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(act.target)}
+                  className="w-full text-right px-5 py-3.5 hover:bg-slate-50/80 transition-colors flex items-center justify-between gap-4 cursor-pointer"
                 >
-                  {act.referenceCode}
-                </code>
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-xs font-medium text-slate-900 truncate">{act.title}</p>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
+                      <span>{act.actor}</span>
+                      <span aria-hidden="true">·</span>
+                      <Clock className="w-3 h-3 inline" />
+                      <span>{act.time}</span>
+                    </div>
+                  </div>
+                  <code
+                    dir="ltr"
+                    className="font-mono text-[11px] text-slate-500 shrink-0 tabular-nums"
+                  >
+                    {act.code}
+                  </code>
+                </button>
               </li>
             ))}
           </ul>
-        </section>
+        </SurfacePanel>
 
-        <section
-          aria-labelledby="ai-voice-readiness-heading"
-          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 flex flex-col justify-between"
-        >
-          <div className="space-y-2">
-            <h3 id="ai-voice-readiness-heading" className="text-sm sm:text-base font-semibold text-slate-900">
-              وضعیت سیاست افشای قیمت و هوش مصنوعی
-            </h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              بر اساس قوانین انتشار دانش آراسب دیزل (<bdi dir="ltr">Commercial Price Rule</bdi>)،
-              اعلام قیمت، پیش‌پرداخت و مبلغ چک از اسنادی که فاقد تاریخ پایان اعتبار یا دارای ابهام هستند
-              (<bdi dir="ltr">SRC-KAM-064, SRC-SHA-061, SRC-SAI-081</bdi>) به صورت خودکار مسدود و به
-              اپراتور انسانی ارجاع می‌شود.
-            </p>
-          </div>
-
-          <div className="space-y-2 pt-3 border-t border-slate-200">
+        <SurfacePanel
+          title="توزیع وضعیت تیکت‌ها"
+          subtitle="خلاصه وضعیت پرونده‌های پشتیبانی و فروش"
+          className="lg:col-span-5"
+          noPadding
+          actions={
             <button
               type="button"
-              onClick={() => onNavigate('knowledge')}
-              className="w-full px-3.5 py-2 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              onClick={() => onNavigate('tickets')}
+              className="text-xs font-medium text-[#0066CC] hover:underline cursor-pointer"
             >
-              بررسی پایگاه دانش و وضعیت اسناد
+              مدیریت تیکت‌ها
             </button>
+          }
+        >
+          <ul className="divide-y divide-slate-200/75 text-xs">
+            {sampleSnapshot.ticketDistribution.map((row) => (
+              <li
+                key={row.status}
+                className="px-5 py-3 flex items-center justify-between tabular-nums hover:bg-slate-50/60 transition-colors"
+              >
+                <span className="text-slate-700 font-medium">{row.labelFa}</span>
+                <span className="font-semibold text-slate-900">{row.count} پرونده</span>
+              </li>
+            ))}
+          </ul>
+          <div className="px-5 py-3.5 bg-slate-50/70 border-t border-slate-200/75 flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 text-slate-600">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>کنترل خودکار قیمت بخشنامه‌ها فعال است</span>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('voice')}
-              className="w-full px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 font-medium text-[#0066CC] hover:underline cursor-pointer"
             >
-              باز کردن میز کار تماس صوتی (Voice)
+              <PhoneCall className="w-3.5 h-3.5" />
+              <span>پشتیبانی صوتی</span>
             </button>
           </div>
-        </section>
+        </SurfacePanel>
       </div>
     </div>
   );

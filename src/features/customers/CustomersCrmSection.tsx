@@ -1,38 +1,212 @@
-import { useMemo, useState } from 'react';
-import type { CustomerLifecycleStatus, OperatorNavKey } from '../../types/workspace.ts';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  UserPlus,
+  Building2,
+  MapPin,
+  Phone,
+  Mail,
+  Sparkles,
+  Lock,
+  MessageSquare,
+  TicketCheck,
+  Plus,
+} from 'lucide-react';
+import type {
+  CustomerCrmRecord,
+  CustomerLifecycleStatus,
+  OperatorNavKey,
+} from '../../types/workspace.ts';
 import { SAMPLE_CUSTOMERS } from '../fixtures/arasb-sample-data.ts';
 import { filterCustomers } from '../../utils/workspace-domain.ts';
 import {
-  ApiContractPendingBanner,
-  EmptyWorkspaceState,
-} from '../../components/feedback/WorkspaceStates.tsx';
+  createV1CustomerApi,
+  fetchV1Customers,
+  updateV1CustomerApi,
+  type V1CustomerServerDto,
+} from '../../lib/api/v1-client.ts';
+import {
+  CleanEmptyState,
+  InlineFeedbackBanner,
+  ModalDialog,
+  PageHeader,
+  SearchInput,
+  SegmentedControl,
+  StatusDotText,
+  SurfacePanel,
+} from '../../design-system/components/Primitives.tsx';
+
+function getCustomerLifecycleMeta(status: CustomerLifecycleStatus): { labelFa: string } {
+  switch (status) {
+    case 'fleet_account':
+      return { labelFa: 'حساب ناوگانی' };
+    case 'active_buyer':
+      return { labelFa: 'خریدار فعال' };
+    case 'after_sales':
+      return { labelFa: 'خدمات پس از فروش' };
+    case 'lead':
+    default:
+      return { labelFa: 'سرنخ فروش' };
+  }
+}
+
+const LIFECYCLE_TABS: readonly {
+  id: CustomerLifecycleStatus | 'all';
+  label: string;
+}[] = [
+  { id: 'all', label: 'همه مشتریان' },
+  { id: 'lead', label: 'سرنخ فروش' },
+  { id: 'active_buyer', label: 'خریدار فعال' },
+  { id: 'fleet_account', label: 'حساب ناوگانی' },
+  { id: 'after_sales', label: 'خدمات پس از فروش' },
+];
+
+function mapServerCustomerToUiRecord(srv: V1CustomerServerDto): CustomerCrmRecord {
+  const lifecycleStatus: CustomerLifecycleStatus =
+    srv.segment === 'fleet_corporate'
+      ? 'fleet_account'
+      : srv.leadStage === 'after_sales'
+        ? 'after_sales'
+        : srv.leadStage === 'won_customer' || srv.leadStage === 'negotiation'
+          ? 'active_buyer'
+          : 'lead';
+
+  return {
+    id: srv.id,
+    code: `CRM-${srv.id.slice(-4).toUpperCase()}`,
+    fullNameFa: srv.fullName,
+    organizationFa: srv.companyName || 'مشتری حقیقی',
+    phone: srv.phone,
+    email: srv.email || 'info@arasbdiesel.com',
+    cityFa: srv.city || 'تهران',
+    lifecycleStatus,
+    assignedOwnerFa: srv.assignedOwnerName || 'واحد فروش سازمانی',
+    tagsFa: srv.tags.length > 0 ? srv.tags : ['مشتری تجاری', srv.interestedProduct],
+    totalConversations: srv.totalConversationsCount,
+    openTicketsCount: srv.openTicketsCount,
+    lastInteractionFa: new Date(srv.lastContactAt).toLocaleDateString('fa-IR'),
+    interestedProductsFa: [srv.interestedProduct || 'کامیونت کاما ۶ تن'],
+    publicSummaryFa:
+      srv.notesSummary ||
+      `مشتری متقاضی ${srv.interestedProduct} با ظرفیت ناوگان ${srv.estimatedFleetSize} دستگاه.`,
+    internalOperatorNotesFa: [
+      {
+        id: `note-${srv.id}`,
+        authorFa: srv.assignedOwnerName || 'کارشناس فروش',
+        createdAtFa: new Date(srv.lastContactAt || srv.createdAt).toLocaleDateString('fa-IR'),
+        bodyFa:
+          srv.notesSummary ||
+          'پرونده تجاری تایید شده و آماده ارسال پیش‌فاکتور رسمی بر اساس آخرین بخشنامه فعال.',
+      },
+    ],
+    memories: srv.memories.map((m) => ({
+      id: m.id,
+      category:
+        m.memoryType === 'fact'
+          ? 'structured_fact'
+          : m.memoryType === 'summary'
+            ? 'episodic_summary'
+            : 'short_term',
+      labelFa:
+        m.memoryType === 'purchase_intent'
+          ? 'قصد خرید'
+          : m.memoryType === 'preference'
+            ? 'ترجیح مشتری'
+            : 'واقعیت ثبت‌شده',
+      valueFa: m.content,
+      verificationStatus: m.confidence >= 0.8 ? 'verified' : 'unverified',
+      provenance: 'تحلیل مکالمات مشتری',
+      updatedAtFa: new Date(m.updatedAt).toLocaleDateString('fa-IR'),
+    })),
+    timeline: [
+      {
+        id: `tl-${srv.id}-1`,
+        type: 'conversation',
+        titleFa: `ثبت و بروزرسانی پرونده (${srv.interestedProduct})`,
+        summaryFa: srv.notesSummary || 'مشاوره فروش و بررسی شرایط لیزینگ',
+        timestampFa: new Date(srv.lastContactAt).toLocaleDateString('fa-IR'),
+        actorFa: srv.assignedOwnerName || 'سیستم CRM',
+        isInternalOnly: false,
+      },
+    ],
+  };
+}
 
 export function CustomersCrmSection(props: {
   demoFixturesEnabled: boolean;
   isDevRuntime: boolean;
   onEnableSampleFixtures: () => void;
   onNavigate: (target: OperatorNavKey) => void;
+  idToken?: string | null;
 }) {
-  const { demoFixturesEnabled, isDevRuntime, onEnableSampleFixtures, onNavigate } = props;
+  const { demoFixturesEnabled, onEnableSampleFixtures, onNavigate, idToken } = props;
 
-  const [searchQuery, setSearchQuery] = useState<string>('');
   const [lifecycleFilter, setLifecycleFilter] = useState<CustomerLifecycleStatus | 'all'>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [liveCustomers, setLiveCustomers] = useState<readonly CustomerCrmRecord[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     SAMPLE_CUSTOMERS[0]?.id ?? '',
   );
-  const [noteDraft, setNoteDraft] = useState<string>('');
-  const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+  const [profileTab, setProfileTab] = useState<'overview' | 'memory' | 'timeline'>('overview');
+  const [busy, setBusy] = useState<boolean>(false);
+  const [feedback, setFeedback] = useState<{
+    message: string;
+    tone: 'success' | 'warning' | 'danger' | 'info';
+  } | null>(null);
+
+  // Create customer modal state
+  const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
+  const [newFullName, setNewFullName] = useState<string>('');
+  const [newCompany, setNewCompany] = useState<string>('');
+  const [newPhone, setNewPhone] = useState<string>('');
+  const [newEmail, setNewEmail] = useState<string>('');
+  const [newCity, setNewCity] = useState<string>('تهران');
+  const [newProduct, setNewProduct] = useState<string>('کامیونت کاما ۶ تن');
+  const [newNotes, setNewNotes] = useState<string>('');
+
+  // Add memory / note state
+  const [newMemoryText, setNewMemoryText] = useState<string>('');
+
+  const refreshCustomers = useCallback(async () => {
+    try {
+      const rows = await fetchV1Customers(idToken);
+      const mapped = rows.map(mapServerCustomerToUiRecord);
+      setLiveCustomers(mapped);
+      if (mapped.length > 0) {
+        setSelectedCustomerId((prev) =>
+          prev && mapped.some((c) => c.id === prev) ? prev : mapped[0].id,
+        );
+      }
+    } catch {
+      // Keep fallback
+    }
+  }, [idToken]);
+
+  useEffect(() => {
+    void refreshCustomers();
+  }, [refreshCustomers]);
+
+  const combinedCustomers = useMemo(() => {
+    if (liveCustomers.length > 0 && !demoFixturesEnabled) {
+      return liveCustomers;
+    }
+    if (demoFixturesEnabled) {
+      const liveIds = new Set(liveCustomers.map((c) => c.id));
+      return [
+        ...liveCustomers,
+        ...SAMPLE_CUSTOMERS.filter((c) => !liveIds.has(c.id)),
+      ];
+    }
+    return [];
+  }, [liveCustomers, demoFixturesEnabled]);
 
   const filteredCustomers = useMemo(
     () =>
-      demoFixturesEnabled
-        ? filterCustomers(SAMPLE_CUSTOMERS, {
-            searchQuery,
-            lifecycle: lifecycleFilter,
-            tag: 'all',
-          })
-        : [],
-    [demoFixturesEnabled, searchQuery, lifecycleFilter],
+      filterCustomers(combinedCustomers, {
+        lifecycle: lifecycleFilter,
+        tag: 'all',
+        searchQuery,
+      }),
+    [combinedCustomers, lifecycleFilter, searchQuery],
   );
 
   const activeCustomer = useMemo(
@@ -43,24 +217,100 @@ export function CustomersCrmSection(props: {
     [filteredCustomers, selectedCustomerId],
   );
 
-  if (!demoFixturesEnabled) {
-    return (
-      <div className="space-y-5">
-        <div className="border-b border-slate-200 pb-4">
-          <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-            مدیریت ارتباط با مشتریان و ناوگان (<bdi dir="ltr">Customer CRM Workspace</bdi>)
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            پروفایل خریداران خودروهای تجاری، حافظه ساختاریافته مشتری، تاریخچه تعاملات و تفکیک یادداشت‌های محرمانه
-          </p>
-        </div>
+  const handleCreateCustomer = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newFullName.trim() || !newPhone.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const created = await createV1CustomerApi(
+        {
+          fullName: newFullName.trim(),
+          companyName: newCompany.trim() || 'مشتری تجاری',
+          phone: newPhone.trim(),
+          email: newEmail.trim() || undefined,
+          city: newCity.trim() || 'تهران',
+          interestedProduct: newProduct.trim() || 'کامیونت کاما ۶ تن',
+          notesSummary: newNotes.trim() || undefined,
+        },
+        idToken,
+      );
+      setCreateModalOpen(false);
+      setNewFullName('');
+      setNewCompany('');
+      setNewPhone('');
+      setNewEmail('');
+      setNewNotes('');
+      await refreshCustomers();
+      setSelectedCustomerId(created.id);
+      setFeedback({
+        tone: 'success',
+        message: `پرونده مشتری «${created.fullName}» با موفقیت در CRM ثبت شد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ایجاد پرونده مشتری',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
-        <EmptyWorkspaceState
-          titleFa="فهرست مشتریان در حالت واقعی خالی است"
-          descriptionFa="واکشی پرونده مشتریان نیازمند استقرار مسیر GET /api/v1/customers و عضویت فعال مستأجر با مجوز customers.read است. برای بررسی ساختار پرونده مشتریان ناوگانی آراسب دیزل در محیط توسعه، پیش‌نمایش نمونه را فعال کنید."
-          apiEndpointHint="GET /api/v1/customers"
-          isDevRuntime={isDevRuntime}
-          onEnableSampleFixtures={onEnableSampleFixtures}
+  const handleAddCustomerMemory = async () => {
+    if (!activeCustomer || !newMemoryText.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await updateV1CustomerApi(
+        {
+          id: activeCustomer.id,
+          addMemory: {
+            memoryType: 'fact',
+            content: newMemoryText.trim(),
+            confidence: 0.95,
+          },
+        },
+        idToken,
+      );
+      setNewMemoryText('');
+      await refreshCustomers();
+      setFeedback({
+        tone: 'success',
+        message: 'نکته کلیدی در حافظه پرونده مشتری ثبت گردید.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در بروزرسانی پرونده مشتری',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!demoFixturesEnabled && liveCustomers.length === 0) {
+    return (
+      <div className="space-y-6" data-testid="customers-crm-section">
+        <PageHeader
+          title="مشتریان"
+          subtitle="مدیریت حساب‌های تجاری، خریداران ناوگانی، سوابق تعاملات و حافظه هوشمند مشتری"
+          actions={
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>افزودن مشتری جدید</span>
+            </button>
+          }
+        />
+        <CleanEmptyState
+          title="پرونده‌ای در فهرست مشتریان یافت نشد"
+          description="می‌توانید اولین پرونده مشتری را ثبت کنید یا داده‌های نمونه را بارگذاری نمایید."
+          actionLabel="بارگذاری داده‌های نمونه"
+          onAction={onEnableSampleFixtures}
         />
       </div>
     );
@@ -68,308 +318,447 @@ export function CustomersCrmSection(props: {
 
   return (
     <div className="space-y-5" data-testid="customers-crm-section">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-slate-200 pb-4">
-        <div>
-          <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-            پرونده مشتریان و خریداران سازمانی (CRM)
-          </h2>
-          <p className="text-xs text-slate-600">
-            تفکیک کامل اطلاعات قابل مشاهده برای مشتری از یادداشت‌های داخلی اپراتور و حافظه‌های تاییدنشده AI
-          </p>
-        </div>
+      <PageHeader
+        title="مشتریان"
+        subtitle="فهرست یکپارچه مشتریان سازمانی و حقیقی، سوابق گفتگوها، تیکت‌های فعال و حافظه تاییدشده"
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <SegmentedControl
+              ariaLabel="فیلتر چرخه عمر مشتریان"
+              value={lifecycleFilter}
+              onChange={setLifecycleFilter}
+              options={LIFECYCLE_TABS}
+              size="sm"
+            />
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium transition-colors cursor-pointer shrink-0"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>افزودن مشتری</span>
+            </button>
+          </div>
+        }
+      />
 
-        <button
-          type="button"
-          onClick={() =>
-            setPendingNotice(
-              'ایجاد پرونده مشتری جدید نیازمند مسیر سرورلس POST /api/v1/customers با اعتبارسنجی مجوز customers.write است.',
-            )
-          }
-          className="px-3.5 py-2 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 cursor-pointer self-start whitespace-nowrap shrink-0"
-        >
-          ثبت پرونده مشتری جدید (Pending API)
-        </button>
-      </div>
-
-      {pendingNotice ? (
-        <ApiContractPendingBanner
-          endpoint="POST /api/v1/customers"
-          explanationFa={pendingNotice}
-          onDismiss={() => setPendingNotice(null)}
+      {feedback ? (
+        <InlineFeedbackBanner
+          message={feedback.message}
+          tone={feedback.tone}
+          onDismiss={() => setFeedback(null)}
         />
       ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Customer Directory Column */}
+        {/* Customer Data Table */}
         <section
           aria-label="فهرست مشتریان"
-          className="lg:col-span-4 bg-white border border-slate-200 rounded-lg overflow-hidden"
+          className="lg:col-span-6 rmx-surface rounded-xl overflow-hidden"
         >
-          <div className="p-3.5 border-b border-slate-200 space-y-2.5 bg-slate-50/60">
-            <label htmlFor="crm-search-input" className="sr-only">
-              جستجوی مشتری
-            </label>
-            <input
+          <div className="p-3.5 border-b border-slate-200/80 bg-slate-50/50 flex items-center justify-between gap-3">
+            <SearchInput
               id="crm-search-input"
-              type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="جستجوی نام، شرکت، شهر، شماره تماس..."
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+              onChange={setSearchQuery}
+              placeholder="جستجوی نام مشتری، شرکت، شهر، شماره تماس یا خودرو..."
+              className="flex-1"
             />
-            <div>
-              <label htmlFor="crm-lifecycle-select" className="block text-[11px] text-slate-500 mb-0.5">
-                چرخه عمر مشتری (Lifecycle)
-              </label>
-              <select
-                id="crm-lifecycle-select"
-                value={lifecycleFilter}
-                onChange={(e) =>
-                  setLifecycleFilter(e.target.value as CustomerLifecycleStatus | 'all')
-                }
-                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800"
-              >
-                <option value="all">همه وضعیت‌ها</option>
-                <option value="fleet_account">مشتری ناوگانی (Fleet Account)</option>
-                <option value="active_buyer">خریدار فعال (Active Buyer)</option>
-                <option value="after_sales">خدمات پس از فروش (After-Sales)</option>
-                <option value="lead">سرنخ فروش (Lead)</option>
-              </select>
-            </div>
+            <span className="text-xs text-slate-400 tabular-nums shrink-0">
+              {filteredCustomers.length} پرونده
+            </span>
           </div>
 
-          <ul className="divide-y divide-slate-200">
-            {filteredCustomers.map((cust) => {
-              const isSelected = activeCustomer?.id === cust.id;
-              return (
-                <li key={cust.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCustomerId(cust.id)}
-                    className={`w-full text-right p-4 transition-colors cursor-pointer space-y-1 ${
-                      isSelected
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-white hover:bg-slate-50 text-slate-900'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-bold">{cust.fullNameFa}</span>
-                      <code
-                        dir="ltr"
-                        className={`font-mono text-[11px] ${
-                          isSelected ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
-                        {cust.code}
-                      </code>
-                    </div>
-                    <p className={`text-xs ${isSelected ? 'text-slate-200' : 'text-slate-700'}`}>
-                      {cust.organizationFa} · {cust.cityFa}
-                    </p>
-                    <div
-                      className={`flex items-center gap-2 text-[11px] pt-1 tabular-nums ${
-                        isSelected ? 'text-slate-300' : 'text-slate-500'
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead className="bg-slate-50/80 text-slate-500 border-b border-slate-200/80">
+                <tr>
+                  <th className="py-3 px-4 font-medium">مشتری و سازمان</th>
+                  <th className="py-3 px-3 font-medium">وضعیت</th>
+                  <th className="py-3 px-3 font-medium">محصول مورد تقاضا</th>
+                  <th className="py-3 px-4 font-medium text-left">تعاملات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/75">
+                {filteredCustomers.map((cust) => {
+                  const isSelected = activeCustomer?.id === cust.id;
+                  const meta = getCustomerLifecycleMeta(cust.lifecycleStatus);
+                  const tone =
+                    cust.lifecycleStatus === 'fleet_account'
+                      ? 'brand'
+                      : cust.lifecycleStatus === 'active_buyer'
+                        ? 'success'
+                        : cust.lifecycleStatus === 'lead'
+                          ? 'warning'
+                          : 'neutral';
+                  return (
+                    <tr
+                      key={cust.id}
+                      onClick={() => setSelectedCustomerId(cust.id)}
+                      className={`transition-colors cursor-pointer ${
+                        isSelected ? 'bg-[#0066CC]/[0.06]' : 'hover:bg-slate-50/80'
                       }`}
                     >
-                      <span>{cust.totalConversations} گفتگو</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{cust.openTicketsCount} تیکت باز</span>
-                      <span aria-hidden="true">·</span>
-                      <span>آخرین تعامل: {cust.lastInteractionFa}</span>
-                    </div>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                      <td className="py-3.5 px-4">
+                        <div className="font-semibold text-slate-900">{cust.fullNameFa}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {cust.organizationFa} · {cust.cityFa}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-3 whitespace-nowrap">
+                        <StatusDotText label={meta.labelFa} tone={tone} />
+                      </td>
+                      <td className="py-3.5 px-3 text-slate-700">
+                        {cust.interestedProductsFa[0] ?? '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-left tabular-nums text-slate-500 whitespace-nowrap">
+                        <span>{cust.totalConversations} گفتگو</span>
+                        {cust.openTicketsCount > 0 ? (
+                          <span className="text-amber-600 font-medium mr-1.5">
+                            · {cust.openTicketsCount} تیکت
+                          </span>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </section>
 
-        {/* Customer Detail Column */}
+        {/* Customer Detail Profile Workspace */}
         <section
-          aria-label="جزئیات پرونده مشتری"
-          className="lg:col-span-8 space-y-4"
+          aria-label="پرونده جامع مشتری"
+          className="lg:col-span-6 rmx-surface rounded-xl overflow-hidden"
         >
           {activeCustomer ? (
             <>
-              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-slate-200 pb-4">
-                  <div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <code dir="ltr" className="font-mono font-semibold text-slate-800">
+              {/* Profile Header */}
+              <div className="p-5 border-b border-slate-200/80 bg-white space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
+                      <code dir="ltr" className="font-mono text-slate-600">
                         {activeCustomer.code}
                       </code>
                       <span aria-hidden="true">·</span>
-                      <span>شهر: {activeCustomer.cityFa}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>مسئول پرونده: {activeCustomer.assignedOwnerFa}</span>
+                      <span>آخرین تعامل: {activeCustomer.lastInteractionFa}</span>
                     </div>
-                    <h3 className="text-base sm:text-lg font-bold text-slate-900 mt-1">
-                      {activeCustomer.fullNameFa} — {activeCustomer.organizationFa}
-                    </h3>
+                    <h2 className="text-lg font-semibold text-slate-900">
+                      {activeCustomer.fullNameFa}
+                    </h2>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1">
+                        <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                        <span>{activeCustomer.organizationFa}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                        <span>{activeCustomer.cityFa}</span>
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => onNavigate('conversations')}
-                      className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
                     >
-                      مشاهده گفتگوها
+                      <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+                      <span>گفتگوها</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onNavigate('tickets')}
-                      className="px-3 py-1.5 text-xs font-medium rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
                     >
-                      تیکت‌های مشتری
+                      <TicketCheck className="w-3.5 h-3.5 text-slate-500" />
+                      <span>تیکت‌ها</span>
                     </button>
                   </div>
                 </div>
 
-                <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                {/* Contact & Metadata Grid */}
+                <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-200/75 text-xs">
                   <div>
-                    <dt className="text-slate-500">شماره تماس مستقیم</dt>
-                    <dd dir="ltr" className="font-mono font-semibold text-slate-900 text-right mt-0.5">
+                    <dt className="text-slate-400 flex items-center gap-1">
+                      <Phone className="w-3 h-3" />
+                      <span>تلفن تماس</span>
+                    </dt>
+                    <dd dir="ltr" className="font-mono text-slate-900 text-right mt-0.5 tabular-nums">
                       {activeCustomer.phone}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">پست الکترونیک</dt>
-                    <dd dir="ltr" className="font-mono font-semibold text-slate-900 text-right mt-0.5">
+                    <dt className="text-slate-400 flex items-center gap-1">
+                      <Mail className="w-3 h-3" />
+                      <span>پست الکترونیک</span>
+                    </dt>
+                    <dd dir="ltr" className="font-mono text-slate-700 text-right mt-0.5 truncate">
                       {activeCustomer.email}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">محصولات مورد تقاضا</dt>
+                    <dt className="text-slate-400">کارشناس مسئول</dt>
                     <dd className="font-medium text-slate-900 mt-0.5">
-                      {activeCustomer.interestedProductsFa.join(' ، ')}
+                      {activeCustomer.assignedOwnerFa}
                     </dd>
                   </div>
                 </dl>
 
-                <div className="pt-3 border-t border-slate-200 space-y-1">
-                  <h4 className="text-xs font-semibold text-slate-900">
-                    خلاصه عمومی پرونده (Public Customer Context)
-                  </h4>
-                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-                    {activeCustomer.publicSummaryFa}
-                  </p>
+                {/* Sub-navigation Tabs */}
+                <div className="pt-1">
+                  <SegmentedControl
+                    ariaLabel="بخش‌های پرونده مشتری"
+                    value={profileTab}
+                    onChange={setProfileTab}
+                    options={[
+                      { id: 'overview', label: 'خلاصه و یادداشت‌ها' },
+                      {
+                        id: 'memory',
+                        label: 'حافظه دستیار هوشمند',
+                        count: activeCustomer.memories.length,
+                      },
+                      {
+                        id: 'timeline',
+                        label: 'تاریخچه تعاملات',
+                        count: activeCustomer.timeline.length,
+                      },
+                    ]}
+                    size="sm"
+                  />
                 </div>
               </div>
 
-              {/* Customer Memory Policy (Section 10 of 07_AI_KNOWLEDGE_AND_GUARDRAILS) */}
-              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-                <div>
-                  <h4 className="text-sm font-semibold text-slate-900">
-                    حافظه ساختاریافته مشتری (<bdi dir="ltr">Customer Memory Policy</bdi>)
-                  </h4>
-                  <p className="text-xs text-slate-500">
-                    حقایق استنتاج‌شده توسط هوش مصنوعی تا زمان تایید انسانی در وضعیت{' '}
-                    <code dir="ltr">unverified</code> باقی می‌مانند و به صورت خودکار ترفیع نمی‌یابند.
-                  </p>
-                </div>
+              {/* Profile Tab Body */}
+              <div className="p-5 space-y-5">
+                {profileTab === 'overview' ? (
+                  <>
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold text-slate-900">خلاصه پرونده تجاری</h3>
+                      <p className="text-xs text-slate-600 leading-relaxed bg-slate-50/80 border border-slate-200/80 rounded-xl p-3.5">
+                        {activeCustomer.publicSummaryFa}
+                      </p>
+                    </div>
 
-                {activeCustomer.memories.length === 0 ? (
-                  <p className="text-xs text-slate-500">هیچ رکورد حافظه‌ای برای این مشتری ثبت نشده است.</p>
-                ) : (
-                  <ul className="divide-y divide-slate-200 text-xs">
-                    {activeCustomer.memories.map((mem) => (
-                      <li key={mem.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                        <div className="space-y-0.5">
-                          <p className="font-semibold text-slate-900">
-                            {mem.labelFa}: <span className="font-normal text-slate-700">{mem.valueFa}</span>
-                          </p>
-                          <p className="text-slate-500">منبع: {mem.provenance}</p>
-                        </div>
-                        <span
-                          dir="ltr"
-                          className={`font-mono text-[11px] font-semibold shrink-0 ${
-                            mem.verificationStatus === 'verified'
-                              ? 'text-emerald-700'
-                              : 'text-amber-700'
-                          }`}
-                        >
-                          {mem.verificationStatus.toUpperCase()}
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold text-slate-900">
+                        محصولات مورد تقاضا و برچسب‌ها
+                      </h3>
+                      <p className="text-xs text-slate-600">
+                        {activeCustomer.interestedProductsFa.join(' · ')} —{' '}
+                        <span className="text-slate-500">
+                          {activeCustomer.tagsFa.join(' · ')}
                         </span>
+                      </p>
+                    </div>
+
+                    <div className="space-y-2.5 pt-2 border-t border-slate-200/75">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+                        <Lock className="w-3.5 h-3.5 text-amber-600" />
+                        <span>یادداشت‌های داخلی کارشناسان (غیرقابل مشاهده برای مشتری)</span>
+                      </div>
+                      {activeCustomer.internalOperatorNotesFa.map((note) => (
+                        <div
+                          key={note.id}
+                          className="rounded-xl bg-amber-50/75 border border-amber-200/80 p-3.5 text-xs space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-amber-800 tabular-nums">
+                            <span className="font-semibold">{note.authorFa}</span>
+                            <span>{note.createdAtFa}</span>
+                          </div>
+                          <p className="text-amber-950 leading-relaxed">{note.bodyFa}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : profileTab === 'memory' ? (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                        <Sparkles className="w-3.5 h-3.5 text-[#0066CC]" />
+                        <span>حقایق و ترجیحات استخراج‌شده برای شخصی‌سازی پاسخ‌ها</span>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newMemoryText}
+                        onChange={(e) => setNewMemoryText(e.target.value)}
+                        placeholder="ثبت واقعیت جدید (مثال: متقاضی خرید ۵ دستگاه کاما با تسهیلات لیزینگ)..."
+                        className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || !newMemoryText.trim()}
+                        onClick={() => void handleAddCustomerMemory()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>افزودن</span>
+                      </button>
+                    </div>
+
+                    <ul className="divide-y divide-slate-200/75 border border-slate-200/80 rounded-xl overflow-hidden">
+                      {activeCustomer.memories.map((mem) => (
+                        <li key={mem.id} className="p-3.5 bg-white space-y-1 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-slate-900">{mem.labelFa}</span>
+                            <StatusDotText
+                              label={
+                                mem.verificationStatus === 'verified'
+                                  ? 'تاییدشده'
+                                  : 'نیازمند بررسی'
+                              }
+                              tone={
+                                mem.verificationStatus === 'verified' ? 'success' : 'warning'
+                              }
+                            />
+                          </div>
+                          <p className="text-slate-700 leading-relaxed">{mem.valueFa}</p>
+                          <div className="text-[11px] text-slate-400 tabular-nums">
+                            منبع: {mem.provenance} · بروزرسانی: {mem.updatedAtFa}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-slate-200/75 text-xs">
+                    {activeCustomer.timeline.map((ev) => (
+                      <li key={ev.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-900">{ev.titleFa}</span>
+                          <span className="text-[11px] text-slate-400 tabular-nums">
+                            {ev.timestampFa}
+                          </span>
+                        </div>
+                        <p className="text-slate-600 leading-relaxed">{ev.summaryFa}</p>
+                        <div className="text-[11px] text-slate-400">
+                          ثبت توسط: {ev.actorFa}
+                          {ev.isInternalOnly ? ' · یادداشت داخلی' : ''}
+                        </div>
                       </li>
                     ))}
                   </ul>
                 )}
               </div>
-
-              {/* Separated Internal Operator Notes vs Timeline */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-amber-50/70 border border-amber-300 rounded-lg p-4 space-y-3">
-                  <h4 className="text-xs sm:text-sm font-bold text-amber-950">
-                    یادداشت‌های محرمانه اپراتور (فقط کارکنان مجاز — غیرقابل مشاهده برای مشتری)
-                  </h4>
-                  {activeCustomer.internalOperatorNotesFa.length === 0 ? (
-                    <p className="text-xs text-amber-900">یادداشت داخلی ثبت نشده است.</p>
-                  ) : (
-                    <ul className="space-y-2 text-xs text-amber-950">
-                      {activeCustomer.internalOperatorNotesFa.map((note) => (
-                        <li key={note.id} className="bg-white/90 border border-amber-200 rounded p-2.5 space-y-1">
-                          <div className="flex items-center justify-between text-[11px] text-amber-800">
-                            <span className="font-semibold">{note.authorFa}</span>
-                            <span>{note.createdAtFa}</span>
-                          </div>
-                          <p className="leading-relaxed">{note.bodyFa}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-
-                  <div className="space-y-2 pt-2 border-t border-amber-200">
-                    <label htmlFor="crm-note-input" className="sr-only">
-                      افزودن یادداشت داخلی جدید
-                    </label>
-                    <input
-                      id="crm-note-input"
-                      type="text"
-                      value={noteDraft}
-                      onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder="ثبت یادداشت داخلی جدید..."
-                      className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingNotice(
-                          `ذخیره یادداشت داخلی نیازمند مسیر POST /api/v1/customers/${activeCustomer.id}/notes است.`,
-                        )
-                      }
-                      className="px-3 py-1.5 text-xs font-medium rounded bg-amber-900 text-white hover:bg-amber-800 cursor-pointer"
-                    >
-                      ثبت یادداشت محرمانه (Pending API)
-                    </button>
-                  </div>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-                  <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                    خط زمانی فعالیت‌ها (Customer Timeline)
-                  </h4>
-                  <ul className="divide-y divide-slate-200 text-xs">
-                    {activeCustomer.timeline.map((ev) => (
-                      <li key={ev.id} className="py-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-900">{ev.titleFa}</span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">{ev.timestampFa}</span>
-                        </div>
-                        <p className="text-slate-600 leading-relaxed">{ev.summaryFa}</p>
-                        <div className="text-[11px] text-slate-500">
-                          ثبت‌کننده: {ev.actorFa} ·{' '}
-                          {ev.isInternalOnly ? 'سطح دسترسی: داخلی اپراتور' : 'سطح دسترسی: عمومی پرونده'}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
             </>
           ) : null}
         </section>
       </div>
+
+      {/* Modal: Create Customer */}
+      <ModalDialog
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        title="افزودن پرونده مشتری جدید"
+        subtitle="ثبت مشخصات مشتری حقیقی یا حقوقی در سیستم CRM آراسب دیزل"
+      >
+        <form onSubmit={(e) => void handleCreateCustomer(e)} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">نام و نام خانوادگی</label>
+              <input
+                type="text"
+                required
+                value={newFullName}
+                onChange={(e) => setNewFullName(e.target.value)}
+                placeholder="مثال: علی محمدی"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">نام شرکت یا سازمان</label>
+              <input
+                type="text"
+                value={newCompany}
+                onChange={(e) => setNewCompany(e.target.value)}
+                placeholder="مثال: حمل و نقل سپهر"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">شماره همراه یا تلفن</label>
+              <input
+                type="tel"
+                required
+                dir="ltr"
+                value={newPhone}
+                onChange={(e) => setNewPhone(e.target.value)}
+                placeholder="0912..."
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 font-mono text-right focus:border-[#0066CC] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">پست الکترونیک</label>
+              <input
+                type="email"
+                dir="ltr"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="client@company.ir"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 font-mono text-right focus:border-[#0066CC] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">شهر / استان</label>
+              <input
+                type="text"
+                value={newCity}
+                onChange={(e) => setNewCity(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">محصول مورد تقاضا</label>
+              <input
+                type="text"
+                value={newProduct}
+                onChange={(e) => setNewProduct(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">یادداشت اولیه پرونده</label>
+            <textarea
+              rows={2}
+              value={newNotes}
+              onChange={(e) => setNewNotes(e.target.value)}
+              placeholder="توضیحات تکمیلی در خصوص نیاز مشتری..."
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(false)}
+              className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              انصراف
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-4 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              {busy ? 'در حال ثبت...' : 'ذخیره پرونده مشتری'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
     </div>
   );
 }

@@ -955,6 +955,43 @@ export async function ingestV1KnowledgeDocumentApi(
   return data.ingestion as V1KnowledgeIngestionResultDto;
 }
 
+function normalizeAssistantConfigDto(raw: Record<string, unknown>): V1AssistantConfigDto {
+  return {
+    tenantId: String(raw.tenantId ?? 'tenant-arasb-001'),
+    assistantNameFa: String(
+      raw.assistantNameFa ?? raw.assistantName ?? 'مشاور هوشمند فروش و خدمات آراسب دیزل',
+    ),
+    primaryModel: String(raw.primaryModel ?? raw.textModel ?? 'gemini-2.5-flash'),
+    fallbackModel: String(raw.fallbackModel ?? 'deterministic-policy-v1'),
+    temperature: typeof raw.temperature === 'number' ? raw.temperature : 0.2,
+    confidenceThreshold:
+      typeof raw.confidenceThreshold === 'number' ? raw.confidenceThreshold : 0.78,
+    strictGroundingMode: Boolean(raw.strictGroundingMode ?? raw.strictGroundingOnly ?? true),
+    priceDisclosurePolicy:
+      raw.priceDisclosurePolicy === 'allow_catalog_ranges'
+        ? 'allow_catalog_ranges'
+        : 'strict_verification_first',
+    abstainOnMissingCitation: Boolean(
+      raw.abstainOnMissingCitation ?? raw.strictGroundingOnly ?? true,
+    ),
+    autoCreateTicketOnHandoff: Boolean(raw.autoCreateTicketOnHandoff ?? true),
+    systemInstructionFa: String(
+      raw.systemInstructionFa ??
+        raw.personaInstructions ??
+        'شما دستیار رسمی فروش، لیزینگ و خدمات پس از فروش شرکت ارس خودرو دیزل (آراسپ دیزل) هستید.',
+    ),
+    safetyGuardrailsFa: Array.isArray(raw.safetyGuardrailsFa)
+      ? (raw.safetyGuardrailsFa as string[])
+      : Array.isArray(raw.escalationTriggers)
+        ? (raw.escalationTriggers as string[])
+        : [
+            'هرگونه ابهام قیمتی در بخشنامه‌های فروش (مانند SRC-SHA-061) باید به کارشناس انسانی ارجاع شود.',
+            'استناد صرفاً به اسناد منتشرشده (Published) مجاز است؛ اسناد پیش‌نویس (Draft) مسدود هستند.',
+          ],
+    updatedAt: String(raw.updatedAt ?? new Date().toISOString()),
+  };
+}
+
 export async function fetchV1AssistantConfig(
   idToken?: string | null,
 ): Promise<V1AssistantConfigDto> {
@@ -966,23 +1003,31 @@ export async function fetchV1AssistantConfig(
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'خطا در دریافت تنظیمات دستیار هوشمند');
   }
-  return data.config as V1AssistantConfigDto;
+  return normalizeAssistantConfigDto((data.config ?? {}) as Record<string, unknown>);
 }
 
 export async function updateV1AssistantConfig(
   patch: Partial<V1AssistantConfigDto> & { readonly versionLabelFa?: string },
   idToken?: string | null,
 ): Promise<V1AssistantConfigDto> {
+  const payload = {
+    ...patch,
+    assistantName: patch.assistantNameFa,
+    personaInstructions: patch.systemInstructionFa,
+    strictGroundingOnly: patch.strictGroundingMode,
+    priceDisclosureGuardrail: patch.priceDisclosurePolicy === 'strict_verification_first',
+    versionLabel: patch.versionLabelFa,
+  };
   const res = await fetch('/api/v1/assistant/config', {
     method: 'PUT',
     headers: buildWorkspaceHeaders(idToken),
-    body: JSON.stringify(patch),
+    body: JSON.stringify(payload),
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'خطا در ذخیره تنظیمات دستیار هوشمند');
   }
-  return data.config as V1AssistantConfigDto;
+  return normalizeAssistantConfigDto((data.config ?? {}) as Record<string, unknown>);
 }
 
 export async function fetchV1AssistantVersions(
@@ -996,7 +1041,34 @@ export async function fetchV1AssistantVersions(
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'خطا در دریافت تاریخچه نسخه‌های پرامپت');
   }
-  return data.versions as V1AssistantPromptVersionDto[];
+  const rawList = Array.isArray(data.versions) ? data.versions : [];
+  return rawList.map((item: Record<string, unknown>, idx: number) => ({
+    id: String(item.id ?? `ver-${idx}`),
+    tenantId: String(item.tenantId ?? 'tenant-arasb-001'),
+    versionNumber: typeof item.versionNumber === 'number' ? item.versionNumber : idx + 1,
+    labelFa: String(item.labelFa ?? item.versionLabel ?? `نسخه شماره ${idx + 1}`),
+    systemInstructionFa: String(
+      item.systemInstructionFa ?? item.personaInstructions ?? '',
+    ),
+    primaryModel: String(item.primaryModel ?? item.textModel ?? 'gemini-2.5-flash'),
+    fallbackModel: String(item.fallbackModel ?? 'deterministic-policy-v1'),
+    temperature: typeof item.temperature === 'number' ? item.temperature : 0.2,
+    confidenceThreshold:
+      typeof item.confidenceThreshold === 'number' ? item.confidenceThreshold : 0.78,
+    strictGroundingMode: Boolean(item.strictGroundingMode ?? item.strictGroundingOnly ?? true),
+    priceDisclosurePolicy:
+      item.priceDisclosurePolicy === 'allow_catalog_ranges'
+        ? 'allow_catalog_ranges'
+        : 'strict_verification_first',
+    abstainOnMissingCitation: Boolean(item.abstainOnMissingCitation ?? true),
+    autoCreateTicketOnHandoff: Boolean(item.autoCreateTicketOnHandoff ?? true),
+    safetyGuardrailsFa: Array.isArray(item.safetyGuardrailsFa)
+      ? (item.safetyGuardrailsFa as string[])
+      : [],
+    createdByName: String(item.createdByName ?? item.actorName ?? 'مدیر سیستم آراسب دیزل'),
+    isActive: Boolean(item.isActive ?? idx === 0),
+    createdAt: String(item.createdAt ?? new Date().toISOString()),
+  }));
 }
 
 export async function rollbackV1AssistantVersion(
@@ -1012,7 +1084,7 @@ export async function rollbackV1AssistantVersion(
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'خطا در بازگردانی نسخه پرامپت');
   }
-  return data.config as V1AssistantConfigDto;
+  return normalizeAssistantConfigDto((data.config ?? {}) as Record<string, unknown>);
 }
 
 export async function fetchV1AssistantRuns(
