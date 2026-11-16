@@ -1,45 +1,49 @@
 @import "tailwindcss";
 
 :root {
-  /* Apple-Grade Surface & Canvas Hierarchy */
-  --rmx-canvas-primary: #F5F5F7;
-  --rmx-canvas-secondary: #FAFAFC;
-  --rmx-surface-elevated: #FFFFFF;
-  --rmx-surface-subtle: #F2F3F7;
-  --rmx-surface-interactive: #EBEDF2;
-  --rmx-surface-glass: rgba(255, 255, 255, 0.84);
+  color-scheme: dark;
+
+  /* xAI / Grok-Inspired Dark-First Surface & Canvas Hierarchy */
+  --rmx-bg-primary: #090A0D;
+  --rmx-bg-secondary: #101216;
+  --rmx-canvas-primary: #090A0D;
+  --rmx-canvas-secondary: #101216;
+  --rmx-surface-elevated: #171A20;
+  --rmx-surface-subtle: #1D2128;
+  --rmx-surface-interactive: #232831;
+  --rmx-surface-glass: rgba(16, 18, 22, 0.86);
 
   /* Text Hierarchy */
-  --rmx-text-primary: #111827;
-  --rmx-text-secondary: #4B5563;
-  --rmx-text-muted: #6B7280;
-  --rmx-text-disabled: #9CA3AF;
+  --rmx-text-primary: #F5F6F8;
+  --rmx-text-secondary: #A2A7B2;
+  --rmx-text-muted: #737A87;
+  --rmx-text-disabled: #4E5460;
 
-  /* Primary Brand & Accent (Restrained Apple-Grade Blue) */
-  --rmx-accent-primary: #0066CC;
-  --rmx-accent-hover: #0052A3;
-  --rmx-accent-subtle: rgba(0, 102, 204, 0.08);
-  --rmx-accent-ring: rgba(0, 102, 204, 0.24);
+  /* Primary Brand & Accent (Restrained RADMUX Cobalt / Electric Blue) */
+  --rmx-accent-primary: #3B82F6;
+  --rmx-accent-hover: #2563EB;
+  --rmx-accent-subtle: rgba(59, 130, 246, 0.14);
+  --rmx-accent-ring: rgba(59, 130, 246, 0.35);
 
   /* Semantic Status Colors */
-  --rmx-success: #059669;
-  --rmx-success-bg: #ECFDF5;
-  --rmx-warning: #D97706;
-  --rmx-warning-bg: #FFFBEB;
-  --rmx-danger: #DC2626;
-  --rmx-danger-bg: #FEF2F2;
-  --rmx-info: #0284C7;
-  --rmx-info-bg: #F0F9FF;
+  --rmx-success: #10B981;
+  --rmx-success-bg: rgba(16, 185, 129, 0.12);
+  --rmx-warning: #F59E0B;
+  --rmx-warning-bg: rgba(245, 158, 11, 0.12);
+  --rmx-danger: #EF4444;
+  --rmx-danger-bg: rgba(239, 68, 68, 0.12);
+  --rmx-info: #38BDF8;
+  --rmx-info-bg: rgba(56, 189, 248, 0.12);
 
   /* Borders & Dividers */
-  --rmx-border-hairline: rgba(15, 23, 42, 0.08);
-  --rmx-border-strong: rgba(15, 23, 42, 0.14);
+  --rmx-border-hairline: rgba(255, 255, 255, 0.09);
+  --rmx-border-strong: rgba(255, 255, 255, 0.16);
 
   /* Shadows & Elevation */
-  --rmx-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --rmx-shadow-panel: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --rmx-shadow-floating: 0 12px 32px -4px rgba(15, 23, 42, 0.10), 0 4px 12px -2px rgba(15, 23, 42, 0.05);
-  --rmx-shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.18), 0 0 1px rgba(15, 23, 42, 0.12);
+  --rmx-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --rmx-shadow-panel: 0 2px 8px rgba(0, 0, 0, 0.35), 0 0 1px rgba(255, 255, 255, 0.08);
+  --rmx-shadow-floating: 0 16px 36px -6px rgba(0, 0, 0, 0.55), 0 4px 12px -2px rgba(0, 0, 0, 0.4);
+  --rmx-shadow-modal: 0 28px 56px -12px rgba(0, 0, 0, 0.72), 0 0 1px rgba(255, 255, 255, 0.14);
 
   /* Radii */
   --rmx-radius-sm: 8px;
@@ -64,13 +68,13 @@
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    background-color: var(--rmx-canvas-primary);
+    background-color: var(--rmx-bg-primary);
     color: var(--rmx-text-primary);
   }
 
   body {
     margin: 0;
-    background-color: var(--rmx-canvas-primary);
+    background-color: var(--rmx-bg-primary);
     color: var(--rmx-text-primary);
     line-height: 1.65;
     overflow-x: hidden;
@@ -99,6 +103,19 @@
     outline: 2px solid var(--rmx-accent-primary);
     outline-offset: 1px;
   }
+
+  input,
+  textarea,
+  select {
+    background-color: #101216;
+    color: #F5F6F8;
+    border-color: rgba(255, 255, 255, 0.11);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #737A87;
+  }
 }
 
 /* Custom utility classes for RADMUX Design System */
@@ -106,6 +123,7 @@
   background-color: var(--rmx-surface-elevated);
   border: 1px solid var(--rmx-border-hairline);
   box-shadow: var(--rmx-shadow-panel);
+  color: var(--rmx-text-primary);
 }
 
 .rmx-glass-header {
@@ -131,6 +149,138 @@
   border-right: 1px solid var(--rmx-border-hairline);
 }
 
+/* Harmonize legacy light-surface utility classes into the xAI-inspired dark-first palette */
+.rmx-dark-workspace .bg-white,
+.rmx-dark-workspace .bg-white\/90 {
+  background-color: #171A20 !important;
+  color: #F5F6F8;
+}
+
+.rmx-dark-workspace .bg-\[\#F5F5F7\],
+.rmx-dark-workspace .bg-\[\#FAFAFC\] {
+  background-color: #090A0D !important;
+}
+
+.rmx-dark-workspace .bg-slate-50,
+.rmx-dark-workspace .bg-slate-50\/50,
+.rmx-dark-workspace .bg-slate-50\/60,
+.rmx-dark-workspace .bg-slate-50\/70,
+.rmx-dark-workspace .bg-slate-50\/80,
+.rmx-dark-workspace .bg-slate-100,
+.rmx-dark-workspace .bg-slate-100\/80,
+.rmx-dark-workspace .bg-slate-200\/65,
+.rmx-dark-workspace .bg-slate-200\/70 {
+  background-color: #1D2128 !important;
+}
+
+.rmx-dark-workspace .hover\:bg-slate-50:hover,
+.rmx-dark-workspace .hover\:bg-slate-50\/60:hover,
+.rmx-dark-workspace .hover\:bg-slate-50\/80:hover,
+.rmx-dark-workspace .hover\:bg-slate-100:hover,
+.rmx-dark-workspace .hover\:bg-slate-100\/80:hover {
+  background-color: #232831 !important;
+}
+
+.rmx-dark-workspace .text-slate-900,
+.rmx-dark-workspace .text-slate-800 {
+  color: #F5F6F8 !important;
+}
+
+.rmx-dark-workspace .text-slate-700,
+.rmx-dark-workspace .text-slate-600 {
+  color: #A2A7B2 !important;
+}
+
+.rmx-dark-workspace .text-slate-500,
+.rmx-dark-workspace .text-slate-400 {
+  color: #737A87 !important;
+}
+
+.rmx-dark-workspace .border-slate-100,
+.rmx-dark-workspace .border-slate-200,
+.rmx-dark-workspace .border-slate-200\/75,
+.rmx-dark-workspace .border-slate-200\/80,
+.rmx-dark-workspace .border-slate-200\/85,
+.rmx-dark-workspace .border-slate-200\/90,
+.rmx-dark-workspace .border-slate-300 {
+  border-color: rgba(255, 255, 255, 0.09) !important;
+}
+
+.rmx-dark-workspace .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.rmx-dark-workspace .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+.rmx-dark-workspace .divide-slate-200\/75 > :not([hidden]) ~ :not([hidden]),
+.rmx-dark-workspace .divide-slate-200\/80 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.rmx-dark-workspace .bg-emerald-50,
+.rmx-dark-workspace .bg-emerald-50\/70,
+.rmx-dark-workspace .bg-emerald-50\/80,
+.rmx-dark-workspace .bg-emerald-50\/90 {
+  background-color: rgba(16, 185, 129, 0.12) !important;
+  color: #6EE7B7 !important;
+  border-color: rgba(16, 185, 129, 0.25) !important;
+}
+
+.rmx-dark-workspace .bg-amber-50,
+.rmx-dark-workspace .bg-amber-50\/50,
+.rmx-dark-workspace .bg-amber-50\/70,
+.rmx-dark-workspace .bg-amber-50\/75,
+.rmx-dark-workspace .bg-amber-50\/80,
+.rmx-dark-workspace .bg-amber-50\/85,
+.rmx-dark-workspace .bg-amber-50\/90 {
+  background-color: rgba(245, 158, 11, 0.12) !important;
+  color: #FCD34D !important;
+  border-color: rgba(245, 158, 11, 0.25) !important;
+}
+
+.rmx-dark-workspace .bg-rose-50,
+.rmx-dark-workspace .bg-rose-50\/80,
+.rmx-dark-workspace .bg-rose-50\/90 {
+  background-color: rgba(239, 68, 68, 0.12) !important;
+  color: #FCA5A5 !important;
+  border-color: rgba(239, 68, 68, 0.25) !important;
+}
+
+.rmx-dark-workspace .bg-sky-50,
+.rmx-dark-workspace .bg-sky-50\/70,
+.rmx-dark-workspace .bg-sky-50\/75,
+.rmx-dark-workspace .bg-sky-50\/80,
+.rmx-dark-workspace .bg-sky-50\/90 {
+  background-color: #1D2128 !important;
+  color: #F5F6F8 !important;
+  border-color: rgba(59, 130, 246, 0.30) !important;
+}
+
+.rmx-dark-workspace .text-emerald-900,
+.rmx-dark-workspace .text-emerald-800,
+.rmx-dark-workspace .text-emerald-700 {
+  color: #34D399 !important;
+}
+
+.rmx-dark-workspace .text-amber-950,
+.rmx-dark-workspace .text-amber-900,
+.rmx-dark-workspace .text-amber-800,
+.rmx-dark-workspace .text-amber-700 {
+  color: #FBBF24 !important;
+}
+
+.rmx-dark-workspace .text-rose-900,
+.rmx-dark-workspace .text-rose-800,
+.rmx-dark-workspace .text-rose-700 {
+  color: #F87171 !important;
+}
+
+.rmx-dark-workspace .text-sky-900,
+.rmx-dark-workspace .text-sky-800,
+.rmx-dark-workspace .text-sky-700 {
+  color: #38BDF8 !important;
+}
+
+.rmx-dark-workspace .text-\[\#0066CC\] {
+  color: #60A5FA !important;
+}
+
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
@@ -142,12 +292,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(15, 23, 42, 0.26);
+  background: rgba(255, 255, 255, 0.26);
 }
 
 @media (prefers-reduced-motion: reduce) {

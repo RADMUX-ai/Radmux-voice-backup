@@ -18,6 +18,7 @@ export type OperatorNavKey =
   | 'tickets'
   | 'knowledge'
   | 'assistant'
+  | 'channels'
   | 'widget'
   | 'voice'
   | 'team'
@@ -28,6 +29,7 @@ export type OperatorNavKey =
   | 'identity';
 
 export type CustomerPortalNavKey =
+  | 'chat'
   | 'home'
   | 'ai_chat'
   | 'voice'

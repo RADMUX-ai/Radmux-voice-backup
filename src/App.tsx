@@ -7,11 +7,9 @@ import {
   TicketCheck,
   BookOpen,
   Sparkles,
-  Globe,
-  PhoneCall,
+  Radio,
   UserCog,
   BarChart3,
-  Plug,
   Settings,
   PanelRightClose,
   PanelRightOpen,
@@ -21,7 +19,7 @@ import {
   X,
   Check,
   ShieldCheck,
-  LogIn,
+  LogOut,
 } from 'lucide-react';
 import {
   completeIdentitySessionHandshake,
@@ -47,7 +45,7 @@ import {
   resolvePublicSupabaseBrowserConfig,
   type SupabaseRlsProbeResult,
 } from './lib/supabase/client.ts';
-import type { OperatorNavKey, WorkspaceSurfaceMode } from './types/workspace.ts';
+import type { OperatorNavKey } from './types/workspace.ts';
 import {
   SAMPLE_CONVERSATIONS,
   SAMPLE_KNOWLEDGE_DOCUMENTS,
@@ -59,26 +57,34 @@ import { CustomersCrmSection } from './features/customers/CustomersCrmSection.ts
 import { TicketsManagementSection } from './features/tickets/TicketsManagementSection.tsx';
 import { KnowledgeBaseSection } from './features/knowledge/KnowledgeBaseSection.tsx';
 import { AiAssistantSection } from './features/assistant/AiAssistantSection.tsx';
-import { WebsiteWidgetSection } from './features/widget/WebsiteWidgetSection.tsx';
-import { VoiceWorkspaceSection } from './features/voice/VoiceWorkspaceSection.tsx';
+import { ChannelsSection } from './features/channels/ChannelsSection.tsx';
 import {
   TeamSection,
   AnalyticsSection,
-  IntegrationsSection,
   WorkspaceSettingsSection,
 } from './features/team/TeamAndSettingsSection.tsx';
 import { IdentityDiagnosticsSection } from './features/identity/IdentityDiagnosticsSection.tsx';
 import { ProductHealthCenterSection } from './features/health/ProductHealthCenterSection.tsx';
 import { CustomerPortalView } from './features/customer-portal/CustomerPortalView.tsx';
+import { RoleGatewayPage } from './features/auth/RoleGatewayPage.tsx';
+import {
+  BusinessLoginPage,
+  type AuthorizedBusinessSession,
+} from './features/auth/BusinessLoginPage.tsx';
+import {
+  CustomerLoginPage,
+  type AuthorizedCustomerSession,
+} from './features/auth/CustomerLoginPage.tsx';
+import {
+  getAdminPathForNav,
+  useAppRouter,
+} from './app/routing/useAppRouter.ts';
 import {
   fetchV1OperatorNotifications,
   markV1OperatorNotificationReadApi,
   type V1NotificationDto,
 } from './lib/api/v1-client.ts';
-import {
-  ModalDialog,
-  PageTransition,
-} from './design-system/components/Primitives.tsx';
+import { PageTransition } from './design-system/components/Primitives.tsx';
 
 interface HealthCheckPayload {
   ok: boolean;
@@ -96,6 +102,32 @@ interface HealthCheckState {
   payload: HealthCheckPayload | null;
   errorMessage: string | null;
   checkedAtIso: string | null;
+}
+
+const BUSINESS_SESSION_STORAGE_KEY = 'radmux.v1.business_session';
+const CUSTOMER_SESSION_STORAGE_KEY = 'radmux.v1.customer_session';
+
+function readStoredSession<T>(key: string): T | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession<T>(key: string, value: T | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (value === null) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 const DEFAULT_HANDSHAKE_STEPS: readonly IdentityHandshakeStepRecord[] = [
@@ -136,13 +168,19 @@ const DEFAULT_HANDSHAKE_STEPS: readonly IdentityHandshakeStepRecord[] = [
   },
 ];
 
+/**
+ * Consolidated Business Workspace Navigation (Section 6.1)
+ * 10 focused destinations across 3 groups:
+ * - فضای کاری (WORKSPACE)
+ * - هوش مصنوعی و دانش (AI & KNOWLEDGE)
+ * - مدیریت (MANAGEMENT)
+ */
 const NAVIGATION_GROUPS: readonly {
   groupTitleFa: string;
   items: readonly {
     key: OperatorNavKey;
     labelFa: string;
     icon: typeof LayoutDashboard;
-    badgeCount?: number;
   }[];
 }[] = [
   {
@@ -155,9 +193,8 @@ const NAVIGATION_GROUPS: readonly {
       },
       {
         key: 'conversations',
-        labelFa: 'گفتگوها',
+        labelFa: 'صندوق گفتگوها',
         icon: MessageSquare,
-        badgeCount: SAMPLE_CONVERSATIONS.length,
       },
       {
         key: 'customers',
@@ -168,7 +205,6 @@ const NAVIGATION_GROUPS: readonly {
         key: 'tickets',
         labelFa: 'تیکت‌ها',
         icon: TicketCheck,
-        badgeCount: SAMPLE_TICKETS.length,
       },
     ],
   },
@@ -179,7 +215,6 @@ const NAVIGATION_GROUPS: readonly {
         key: 'knowledge',
         labelFa: 'پایگاه دانش',
         icon: BookOpen,
-        badgeCount: SAMPLE_KNOWLEDGE_DOCUMENTS.length,
       },
       {
         key: 'assistant',
@@ -187,14 +222,9 @@ const NAVIGATION_GROUPS: readonly {
         icon: Sparkles,
       },
       {
-        key: 'widget',
-        labelFa: 'ویجت وب‌سایت',
-        icon: Globe,
-      },
-      {
-        key: 'voice',
-        labelFa: 'پشتیبانی صوتی',
-        icon: PhoneCall,
+        key: 'channels',
+        labelFa: 'کانال‌های ارتباطی',
+        icon: Radio,
       },
     ],
   },
@@ -203,22 +233,17 @@ const NAVIGATION_GROUPS: readonly {
     items: [
       {
         key: 'team',
-        labelFa: 'تیم و دسترسی‌ها',
+        labelFa: 'تیم و کاربران',
         icon: UserCog,
       },
       {
         key: 'analytics',
-        labelFa: 'تحلیل و عملکرد',
+        labelFa: 'گزارش‌ها',
         icon: BarChart3,
       },
       {
-        key: 'integrations',
-        labelFa: 'یکپارچه‌سازی‌ها',
-        icon: Plug,
-      },
-      {
         key: 'settings',
-        labelFa: 'تنظیمات محیط کار',
+        labelFa: 'تنظیمات کسب‌وکار',
         icon: Settings,
       },
     ],
@@ -227,17 +252,22 @@ const NAVIGATION_GROUPS: readonly {
 
 export default function App() {
   const isDevRuntime = Boolean(import.meta.env.DEV);
+  const { route, navigate } = useAppRouter();
 
-  const [surfaceMode, setSurfaceMode] =
-    useState<WorkspaceSurfaceMode>('operator_workspace');
-  const [activeOperatorNav, setActiveOperatorNav] =
-    useState<OperatorNavKey>('overview');
+  const [businessSession, setBusinessSession] =
+    useState<AuthorizedBusinessSession | null>(() =>
+      readStoredSession<AuthorizedBusinessSession>(BUSINESS_SESSION_STORAGE_KEY),
+    );
+  const [customerSession, setCustomerSession] =
+    useState<AuthorizedCustomerSession | null>(() =>
+      readStoredSession<AuthorizedCustomerSession>(CUSTOMER_SESSION_STORAGE_KEY),
+    );
+
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [demoFixturesEnabled, setDemoFixturesEnabled] = useState<boolean>(isDevRuntime);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
-  const [accountModalOpen, setAccountModalOpen] = useState<boolean>(false);
   const [operatorNotifications, setOperatorNotifications] = useState<
     readonly V1NotificationDto[]
   >([]);
@@ -286,6 +316,22 @@ export default function App() {
   useEffect(() => {
     tenantSlugFilterRef.current = tenantSlugFilter;
   }, [tenantSlugFilter]);
+
+  const establishBusinessSession = useCallback((sess: AuthorizedBusinessSession) => {
+    // Clear any customer session to maintain strict dual-application separation
+    setCustomerSession(null);
+    writeStoredSession(CUSTOMER_SESSION_STORAGE_KEY, null);
+    setBusinessSession(sess);
+    writeStoredSession(BUSINESS_SESSION_STORAGE_KEY, sess);
+  }, []);
+
+  const establishCustomerSession = useCallback((sess: AuthorizedCustomerSession) => {
+    // Clear any business session to maintain strict dual-application separation
+    setBusinessSession(null);
+    writeStoredSession(BUSINESS_SESSION_STORAGE_KEY, null);
+    setCustomerSession(sess);
+    writeStoredSession(CUSTOMER_SESSION_STORAGE_KEY, sess);
+  }, []);
 
   const checkHealthEndpoint = useCallback(async () => {
     setHealthState((prev) => ({
@@ -421,7 +467,7 @@ export default function App() {
       const list = await fetchV1OperatorNotifications(token);
       setOperatorNotifications(list);
     } catch {
-      // Keep fallback
+      // ignore
     }
   }, []);
 
@@ -464,7 +510,9 @@ export default function App() {
     }
   };
 
-  const handleEmailPasswordSignIn = async (event: FormEvent<HTMLFormElement>) => {
+  const handleEmailPasswordSignIn = async (
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<boolean> => {
     event.preventDefault();
     setAuthActionBusy(true);
     setLastSignInAttempt(null);
@@ -473,29 +521,45 @@ export default function App() {
       setLastSignInAttempt(attempt);
       if (attempt.status === 'AUTHENTICATED') {
         setPasswordInput('');
-        setAccountModalOpen(false);
+        return true;
       }
+      return false;
     } finally {
       setAuthActionBusy(false);
     }
   };
 
-  const handleSignOut = async () => {
+  const handleSignOutAll = async () => {
     setAuthActionBusy(true);
     try {
       await signOutFirebaseUser();
+      setBusinessSession(null);
+      setCustomerSession(null);
+      writeStoredSession(BUSINESS_SESSION_STORAGE_KEY, null);
+      writeStoredSession(CUSTOMER_SESSION_STORAGE_KEY, null);
       setLastSignInAttempt(null);
       setHandshakeResult(null);
       setMeSnapshot(null);
       setHandshakeError(null);
       setSupabaseRlsResult(null);
+      navigate('/');
     } finally {
       setAuthActionBusy(false);
     }
   };
 
+  const handleAdminNavSelect = useCallback(
+    (navKey: OperatorNavKey) => {
+      navigate(getAdminPathForNav(navKey));
+    },
+    [navigate],
+  );
+
   const displayedSteps: readonly IdentityHandshakeStepRecord[] =
     handshakeResult?.steps ?? DEFAULT_HANDSHAKE_STEPS;
+
+  const activeOperatorNav: OperatorNavKey =
+    route.kind === 'admin_workspace' ? route.navKey : 'overview';
 
   const activeNavMeta = useMemo(() => {
     for (const group of NAVIGATION_GROUPS) {
@@ -569,62 +633,147 @@ export default function App() {
     [operatorNotifications],
   );
 
-  // Application B — Independent Customer Portal
-  if (surfaceMode === 'customer_portal') {
+  // ---------------------------------------------------------------------------
+  // ROUTE 1: PUBLIC ROLE-SELECTION GATEWAY (/)
+  // ---------------------------------------------------------------------------
+  if (route.kind === 'gateway') {
     return (
-      <div className="min-h-screen flex flex-col">
-        <div className="bg-slate-900 text-slate-200 px-4 py-1.5 text-xs flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span>درگاه اختصاصی مشتریان آراسب دیزل</span>
-          </div>
-          <button
-            type="button"
-            data-testid="surface-operator-btn"
-            onClick={() => setSurfaceMode('operator_workspace')}
-            className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white font-medium transition-colors cursor-pointer"
-          >
-            بازگشت به محیط کاری اپراتور
-          </button>
-        </div>
+      <RoleGatewayPage
+        tenantSlug={tenantSlugFilter}
+        onNavigate={navigate}
+      />
+    );
+  }
 
-        <CustomerPortalView
-          idToken={activeIdToken}
-          firebaseUserEmail={firebaseUser?.email ?? null}
-          firebaseUserUid={firebaseUser?.uid ?? null}
-          onSwitchToOperatorWorkspace={() => setSurfaceMode('operator_workspace')}
+  // ---------------------------------------------------------------------------
+  // ROUTE 2: BUSINESS LOGIN (/admin/login)
+  // ---------------------------------------------------------------------------
+  if (route.kind === 'admin_login') {
+    return (
+      <BusinessLoginPage
+        emailInput={emailInput}
+        passwordInput={passwordInput}
+        onEmailChange={setEmailInput}
+        onPasswordChange={setPasswordInput}
+        onEmailPasswordSubmit={handleEmailPasswordSignIn}
+        onGoogleSignIn={() => handleGoogleSignIn(false)}
+        onEstablishBusinessSession={establishBusinessSession}
+        onNavigate={navigate}
+        authBusy={authActionBusy}
+        errorMessage={
+          lastSignInAttempt && lastSignInAttempt.status !== 'AUTHENTICATED'
+            ? lastSignInAttempt.messageFa
+            : null
+        }
+        accessDeniedNotice={
+          customerSession && !businessSession
+            ? `نشست فعلی متعلق به مشتری (${customerSession.fullName}) است. برای ورود به پنل مدیریت کسب‌وکار، لطفاً با حساب کارفرما یا مدیر وارد شوید.`
+            : null
+        }
+      />
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // ROUTE 3: CUSTOMER LOGIN (/portal/:tenantSlug/login)
+  // ---------------------------------------------------------------------------
+  if (route.kind === 'portal_login') {
+    return (
+      <CustomerLoginPage
+        tenantSlug={route.tenantSlug}
+        onEstablishCustomerSession={establishCustomerSession}
+        onNavigate={navigate}
+        accessDeniedNotice={
+          businessSession && !customerSession
+            ? `نشست فعلی متعلق به مدیر کسب‌وکار (${businessSession.displayNameFa}) است. برای ورود به دستیار هوشمند مشتری، لطفاً با حساب کاربری مشتری وارد شوید.`
+            : null
+        }
+      />
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // ROUTE 4: APPLICATION B — CUSTOMER AI ASSISTANT (/portal/:tenantSlug/*)
+  // Strict Authorization Guard: Business session without customer session cannot enter
+  // ---------------------------------------------------------------------------
+  if (route.kind === 'portal_app') {
+    if (businessSession && !customerSession) {
+      return (
+        <CustomerLoginPage
+          tenantSlug={route.tenantSlug}
+          onEstablishCustomerSession={establishCustomerSession}
+          onNavigate={navigate}
+          accessDeniedNotice="دسترسی تفکیک‌شده: نشست فعلی متعلق به «مدیر/کارشناس کسب‌وکار» است و مجاز به ورود مستقیم به محیط مشتری بدون احراز هویت مشتری نیست."
         />
-      </div>
+      );
+    }
+
+    return (
+      <CustomerPortalView
+        tenantSlug={route.tenantSlug}
+        subRoute={route.subRoute}
+        onNavigate={navigate}
+        customerSession={customerSession}
+        idToken={activeIdToken}
+        firebaseUserEmail={firebaseUser?.email ?? null}
+        firebaseUserUid={firebaseUser?.uid ?? null}
+        onSignOutCustomer={() => void handleSignOutAll()}
+      />
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // ROUTE 5: APPLICATION A — BUSINESS WORKSPACE (/admin/*)
+  // Strict Authorization Guard: Customer session cannot access /admin/*
+  // ---------------------------------------------------------------------------
+  if (customerSession && !businessSession) {
+    return (
+      <BusinessLoginPage
+        emailInput={emailInput}
+        passwordInput={passwordInput}
+        onEmailChange={setEmailInput}
+        onPasswordChange={setPasswordInput}
+        onEmailPasswordSubmit={handleEmailPasswordSignIn}
+        onGoogleSignIn={() => handleGoogleSignIn(false)}
+        onEstablishBusinessSession={establishBusinessSession}
+        onNavigate={navigate}
+        authBusy={authActionBusy}
+        errorMessage={null}
+        accessDeniedNotice="دسترسی غیرمجاز (HTTP 403): حساب کاربری مشتریان مجوز دسترسی به پنل مدیریت کسب‌وکار (/admin) را ندارد."
+      />
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#F5F5F7] text-slate-900 flex">
+    <div
+      data-testid="business-workspace-application"
+      className="rmx-dark-workspace min-h-screen bg-[#090A0D] text-[#F5F6F8] flex"
+    >
       {/* Desktop Right-Hand RTL Collapsible Sidebar */}
       <aside
-        aria-label="منوی اصلی فضای کاری"
-        className={`hidden lg:flex flex-col bg-white border-l border-slate-200/80 shrink-0 transition-all duration-200 ease-out sticky top-0 h-screen z-30 ${
+        aria-label="منوی اصلی پنل مدیریت کسب‌وکار"
+        className={`hidden lg:flex flex-col bg-[#101216] border-l border-white/[0.08] shrink-0 transition-all duration-200 ease-out sticky top-0 h-screen z-30 ${
           sidebarCollapsed ? 'w-[68px]' : 'w-64'
         }`}
       >
         {/* Sidebar Brand & Workspace Header */}
-        <div className="h-14 px-3.5 border-b border-slate-200/80 flex items-center justify-between gap-2">
+        <div className="h-14 px-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
           {!sidebarCollapsed ? (
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-[#0066CC] text-white flex items-center justify-center font-bold text-sm shrink-0 shadow-xs">
+              <div className="w-8 h-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center font-bold text-sm shrink-0">
                 R
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900 truncate">
+                <div className="text-xs font-semibold text-[#F5F6F8] truncate">
                   آراسب دیزل
                 </div>
-                <div className="text-[11px] text-slate-400 truncate">
-                  RADMUX Support OS
+                <div className="text-[11px] text-[#737A87] truncate">
+                  RADMUX Business OS
                 </div>
               </div>
             </div>
           ) : (
-            <div className="w-8 h-8 rounded-xl bg-[#0066CC] text-white flex items-center justify-center font-bold text-sm mx-auto">
+            <div className="w-8 h-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center font-bold text-sm mx-auto">
               R
             </div>
           )}
@@ -633,7 +782,7 @@ export default function App() {
             type="button"
             onClick={() => setSidebarCollapsed((v) => !v)}
             aria-label={sidebarCollapsed ? 'باز کردن منوی کناری' : 'جمع کردن منوی کناری'}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            className="p-1.5 rounded-lg text-[#737A87] hover:text-[#F5F6F8] hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
           >
             {sidebarCollapsed ? (
               <PanelRightOpen className="w-4 h-4" />
@@ -643,12 +792,12 @@ export default function App() {
           </button>
         </div>
 
-        {/* Navigation Groups */}
+        {/* Consolidated Navigation Groups (10 items across 3 groups) */}
         <div className="flex-1 overflow-y-auto py-4 px-2.5 space-y-5">
           {NAVIGATION_GROUPS.map((group) => (
             <div key={group.groupTitleFa} className="space-y-1">
               {!sidebarCollapsed ? (
-                <div className="px-2.5 pb-1 text-[11px] font-medium text-slate-400">
+                <div className="px-2.5 pb-1 text-[11px] font-medium text-[#737A87]">
                   {group.groupTitleFa}
                 </div>
               ) : null}
@@ -663,11 +812,11 @@ export default function App() {
                         type="button"
                         data-testid={`nav-${item.key}`}
                         title={sidebarCollapsed ? item.labelFa : undefined}
-                        onClick={() => setActiveOperatorNav(item.key)}
-                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        onClick={() => handleAdminNavSelect(item.key)}
+                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                           isActive
-                            ? 'bg-[#0066CC]/[0.09] text-[#0066CC]'
-                            : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+                            ? 'bg-[#1D2128] text-[#F5F6F8] border border-white/[0.08]'
+                            : 'text-[#A2A7B2] hover:bg-[#171A20] hover:text-[#F5F6F8]'
                         }`}
                       >
                         <div
@@ -677,25 +826,13 @@ export default function App() {
                         >
                           <Icon
                             className={`w-4 h-4 shrink-0 ${
-                              isActive ? 'text-[#0066CC]' : 'text-slate-400'
+                              isActive ? 'text-[#60A5FA]' : 'text-[#737A87]'
                             }`}
                           />
                           {!sidebarCollapsed ? (
                             <span className="truncate">{item.labelFa}</span>
                           ) : null}
                         </div>
-
-                        {!sidebarCollapsed && typeof item.badgeCount === 'number' ? (
-                          <span
-                            className={`text-[11px] tabular-nums ${
-                              isActive
-                                ? 'text-[#0066CC] font-semibold'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            {item.badgeCount}
-                          </span>
-                        ) : null}
                       </button>
                     </li>
                   );
@@ -705,27 +842,41 @@ export default function App() {
           ))}
         </div>
 
-        {/* Sidebar Profile Footer */}
-        <div className="p-3 border-t border-slate-200/80">
-          <button
-            type="button"
-            onClick={() => setAccountModalOpen(true)}
-            className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-slate-100/80 transition-colors text-right cursor-pointer"
-          >
-            <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center text-xs font-semibold shrink-0">
-              {firebaseUser?.email ? firebaseUser.email[0].toUpperCase() : 'ک'}
+        {/* Sidebar Profile & Sign-Out Footer */}
+        <div className="p-3 border-t border-white/[0.08] space-y-1.5">
+          <div className="flex items-center gap-2.5 p-2 rounded-xl bg-[#171A20]/70">
+            <div className="w-8 h-8 rounded-full bg-[#1D2128] border border-white/[0.10] text-[#60A5FA] flex items-center justify-center text-xs font-semibold shrink-0">
+              {firebaseUser?.email
+                ? firebaseUser.email[0].toUpperCase()
+                : businessSession?.displayNameFa?.[0] ?? 'م'}
             </div>
             {!sidebarCollapsed ? (
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-slate-900 truncate">
-                  {firebaseUser?.email ?? 'کارشناس ارشد فروش'}
+                <div className="text-xs font-semibold text-[#F5F6F8] truncate">
+                  {firebaseUser?.email ??
+                    businessSession?.displayNameFa ??
+                    'مهندس پیام مرادی'}
                 </div>
-                <div className="text-[11px] text-slate-400 truncate">
-                  {meSnapshot?.activeTenant?.role_name_fa ?? 'واحد فروش و پشتیبانی'}
+                <div className="text-[11px] text-[#737A87] truncate">
+                  {meSnapshot?.activeTenant?.role_name_fa ??
+                    businessSession?.roleNameFa ??
+                    'مالک و مدیر ارشد کسب‌وکار'}
                 </div>
               </div>
             ) : null}
-          </button>
+          </div>
+
+          {!sidebarCollapsed ? (
+            <button
+              type="button"
+              data-testid="admin-signout-btn"
+              onClick={() => void handleSignOutAll()}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] text-[#737A87] hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>خروج از پنل مدیریت</span>
+            </button>
+          ) : null}
         </div>
       </aside>
 
@@ -734,22 +885,22 @@ export default function App() {
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
             onClick={() => setMobileSidebarOpen(false)}
-            className="fixed inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-black/70 backdrop-blur-[2px]"
           />
-          <aside className="relative z-10 w-64 bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
-            <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between">
+          <aside className="relative z-10 w-64 bg-[#101216] h-full shadow-2xl border-l border-white/[0.09] flex flex-col">
+            <div className="h-14 px-4 border-b border-white/[0.08] flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-[#0066CC] text-white flex items-center justify-center font-bold text-xs">
+                <div className="w-7 h-7 rounded-lg bg-[#2563EB] text-white flex items-center justify-center font-bold text-xs">
                   R
                 </div>
-                <span className="text-xs font-semibold text-slate-900">
+                <span className="text-xs font-semibold text-[#F5F6F8]">
                   گروه خودرویی آراسب دیزل
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setMobileSidebarOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+                className="p-1.5 rounded-lg text-[#737A87] hover:text-[#F5F6F8]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -757,7 +908,7 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-3 space-y-4">
               {NAVIGATION_GROUPS.map((group) => (
                 <div key={group.groupTitleFa} className="space-y-1">
-                  <div className="px-2 text-[11px] font-medium text-slate-400">
+                  <div className="px-2 text-[11px] font-medium text-[#737A87]">
                     {group.groupTitleFa}
                   </div>
                   <ul className="space-y-0.5">
@@ -769,24 +920,19 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              setActiveOperatorNav(item.key);
+                              handleAdminNavSelect(item.key);
                               setMobileSidebarOpen(false);
                             }}
-                            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium ${
+                            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium ${
                               isActive
-                                ? 'bg-[#0066CC]/[0.09] text-[#0066CC]'
-                                : 'text-slate-700 hover:bg-slate-100'
+                                ? 'bg-[#1D2128] text-[#F5F6F8]'
+                                : 'text-[#A2A7B2] hover:bg-[#171A20]'
                             }`}
                           >
                             <span className="flex items-center gap-2.5">
                               <Icon className="w-4 h-4" />
                               <span>{item.labelFa}</span>
                             </span>
-                            {typeof item.badgeCount === 'number' ? (
-                              <span className="text-[11px] tabular-nums">
-                                {item.badgeCount}
-                              </span>
-                            ) : null}
                           </button>
                         </li>
                       );
@@ -801,7 +947,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Glass Header */}
+        {/* Top Dark Glass Header — NO Operator/Customer Mode Switcher */}
         <header className="h-14 rmx-glass-header sticky top-0 z-20 px-4 sm:px-6 flex items-center justify-between gap-3">
           {/* Right: Mobile Menu Button + Breadcrumb */}
           <div className="flex items-center gap-2.5 min-w-0">
@@ -809,24 +955,24 @@ export default function App() {
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
               aria-label="باز کردن منوی موبایل"
-              className="lg:hidden p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 cursor-pointer"
+              className="lg:hidden p-1.5 rounded-lg border border-white/[0.10] bg-[#171A20] text-[#F5F6F8] cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>
 
             <nav
               aria-label="مسیر صفحه"
-              className="flex items-center gap-1.5 text-xs text-slate-500 truncate"
+              className="flex items-center gap-1.5 text-xs text-[#A2A7B2] truncate"
             >
               <span className="hidden sm:inline">آراسب دیزل</span>
-              <span aria-hidden="true" className="hidden sm:inline text-slate-300">
+              <span aria-hidden="true" className="hidden sm:inline text-[#737A87]">
                 /
               </span>
               <span className="hidden md:inline">{activeNavMeta.groupTitleFa}</span>
-              <span aria-hidden="true" className="hidden md:inline text-slate-300">
+              <span aria-hidden="true" className="hidden md:inline text-[#737A87]">
                 /
               </span>
-              <span className="font-semibold text-slate-900 truncate">
+              <span className="font-semibold text-[#F5F6F8] truncate">
                 {activeNavMeta.labelFa}
               </span>
             </nav>
@@ -835,14 +981,14 @@ export default function App() {
           {/* Center: Global Command Search */}
           <div className="relative flex-1 max-w-md hidden sm:block">
             <div className="relative flex items-center">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-[#737A87] absolute right-3 pointer-events-none" />
               <input
                 id="workspace-global-search"
                 type="search"
                 value={globalSearchQuery}
                 onChange={(e) => setGlobalSearchQuery(e.target.value)}
                 placeholder="جستجوی سریع گفتگو، مشتری، تیکت یا سند..."
-                className="w-full rounded-lg border border-slate-200/90 bg-white/90 pr-8 pl-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#0066CC] focus:outline-none transition-all"
+                className="w-full rounded-xl border border-white/[0.09] bg-[#171A20] pr-8 pl-3 py-1.5 text-xs text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none transition-all"
               />
             </div>
 
@@ -850,23 +996,22 @@ export default function App() {
               <div
                 role="listbox"
                 aria-label="نتایج جستجوی سریع"
-                className="absolute left-0 right-0 mt-1.5 bg-white border border-slate-200/90 rounded-xl shadow-xl z-40 divide-y divide-slate-100 max-h-64 overflow-y-auto"
+                className="absolute left-0 right-0 mt-1.5 bg-[#171A20] border border-white/[0.12] rounded-xl shadow-2xl z-40 divide-y divide-white/[0.08] max-h-64 overflow-y-auto"
               >
                 {quickSearchResults.map((res) => (
                   <button
                     key={res.id}
                     type="button"
                     onClick={() => {
-                      setSurfaceMode('operator_workspace');
-                      setActiveOperatorNav(res.targetNav);
+                      handleAdminNavSelect(res.targetNav);
                       setGlobalSearchQuery('');
                     }}
-                    className="w-full text-right px-3.5 py-2.5 text-xs hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                    className="w-full text-right px-3.5 py-2.5 text-xs hover:bg-[#1D2128] flex items-center justify-between gap-2 cursor-pointer"
                   >
-                    <span className="font-medium text-slate-900 truncate">
+                    <span className="font-medium text-[#F5F6F8] truncate">
                       {res.labelFa}
                     </span>
-                    <span className="text-[11px] text-slate-400 shrink-0 font-mono">
+                    <span className="text-[11px] text-[#737A87] shrink-0 font-mono">
                       {res.categoryFa} · {res.code}
                     </span>
                   </button>
@@ -875,32 +1020,8 @@ export default function App() {
             ) : null}
           </div>
 
-          {/* Left: Surface Switcher, Notifications & Account */}
+          {/* Left: Notifications & Sign-Out */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* Surface Switcher */}
-            <div
-              role="group"
-              aria-label="تغییر محیط کاربری"
-              className="inline-flex items-center p-0.5 bg-slate-200/70 border border-slate-200/80 rounded-lg"
-            >
-              <button
-                type="button"
-                data-testid="surface-operator-btn"
-                onClick={() => setSurfaceMode('operator_workspace')}
-                className="px-2.5 py-1 text-xs font-medium rounded-md bg-white text-slate-900 shadow-2xs cursor-pointer whitespace-nowrap"
-              >
-                فضای اپراتور
-              </button>
-              <button
-                type="button"
-                data-testid="surface-customer-portal-btn"
-                onClick={() => setSurfaceMode('customer_portal')}
-                className="px-2.5 py-1 text-xs font-medium rounded-md text-slate-600 hover:text-slate-900 cursor-pointer whitespace-nowrap"
-              >
-                درگاه مشتری
-              </button>
-            </div>
-
             {/* Notifications Popover */}
             <div className="relative">
               <button
@@ -908,11 +1029,11 @@ export default function App() {
                 aria-label="اعلان‌های عملیاتی"
                 aria-expanded={notificationsOpen}
                 onClick={() => setNotificationsOpen((v) => !v)}
-                className="relative p-2 rounded-lg border border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                className="relative p-2 rounded-xl border border-white/[0.09] bg-[#171A20] text-[#A2A7B2] hover:text-[#F5F6F8] hover:bg-[#1D2128] transition-colors cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 {unreadNotificationsCount > 0 ? (
-                  <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-[#0066CC] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-[#2563EB] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {unreadNotificationsCount}
                   </span>
                 ) : null}
@@ -922,10 +1043,10 @@ export default function App() {
                 <div
                   role="dialog"
                   aria-label="فهرست اعلان‌ها"
-                  className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-80 bg-white border border-slate-200/90 rounded-2xl shadow-xl z-40 overflow-hidden text-xs"
+                  className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-80 bg-[#171A20] border border-white/[0.12] rounded-2xl shadow-2xl z-40 overflow-hidden text-xs"
                 >
-                  <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
-                    <span className="font-semibold text-slate-900">اعلان‌های محیط کار</span>
+                  <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between bg-[#101216]">
+                    <span className="font-semibold text-[#F5F6F8]">اعلان‌های محیط کار</span>
                     <div className="flex items-center gap-2">
                       {unreadNotificationsCount > 0 ? (
                         <button
@@ -934,7 +1055,7 @@ export default function App() {
                             await markV1OperatorNotificationReadApi('all', activeIdToken);
                             await loadOperatorNotifications(activeIdToken);
                           }}
-                          className="text-[11px] font-medium text-[#0066CC] hover:underline cursor-pointer"
+                          className="text-[11px] font-medium text-[#60A5FA] hover:underline cursor-pointer"
                         >
                           خواندن همه
                         </button>
@@ -942,15 +1063,15 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setNotificationsOpen(false)}
-                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        className="text-[#737A87] hover:text-[#F5F6F8] cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                  <ul className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                  <ul className="divide-y divide-white/[0.08] max-h-72 overflow-y-auto">
                     {operatorNotifications.length === 0 ? (
-                      <li className="p-5 text-center text-slate-400">
+                      <li className="p-5 text-center text-[#737A87]">
                         اعلان جدیدی وجود ندارد.
                       </li>
                     ) : (
@@ -958,11 +1079,11 @@ export default function App() {
                         <li
                           key={notif.id}
                           className={`p-3.5 space-y-1 ${
-                            notif.isRead ? 'bg-white' : 'bg-[#0066CC]/[0.04]'
+                            notif.isRead ? '' : 'bg-[#2563EB]/10'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <p className="font-semibold text-slate-900">{notif.title}</p>
+                            <p className="font-semibold text-[#F5F6F8]">{notif.title}</p>
                             {!notif.isRead ? (
                               <button
                                 type="button"
@@ -973,13 +1094,13 @@ export default function App() {
                                   );
                                   await loadOperatorNotifications(activeIdToken);
                                 }}
-                                className="text-[11px] text-[#0066CC] hover:underline shrink-0 cursor-pointer"
+                                className="text-[11px] text-[#60A5FA] hover:underline shrink-0 cursor-pointer"
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </button>
                             ) : null}
                           </div>
-                          <p className="text-slate-600 leading-relaxed">{notif.body}</p>
+                          <p className="text-[#A2A7B2] leading-relaxed">{notif.body}</p>
                         </li>
                       ))
                     )}
@@ -988,16 +1109,15 @@ export default function App() {
               ) : null}
             </div>
 
-            {/* Account & Sign-in Trigger */}
+            {/* Sign-out / Switch Account back to Gateway */}
             <button
               type="button"
-              onClick={() => setAccountModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition-colors cursor-pointer"
+              data-testid="header-signout-btn"
+              onClick={() => void handleSignOutAll()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-white/[0.09] bg-[#171A20] hover:bg-[#1D2128] text-xs font-medium text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
             >
-              <LogIn className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden md:inline">
-                {firebaseUser ? firebaseUser.email : 'حساب کاربری'}
-              </span>
+              <LogOut className="w-3.5 h-3.5 text-[#737A87]" />
+              <span className="hidden md:inline">خروج</span>
             </button>
           </div>
         </header>
@@ -1010,7 +1130,7 @@ export default function App() {
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
-                onNavigate={setActiveOperatorNav}
+                onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
             ) : null}
@@ -1020,7 +1140,7 @@ export default function App() {
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
-                onNavigate={setActiveOperatorNav}
+                onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
             ) : null}
@@ -1030,7 +1150,7 @@ export default function App() {
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
-                onNavigate={setActiveOperatorNav}
+                onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
             ) : null}
@@ -1040,7 +1160,7 @@ export default function App() {
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
-                onNavigate={setActiveOperatorNav}
+                onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
             ) : null}
@@ -1050,7 +1170,7 @@ export default function App() {
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
-                onNavigate={setActiveOperatorNav}
+                onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
             ) : null}
@@ -1060,25 +1180,20 @@ export default function App() {
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
-                onNavigate={setActiveOperatorNav}
+                onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
             ) : null}
 
-            {activeOperatorNav === 'widget' ? (
-              <WebsiteWidgetSection
-                demoFixturesEnabled={demoFixturesEnabled}
-                isDevRuntime={isDevRuntime}
-                idToken={activeIdToken}
-              />
-            ) : null}
-
-            {activeOperatorNav === 'voice' ? (
-              <VoiceWorkspaceSection
+            {activeOperatorNav === 'channels' ||
+            activeOperatorNav === 'widget' ||
+            activeOperatorNav === 'voice' ||
+            activeOperatorNav === 'integrations' ? (
+              <ChannelsSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
-                onNavigate={setActiveOperatorNav}
+                onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
             ) : null}
@@ -1095,8 +1210,6 @@ export default function App() {
             {activeOperatorNav === 'analytics' ? (
               <AnalyticsSection idToken={activeIdToken} />
             ) : null}
-
-            {activeOperatorNav === 'integrations' ? <IntegrationsSection /> : null}
 
             {activeOperatorNav === 'settings' ? (
               <WorkspaceSettingsSection idToken={activeIdToken} />
@@ -1124,7 +1237,7 @@ export default function App() {
                 onPasswordChange={setPasswordInput}
                 onGoogleSignIn={(preferRedirect) => void handleGoogleSignIn(preferRedirect)}
                 onEmailPasswordSubmit={(e) => void handleEmailPasswordSignIn(e)}
-                onSignOut={() => void handleSignOut()}
+                onSignOut={() => void handleSignOutAll()}
                 tenantSlugFilter={tenantSlugFilter}
                 onTenantSlugFilterChange={setTenantSlugFilter}
                 handshakeLoading={handshakeLoading}
@@ -1133,9 +1246,7 @@ export default function App() {
                 displayedSteps={displayedSteps}
                 meSnapshot={meSnapshot}
                 onRetryFullHandshake={() => {
-                  if (firebaseUser) {
-                    void runServerHandshakeForUser(firebaseUser, tenantSlugFilter);
-                  }
+                  if (firebaseUser) void runServerHandshakeForUser(firebaseUser);
                 }}
                 onRefreshMeOnly={() => void refreshMeSnapshotOnly()}
                 supabaseRlsResult={supabaseRlsResult}
@@ -1148,107 +1259,6 @@ export default function App() {
           </PageTransition>
         </main>
       </div>
-
-      {/* Account & Sign-in Modal */}
-      <ModalDialog
-        open={accountModalOpen}
-        onClose={() => setAccountModalOpen(false)}
-        title="حساب کاربری و دسترسی سازمان"
-        subtitle="ورود کارشناس فروش و پشتیبانی به محیط کاری آراسب دیزل"
-      >
-        <div className="space-y-4 text-xs">
-          {firebaseUser ? (
-            <div className="space-y-3">
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-emerald-950">
-                <div className="font-semibold">نشست کاربری فعال</div>
-                <div dir="ltr" className="font-mono text-right mt-0.5">
-                  {firebaseUser.email}
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-rose-600 hover:bg-rose-50 font-medium cursor-pointer"
-                >
-                  خروج از حساب کاربری
-                </button>
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={(e) => void handleEmailPasswordSignIn(e)} className="space-y-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  پست الکترونیک سازمانی
-                </label>
-                <input
-                  type="email"
-                  required
-                  dir="ltr"
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="operator@arasbdiesel.com"
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-right text-slate-900 focus:border-[#0066CC] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">گذرواژه</label>
-                <input
-                  type="password"
-                  required
-                  dir="ltr"
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-right text-slate-900 focus:border-[#0066CC] focus:outline-none"
-                />
-              </div>
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  type="button"
-                  onClick={() => void handleGoogleSignIn(false)}
-                  disabled={authActionBusy}
-                  className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium cursor-pointer"
-                >
-                  ورود با حساب گوگل
-                </button>
-                <button
-                  type="submit"
-                  disabled={authActionBusy}
-                  className="px-4 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer"
-                >
-                  {authActionBusy ? 'در حال بررسی...' : 'ورود به سیستم'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-            <span>ابزارهای پیشرفته مدیر سیستم:</span>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setAccountModalOpen(false);
-                  setActiveOperatorNav('health');
-                }}
-                className="hover:text-slate-700 cursor-pointer"
-              >
-                وضعیت سرویس‌ها
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAccountModalOpen(false);
-                  setActiveOperatorNav('identity');
-                }}
-                className="hover:text-slate-700 cursor-pointer"
-              >
-                ممیزی نشست
-              </button>
-            </div>
-          </div>
-        </div>
-      </ModalDialog>
     </div>
   );
 }

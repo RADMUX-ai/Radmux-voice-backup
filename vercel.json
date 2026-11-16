@@ -5,12 +5,16 @@
   },
   "rewrites": [
     {
-      "source": "/api/v1/:domain(dashboard|customers|conversations|tickets|knowledge|assistant|widget|public|voice|team|settings|diagnostics)/:path*",
+      "source": "/api/v1/:domain(dashboard|customers|conversations|tickets|knowledge|assistant|widget|public|voice|team|settings|diagnostics|portal|notifications|health)/:path*",
       "destination": "/api/v1/router"
     },
     {
-      "source": "/api/v1/:domain(customers|conversations|tickets)",
+      "source": "/api/v1/:domain(customers|conversations|tickets|notifications)",
       "destination": "/api/v1/router"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
     }
   ]
 }
