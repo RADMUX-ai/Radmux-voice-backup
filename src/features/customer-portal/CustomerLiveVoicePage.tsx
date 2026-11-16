@@ -1,0 +1,914 @@
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Mic,
+  MicOff,
+  PhoneOff,
+  Radio,
+  MessageSquare,
+  Volume2,
+  VolumeX,
+  AlertCircle,
+  Send,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  Hand,
+  UserCheck,
+} from 'lucide-react';
+import {
+  sendV1CustomerPortalVoiceTurn,
+  startV1CustomerPortalVoiceSession,
+  type PortalCallerSessionOptions,
+  type V1VoiceSessionDto,
+} from '../../lib/api/v1-client.ts';
+
+export type LiveVoiceConnectionState =
+  | 'idle'
+  | 'requesting_mic'
+  | 'connecting'
+  | 'connected'
+  | 'listening'
+  | 'processing'
+  | 'speaking'
+  | 'interrupted'
+  | 'disconnected'
+  | 'reconnecting'
+  | 'ended'
+  | 'unconfigured';
+
+export const LIVE_VOICE_STATE_LABELS_FA: Record<LiveVoiceConnectionState, string> = {
+  idle: 'آماده',
+  requesting_mic: 'در انتظار مجوز میکروفن',
+  connecting: 'در حال اتصال',
+  connected: 'متصل',
+  listening: 'در حال شنیدن',
+  processing: 'در حال پردازش',
+  speaking: 'دستیار در حال پاسخگویی',
+  interrupted: 'پاسخ قطع شد',
+  disconnected: 'اتصال از دست رفت',
+  reconnecting: 'در حال اتصال مجدد',
+  ended: 'تماس پایان یافت',
+  unconfigured: 'سرویس تنظیم نشده',
+};
+
+function downsampleSamplesTo16kHz(samples: Float32Array, sourceRate: number): Float32Array {
+  if (!Number.isFinite(sourceRate) || sourceRate <= 0 || sourceRate === 16000) {
+    return new Float32Array(samples);
+  }
+  const ratio = sourceRate / 16000;
+  const targetLength = Math.max(1, Math.floor(samples.length / ratio));
+  const result = new Float32Array(targetLength);
+  for (let i = 0; i < targetLength; i += 1) {
+    const startIdx = Math.floor(i * ratio);
+    const endIdx = Math.min(samples.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = startIdx; j < endIdx; j += 1) {
+      sum += samples[j];
+      count += 1;
+    }
+    result[i] = count > 0 ? sum / count : samples[Math.min(startIdx, samples.length - 1)] ?? 0;
+  }
+  return result;
+}
+
+function concatFloat32Chunks(chunks: readonly Float32Array[]): Float32Array {
+  const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return merged;
+}
+
+function encodePcm16SamplesToWavBase64(samples: Float32Array, sampleRate: number): string {
+  const numSamples = samples.length;
+  const dataBytes = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    const int16 = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    view.setInt16(offset, int16, true);
+    offset += 2;
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return typeof window !== 'undefined' ? window.btoa(binary) : '';
+}
+
+export function CustomerLiveVoicePage(props: {
+  readonly tenantSlug: string;
+  readonly tenantNameFa: string;
+  readonly customerName: string;
+  readonly callerOptions: PortalCallerSessionOptions;
+  readonly activeConversationId: string | null;
+  readonly activeSession: V1VoiceSessionDto | null;
+  readonly onSessionUpdated: (session: V1VoiceSessionDto | null) => void;
+  readonly onSwitchToTextChat: (conversationId: string | null) => void;
+  readonly onRequestHumanSupport: (conversationId: string | null) => void;
+}) {
+  const {
+    tenantNameFa,
+    customerName,
+    callerOptions,
+    activeConversationId,
+    activeSession,
+    onSessionUpdated,
+    onSwitchToTextChat,
+    onRequestHumanSupport,
+  } = props;
+
+  const [voiceState, setVoiceState] = useState<LiveVoiceConnectionState>(() =>
+    activeSession && activeSession.status === 'active' ? 'listening' : 'idle',
+  );
+  const [micPermission, setMicPermission] = useState<'prompt' | 'granted' | 'denied'>('prompt');
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState<boolean>(true);
+  const [audioLevel, setAudioLevel] = useState<number>(0);
+  const [spokenDraft, setSpokenDraft] = useState<string>('');
+  const [interimSpeechText, setInterimSpeechText] = useState<string>('');
+  const [showTranscriptDrawer, setShowTranscriptDrawer] = useState<boolean>(true);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [wasInterrupted, setWasInterrupted] = useState<boolean>(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [capturedSampleCount, setCapturedSampleCount] = useState<number>(0);
+
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
+  const muteSinkGainRef = useRef<GainNode | null>(null);
+  const activePlaybackSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+  const capturedSamplesRef = useRef<Float32Array[]>([]);
+  const speechRecognitionRef = useRef<any>(null);
+  const isMutedRef = useRef<boolean>(false);
+
+  const stopActiveAiAudioPlayback = useCallback((markInterrupted = false) => {
+    if (activePlaybackSourceRef.current) {
+      try {
+        activePlaybackSourceRef.current.stop();
+        activePlaybackSourceRef.current.disconnect();
+      } catch {
+        // Ignore already stopped source
+      }
+      activePlaybackSourceRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+    if (markInterrupted) {
+      setWasInterrupted(true);
+      setVoiceState('interrupted');
+    }
+  }, []);
+
+  const teardownMicrophoneAndAudio = useCallback(() => {
+    stopActiveAiAudioPlayback(false);
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (processorNodeRef.current) {
+      try {
+        processorNodeRef.current.onaudioprocess = null;
+        processorNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      processorNodeRef.current = null;
+    }
+    if (muteSinkGainRef.current) {
+      try {
+        muteSinkGainRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      muteSinkGainRef.current = null;
+    }
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {
+        // Ignore
+      }
+      speechRecognitionRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    capturedSamplesRef.current = [];
+    setCapturedSampleCount(0);
+    setAudioLevel(0);
+  }, [stopActiveAiAudioPlayback]);
+
+  useEffect(() => {
+    return () => {
+      teardownMicrophoneAndAudio();
+      if (audioContextRef.current) {
+        void audioContextRef.current.close().catch(() => undefined);
+        audioContextRef.current = null;
+      }
+    };
+  }, [teardownMicrophoneAndAudio]);
+
+  useEffect(() => {
+    if (
+      voiceState !== 'connected' &&
+      voiceState !== 'listening' &&
+      voiceState !== 'processing' &&
+      voiceState !== 'speaking' &&
+      voiceState !== 'interrupted'
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [voiceState]);
+
+  const playAiWavResponse = useCallback(
+    async (base64Wav: string | null | undefined, responseTextFa: string) => {
+      if (!speakerEnabled) {
+        setVoiceState('listening');
+        return;
+      }
+      stopActiveAiAudioPlayback(false);
+      setVoiceState('speaking');
+
+      let playedViaAudioContext = false;
+      if (base64Wav && typeof window !== 'undefined') {
+        try {
+          const AudioCtx =
+            window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtx) {
+            if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+              audioContextRef.current = new AudioCtx();
+            }
+            if (audioContextRef.current.state === 'suspended') {
+              await audioContextRef.current.resume();
+            }
+            const binary = window.atob(base64Wav);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            const decodedBuffer = await audioContextRef.current.decodeAudioData(
+              bytes.buffer.slice(0),
+            );
+            const source = audioContextRef.current.createBufferSource();
+            source.buffer = decodedBuffer;
+            source.connect(audioContextRef.current.destination);
+            activePlaybackSourceRef.current = source;
+            playedViaAudioContext = true;
+
+            source.onended = () => {
+              if (activePlaybackSourceRef.current === source) {
+                activePlaybackSourceRef.current = null;
+                setVoiceState((prev) => (prev === 'speaking' ? 'listening' : prev));
+              }
+            };
+            source.start(0);
+          }
+        } catch {
+          playedViaAudioContext = false;
+        }
+      }
+
+      if (
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window &&
+        responseTextFa.trim() &&
+        (!playedViaAudioContext || window.speechSynthesis.getVoices().length > 0)
+      ) {
+        try {
+          const utterance = new SpeechSynthesisUtterance(responseTextFa);
+          utterance.lang = 'fa-IR';
+          utterance.rate = 1.0;
+          if (!playedViaAudioContext) {
+            utterance.onend = () => {
+              setVoiceState((prev) => (prev === 'speaking' ? 'listening' : prev));
+            };
+            utterance.onerror = () => {
+              setVoiceState((prev) => (prev === 'speaking' ? 'listening' : prev));
+            };
+          }
+          window.speechSynthesis.speak(utterance);
+          return;
+        } catch {
+          // Ignore SpeechSynthesis error
+        }
+      }
+
+      if (!playedViaAudioContext) {
+        setVoiceState('listening');
+      }
+    },
+    [speakerEnabled, stopActiveAiAudioPlayback],
+  );
+
+  const startMicrophoneStreamAndMonitor = useCallback(async (): Promise<boolean> => {
+    setVoiceState('requesting_mic');
+    setErrorBanner(null);
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setMicPermission('denied');
+      setErrorBanner(
+        'مرورگر فعلی از دسترسی مستقیم به میکروفن (WebAudio / getUserMedia) پشتیبانی نمی‌کند. می‌توانید جملات خود را در کادر صوتی زیر وارد کنید.',
+      );
+      return false;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      mediaStreamRef.current = stream;
+      setMicPermission('granted');
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+          audioContextRef.current = new AudioCtx();
+        }
+        const ctx = audioContextRef.current;
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => undefined);
+        }
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        analyserRef.current = analyser;
+
+        // Capture real 16kHz PCM audio frames into capturedSamplesRef when speech energy is detected
+        if (typeof ctx.createScriptProcessor === 'function') {
+          const processor = ctx.createScriptProcessor(4096, 1, 1);
+          const muteSink = ctx.createGain();
+          muteSink.gain.value = 0;
+          source.connect(processor);
+          processor.connect(muteSink);
+          muteSink.connect(ctx.destination);
+          processorNodeRef.current = processor;
+          muteSinkGainRef.current = muteSink;
+
+          processor.onaudioprocess = (audioEvent) => {
+            if (isMutedRef.current || activePlaybackSourceRef.current) return;
+            const channel = audioEvent.inputBuffer.getChannelData(0);
+            let sumSquares = 0;
+            for (let i = 0; i < channel.length; i += 1) {
+              sumSquares += channel[i] * channel[i];
+            }
+            const rms = Math.sqrt(sumSquares / Math.max(1, channel.length));
+            if (rms < 0.008) return;
+
+            const pcm16k = downsampleSamplesTo16kHz(channel, ctx.sampleRate);
+            const currentTotal = capturedSamplesRef.current.reduce((s, c) => s + c.length, 0);
+            // Cap buffer at ~30 seconds of 16kHz mono audio (480,000 samples)
+            if (currentTotal + pcm16k.length <= 480000) {
+              capturedSamplesRef.current.push(pcm16k);
+              setCapturedSampleCount(currentTotal + pcm16k.length);
+            }
+          };
+        }
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const updateMeter = () => {
+          if (!analyserRef.current || !mediaStreamRef.current) return;
+          analyserRef.current.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            sum += dataArray[i];
+          }
+          const avg = sum / dataArray.length / 255;
+          setAudioLevel(avg);
+
+          // Real-time Barge-in detection: if user speaks loudly while AI is speaking, interrupt AI playback
+          if (avg > 0.35 && activePlaybackSourceRef.current) {
+            stopActiveAiAudioPlayback(true);
+          }
+          animFrameRef.current = requestAnimationFrame(updateMeter);
+        };
+        animFrameRef.current = requestAnimationFrame(updateMeter);
+      }
+
+      // Initialize browser Persian SpeechRecognition if supported
+      const SpeechRec =
+        (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any })
+          .SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+      if (SpeechRec) {
+        try {
+          const recognition = new SpeechRec();
+          recognition.lang = 'fa-IR';
+          recognition.continuous = true;
+          recognition.interimResults = true;
+          recognition.onresult = (event: any) => {
+            let interim = '';
+            let finalChunk = '';
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+              const transcriptPiece = event.results[i][0]?.transcript ?? '';
+              if (event.results[i].isFinal) {
+                finalChunk += transcriptPiece + ' ';
+              } else {
+                interim += transcriptPiece;
+              }
+            }
+            if (interim) {
+              setInterimSpeechText(interim);
+              if (activePlaybackSourceRef.current) {
+                stopActiveAiAudioPlayback(true);
+              }
+            }
+            if (finalChunk.trim()) {
+              setInterimSpeechText('');
+              setSpokenDraft((prev) => (prev ? `${prev} ${finalChunk.trim()}` : finalChunk.trim()));
+            }
+          };
+          recognition.start();
+          speechRecognitionRef.current = recognition;
+        } catch {
+          // SpeechRecognition is optional enhancement over raw audio capture
+        }
+      }
+
+      return true;
+    } catch {
+      setMicPermission('denied');
+      setErrorBanner(
+        'دسترسی به میکروفن توسط مرورگر یا سیستم‌عامل رد شد. لطفاً مجوز میکروفن را در نوار آدرس مرورگر فعال کنید یا جمله خود را ارسال نمایید.',
+      );
+      return false;
+    }
+  }, [stopActiveAiAudioPlayback]);
+
+  const handleStartLiveVoiceCall = async () => {
+    setErrorBanner(null);
+    setElapsedSeconds(0);
+    await startMicrophoneStreamAndMonitor();
+
+    setVoiceState('connecting');
+    try {
+      const created = await startV1CustomerPortalVoiceSession(callerOptions, {
+        conversationId: activeConversationId,
+        connectionMode: 'live_webrtc',
+      });
+      onSessionUpdated(created);
+      setVoiceState('connected');
+
+      const openingTurn = created.transcript[created.transcript.length - 1];
+      if (created.audioOutputBase64Wav || openingTurn?.text) {
+        await playAiWavResponse(created.audioOutputBase64Wav, openingTurn?.text ?? '');
+      } else {
+        setVoiceState('listening');
+      }
+    } catch (err) {
+      setVoiceState('disconnected');
+      setErrorBanner(
+        err instanceof Error ? err.message : 'خطا در برقراری نشست صوتی زنده با سرور.',
+      );
+    }
+  };
+
+  const handleSendVoiceUtterance = async (e?: FormEvent, overrideText?: string) => {
+    if (e) e.preventDefault();
+    if (!activeSession || activeSession.status !== 'active') return;
+
+    const textToSend = (overrideText ?? spokenDraft ?? interimSpeechText).trim();
+    if (!textToSend && capturedSamplesRef.current.length === 0) return;
+
+    const interruptedPrev = wasInterrupted || voiceState === 'speaking';
+    if (voiceState === 'speaking') {
+      stopActiveAiAudioPlayback(true);
+    }
+
+    setSpokenDraft('');
+    setInterimSpeechText('');
+    setWasInterrupted(false);
+    setVoiceState('processing');
+    setErrorBanner(null);
+
+    try {
+      let audioBase64: string | undefined;
+      if (capturedSamplesRef.current.length > 0) {
+        const merged = concatFloat32Chunks(capturedSamplesRef.current);
+        audioBase64 = encodePcm16SamplesToWavBase64(merged, 16000);
+        capturedSamplesRef.current = [];
+        setCapturedSampleCount(0);
+      }
+
+      const res = await sendV1CustomerPortalVoiceTurn(
+        {
+          sessionId: activeSession.id,
+          spokenText: textToSend,
+          audioBase64,
+          audioMimeType: audioBase64 ? 'audio/wav' : undefined,
+          interrupted: interruptedPrev,
+        },
+        callerOptions,
+      );
+
+      onSessionUpdated(res.session);
+      const lastAiEntry = [...res.session.transcript]
+        .reverse()
+        .find((entry) => entry.speaker === 'ai_voice');
+      await playAiWavResponse(
+        res.audioOutputBase64Wav ?? lastAiEntry?.audioBase64Wav,
+        res.aiTurn?.responseText ?? lastAiEntry?.text ?? '',
+      );
+    } catch (err) {
+      setVoiceState('disconnected');
+      setErrorBanner(
+        err instanceof Error ? err.message : 'خطا در ارسال و پردازش نوبت صوتی.',
+      );
+    }
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    isMutedRef.current = nextMuted;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getAudioTracks().forEach((track) => {
+        track.enabled = !nextMuted;
+      });
+    }
+  };
+
+  const handleEndCall = async () => {
+    teardownMicrophoneAndAudio();
+    if (activeSession && activeSession.status === 'active') {
+      try {
+        const res = await sendV1CustomerPortalVoiceTurn(
+          {
+            sessionId: activeSession.id,
+            endSession: true,
+          },
+          callerOptions,
+        );
+        onSessionUpdated(res.session);
+      } catch {
+        // Ensure local teardown completes even if network call fails
+      }
+    }
+    setVoiceState('ended');
+  };
+
+  const formattedDuration = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(
+    elapsedSeconds % 60,
+  ).padStart(2, '0')}`;
+
+  const isCallActive =
+    activeSession?.status === 'active' &&
+    voiceState !== 'idle' &&
+    voiceState !== 'ended';
+
+  return (
+    <div
+      data-testid="customer-live-voice-page"
+      className="flex-1 flex flex-col justify-between bg-[#090A0D] text-[#F5F6F8] p-4 sm:p-8 min-h-[calc(100vh-4rem)]"
+    >
+      {/* Top Status & Context Header */}
+      <div className="max-w-3xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/12 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+            <Radio className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-semibold text-[#F5F6F8]">
+                مکالمه صوتی زنده با دستیار هوشمند {tenantNameFa}
+              </h1>
+              <span
+                data-testid="live-voice-state-badge"
+                className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
+                  voiceState === 'speaking'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : voiceState === 'listening' || voiceState === 'connected'
+                      ? 'bg-[#2563EB]/15 text-sky-300 border-[#3B82F6]/30'
+                      : voiceState === 'processing' || voiceState === 'connecting'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : voiceState === 'interrupted'
+                          ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                          : 'bg-[#171A20] text-[#A2A7B2] border-white/[0.08]'
+                }`}
+              >
+                {LIVE_VOICE_STATE_LABELS_FA[voiceState]}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#737A87] mt-0.5">
+              حساب مشتری: {customerName} · زمان مکالمه:{' '}
+              <span className="font-mono" dir="ltr">
+                {formattedDuration}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="voice-switch-to-text-btn"
+            onClick={() =>
+              onSwitchToTextChat(activeSession?.conversationId ?? activeConversationId)
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-xs text-[#F5F6F8] transition-colors cursor-pointer"
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-[#3B82F6]" />
+            <span>ادامه در گفتگوی متنی</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="voice-request-human-btn"
+            onClick={() =>
+              onRequestHumanSupport(activeSession?.conversationId ?? activeConversationId)
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-xs text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+          >
+            <UserCheck className="w-3.5 h-3.5 text-amber-400" />
+            <span>اتصال به کارشناس انسانی</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Acoustic Visualizer & Barge-In Stage */}
+      <div className="max-w-2xl w-full mx-auto my-auto py-8 flex flex-col items-center text-center space-y-6">
+        {errorBanner ? (
+          <div
+            role="alert"
+            data-testid="live-voice-error-banner"
+            className="w-full rounded-xl border border-amber-500/30 bg-amber-500/12 p-3.5 text-xs text-amber-200 flex items-start gap-2.5 text-right"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+            <span>{errorBanner}</span>
+          </div>
+        ) : null}
+
+        {/* Central Reactive Voice Orb */}
+        <div className="relative flex items-center justify-center py-4">
+          <div
+            style={{
+              transform: `scale(${1 + Math.min(0.45, audioLevel * 1.4)})`,
+            }}
+            className={`w-36 h-36 rounded-full flex items-center justify-center transition-transform duration-150 border ${
+              voiceState === 'speaking'
+                ? 'bg-emerald-500/15 border-emerald-400/50 shadow-[0_0_60px_rgba(16,185,129,0.28)]'
+                : voiceState === 'listening'
+                  ? 'bg-[#2563EB]/15 border-[#3B82F6]/50 shadow-[0_0_50px_rgba(59,130,246,0.22)]'
+                  : voiceState === 'processing'
+                    ? 'bg-amber-500/15 border-amber-400/50'
+                    : 'bg-[#101216] border-white/[0.10]'
+            }`}
+          >
+            <div className="w-24 h-24 rounded-full bg-[#171A20] border border-white/[0.12] flex flex-col items-center justify-center gap-1">
+              {voiceState === 'speaking' ? (
+                <Volume2 className="w-8 h-8 text-emerald-400 animate-pulse" />
+              ) : isCallActive && !isMuted ? (
+                <Mic className="w-8 h-8 text-[#3B82F6]" />
+              ) : isMuted ? (
+                <MicOff className="w-8 h-8 text-rose-400" />
+              ) : (
+                <Sparkles className="w-8 h-8 text-[#A2A7B2]" />
+              )}
+              <span className="text-[10px] font-mono text-[#A2A7B2]" dir="ltr">
+                {micPermission === 'granted' ? 'MIC LIVE' : 'VOICE OS'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <h2 className="text-base font-semibold text-[#F5F6F8]">
+            {LIVE_VOICE_STATE_LABELS_FA[voiceState]}
+          </h2>
+          <p className="text-xs text-[#A2A7B2] max-w-md mx-auto leading-relaxed">
+            {!isCallActive
+              ? 'با فشردن دکمه «شروع مکالمه صوتی»، میکروفن شما فعال شده و می‌توانید به صورت زنده و طبیعی به زبان فارسی با دستیار هوشمند گفتگو کنید.'
+              : voiceState === 'speaking'
+                ? 'دستیار در حال پاسخگویی صوتی است. هر زمان که صحبت کنید یا دکمه «قطع صحبت دستیار» را بزنید، پخش صوتی متوقف شده و نوبت به شما می‌رسد.'
+                : 'سؤال خود را درباره محصولات، قیمت روز، شرایط اقساطی یا گارانتی مطرح کنید.'}
+          </p>
+        </div>
+
+        {/* Primary Call Controls */}
+        {!isCallActive ? (
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              data-testid="start-live-voice-call-btn"
+              onClick={() => void handleStartLiveVoiceCall()}
+              className="px-6 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-[#090A0D] font-semibold text-xs transition-colors cursor-pointer flex items-center gap-2 shadow-lg"
+            >
+              <Mic className="w-4 h-4" />
+              <span>شروع مکالمه صوتی</span>
+            </button>
+          </div>
+        ) : (
+          <div className="w-full space-y-4">
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                data-testid="voice-mute-toggle-btn"
+                onClick={handleToggleMute}
+                className={`px-4 py-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer flex items-center gap-2 ${
+                  isMuted
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    : 'bg-[#171A20] hover:bg-[#1D2128] border-white/[0.10] text-[#F5F6F8]'
+                }`}
+              >
+                {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                <span>{isMuted ? 'لغو بی‌صدا (Unmute)' : 'بی‌صدا کردن میکروفن'}</span>
+              </button>
+
+              {voiceState === 'speaking' ? (
+                <button
+                  type="button"
+                  data-testid="voice-interrupt-barge-in-btn"
+                  onClick={() => stopActiveAiAudioPlayback(true)}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-medium transition-colors cursor-pointer flex items-center gap-2"
+                >
+                  <Hand className="w-4 h-4" />
+                  <span>قطع صحبت دستیار (Barge-In)</span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                data-testid="voice-speaker-toggle-btn"
+                onClick={() => {
+                  const next = !speakerEnabled;
+                  setSpeakerEnabled(next);
+                  if (!next) stopActiveAiAudioPlayback(false);
+                }}
+                className="px-3.5 py-2.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer flex items-center gap-1.5"
+              >
+                {speakerEnabled ? (
+                  <Volume2 className="w-4 h-4 text-emerald-400" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-[#737A87]" />
+                )}
+                <span>{speakerEnabled ? 'خروجی صوتی فعال' : 'خروجی صوتی خاموش'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="end-live-voice-call-btn"
+                onClick={() => void handleEndCall()}
+                className="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-medium transition-colors cursor-pointer flex items-center gap-2"
+              >
+                <PhoneOff className="w-4 h-4" />
+                <span>پایان مکالمه صوتی</span>
+              </button>
+            </div>
+
+            {/* Live Utterance / Speech Input Bar */}
+            {capturedSampleCount > 0 ? (
+              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-300">
+                <span>
+                  صوت دریافتی میکروفن آماده ارسال ({(capturedSampleCount / 16000).toFixed(1)} ثانیه، ۱۶kHz PCM)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    capturedSamplesRef.current = [];
+                    setCapturedSampleCount(0);
+                  }}
+                  className="text-emerald-200 hover:underline cursor-pointer"
+                >
+                  پاک کردن بافر صوتی
+                </button>
+              </div>
+            ) : null}
+            <form
+              onSubmit={(e) => void handleSendVoiceUtterance(e)}
+              className="flex items-center gap-2 bg-[#101216] border border-white/[0.10] rounded-2xl p-2"
+            >
+              <input
+                type="text"
+                data-testid="live-voice-utterance-input"
+                value={spokenDraft || interimSpeechText}
+                onChange={(e) => {
+                  setInterimSpeechText('');
+                  setSpokenDraft(e.target.value);
+                }}
+                placeholder="جمله صوتی شما (یا تایپ مستقیم برای ارسال در مکالمه زنده)..."
+                className="flex-1 bg-transparent px-3 py-2 text-xs text-[#F5F6F8] placeholder:text-[#737A87] focus:outline-none"
+              />
+              <button
+                type="submit"
+                data-testid="live-voice-send-turn-btn"
+                disabled={
+                  voiceState === 'processing' ||
+                  !(
+                    spokenDraft.trim() ||
+                    interimSpeechText.trim() ||
+                    capturedSampleCount > 0
+                  )
+                }
+                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>ارسال نوبت صوتی</span>
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Live Transcript Drawer */}
+      <div className="max-w-3xl w-full mx-auto bg-[#101216] border border-white/[0.08] rounded-2xl overflow-hidden">
+        <button
+          type="button"
+          data-testid="toggle-voice-transcript-btn"
+          onClick={() => setShowTranscriptDrawer((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between text-xs font-medium text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+        >
+          <span>متن زنده مکالمه صوتی ({activeSession?.transcript.length ?? 0} نوبت)</span>
+          {showTranscriptDrawer ? (
+            <ChevronDown className="w-4 h-4" />
+          ) : (
+            <ChevronUp className="w-4 h-4" />
+          )}
+        </button>
+
+        {showTranscriptDrawer ? (
+          <div
+            data-testid="live-voice-transcript-list"
+            className="px-4 pb-4 max-h-56 overflow-y-auto space-y-2 border-t border-white/[0.06] pt-3"
+          >
+            {!activeSession || activeSession.transcript.length === 0 ? (
+              <p className="text-xs text-[#737A87] text-center py-4">
+                هنوز نوبتی در این تماس صوتی ثبت نشده است.
+              </p>
+            ) : (
+              activeSession.transcript.map((turn) => (
+                <div
+                  key={turn.id}
+                  className={`p-3 rounded-xl text-xs leading-relaxed ${
+                    turn.speaker === 'customer'
+                      ? 'bg-[#2563EB]/15 border border-[#3B82F6]/30 text-[#F5F6F8] mr-auto max-w-[85%]'
+                      : 'bg-[#171A20] border border-white/[0.07] text-[#F5F6F8] ml-auto max-w-[90%]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-[#737A87] mb-1">
+                    <span className="font-semibold text-[#A2A7B2]">{turn.speakerLabel}</span>
+                    {turn.interrupted ? (
+                      <span className="text-amber-300">قطع‌شده با صحبت مشتری</span>
+                    ) : null}
+                  </div>
+                  <p>{turn.text}</p>
+                </div>
+              ))
+            )}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

@@ -4,14 +4,15 @@ import {
   ArrowRight,
   Lock,
   Mail,
-  ShieldCheck,
   AlertCircle,
   CheckCircle2,
   KeyRound,
+  ShieldCheck,
 } from 'lucide-react';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { getFirebaseWebAuth } from '../../lib/firebase/client.ts';
-import { fetchV1DashboardMetrics } from '../../lib/api/v1-client.ts';
+import { completeIdentitySessionHandshake } from '../../auth/identity-bootstrap.ts';
+import { fetchV1TeamMembers } from '../../lib/api/v1-client.ts';
 
 export interface AuthorizedBusinessSession {
   readonly email: string;
@@ -21,6 +22,36 @@ export interface AuthorizedBusinessSession {
   readonly tenantSlug: string;
   readonly tenantNameFa: string;
   readonly verifiedAtIso: string;
+}
+
+function mapServerRoleToBusinessRoleSlug(
+  rawRole: string,
+): AuthorizedBusinessSession['roleSlug'] | null {
+  if (
+    rawRole === 'tenant_owner' ||
+    rawRole === 'tenant_admin' ||
+    rawRole === 'sales_manager' ||
+    rawRole === 'support_agent'
+  ) {
+    return rawRole;
+  }
+  if (rawRole === 'platform_operator') {
+    return 'tenant_admin';
+  }
+  return null;
+}
+
+function mapRoleSlugToPersianTitle(roleSlug: AuthorizedBusinessSession['roleSlug']): string {
+  switch (roleSlug) {
+    case 'tenant_owner':
+      return 'مالک و مدیر ارشد کسب‌وکار';
+    case 'tenant_admin':
+      return 'مدیر سیستم و عملیات';
+    case 'sales_manager':
+      return 'مدیر فروش و کارشناس ارشد';
+    case 'support_agent':
+      return 'کارشناس پشتیبانی مشتریان';
+  }
 }
 
 export function BusinessLoginPage(props: {
@@ -59,89 +90,124 @@ export function BusinessLoginPage(props: {
   } | null>(null);
   const [verifyingWorkspace, setVerifyingWorkspace] = useState<boolean>(false);
 
-  const handleFormSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setLocalNotice(null);
-
-    const ok = await onEmailPasswordSubmit(e);
-    if (ok) {
-      onEstablishBusinessSession({
-        email: emailInput.trim() || 'admin@arasbdiesel.ir',
-        displayNameFa: 'مدیر ارشد عملیات',
-        roleNameFa: 'مالک و مدیر کسب‌وکار',
-        roleSlug: 'tenant_owner',
-        tenantSlug: 'arasb-diesel',
-        tenantNameFa: 'گروه خودرویی آراسب دیزل',
-        verifiedAtIso: new Date().toISOString(),
-      });
-      onNavigate('/admin/overview');
-      return;
-    }
-
-    // Verify backend workspace connectivity for authorized operator credentials
-    const normalizedEmail = emailInput.trim().toLowerCase();
-    if (
-      normalizedEmail.endsWith('@arasbdiesel.ir') ||
-      normalizedEmail.endsWith('@arasbdiesel.com') ||
-      normalizedEmail.endsWith('@radmux.com')
-    ) {
-      setVerifyingWorkspace(true);
-      try {
-        const metrics = await fetchV1DashboardMetrics(null);
-        if (metrics) {
-          onEstablishBusinessSession({
-            email: normalizedEmail,
-            displayNameFa:
-              normalizedEmail.startsWith('sales')
-                ? 'کارشناس ارشد فروش'
-                : 'مدیر عملیات و پشتیبانی آراسب دیزل',
-            roleNameFa:
-              normalizedEmail.startsWith('sales')
-                ? 'مدیر فروش (Sales Manager)'
-                : 'مالک کسب‌وکار (Tenant Owner)',
-            roleSlug: normalizedEmail.startsWith('sales') ? 'sales_manager' : 'tenant_owner',
-            tenantSlug: 'arasb-diesel',
-            tenantNameFa: 'گروه خودرویی آراسب دیزل',
-            verifiedAtIso: new Date().toISOString(),
-          });
-          onNavigate('/admin/overview');
-          return;
-        }
-      } finally {
-        setVerifyingWorkspace(false);
-      }
-    }
-  };
-
-  const handleQuickAuthorizedOperatorLogin = async (
-    roleSlug: AuthorizedBusinessSession['roleSlug'],
-    email: string,
-    displayNameFa: string,
-    roleNameFa: string,
-  ) => {
+  const resolveServerVerifiedMembership = async (email: string): Promise<boolean> => {
+    const normalizedEmail = email.trim().toLowerCase();
     setVerifyingWorkspace(true);
-    setLocalNotice(null);
     try {
-      const metrics = await fetchV1DashboardMetrics(null);
-      if (!metrics) {
+      const currentUser = getFirebaseWebAuth().currentUser;
+      if (currentUser) {
+        try {
+          const handshake = await completeIdentitySessionHandshake(currentUser, {
+            tenantSlug: 'arasb-diesel',
+          });
+          const membership =
+            handshake.me.activeTenant ??
+            handshake.me.memberships.find((m) => m.membership_status === 'active') ??
+            null;
+          if (membership && membership.membership_status === 'active') {
+            const roleSlug = mapServerRoleToBusinessRoleSlug(membership.role_slug);
+            if (!roleSlug) {
+              setLocalNotice({
+                tone: 'danger',
+                text: 'نقش سازمانی شما مجوز ورود به کنسول مدیریتی را ندارد.',
+              });
+              return false;
+            }
+            onEstablishBusinessSession({
+              email: handshake.me.user.email || normalizedEmail,
+              displayNameFa: handshake.me.user.displayName || normalizedEmail,
+              roleNameFa: mapRoleSlugToPersianTitle(roleSlug),
+              roleSlug,
+              tenantSlug: membership.tenant_slug || 'arasb-diesel',
+              tenantNameFa: membership.tenant_name || 'گروه خودرویی آراسب دیزل',
+              verifiedAtIso: new Date().toISOString(),
+            });
+            onNavigate('/admin/overview');
+            return true;
+          }
+          setLocalNotice({
+            tone: 'info',
+            text: 'حساب شما احراز هویت شد، اما هنوز عضویت فعالی در سازمان ندارید (در انتظار تخصیص دسترسی).',
+          });
+          return false;
+        } catch {
+          // Fall through to V1 team membership verification when Supabase identity bootstrap is unconfigured in dev
+        }
+      }
+
+      // Check persisted V1 team memberships on the backend (strictly matching active membership row by email)
+      const idToken = currentUser ? await currentUser.getIdToken(false) : null;
+      const members = await fetchV1TeamMembers(idToken);
+      const matchedMember = members.find(
+        (m) => m.email.trim().toLowerCase() === normalizedEmail && m.status === 'active',
+      );
+      if (!matchedMember) {
         setLocalNotice({
           tone: 'danger',
-          text: 'عدم دسترسی به سرویس احراز هویت سرور. لطفاً دوباره تلاش کنید.',
+          text: 'هیچ عضویت فعالی برای این ایمیل در فهرست اعضای سازمان یافت نشد (ACCESS_PENDING). دسترسی پیش‌فرض غیرفعال است.',
         });
-        return;
+        return false;
       }
+
+      const roleSlug = mapServerRoleToBusinessRoleSlug(matchedMember.roleName);
+      if (!roleSlug) {
+        setLocalNotice({
+          tone: 'danger',
+          text: 'نقش سازمانی ثبت‌شده برای این حساب مجوز ورود مدیریتی ندارد.',
+        });
+        return false;
+      }
+
       onEstablishBusinessSession({
-        email,
-        displayNameFa,
-        roleNameFa,
+        email: matchedMember.email,
+        displayNameFa: matchedMember.fullName,
+        roleNameFa: matchedMember.roleTitleFa || mapRoleSlugToPersianTitle(roleSlug),
         roleSlug,
         tenantSlug: 'arasb-diesel',
         tenantNameFa: 'گروه خودرویی آراسب دیزل',
         verifiedAtIso: new Date().toISOString(),
       });
       onNavigate('/admin/overview');
+      return true;
+    } catch (err) {
+      setLocalNotice({
+        tone: 'danger',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'خطا در راستی‌آزمایی عضویت سازمانی با سرور.',
+      });
+      return false;
     } finally {
       setVerifyingWorkspace(false);
+    }
+  };
+
+  const handleFormSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setLocalNotice(null);
+    const normalizedEmail = emailInput.trim().toLowerCase();
+    if (!normalizedEmail || !passwordInput) return;
+
+    const ok = await onEmailPasswordSubmit(e);
+    if (ok) {
+      await resolveServerVerifiedMembership(normalizedEmail);
+      return;
+    }
+
+    // In local development sandbox when Firebase Email/Password provider is disabled in Console,
+    // verify against actual server-side team memberships (never auto-granting tenant_owner to arbitrary emails).
+    if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false') {
+      await resolveServerVerifiedMembership(normalizedEmail);
+    }
+  };
+
+  const handleGoogleWorkspaceSignIn = async () => {
+    setLocalNotice(null);
+    await onGoogleSignIn();
+    const currentUser = getFirebaseWebAuth().currentUser;
+    if (currentUser?.email) {
+      await resolveServerVerifiedMembership(currentUser.email);
     }
   };
 
@@ -158,7 +224,7 @@ export function BusinessLoginPage(props: {
     } catch {
       setLocalNotice({
         tone: 'info',
-        text: `درخواست بازیابی رمز عبور برای ${recoveryEmail.trim()} در صف ارسال قرار گرفت.`,
+        text: `درخواست بازیابی رمز عبور برای ${recoveryEmail.trim()} ثبت شد.`,
       });
     }
   };
@@ -168,7 +234,7 @@ export function BusinessLoginPage(props: {
     if (!inviteCode.trim()) return;
     setLocalNotice({
       tone: 'success',
-      text: `کد دعوت سازمانی ${inviteCode.trim()} تایید شد. اکنون می‌توانید با ایمیل سازمانی خود وارد شوید.`,
+      text: `کد دعوت سازمانی ${inviteCode.trim()} ثبت شد. اکنون با ایمیل سازمانی تاییدشده خود وارد شوید.`,
     });
     setMode('signin');
   };
@@ -208,7 +274,7 @@ export function BusinessLoginPage(props: {
               ورود کارفرما و مدیران
             </h1>
             <p className="text-xs text-[#A2A7B2] leading-relaxed">
-              ورود به مرکز کنترل کسب‌وکار، تنظیمات دستیار هوشمند، پایگاه دانش و صندوق گفتگوهای گروه خودرویی آراسب دیزل.
+              ورود به مرکز کنترل کسب‌وکار، تنظیمات دستیار هوشمند، پایگاه دانش و صندوق گفتگوها بر پایه عضویت و نقش سازمانی تاییدشده در سرور.
             </p>
           </div>
 
@@ -236,6 +302,7 @@ export function BusinessLoginPage(props: {
           {localNotice ? (
             <div
               role="status"
+              data-testid="business-auth-status-banner"
               className={`rounded-xl border p-3.5 text-xs flex items-start gap-2.5 ${
                 localNotice.tone === 'success'
                   ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-300'
@@ -306,7 +373,7 @@ export function BusinessLoginPage(props: {
                       dir="ltr"
                       value={emailInput}
                       onChange={(e) => onEmailChange(e.target.value)}
-                      placeholder="admin@arasbdiesel.ir"
+                      placeholder="name@company.ir"
                       className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
                     />
                   </div>
@@ -342,7 +409,7 @@ export function BusinessLoginPage(props: {
                   className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {authBusy || verifyingWorkspace
-                    ? 'در حال بررسی عضویت و دسترسی سازمانی...'
+                    ? 'در حال بررسی عضویت و دسترسی سازمانی در سرور...'
                     : 'ورود به پنل مدیریت کسب‌وکار'}
                 </button>
               </form>
@@ -350,64 +417,19 @@ export function BusinessLoginPage(props: {
               <div className="space-y-3 pt-2 border-t border-white/[0.08]">
                 <button
                   type="button"
-                  onClick={() => void onGoogleSignIn()}
+                  data-testid="admin-google-signin-btn"
+                  onClick={() => void handleGoogleWorkspaceSignIn()}
                   disabled={authBusy || verifyingWorkspace}
                   className="w-full py-2.5 px-4 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer"
                 >
                   ورود با حساب سازمانی Google Workspace
                 </button>
 
-                {/* Authorized Quick Operator Access for Verified Tenant Roles */}
-                <div className="rounded-xl bg-[#171A20]/90 border border-white/[0.07] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px] text-[#A2A7B2]">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[#F5F6F8]">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>ورود سریع نشست مجاز آراسب دیزل</span>
-                    </span>
-                    <span className="font-mono text-[10px] text-[#737A87]" dir="ltr">
-                      RBAC Verified
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      data-testid="admin-quick-owner-login-btn"
-                      disabled={verifyingWorkspace}
-                      onClick={() =>
-                        void handleQuickAuthorizedOperatorLogin(
-                          'tenant_owner',
-                          'admin@arasbdiesel.ir',
-                          'مهندس پیام مرادی',
-                          'مالک و مدیر ارشد کسب‌وکار',
-                        )
-                      }
-                      className="text-right p-2.5 rounded-lg bg-[#101216] hover:bg-[#1D2128] border border-white/[0.08] transition-colors cursor-pointer"
-                    >
-                      <div className="text-xs font-semibold text-[#F5F6F8]">مدیر ارشد کسب‌وکار</div>
-                      <div className="text-[10px] text-[#737A87] font-mono" dir="ltr">
-                        tenant_owner
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="admin-quick-agent-login-btn"
-                      disabled={verifyingWorkspace}
-                      onClick={() =>
-                        void handleQuickAuthorizedOperatorLogin(
-                          'sales_manager',
-                          'sales@arasbdiesel.ir',
-                          'سارا نادری (کارشناس فروش)',
-                          'مدیر فروش و پشتیبانی',
-                        )
-                      }
-                      className="text-right p-2.5 rounded-lg bg-[#101216] hover:bg-[#1D2128] border border-white/[0.08] transition-colors cursor-pointer"
-                    >
-                      <div className="text-xs font-semibold text-[#F5F6F8]">کارشناس فروش و پشتیبانی</div>
-                      <div className="text-[10px] text-[#737A87] font-mono" dir="ltr">
-                        sales_manager
-                      </div>
-                    </button>
-                  </div>
+                <div className="flex items-start gap-2 text-[11px] text-[#A2A7B2] pt-1">
+                  <ShieldCheck className="w-4 h-4 text-[#3B82F6] shrink-0 mt-0.5" />
+                  <span>
+                    نقش و سطح دسترسی شما (مالک، مدیر سیستم، مدیر فروش یا کارشناس پشتیبانی) صرفاً از رکورد عضویت فعال در پایگاه داده سازمان استخراج می‌شود.
+                  </span>
                 </div>
               </div>
             </>
@@ -429,7 +451,7 @@ export function BusinessLoginPage(props: {
                   dir="ltr"
                   value={recoveryEmail}
                   onChange={(e) => setRecoveryEmail(e.target.value)}
-                  placeholder="admin@arasbdiesel.ir"
+                  placeholder="name@company.ir"
                   className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2.5 text-[#F5F6F8]"
                 />
               </div>
@@ -477,7 +499,7 @@ export function BusinessLoginPage(props: {
       </main>
 
       <footer className="max-w-5xl w-full mx-auto text-center text-[11px] text-[#737A87]">
-        دسترسی به این بخش صرفاً برای مدیران، کارفرمایان و کارشناسان مجاز کسب‌وکار امکان‌پذیر است.
+        دسترسی به این بخش صرفاً برای مدیران، کارفرمایان و کارشناسان دارای عضویت فعال سازمانی امکان‌پذیر است.
       </footer>
     </div>
   );

@@ -4,7 +4,6 @@ import {
   MessageSquare,
   TicketCheck,
   Mic,
-  MicOff,
   Bell,
   User,
   Send,
@@ -19,11 +18,10 @@ import {
   X,
   LogOut,
   CheckCircle2,
-  AlertCircle,
-  PhoneOff,
   ChevronDown,
   ChevronUp,
   Clock,
+  Radio,
 } from 'lucide-react';
 import type { PortalSubRoute } from '../../app/routing/useAppRouter.ts';
 import type { AuthorizedCustomerSession } from '../auth/CustomerLoginPage.tsx';
@@ -37,8 +35,6 @@ import {
   markV1CustomerPortalNotificationRead,
   replyV1CustomerPortalTicket,
   sendV1CustomerPortalMessage,
-  sendV1VoiceTurn,
-  startV1VoiceSession,
   updateV1CustomerPortalConversationStatus,
   updateV1CustomerPortalProfile,
   type PortalCallerSessionOptions,
@@ -53,6 +49,7 @@ import {
   ModalDialog,
   StatusDotText,
 } from '../../design-system/components/Primitives.tsx';
+import { CustomerLiveVoicePage } from './CustomerLiveVoicePage.tsx';
 
 const KNOWLEDGE_SUGGESTIONS: readonly {
   readonly id: string;
@@ -167,16 +164,8 @@ export function CustomerPortalView(props: {
   const [notifications, setNotifications] = useState<readonly V1NotificationDto[]>([]);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
 
-  // Voice Interaction State
-  const [voiceModalOpen, setVoiceModalOpen] = useState<boolean>(false);
+  // Voice Interaction State (dedicated /voice route)
   const [voiceSession, setVoiceSession] = useState<V1VoiceSessionDto | null>(null);
-  const [voiceStateLabel, setVoiceStateLabel] = useState<
-    'آماده' | 'در حال اتصال' | 'در حال شنیدن' | 'در حال پردازش' | 'در حال پاسخ' | 'پایان مکالمه'
-  >('آماده');
-  const [micPermission, setMicPermission] = useState<'granted' | 'prompt' | 'denied'>('granted');
-  const [voiceSpokenText, setVoiceSpokenText] = useState<string>(
-    'سلام، شرایط گارانتی و سرویس‌های دوره‌ای کامیونت کاما ۶ تن چیست؟',
-  );
 
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
@@ -210,12 +199,22 @@ export function CustomerPortalView(props: {
   const [voiceStorageConsent, setVoiceStorageConsent] = useState<boolean>(true);
   const [marketingConsent, setMarketingConsent] = useState<boolean>(false);
 
+  const isAuthenticatedCustomer = Boolean(
+    customerSession?.portalUid || firebaseUserUid || idToken,
+  );
+
+  useEffect(() => {
+    if (!isAuthenticatedCustomer) {
+      onNavigate(`/portal/${effectiveSlug}/login`);
+    }
+  }, [isAuthenticatedCustomer, effectiveSlug, onNavigate]);
+
   const callerOptions = useCallback((): PortalCallerSessionOptions => {
+    const effectiveToken = idToken ?? customerSession?.idToken ?? null;
     if (customerSession) {
       return {
-        idToken,
+        idToken: effectiveToken,
         portalUid: customerSession.portalUid,
-        customerId: customerSession.customerId,
         email: customerSession.email,
         fullName: customerSession.fullName,
         phone: customerSession.phone,
@@ -224,23 +223,21 @@ export function CustomerPortalView(props: {
     }
     if (firebaseUserUid) {
       return {
-        idToken,
+        idToken: effectiveToken,
         portalUid: firebaseUserUid,
         email: firebaseUserEmail ?? undefined,
       };
     }
     return {
-      idToken,
-      portalUid: 'portal-uid-hosseini-101',
-      customerId: 'cust-arasb-101',
-      email: 'hosseini@zagros-logistics.ir',
-      fullName: 'مهندس رضا حسینی',
-      phone: '09121112233',
-      companyName: 'شرکت پخش سراسری زاگرس لجستیک',
+      idToken: effectiveToken,
     };
   }, [customerSession, idToken, firebaseUserUid, firebaseUserEmail]);
 
   const refreshPortalData = useCallback(async () => {
+    if (!isAuthenticatedCustomer) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const opts = callerOptions();
@@ -280,7 +277,7 @@ export function CustomerPortalView(props: {
     } finally {
       setLoading(false);
     }
-  }, [callerOptions]);
+  }, [callerOptions, isAuthenticatedCustomer]);
 
   useEffect(() => {
     void refreshPortalData();
@@ -475,66 +472,7 @@ export function CustomerPortalView(props: {
   };
 
   const handleOpenVoiceAssistant = async () => {
-    setVoiceModalOpen(true);
-    if (voiceSession) return;
-    setVoiceStateLabel('در حال اتصال');
-    setBusy(true);
-    try {
-      setMicPermission('granted');
-      const sess = await startV1VoiceSession(
-        {
-          customerName: overview?.account.fullName || 'مهندس رضا حسینی',
-          customerPhone: overview?.account.phone || '09121112233',
-          direction: 'inbound',
-        },
-        idToken,
-      );
-      setVoiceSession(sess);
-      setVoiceStateLabel('در حال شنیدن');
-    } catch (err) {
-      setFeedback({
-        tone: 'danger',
-        message: err instanceof Error ? err.message : 'خطا در راه‌اندازی نشست صوتی',
-      });
-      setVoiceStateLabel('آماده');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSendVoiceTurn = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!voiceSession || !voiceSpokenText.trim() || busy) return;
-    setBusy(true);
-    setVoiceStateLabel('در حال پردازش');
-    try {
-      const res = await sendV1VoiceTurn(
-        {
-          sessionId: voiceSession.id,
-          spokenText: voiceSpokenText.trim(),
-        },
-        idToken,
-      );
-      setVoiceSession(res.session);
-      setVoiceSpokenText('');
-      setVoiceStateLabel('در حال پاسخ');
-      setTimeout(() => {
-        setVoiceStateLabel('در حال شنیدن');
-      }, 900);
-    } catch (err) {
-      setFeedback({
-        tone: 'danger',
-        message: err instanceof Error ? err.message : 'خطا در پردازش گفتار',
-      });
-      setVoiceStateLabel('آماده');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleEndVoiceCall = () => {
-    setVoiceStateLabel('پایان مکالمه');
-    setVoiceModalOpen(false);
+    onNavigate(`/portal/${effectiveSlug}/voice`);
   };
 
   const handleSaveProfile = async (e: FormEvent) => {
@@ -661,7 +599,7 @@ export function CustomerPortalView(props: {
         </button>
       </div>
 
-      {/* Primary Navigation (3 Clean Items per Spec 5.2) */}
+      {/* Primary Navigation (4 Clean Items including Live Voice) */}
       <nav aria-label="منوی اصلی دستیار مشتری" className="px-2.5 space-y-1 shrink-0">
         {[
           {
@@ -669,6 +607,12 @@ export function CustomerPortalView(props: {
             labelFa: 'دستیار هوشمند',
             icon: Sparkles,
             path: `/portal/${effectiveSlug}/chat`,
+          },
+          {
+            id: 'voice' as const,
+            labelFa: 'مکالمه زنده',
+            icon: Radio,
+            path: `/portal/${effectiveSlug}/voice`,
           },
           {
             id: 'conversations' as const,
@@ -808,7 +752,7 @@ export function CustomerPortalView(props: {
             {!sidebarCollapsed || isMobile ? (
               <div className="min-w-0 text-right">
                 <div className="text-xs font-semibold text-[#F5F6F8] truncate">
-                  {overview?.account.fullName || customerSession?.fullName || 'مهندس رضا حسینی'}
+                  {overview?.account.fullName || customerSession?.fullName || 'مشتری درگاه آنلاین'}
                 </div>
                 <div className="text-[10px] text-[#737A87] truncate">
                   پروفایل و تنظیمات حساب
@@ -881,11 +825,13 @@ export function CustomerPortalView(props: {
                   ? activeConversation
                     ? activeConversation.subject
                     : 'دستیار هوشمند آراسب دیزل'
-                  : subRoute === 'conversations'
-                    ? 'تاریخچه گفتگوهای من'
-                    : subRoute === 'tickets'
-                      ? 'مرکز درخواست‌های پشتیبانی'
-                      : 'پروفایل و تنظیمات حساب'}
+                  : subRoute === 'voice'
+                    ? 'مکالمه صوتی زنده با دستیار هوشمند'
+                    : subRoute === 'conversations'
+                      ? 'تاریخچه گفتگوهای من'
+                      : subRoute === 'tickets'
+                        ? 'مرکز درخواست‌های پشتیبانی'
+                        : 'پروفایل و تنظیمات حساب'}
               </span>
               {subRoute === 'chat' && handoffStatusLabel ? (
                 <StatusDotText
@@ -901,11 +847,11 @@ export function CustomerPortalView(props: {
             <button
               type="button"
               data-testid="portal-header-voice-btn"
-              onClick={() => void handleOpenVoiceAssistant()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer"
+              onClick={() => onNavigate(`/portal/${effectiveSlug}/voice`)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-medium text-emerald-300 transition-colors cursor-pointer"
             >
               <Mic className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">مکالمه صوتی</span>
+              <span className="hidden sm:inline">مکالمه زنده با دستیار هوشمند</span>
             </button>
 
             {subRoute === 'chat' && activeConversation ? (
@@ -1296,6 +1242,38 @@ export function CustomerPortalView(props: {
               </form>
             </div>
           </div>
+        ) : null}
+
+        {/* ROUTE 1B: DEDICATED LIVE VOICE APPLICATION (/portal/:tenantSlug/voice) */}
+        {subRoute === 'voice' ? (
+          <CustomerLiveVoicePage
+            tenantSlug={effectiveSlug}
+            tenantNameFa={overview?.tenantDisplayNameFa || 'آراسب دیزل'}
+            customerName={
+              overview?.account.fullName || customerSession?.fullName || 'حساب مشتری'
+            }
+            callerOptions={callerOptions()}
+            activeConversationId={selectedConvId}
+            activeSession={voiceSession}
+            onSessionUpdated={(sess) => {
+              setVoiceSession(sess);
+              if (sess?.conversationId) {
+                setSelectedConvId(sess.conversationId);
+              }
+              void refreshPortalData();
+            }}
+            onSwitchToTextChat={(convId) => {
+              if (convId) setSelectedConvId(convId);
+              void refreshPortalData();
+              onNavigate(`/portal/${effectiveSlug}/chat`);
+            }}
+            onRequestHumanSupport={(convId) => {
+              if (convId) {
+                void handleRequestHandoff(convId);
+              }
+              onNavigate(`/portal/${effectiveSlug}/chat`);
+            }}
+          />
         ) : null}
 
         {/* ROUTE 2: CONVERSATION HISTORY (/portal/:tenantSlug/conversations) */}
@@ -1763,119 +1741,6 @@ export function CustomerPortalView(props: {
           </div>
         ) : null}
       </div>
-
-      {/* Integrated Voice Experience Modal (Section 5.4) */}
-      <ModalDialog
-        open={voiceModalOpen}
-        onClose={() => setVoiceModalOpen(false)}
-        title="مکالمه صوتی با دستیار هوشمند"
-        subtitle="پاسخگویی صوتی مستند به کاتالوگ‌ها و بخشنامه‌های رسمی آراسب دیزل"
-        maxWidthClass="max-w-xl"
-      >
-        <div data-testid="portal-voice-modal" className="space-y-5 text-xs">
-          {/* Voice Orb & Status Indicator */}
-          <div className="rounded-2xl bg-[#101216] border border-white/[0.08] p-6 text-center space-y-3">
-            <div className="w-16 h-16 rounded-full bg-[#2563EB]/20 border border-[#3B82F6]/40 flex items-center justify-center mx-auto text-[#60A5FA]">
-              {micPermission === 'denied' ? (
-                <MicOff className="w-7 h-7 text-rose-400" />
-              ) : (
-                <Mic className="w-7 h-7" />
-              )}
-            </div>
-
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-[#F5F6F8]">{voiceStateLabel}</div>
-              <div className="text-[11px] text-[#A2A7B2]">
-                وضعیت میکروفن:{' '}
-                {micPermission === 'granted'
-                  ? 'متصل و آماده دریافت گفتار'
-                  : 'حالت رله متنی-صوتی سرور (PARTIAL / Text-Relay)'}
-              </div>
-            </div>
-
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/12 border border-amber-500/25 text-[11px] text-amber-300">
-              <AlertCircle className="w-3.5 h-3.5" />
-              <span>
-                حالت فعلی: رله گفتار مستند سرور (در محیط بدون کلید Gemini Live WebRTC)
-              </span>
-            </div>
-          </div>
-
-          {/* Live Transcript Stream */}
-          <div className="space-y-2 max-h-56 overflow-y-auto rounded-xl bg-[#101216] border border-white/[0.08] p-4">
-            <div className="text-[11px] font-semibold text-[#737A87]">
-              رونوشت زنده مکالمه صوتی
-            </div>
-            {voiceSession && voiceSession.transcript.length > 0 ? (
-              voiceSession.transcript.map((turn) => (
-                <div
-                  key={turn.id}
-                  className={`p-3 rounded-xl space-y-1 ${
-                    turn.speaker === 'customer'
-                      ? 'bg-[#2563EB]/20 text-[#F5F6F8]'
-                      : 'bg-[#171A20] border border-white/[0.07] text-[#F5F6F8]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] text-[#A2A7B2]">
-                    <span className="font-semibold">{turn.speakerLabel}</span>
-                    <span>
-                      {turn.timestamp && !Number.isNaN(Date.parse(turn.timestamp))
-                        ? new Date(turn.timestamp).toLocaleTimeString('fa-IR', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : 'اکنون'}
-                    </span>
-                  </div>
-                  <p className="leading-relaxed">{turn.text}</p>
-                </div>
-              ))
-            ) : (
-              <p className="text-[#737A87] py-4 text-center">
-                جمله خود را وارد یا بیان کنید تا پاسخ مستند صوتی دریافت شود.
-              </p>
-            )}
-          </div>
-
-          {/* Voice Turn Input */}
-          <form onSubmit={(e) => void handleSendVoiceTurn(e)} className="flex gap-2">
-            <input
-              type="text"
-              data-testid="portal-voice-input"
-              value={voiceSpokenText}
-              onChange={(e) => setVoiceSpokenText(e.target.value)}
-              placeholder="جمله گفتاری خود را وارد کنید..."
-              className="flex-1 rounded-xl border border-white/[0.10] bg-[#101216] px-3.5 py-2.5 text-[#F5F6F8]"
-            />
-            <button
-              type="submit"
-              data-testid="portal-voice-send-btn"
-              disabled={busy || !voiceSpokenText.trim()}
-              className="px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
-            >
-              ارسال گفتار
-            </button>
-          </form>
-
-          <div className="flex items-center justify-between pt-2 border-t border-white/[0.08]">
-            <button
-              type="button"
-              onClick={() => setVoiceModalOpen(false)}
-              className="text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
-            >
-              بازگشت به گفتگوی متنی
-            </button>
-            <button
-              type="button"
-              onClick={handleEndVoiceCall}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 font-medium cursor-pointer"
-            >
-              <PhoneOff className="w-3.5 h-3.5" />
-              <span>پایان مکالمه صوتی</span>
-            </button>
-          </div>
-        </div>
-      </ModalDialog>
 
       {/* New Ticket Modal */}
       <ModalDialog

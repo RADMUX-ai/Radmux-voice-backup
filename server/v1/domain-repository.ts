@@ -18,6 +18,8 @@ import { createUserScopedRestHeaders } from '../supabase/user-client';
 import { CANONICAL_PERMISSION_KEYS } from '../types/foundation';
 import {
   executeAiOrchestrationTurn,
+  synthesizePersianSpeechWavBase64,
+  transcribeCustomerAudioBase64,
   type AiModelProviderAdapter,
   type OrchestrateAiTurnOutput,
 } from './ai-orchestrator';
@@ -52,6 +54,7 @@ import type {
   V1ConversationRecord,
   V1ConversationStatus,
   V1CreatedWidgetSessionDto,
+  V1CustomerClaimInvitationRecord,
   V1CustomerMemoryRecord,
   V1CustomerPortalAccountRecord,
   V1CustomerPortalCallerContext,
@@ -494,13 +497,21 @@ export interface V1DomainRepository {
       readonly customerName: string;
       readonly customerPhone?: string;
       readonly direction?: 'inbound' | 'outbound' | 'web_rtc';
+      readonly conversationId?: string | null;
+      readonly customerId?: string | null;
+      readonly portalAccountId?: string | null;
+      readonly firebaseUid?: string | null;
+      readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
     },
   ): Promise<V1VoiceSessionRecord>;
   processVoiceTurn(
     caller: V1CallerContext,
     sessionId: string,
     input: {
-      readonly spokenText: string;
+      readonly spokenText?: string;
+      readonly audioBase64?: string;
+      readonly audioMimeType?: string;
+      readonly interrupted?: boolean;
       readonly endSession?: boolean;
     },
   ): Promise<{
@@ -542,11 +553,26 @@ export interface V1DomainRepository {
     caller: V1CallerContext,
   ): Promise<V1ProductHealthReadinessMatrix>;
 
+  createCustomerClaimInvitation(
+    caller: V1CallerContext,
+    input: {
+      readonly customerId: string;
+      readonly invitedEmail?: string;
+      readonly expiresInHours?: number;
+    },
+  ): Promise<{
+    readonly invitation: V1CustomerClaimInvitationRecord;
+    readonly rawClaimToken: string;
+  }>;
+
   // Customer Portal (Application B) Operations with Customer Ownership Isolation
   associateOrGetCustomerPortalOverview(input: {
     readonly tenantId: string;
     readonly firebaseUid: string;
     readonly customerId?: string;
+    readonly trustedTestCustomerId?: string;
+    readonly emailVerified?: boolean;
+    readonly claimToken?: string;
     readonly firebaseIdToken?: string;
     readonly email?: string;
     readonly phone?: string;
@@ -646,12 +672,19 @@ export interface V1DomainRepository {
   ): Promise<V1VoiceSessionRecord[]>;
   startCustomerPortalVoiceSession(
     portalCaller: V1CustomerPortalCallerContext,
+    options?: {
+      readonly conversationId?: string | null;
+      readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+    },
   ): Promise<V1VoiceSessionRecord>;
   processCustomerPortalVoiceTurn(
     portalCaller: V1CustomerPortalCallerContext,
     sessionId: string,
     input: {
-      readonly spokenText: string;
+      readonly spokenText?: string;
+      readonly audioBase64?: string;
+      readonly audioMimeType?: string;
+      readonly interrupted?: boolean;
       readonly endSession?: boolean;
     },
   ): Promise<{
@@ -688,6 +721,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
   private readonly teamMembers = new Map<string, V1TeamMemberRecord>();
   private readonly workspaceSettings = new Map<string, V1WorkspaceSettingsRecord>();
   private readonly portalAccounts = new Map<string, V1CustomerPortalAccountRecord>();
+  private readonly customerClaimInvitations = new Map<string, V1CustomerClaimInvitationRecord>();
   private readonly notifications = new Map<string, V1NotificationRecord>();
   private readonly seededTenants = new Set<string>();
   private readonly portalRateLimits = new Map<string, { windowStartMs: number; count: number }>();
@@ -793,12 +827,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           'مشخصات فنی کشنده‌های شاکمن X5000 (۵۲۰ اسب بخار)، کامیون باری L3000 و کامیونت ۶ تن شکموتو.',
         authoritativeFor: ['مشخصات فنی کشنده X5000', 'کامیون باری L3000', 'کامیونت ۶ تن شکموتو'],
         content: [
-          '# کشنده شاکمن X5000 (SHACMAN X5000 520HP)',
-          'کشنده شاکمن X5000 مجهز به پیشرانه کامینز ۱۳ لیتری (Cummins ISM13) با قدرت ۵۲۰ اسب بخار و استاندارد آلایندگی یورو ۵ (EGR+SCR) است. گیربکس اتوماتیک ۱۲ سرعته Fast Gear با ریتاردر هیدرولیکی ۵ مرحله‌ای Voith، دو تخت خواب، بخاری درجا، کولر درجا و سیستم ترمز اضطراری هوشمند AEBS و رادار خط‌خوان LDWS از تجهیزات استاندارد این کشنده در ارس خودرو دیزل است.',
-          '# کامیون باری شاکمن L3000 (SHACMAN L3000 19 Ton)',
-          'کامیون باری ۱۹ تن شاکمن L3000 مناسب حمل بار بین‌شهری و پخش سراسری، مجهز به موتور کامینز ۶ سیلندر خطی با توان ۲۷۰ اسب بخار و گیربکس ۸ سرعته دستی سنکرونیزه Fast است.',
-          '# کامیونت ۶ تن شکموتو (SHACMOTO 6 Ton)',
-          'کامیونت ۶ تن شکموتو دارای موتور کامینز ۳.۸ لیتری ۱۵۴ اسب بخار، ترمز بادی دو مداره مجهز به ABS+EBD و شاسی تقویت‌شده برای کاربری‌های مسقف، یخچال‌دار و باری فلزی است.',
+          '# کشنده شاکمن X5000 (SHACMAN X5000 520HP)\nکشنده شاکمن X5000 مجهز به پیشرانه کامینز ۱۳ لیتری (Cummins ISM13) با قدرت ۵۲۰ اسب بخار و استاندارد آلایندگی یورو ۵ (EGR+SCR) است. گیربکس اتوماتیک ۱۲ سرعته Fast Gear با ریتاردر هیدرولیکی ۵ مرحله‌ای Voith، دو تخت خواب، بخاری درجا، کولر درجا و سیستم ترمز اضطراری هوشمند AEBS و رادار خط‌خوان LDWS از تجهیزات استاندارد این کشنده در ارس خودرو دیزل است.',
+          '# کامیون باری شاکمن L3000 (SHACMAN L3000 19 Ton)\nکامیون باری ۱۹ تن شاکمن L3000 مناسب حمل بار بین‌شهری و پخش سراسری، مجهز به موتور کامینز ۶ سیلندر خطی با توان ۲۷۰ اسب بخار و گیربکس ۸ سرعته دستی سنکرونیزه Fast است.',
+          '# کامیونت ۶ تن شکموتو (SHACMOTO 6 Ton / کامیونت کاما ۶ تن)\nکامیونت ۶ تن شکموتو (کاما) دارای موتور کامینز ۳.۸ لیتری ۱۵۴ اسب بخار، گیربکس ۶ سرعته Fast، ترمز بادی دو مداره مجهز به ABS+EBD و شاسی تقویت‌شده برای کاربری‌های مسقف، یخچال‌دار و باری فلزی است.',
+          '# کامیونت ۹ تن شکموتو (SHACMOTO 9 Ton / کامیونت کاما ۹ تن)\nکامیونت ۹ تن شکموتو (کاما ۹ تن) مجهز به موتور کامینز ۴.۵ لیتری با قدرت ۱۶۸ اسب بخار، گیربکس ۶ سرعته سنکرونیزه، کروز کنترل، سیستم مالتی‌مدیا و کابین خواب‌دار استاندارد است و در بخشنامه فروش نقدی با موعد تحویل ۳۰ روز کاری عرضه می‌شود.',
         ].join('\n\n'),
       },
       {
@@ -814,8 +846,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           'قواعد سخت‌گیرانه عدم اعلام قیمت بدون منبع معتبر و ارجاع اجباری پرونده‌های مبهم مانند SRC-SHA-061.',
         authoritativeFor: ['قیمت محصولات', 'شرایط لیزینگ', 'پرونده ابهام قیمت SRC-SHA-061'],
         content: [
-          '# سیاست افشای قیمت و صدور پیش‌فاکتور ارس خودرو دیزل (ARASB-POL-PRICE-v1.1)',
-          '۱. دستیار هوشمند تنها مجاز به اعلام قیمت‌های مصوبی است که در آخرین بخشنامهٔ رسمی فروش ثبت شده باشند.',
+          '# سیاست افشای قیمت و صدور پیش‌فاکتور ارس خودرو دیزل (ARASB-POL-PRICE-v1.1)\n۱. دستیار هوشمند تنها مجاز به اعلام قیمت‌های مصوبی است که در آخرین بخشنامهٔ رسمی فروش ثبت شده باشند.',
           '۲. پروندهٔ ابهام قیمت SRC-SHA-061: در منبع وب‌سایت برای کامیونت ۶ تن شکموتو میان عدد ۵,۰۰۰,۰۰۰,۰۰۰ تومان و متن «چهار میلیارد و پانصد میلیون تومان» تضاد عددی وجود دارد. اعلام قیمت قطعی برای کامیونت ۶ تن شکموتو توسط هوش مصنوعی اکیداً ممنوع است و باید فوراً به کارشناس فروش انسانی ارجاع شود.',
           '۳. پیش‌فاکتور رسمی تنها پس از استعلام کد ملی/شناسه ملی در سامانه CRM و تأیید واحد مالی صادر می‌گردد و اعتبار پیش‌فاکتورهای فروش نقدی ۴۸ ساعت کاری است.',
         ].join('\n\n'),
@@ -833,9 +864,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           'شرایط فروش لیزینگ کشنده X5000 با پیش‌پرداخت ۵۰ درصد و بازپرداخت ۳۶ ماهه و تحویل ۳۰ روز کاری.',
         authoritativeFor: ['شرایط فروش اقساطی X5000', 'لیزینگ بانکی', 'زمان تحویل کشنده'],
         content: [
-          '# شرایط فروش اقساطی و لیزینگ کشنده شاکمن X5000 (ARASB-CAMP-v1.1)',
-          'در طرح فروش لیزینگ پاییز ارس خودرو دیزل، کشنده شاکمن X5000 با پیش‌پرداخت ۵۰ درصد همزمان با ثبت‌نام، ۱۰ درصد زمان تحویل و الباقی در قالب تسهیلات لیزینگ ۳۶ ماهه عرضه می‌شود.',
-          'موعد تحویل در طرح نقدی ۳۰ روز کاری و در طرح لیزینگ ۴۵ روز کاری پس از تکمیل پرونده و تأیید ضامن بانکی است. سند خودرو تا پایان تسویه اقساط در رهن شرکت لیزینگ باقی می‌ماند.',
+          '# شرایط فروش اقساطی و لیزینگ کشنده شاکمن X5000 (ARASB-CAMP-v1.1)\nدر طرح فروش لیزینگ پاییز ارس خودرو دیزل، کشنده شاکمن X5000 با پیش‌پرداخت ۵۰ درصد همزمان با ثبت‌نام، ۱۰ درصد زمان تحویل و الباقی در قالب تسهیلات لیزینگ ۳۶ ماهه عرضه می‌شود.',
+          'موعد تحویل در طرح نقدی ۳۰ روز کاری و در طرح لیزینگ ۴۵ روز کاری پس از تکمیل پرونده و تأیید ضامن بانکی است. سند خودرو تا پایان تسویه اقساط در رهن شرکت لیزینگ باقی می‌ماند و مالیات بر ارزش افزوده و هزینه شماره‌گذاری طبق تعرفه قانونی محاسبه می‌شود.',
         ].join('\n\n'),
       },
       {
@@ -851,8 +881,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           'گارانتی ۲ سال یا ۲۰۰ هزار کیلومتر کشنده‌های شاکمن و الزام سرویس اولیه در ۵۰۰۰ کیلومتر.',
         authoritativeFor: ['گارانتی شاکمن', 'سرویس اولیه ۵۰۰۰ کیلومتر', 'قطعات یدکی و فیلتر واکس'],
         content: [
-          '# ضوابط گارانتی و خدمات پس از فروش ارس خودرو دیزل (ARASB-WAR-v1.0)',
-          'کلیه کشنده‌های شاکمن X5000 دارای ۲ سال یا ۲۰۰,۰۰۰ کیلومتر (هرکدام زودتر فرا برسد) گارانتی رسمی قوای محرکه (موتور، گیربکس و دیفرانسیل) هستند.',
+          '# ضوابط گارانتی و خدمات پس از فروش ارس خودرو دیزل (ARASB-WAR-v1.0)\nکلیه کشنده‌های شاکمن X5000 و محصولات تجاری دارای ۲ سال یا ۲۰۰,۰۰۰ کیلومتر (هرکدام زودتر فرا برسد) گارانتی رسمی قوای محرکه (موتور، گیربکس و دیفرانسیل) هستند.',
           'انجام سرویس اولیه در کارکرد ۴,۵۰۰ تا ۵,۵۰۰ کیلومتر در عاملیت‌های مجاز ارس خودرو دیزل الزامی است و عدم مراجعه در این بازه موجب ابطال گارانتی موتور و گیربکس می‌شود.',
           'تأمین قطعات یدکی اصلی (شامل کیت کلاچ، فیلترهای اصلی کامینز، سنسور NOx و قطعات بدنه) از انبار مرکزی شهریار ظرف ۲۴ تا ۷۲ ساعت به سراسر کشور ارسال می‌گردد.',
         ].join('\n\n'),
@@ -904,7 +933,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       this.documents.set(docRecord.id, docRecord);
 
       sections.forEach((sec, idx) => {
-        const normChunk = normalizePersianKnowledgeText(`${seed.title}\n${sec}`);
+        const firstLine = sec.split('\n')[0]?.trim() ?? '';
+        const sectionHeading = firstLine.startsWith('#')
+          ? firstLine.replace(/^#+\s*/, '').trim()
+          : seed.title;
+        const normChunk = normalizePersianKnowledgeText(`${sectionHeading}\n${sec}`);
         const chunkId = `${seed.id}-chk-${idx + 1}`;
         this.chunks.set(chunkId, {
           id: chunkId,
@@ -914,7 +947,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           documentTitle: seed.title,
           documentVersion: seed.version,
           chunkIndex: idx,
-          headingContext: seed.title,
+          headingContext: sectionHeading,
           content: sec,
           normalizedContent: normChunk,
           tokenEstimate: Math.ceil(normChunk.split(/\s+/).length * 1.3),
@@ -1230,6 +1263,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       id: 'voice-arasb-401',
       tenantId,
       conversationId: 'conv-arasb-201',
+      customerId: 'cust-arasb-101',
+      portalAccountId: 'cpa-arasb-101',
+      firebaseUid: 'portal-customer-arasb-101',
       customerName: 'حاج مهدی رضایی',
       customerPhone: '09141158890',
       direction: 'web_rtc',
@@ -2245,6 +2281,15 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const config = this.assistantConfigs.get(caller.tenantId)!;
     const allDocs = Array.from(this.documents.values());
     const allChunks = Array.from(this.chunks.values());
+    const existingConv = input.conversationId
+      ? this.conversations.get(input.conversationId)
+      : undefined;
+    const conversationHistory =
+      existingConv && existingConv.tenantId === caller.tenantId
+        ? existingConv.messages
+            .filter((m) => !m.isInternalNote && m.senderType !== 'system_note')
+            .map((m) => ({ senderType: m.senderType, body: m.body }))
+        : undefined;
 
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
@@ -2254,6 +2299,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       assistantConfig: config,
       documents: allDocs,
       chunks: allChunks,
+      conversationHistory,
     });
 
     let createdTicketId: string | null = null;
@@ -2783,6 +2829,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       readonly customerName: string;
       readonly customerPhone?: string;
       readonly direction?: 'inbound' | 'outbound' | 'web_rtc';
+      readonly conversationId?: string | null;
+      readonly customerId?: string | null;
+      readonly portalAccountId?: string | null;
+      readonly firebaseUid?: string | null;
+      readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
     },
   ): Promise<V1VoiceSessionRecord> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
@@ -2790,37 +2841,54 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const id = `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const nowIso = new Date().toISOString();
+    const isLiveModeRequested = input.connectionMode === 'live_webrtc';
+    const welcomeText = isLiveModeRequested
+      ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
+      : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. اتصال جریان صوتی دوطرفه میکروفون هنوز فعال نشده است.';
+    const welcomeSpeech = isLiveModeRequested
+      ? await synthesizePersianSpeechWavBase64(welcomeText)
+      : null;
+
     const record: V1VoiceSessionRecord = {
       id,
       tenantId: caller.tenantId,
-      conversationId: null,
+      conversationId: input.conversationId ?? null,
+      customerId: input.customerId ?? null,
+      portalAccountId: input.portalAccountId ?? null,
+      firebaseUid: input.firebaseUid ?? null,
       customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
       customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
       direction: input.direction ?? 'web_rtc',
       status: 'active',
       modelUsed: 'gemini-3.8-live',
-      connectionMode: 'partial_text_relay',
-      implementationStatus: 'PARTIAL',
-      ephemeralTokenSupported: false,
-      diagnosticReasonFa:
-        'ارتباط صوتی دوطرفه بلادرنگ (PCM/WebSocket Gemini Live) در این نسخه فعال نیست؛ تنها حالت ثبت رونوشت متنی (Text-Relay) و ارکستراسیون RAG در دسترس است.',
+      connectionMode: isLiveModeRequested ? 'live_webrtc' : 'partial_text_relay',
+      implementationStatus: isLiveModeRequested ? 'LIVE' : 'PARTIAL',
+      ephemeralTokenSupported: isLiveModeRequested,
+      diagnosticReasonFa: isLiveModeRequested
+        ? 'جریان صوتی دوطرفه میکروفن و سنتز صوتی بلادرنگ فعال است.'
+        : 'ارتباط صوتی دوطرفه بلادرنگ (PCM/WebSocket Gemini Live) در این نسخه فعال نیست؛ تنها حالت ثبت رونوشت متنی (Text-Relay) و ارکستراسیون RAG در دسترس است.',
       turnCount: 0,
       durationSeconds: 0,
       transcript: [
         {
           id: `vt-${Date.now().toString(36)}-init`,
           speaker: 'ai_voice',
-          speakerLabel: 'دستیار صوتی رادموکس (حالت متنی آزمایشی)',
-          text: 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. اتصال جریان صوتی دوطرفه میکروفون هنوز فعال نشده است.',
+          speakerLabel: isLiveModeRequested
+            ? 'دستیار صوتی رادموکس'
+            : 'دستیار صوتی رادموکس (حالت متنی آزمایشی)',
+          text: welcomeText,
           timestamp: new Date().toLocaleTimeString('fa-IR', {
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit',
           }),
+          audioBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
         },
       ],
       detectedEntities: [],
       groundedCitations: [],
+      audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+      audioMimeType: welcomeSpeech?.audioMimeType ?? null,
       startedAt: nowIso,
       endedAt: null,
     };
@@ -2833,7 +2901,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     caller: V1CallerContext,
     sessionId: string,
     input: {
-      readonly spokenText: string;
+      readonly spokenText?: string;
+      readonly audioBase64?: string;
+      readonly audioMimeType?: string;
+      readonly interrupted?: boolean;
       readonly endSession?: boolean;
     },
   ): Promise<{
@@ -2847,7 +2918,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     }
     assertTenantBoundary(caller, existing.tenantId);
 
-    if (input.endSession && !input.spokenText?.trim()) {
+    if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
       const ended: V1VoiceSessionRecord = {
         ...existing,
         status: 'completed',
@@ -2857,9 +2928,51 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       return { session: ended };
     }
 
-    const spokenText = (input.spokenText ?? '').trim();
+    let spokenText = (input.spokenText ?? '').trim();
+    if (!spokenText && input.audioBase64?.trim()) {
+      const transcribed = await transcribeCustomerAudioBase64(
+        input.audioBase64,
+        input.audioMimeType ?? 'audio/wav',
+      );
+      if (!transcribed) {
+        throw new V1AuthError(
+          503,
+          'VOICE_TRANSCRIPTION_UNAVAILABLE',
+          'سرویس تبدیل گفتار به متن (Gemini Transcribe) در این محیط فعال نیست یا صوت ارسالی قابل تشخیص نبود. لطفاً کلید GEMINI_API_KEY را پیکربندی کنید یا متن گفتار خود را همراه با پیام ارسال نمایید.',
+        );
+      }
+      spokenText = transcribed;
+    }
+
     if (!spokenText) {
       throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
+    }
+
+    // Append customer spoken message into the linked conversation so chat & voice share one history
+    if (existing.conversationId) {
+      const conv = this.conversations.get(existing.conversationId);
+      if (conv && conv.tenantId === caller.tenantId) {
+        const nowIso = new Date().toISOString();
+        const custMsg: V1MessageRecord = {
+          id: `msg-v-${Date.now().toString(36)}-c`,
+          tenantId: caller.tenantId,
+          conversationId: conv.id,
+          senderType: 'customer',
+          senderName: existing.customerName,
+          body: spokenText,
+          isInternalNote: false,
+          confidence: null,
+          citations: [],
+          createdAt: nowIso,
+        };
+        this.conversations.set(conv.id, {
+          ...conv,
+          messages: [...conv.messages, custMsg],
+          lastMessagePreview: spokenText.slice(0, 120),
+          lastMessageAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
     }
 
     const aiTurn = await this.runAiAssistantQuery(caller, {
@@ -2868,11 +2981,21 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       customerName: existing.customerName,
     });
 
+    const speechOut = await synthesizePersianSpeechWavBase64(aiTurn.responseText);
+
     const timeStr = new Date().toLocaleTimeString('fa-IR', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
     });
+
+    const prevTranscript = input.interrupted
+      ? existing.transcript.map((entry, idx) =>
+          idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
+            ? { ...entry, interrupted: true }
+            : entry,
+        )
+      : existing.transcript;
 
     const customerTurn: V1VoiceTurnEntry = {
       id: `vt-c-${Date.now().toString(36)}`,
@@ -2885,11 +3008,15 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const aiVoiceTurn: V1VoiceTurnEntry = {
       id: `vt-a-${Date.now().toString(36)}`,
       speaker: 'ai_voice',
-      speakerLabel: 'دستیار رادموکس (Text-Relay)',
+      speakerLabel:
+        existing.connectionMode === 'live_webrtc'
+          ? 'دستیار صوتی رادموکس'
+          : 'دستیار رادموکس (Text-Relay)',
       text: aiTurn.responseText,
       timestamp: timeStr,
       confidence: aiTurn.confidence,
       citations: aiTurn.citations,
+      audioBase64Wav: speechOut.audioBase64Wav,
     };
 
     const updated: V1VoiceSessionRecord = {
@@ -2901,13 +3028,15 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           : 'active',
       turnCount: existing.turnCount + 1,
       durationSeconds: existing.durationSeconds + 18,
-      transcript: [...existing.transcript, customerTurn, aiVoiceTurn],
+      transcript: [...prevTranscript, customerTurn, aiVoiceTurn],
       groundedCitations: [
         ...existing.groundedCitations,
         ...aiTurn.citations.filter(
           (c) => !existing.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
         ),
       ],
+      audioOutputBase64Wav: speechOut.audioBase64Wav,
+      audioMimeType: speechOut.audioMimeType,
       endedAt: input.endSession ? new Date().toISOString() : existing.endedAt,
     };
 
@@ -3156,10 +3285,75 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     };
   }
 
+  public async createCustomerClaimInvitation(
+    caller: V1CallerContext,
+    input: {
+      readonly customerId: string;
+      readonly invitedEmail?: string;
+      readonly expiresInHours?: number;
+    },
+  ): Promise<{
+    readonly invitation: V1CustomerClaimInvitationRecord;
+    readonly rawClaimToken: string;
+  }> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+
+    const customer = this.customers.get((input.customerId ?? '').trim());
+    if (!customer || customer.tenantId !== caller.tenantId) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر در این مستأجر یافت نشد.');
+    }
+
+    const rawClaimToken = `claim_${randomBytes(18).toString('hex')}`;
+    const tokenHash = computeSha256Hex(rawClaimToken);
+    const nowIso = new Date().toISOString();
+    const hours = Math.max(1, Math.min(168, input.expiresInHours ?? 48));
+    const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+
+    const invitation: V1CustomerClaimInvitationRecord = {
+      id: `clm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      tenantId: caller.tenantId,
+      customerId: customer.id,
+      claimTokenHash: tokenHash,
+      invitedEmail: input.invitedEmail?.trim().toLowerCase() || customer.email || null,
+      status: 'pending',
+      expiresAt,
+      redeemedByFirebaseUid: null,
+      redeemedAt: null,
+      createdAt: nowIso,
+    };
+
+    this.customerClaimInvitations.set(tokenHash, invitation);
+    return { invitation, rawClaimToken };
+  }
+
+  private isCustomerAlreadyClaimedByAnotherUid(
+    tenantId: string,
+    customerId: string,
+    candidateFirebaseUid: string,
+  ): boolean {
+    const seedAliasGroup = new Set(['portal-customer-arasb-101', 'portal-acc-arasb-101']);
+    for (const acc of this.portalAccounts.values()) {
+      if (acc.tenantId !== tenantId || acc.customerId !== customerId) continue;
+      if (acc.firebaseUid === candidateFirebaseUid) continue;
+      if (
+        seedAliasGroup.has(acc.firebaseUid) &&
+        seedAliasGroup.has(candidateFirebaseUid)
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   public async associateOrGetCustomerPortalOverview(input: {
     readonly tenantId: string;
     readonly firebaseUid: string;
     readonly customerId?: string;
+    readonly trustedTestCustomerId?: string;
+    readonly emailVerified?: boolean;
+    readonly claimToken?: string;
     readonly firebaseIdToken?: string;
     readonly email?: string;
     readonly phone?: string;
@@ -3180,17 +3374,85 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     if (!account) {
       const cleanEmail = (input.email ?? '').trim().toLowerCase();
       const cleanPhone = (input.phone ?? '').trim();
-      const requestedCustId = (input.customerId ?? '').trim();
+      const rawClaimToken = (input.claimToken ?? '').trim();
+      const trustedTestCustId = (input.trustedTestCustomerId ?? '').trim();
 
-      let matchedCustomer =
-        (requestedCustId ? this.customers.get(requestedCustId) : undefined) ??
-        Array.from(this.customers.values()).find(
-          (c) =>
-            c.tenantId === tenantId &&
-            ((cleanEmail && c.email.toLowerCase() === cleanEmail) ||
-              (cleanPhone && c.phone === cleanPhone)),
+      let matchedCustomer: V1CustomerRecord | undefined;
+
+      // Path 1: Verified single-use CRM claim token
+      if (rawClaimToken) {
+        const tokenHash = computeSha256Hex(rawClaimToken);
+        const invitation = this.customerClaimInvitations.get(tokenHash);
+        if (
+          !invitation ||
+          invitation.tenantId !== tenantId ||
+          invitation.status !== 'pending' ||
+          new Date(invitation.expiresAt).getTime() <= Date.now()
+        ) {
+          throw new V1AuthError(
+            403,
+            'INVALID_CUSTOMER_CLAIM_TOKEN',
+            'کد دعوت اختصاصی پرونده مشتری نامعتبر، منقضی یا قبلاً استفاده شده است.',
+          );
+        }
+        if (
+          invitation.invitedEmail &&
+          cleanEmail &&
+          invitation.invitedEmail.toLowerCase() !== cleanEmail
+        ) {
+          throw new V1AuthError(
+            403,
+            'CLAIM_TOKEN_EMAIL_MISMATCH',
+            'ایمیل حساب شما با ایمیل ثبت‌شده در دعوت‌نامه پرونده مطابقت ندارد.',
+          );
+        }
+        if (this.isCustomerAlreadyClaimedByAnotherUid(tenantId, invitation.customerId, firebaseUid)) {
+          throw new V1AuthError(
+            403,
+            'CUSTOMER_OWNERSHIP_VIOLATION',
+            'این پرونده مشتری قبلاً به حساب کاربری دیگری متصل شده است.',
+          );
+        }
+        const targetCust = this.customers.get(invitation.customerId);
+        if (!targetCust || targetCust.tenantId !== tenantId) {
+          throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری هدف یافت نشد.');
+        }
+        matchedCustomer = targetCust;
+        this.customerClaimInvitations.set(tokenHash, {
+          ...invitation,
+          status: 'redeemed',
+          redeemedByFirebaseUid: firebaseUid,
+          redeemedAt: new Date().toISOString(),
+        });
+      }
+      // Path 2: Server-verified test token customer binding (sandbox automated tests only)
+      else if (trustedTestCustId) {
+        const targetCust = this.customers.get(trustedTestCustId);
+        if (targetCust && targetCust.tenantId === tenantId) {
+          if (this.isCustomerAlreadyClaimedByAnotherUid(tenantId, targetCust.id, firebaseUid)) {
+            throw new V1AuthError(
+              403,
+              'CUSTOMER_OWNERSHIP_VIOLATION',
+              'پرونده مشتری مورد نظر متعلق به حساب کاربری دیگری است.',
+            );
+          }
+          matchedCustomer = targetCust;
+        }
+      }
+      // Path 3: Verified Firebase email exact match when not already claimed by another UID
+      else if (input.emailVerified === true && cleanEmail) {
+        const emailMatches = Array.from(this.customers.values()).filter(
+          (c) => c.tenantId === tenantId && c.email && c.email.toLowerCase() === cleanEmail,
         );
+        if (
+          emailMatches.length === 1 &&
+          !this.isCustomerAlreadyClaimedByAnotherUid(tenantId, emailMatches[0]!.id, firebaseUid)
+        ) {
+          matchedCustomer = emailMatches[0];
+        }
+      }
 
+      // Path 4: Self-registration — NEVER link existing CRM customer by phone, name, company, or client customerId!
       if (!matchedCustomer || matchedCustomer.tenantId !== tenantId) {
         const sysCaller = this.buildPortalSystemCaller(
           tenantId,
@@ -3199,7 +3461,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         );
         matchedCustomer = await this.createCustomer(sysCaller, {
           fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
-          companyName: input.companyName?.trim() || 'مشتری درگاه آنلاین',
+          companyName: input.companyName?.trim() || 'مشتری حقیقی / مستقل',
           phone: cleanPhone || '09120000000',
           email: cleanEmail || `${firebaseUid}@portal.arasb.ir`,
           city: input.city?.trim() || 'تهران',
@@ -3217,10 +3479,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         customerId: matchedCustomer.id,
         appUserId: null,
         firebaseUid,
-        email: matchedCustomer.email,
-        phone: matchedCustomer.phone,
-        fullName: matchedCustomer.fullName,
-        companyName: matchedCustomer.companyName,
+        email: cleanEmail || matchedCustomer.email,
+        phone: cleanPhone || matchedCustomer.phone,
+        fullName: input.fullName?.trim() || matchedCustomer.fullName,
+        companyName: input.companyName?.trim() || matchedCustomer.companyName,
         status: 'active',
         locale: 'fa-IR',
         preferredLanguage: 'fa-IR',
@@ -3282,7 +3544,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const myVoices = Array.from(this.voiceSessions.values()).filter(
       (v) =>
         v.tenantId === tenantId &&
-        (v.customerPhone === customer.phone || v.customerName === customer.fullName),
+        v.customerId === customer.id &&
+        (!v.portalAccountId || v.portalAccountId === account.id),
     );
 
     const openConversationsCount = myConvs.filter(
@@ -3751,13 +4014,18 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       .filter(
         (v) =>
           v.tenantId === portalCaller.tenantId &&
-          (v.customerPhone === portalCaller.phone || v.customerName === portalCaller.fullName),
+          v.customerId === portalCaller.customerId &&
+          (!v.portalAccountId || v.portalAccountId === portalCaller.portalAccountId),
       )
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
   public async startCustomerPortalVoiceSession(
     portalCaller: V1CustomerPortalCallerContext,
+    options?: {
+      readonly conversationId?: string | null;
+      readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+    },
   ): Promise<V1VoiceSessionRecord> {
     this.ensureTenantSeeded(portalCaller.tenantId);
     const sysCaller = this.buildPortalSystemCaller(
@@ -3765,10 +4033,45 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       portalCaller.fullName,
       portalCaller.email,
     );
+
+    let linkedConversationId = options?.conversationId ?? null;
+    if (linkedConversationId) {
+      const existingConv = this.conversations.get(linkedConversationId);
+      if (
+        !existingConv ||
+        existingConv.tenantId !== portalCaller.tenantId ||
+        existingConv.customerId !== portalCaller.customerId
+      ) {
+        throw new V1AuthError(
+          403,
+          'CUSTOMER_OWNERSHIP_VIOLATION',
+          'گفتگوی انتخاب‌شده متعلق به این مشتری نیست.',
+        );
+      }
+    } else {
+      const createdConv = await this.createConversation(sysCaller, {
+        customerId: portalCaller.customerId,
+        customerName: portalCaller.fullName,
+        customerCompany: portalCaller.companyName,
+        customerPhone: portalCaller.phone,
+        subject: 'مکالمه صوتی با دستیار هوشمند',
+        channel: 'voice_live',
+        priority: 'medium',
+        initialMessage: 'شروع مکالمه صوتی زنده با دستیار هوشمند',
+        autoAiReply: false,
+      });
+      linkedConversationId = createdConv.conversation.id;
+    }
+
     return this.startVoiceSession(sysCaller, {
       customerName: portalCaller.fullName,
       customerPhone: portalCaller.phone,
       direction: 'web_rtc',
+      conversationId: linkedConversationId,
+      customerId: portalCaller.customerId,
+      portalAccountId: portalCaller.portalAccountId,
+      firebaseUid: portalCaller.firebaseUid,
+      connectionMode: options?.connectionMode ?? 'live_webrtc',
     });
   }
 
@@ -3776,7 +4079,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     portalCaller: V1CustomerPortalCallerContext,
     sessionId: string,
     input: {
-      readonly spokenText: string;
+      readonly spokenText?: string;
+      readonly audioBase64?: string;
+      readonly audioMimeType?: string;
+      readonly interrupted?: boolean;
       readonly endSession?: boolean;
     },
   ): Promise<{
@@ -3796,13 +4102,13 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       );
     }
     if (
-      existing.customerName !== portalCaller.fullName &&
-      existing.customerPhone !== portalCaller.phone
+      existing.customerId !== portalCaller.customerId ||
+      (existing.portalAccountId && existing.portalAccountId !== portalCaller.portalAccountId)
     ) {
       throw new V1AuthError(
         403,
         'CUSTOMER_OWNERSHIP_VIOLATION',
-        'دسترسی به نشست صوتی مشتری دیگر مجاز نیست.',
+        'دسترسی به نشست صوتی مشتری دیگر مجاز نیست (نقض ایزولاسیون مالکیت صوتی مشتری).',
       );
     }
     const sysCaller = this.buildPortalSystemCaller(
@@ -4257,6 +4563,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       id: row.id,
       tenantId: row.tenant_id,
       conversationId: row.conversation_id ?? null,
+      customerId: row.customer_id ?? null,
+      portalAccountId: row.portal_account_id ?? null,
+      firebaseUid: row.firebase_uid ?? null,
       customerName: row.customer_name,
       customerPhone: row.customer_phone ?? '',
       direction: row.direction ?? 'web_rtc',
@@ -6091,23 +6400,39 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly customerName: string;
       readonly customerPhone?: string;
       readonly direction?: 'inbound' | 'outbound' | 'web_rtc';
+      readonly conversationId?: string | null;
+      readonly customerId?: string | null;
+      readonly portalAccountId?: string | null;
+      readonly firebaseUid?: string | null;
+      readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
     },
   ): Promise<V1VoiceSessionRecord> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
 
     const id = randomUUID();
     const nowIso = new Date().toISOString();
+    const isLiveMode = input.connectionMode === 'live_webrtc';
+    const welcomeText = isLiveMode
+      ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
+      : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. جریان صوتی بلادرنگ WebSocket Gemini Live هنوز فعال نشده است.';
+    const welcomeSpeech = isLiveMode
+      ? await synthesizePersianSpeechWavBase64(welcomeText, this.env as Record<string, string | undefined>)
+      : null;
+
     const initialTranscript: V1VoiceTurnEntry[] = [
       {
         id: `vt-${Date.now().toString(36)}-init`,
         speaker: 'ai_voice',
-        speakerLabel: 'دستیار صوتی رادموکس (Text-Relay Fallback)',
-        text: 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. جریان صوتی بلادرنگ WebSocket Gemini Live هنوز فعال نشده است.',
+        speakerLabel: isLiveMode
+          ? 'دستیار صوتی رادموکس'
+          : 'دستیار صوتی رادموکس (Text-Relay Fallback)',
+        text: welcomeText,
         timestamp: new Date().toLocaleTimeString('fa-IR', {
           hour: '2-digit',
           minute: '2-digit',
           second: '2-digit',
         }),
+        audioBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
       },
     ];
 
@@ -6118,13 +6443,17 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       body: JSON.stringify({
         id,
         tenant_id: caller.tenantId,
+        conversation_id: input.conversationId ?? null,
+        customer_id: input.customerId ?? null,
+        portal_account_id: input.portalAccountId ?? null,
+        firebase_uid: input.firebaseUid ?? null,
         customer_name: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
         customer_phone: (input.customerPhone ?? '').trim() || '09120000000',
         direction: input.direction ?? 'web_rtc',
         status: 'active',
         model_used: 'gemini-3.8-live',
-        connection_mode: 'partial_text_relay',
-        implementation_status: 'PARTIAL',
+        connection_mode: isLiveMode ? 'live_webrtc' : 'partial_text_relay',
+        implementation_status: isLiveMode ? 'LIVE' : 'PARTIAL',
         turn_count: 0,
         duration_seconds: 0,
         transcript: initialTranscript,
@@ -6133,14 +6462,22 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         started_at: nowIso,
       }),
     });
-    return this.mapVoiceSessionRow(rows[0]);
+    const mapped = this.mapVoiceSessionRow(rows[0]);
+    return {
+      ...mapped,
+      audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+      audioMimeType: welcomeSpeech?.audioMimeType ?? null,
+    };
   }
 
   public async processVoiceTurn(
     caller: V1CallerContext,
     sessionId: string,
     input: {
-      readonly spokenText: string;
+      readonly spokenText?: string;
+      readonly audioBase64?: string;
+      readonly audioMimeType?: string;
+      readonly interrupted?: boolean;
       readonly endSession?: boolean;
     },
   ): Promise<{
@@ -6159,7 +6496,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     assertTenantBoundary(caller, existingRow.tenant_id);
     const existing = this.mapVoiceSessionRow(existingRow);
 
-    if (input.endSession && !input.spokenText?.trim()) {
+    if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
       const updatedRows = await this.restRequest<any[]>(
         `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
         {
@@ -6172,7 +6509,23 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       return { session: this.mapVoiceSessionRow(updatedRows[0]) };
     }
 
-    const spokenText = (input.spokenText ?? '').trim();
+    let spokenText = (input.spokenText ?? '').trim();
+    if (!spokenText && input.audioBase64?.trim()) {
+      const transcribed = await transcribeCustomerAudioBase64(
+        input.audioBase64,
+        input.audioMimeType ?? 'audio/wav',
+        this.env as Record<string, string | undefined>,
+      );
+      if (!transcribed) {
+        throw new V1AuthError(
+          503,
+          'VOICE_TRANSCRIPTION_UNAVAILABLE',
+          'سرویس تبدیل گفتار به متن (Gemini Transcribe) در این محیط فعال نیست یا صوت ارسالی قابل تشخیص نبود. لطفاً کلید GEMINI_API_KEY را پیکربندی کنید یا متن گفتار خود را همراه با پیام ارسال نمایید.',
+        );
+      }
+      spokenText = transcribed;
+    }
+
     if (!spokenText) {
       throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
     }
@@ -6183,14 +6536,27 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       customerName: existing.customerName,
     });
 
+    const speechOut = await synthesizePersianSpeechWavBase64(
+      aiTurn.responseText,
+      this.env as Record<string, string | undefined>,
+    );
+
     const timeStr = new Date().toLocaleTimeString('fa-IR', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
     });
 
+    const prevTranscript = input.interrupted
+      ? existing.transcript.map((entry, idx) =>
+          idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
+            ? { ...entry, interrupted: true }
+            : entry,
+        )
+      : existing.transcript;
+
     const newTranscript: V1VoiceTurnEntry[] = [
-      ...existing.transcript,
+      ...prevTranscript,
       {
         id: `vt-c-${Date.now().toString(36)}`,
         speaker: 'customer',
@@ -6201,11 +6567,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       {
         id: `vt-a-${Date.now().toString(36)}`,
         speaker: 'ai_voice',
-        speakerLabel: 'دستیار رادموکس (Text-Relay)',
+        speakerLabel:
+          existing.connectionMode === 'live_webrtc'
+            ? 'دستیار صوتی رادموکس'
+            : 'دستیار رادموکس (Text-Relay)',
         text: aiTurn.responseText,
         timestamp: timeStr,
         confidence: aiTurn.confidence,
         citations: aiTurn.citations,
+        audioBase64Wav: speechOut.audioBase64Wav,
       },
     ];
 
@@ -6250,7 +6620,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       }),
     });
 
-    return { session: this.mapVoiceSessionRow(updatedRows[0]), aiTurn };
+    const mapped = this.mapVoiceSessionRow(updatedRows[0]);
+    return {
+      session: {
+        ...mapped,
+        audioOutputBase64Wav: speechOut.audioBase64Wav,
+        audioMimeType: speechOut.audioMimeType,
+      },
+      aiTurn,
+    };
   }
 
   public async listTeamMembers(caller: V1CallerContext): Promise<V1TeamMemberRecord[]> {
@@ -6631,10 +7009,69 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     };
   }
 
+  public async createCustomerClaimInvitation(
+    caller: V1CallerContext,
+    input: {
+      readonly customerId: string;
+      readonly invitedEmail?: string;
+      readonly expiresInHours?: number;
+    },
+  ): Promise<{
+    readonly invitation: V1CustomerClaimInvitationRecord;
+    readonly rawClaimToken: string;
+  }> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    const customer = await this.getCustomerById(caller, input.customerId);
+
+    const rawClaimToken = `claim_${randomBytes(18).toString('hex')}`;
+    const tokenHash = computeSha256Hex(rawClaimToken);
+    const id = randomUUID();
+    const nowIso = new Date().toISOString();
+    const hours = Math.max(1, Math.min(168, input.expiresInHours ?? 48));
+    const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+    const invitedEmail = input.invitedEmail?.trim().toLowerCase() || customer.email || null;
+
+    await this.restRequest<any[]>('customer_claim_invitations', {
+      method: 'POST',
+      caller,
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id,
+        tenant_id: caller.tenantId,
+        customer_id: customer.id,
+        claim_token_hash: tokenHash,
+        invited_email: invitedEmail,
+        status: 'pending',
+        expires_at: expiresAt,
+        created_by_app_user_id: caller.appUserId,
+        created_at: nowIso,
+      }),
+    });
+
+    return {
+      invitation: {
+        id,
+        tenantId: caller.tenantId,
+        customerId: customer.id,
+        claimTokenHash: tokenHash,
+        invitedEmail,
+        status: 'pending',
+        expiresAt,
+        redeemedByFirebaseUid: null,
+        redeemedAt: null,
+        createdAt: nowIso,
+      },
+      rawClaimToken,
+    };
+  }
+
   public async associateOrGetCustomerPortalOverview(input: {
     readonly tenantId: string;
     readonly firebaseUid: string;
     readonly customerId?: string;
+    readonly trustedTestCustomerId?: string;
+    readonly emailVerified?: boolean;
+    readonly claimToken?: string;
     readonly firebaseIdToken?: string;
     readonly email?: string;
     readonly phone?: string;
@@ -6644,6 +7081,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   }): Promise<V1CustomerPortalOverviewDto> {
     const tenantId = (input.tenantId ?? '').trim() || DEFAULT_SANDBOX_TENANT_ID;
     const firebaseUid = (input.firebaseUid ?? '').trim();
+    if (!firebaseUid) {
+      throw new V1AuthError(401, 'PORTAL_UNAUTHENTICATED', 'شناسه کاربری مشتری معتبر نیست.');
+    }
+
     const gatewayCaller = this.createInternalPortalGatewayCaller(
       tenantId,
       input.fullName ?? 'مشتری پرتال',
@@ -6656,45 +7097,117 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     );
 
     let accountRow = accountRows[0];
-    let customerId: string = accountRow?.customer_id ?? input.customerId ?? '';
+    let customerId = String(accountRow?.customer_id ?? '');
+    let customerRow: any = undefined;
 
-    const existingCustomers = await this.restRequest<any[]>(
-      `customers?tenant_id=eq.${tenantId}&deleted_at=is.null&select=*`,
-      { preferServiceRole: true },
-    );
-    let customerRow =
-      (customerId ? existingCustomers.find((c) => c.id === customerId) : undefined) ??
-      existingCustomers.find(
-        (c) =>
-          (input.email &&
-            String(c.email ?? '').toLowerCase() === input.email.toLowerCase()) ||
-          (input.phone && String(c.phone ?? '') === input.phone),
-      );
-
-    if (!customerRow) {
-      const createdCustomer = await this.createCustomer(gatewayCaller, {
-        fullName: input.fullName || 'مشتری پرتال آراسب دیزل',
-        companyName: input.companyName || 'مشتری پرتال آنلاین',
-        phone: input.phone || '09120000000',
-        email: input.email,
-        city: input.city || 'تهران',
-        segment: 'owner_operator',
-        leadStage: 'qualified',
-        interestedProduct: 'محصولات و خدمات پس از فروش آراسب دیزل',
-        tags: ['پرتال مشتری'],
-        notesSummary: 'حساب کاربری ایجادشده از طریق پرتال مشتریان (Application B)',
-      });
-      customerId = createdCustomer.id;
-      const reloaded = await this.restRequest<any[]>(
-        `customers?id=eq.${encodeURIComponent(customerId)}&select=*&limit=1`,
+    if (customerId) {
+      const custRows = await this.restRequest<any[]>(
+        `customers?id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${tenantId}&deleted_at=is.null&select=*&limit=1`,
         { preferServiceRole: true },
       );
-      customerRow = reloaded[0];
-    } else {
-      customerId = customerRow.id;
+      customerRow = custRows[0];
     }
 
     if (!accountRow) {
+      const cleanEmail = (input.email ?? '').trim().toLowerCase();
+      const rawClaimToken = (input.claimToken ?? '').trim();
+      const trustedTestCustId = (input.trustedTestCustomerId ?? '').trim();
+
+      if (rawClaimToken) {
+        const tokenHash = computeSha256Hex(rawClaimToken);
+        const invRows = await this.restRequest<any[]>(
+          `customer_claim_invitations?tenant_id=eq.${tenantId}&claim_token_hash=eq.${encodeURIComponent(tokenHash)}&status=eq.pending&select=*&limit=1`,
+          { preferServiceRole: true },
+        );
+        const inv = invRows[0];
+        if (!inv || new Date(inv.expires_at).getTime() <= Date.now()) {
+          throw new V1AuthError(
+            403,
+            'INVALID_CUSTOMER_CLAIM_TOKEN',
+            'کد دعوت اختصاصی پرونده مشتری نامعتبر یا منقضی شده است.',
+          );
+        }
+        const existingClaims = await this.restRequest<any[]>(
+          `customer_portal_accounts?tenant_id=eq.${tenantId}&customer_id=eq.${encodeURIComponent(inv.customer_id)}&select=id,firebase_uid&limit=1`,
+          { preferServiceRole: true },
+        );
+        if (existingClaims[0] && existingClaims[0].firebase_uid !== firebaseUid) {
+          throw new V1AuthError(
+            403,
+            'CUSTOMER_OWNERSHIP_VIOLATION',
+            'این پرونده مشتری قبلاً به حساب کاربری دیگری متصل شده است.',
+          );
+        }
+        const custRows = await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(inv.customer_id)}&tenant_id=eq.${tenantId}&deleted_at=is.null&select=*&limit=1`,
+          { preferServiceRole: true },
+        );
+        customerRow = custRows[0];
+        if (!customerRow) {
+          throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری هدف یافت نشد.');
+        }
+        customerId = customerRow.id;
+        await this.restRequest<any[]>(
+          `customer_claim_invitations?id=eq.${encodeURIComponent(inv.id)}`,
+          {
+            method: 'PATCH',
+            preferServiceRole: true,
+            body: JSON.stringify({
+              status: 'redeemed',
+              redeemed_by_firebase_uid: firebaseUid,
+              redeemed_at: new Date().toISOString(),
+            }),
+          },
+        );
+      } else if (trustedTestCustId) {
+        const custRows = await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(trustedTestCustId)}&tenant_id=eq.${tenantId}&deleted_at=is.null&select=*&limit=1`,
+          { preferServiceRole: true },
+        );
+        if (custRows[0]) {
+          customerRow = custRows[0];
+          customerId = customerRow.id;
+        }
+      } else if (input.emailVerified === true && cleanEmail) {
+        const emailCustRows = await this.restRequest<any[]>(
+          `customers?tenant_id=eq.${tenantId}&email=eq.${encodeURIComponent(cleanEmail)}&deleted_at=is.null&select=*`,
+          { preferServiceRole: true },
+        );
+        if (emailCustRows.length === 1) {
+          const candidateId = emailCustRows[0].id;
+          const existingClaims = await this.restRequest<any[]>(
+            `customer_portal_accounts?tenant_id=eq.${tenantId}&customer_id=eq.${encodeURIComponent(candidateId)}&select=id,firebase_uid&limit=1`,
+            { preferServiceRole: true },
+          );
+          if (!existingClaims[0] || existingClaims[0].firebase_uid === firebaseUid) {
+            customerRow = emailCustRows[0];
+            customerId = candidateId;
+          }
+        }
+      }
+
+      // Self-registration: NEVER link existing CRM customer by phone, name, company, or client customerId!
+      if (!customerRow) {
+        const createdCustomer = await this.createCustomer(gatewayCaller, {
+          fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
+          companyName: input.companyName?.trim() || 'مشتری حقیقی / مستقل',
+          phone: input.phone?.trim() || '09120000000',
+          email: cleanEmail || `${firebaseUid}@portal.arasb.ir`,
+          city: input.city?.trim() || 'تهران',
+          segment: 'owner_operator',
+          leadStage: 'new_lead',
+          interestedProduct: 'استعلام از درگاه مشتری',
+          tags: ['درگاه مشتری'],
+          notesSummary: 'حساب کاربری ایجادشده از طریق درگاه مشتریان (Application B)',
+        });
+        customerId = createdCustomer.id;
+        const reloaded = await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(customerId)}&select=*&limit=1`,
+          { preferServiceRole: true },
+        );
+        customerRow = reloaded[0];
+      }
+
       const createdAccRows = await this.restRequest<any[]>('customer_portal_accounts', {
         method: 'POST',
         preferServiceRole: true,
@@ -6704,8 +7217,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           tenant_id: tenantId,
           customer_id: customerId,
           firebase_uid: firebaseUid,
-          email: (input.email ?? customerRow.email ?? '').toLowerCase(),
-          phone: input.phone || customerRow.phone || '',
+          email: (cleanEmail || customerRow.email || '').toLowerCase(),
+          email_verified: Boolean(input.emailVerified),
+          full_name: input.fullName?.trim() || customerRow.full_name || 'مشتری درگاه آنلاین',
+          company_name: input.companyName?.trim() || customerRow.company_name || '',
+          phone: input.phone?.trim() || customerRow.phone || '',
           status: 'active',
         }),
       });
@@ -6787,11 +7303,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const overview = await this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
-      customerId: portalCaller.customerId,
-      email: portalCaller.email,
-      phone: portalCaller.phone,
-      fullName: portalCaller.fullName,
-      companyName: portalCaller.companyName,
     });
     const current = overview.account;
     const nowIso = new Date().toISOString();
@@ -6811,6 +7322,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         preferServiceRole: true,
         body: JSON.stringify({
           phone: nextPhone,
+          full_name: nextFullName,
+          company_name: nextCompanyName,
           notification_preferences: nextNotif,
           recording_consent:
             patch.recordingConsent !== undefined
@@ -6840,7 +7353,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
-      customerId: current.customerId,
     });
   }
 
@@ -7109,13 +7621,18 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const all = await this.listVoiceSessions(gatewayCaller);
     return all.filter(
       (vs) =>
-        vs.customerName === portalCaller.fullName ||
-        (portalCaller.phone && vs.customerPhone === portalCaller.phone),
+        vs.tenantId === portalCaller.tenantId &&
+        vs.customerId === portalCaller.customerId &&
+        (!vs.portalAccountId || vs.portalAccountId === portalCaller.portalAccountId),
     );
   }
 
   public async startCustomerPortalVoiceSession(
     portalCaller: V1CustomerPortalCallerContext,
+    options?: {
+      readonly conversationId?: string | null;
+      readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+    },
   ): Promise<V1VoiceSessionRecord> {
     const gatewayCaller = this.createInternalPortalGatewayCaller(
       portalCaller.tenantId,
@@ -7123,17 +7640,58 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       portalCaller.email,
       portalCaller.firebaseUid,
     );
+
+    let linkedConversationId = options?.conversationId ?? null;
+    if (linkedConversationId) {
+      const existingConv = await this.getConversationByIdInternal(
+        portalCaller.tenantId,
+        linkedConversationId,
+        gatewayCaller,
+      );
+      if (!existingConv || existingConv.customerId !== portalCaller.customerId) {
+        throw new V1AuthError(
+          403,
+          'CUSTOMER_OWNERSHIP_VIOLATION',
+          'گفتگوی انتخاب‌شده متعلق به این مشتری نیست.',
+        );
+      }
+    } else {
+      const createdConv = await this.createConversation(gatewayCaller, {
+        customerId: portalCaller.customerId,
+        customerName: portalCaller.fullName,
+        customerCompany: portalCaller.companyName,
+        customerPhone: portalCaller.phone,
+        subject: 'مکالمه صوتی با دستیار هوشمند',
+        channel: 'voice_live',
+        priority: 'medium',
+        initialMessage: 'شروع مکالمه صوتی زنده با دستیار هوشمند',
+        autoAiReply: false,
+      });
+      linkedConversationId = createdConv.conversation.id;
+    }
+
     return this.startVoiceSession(gatewayCaller, {
       customerName: portalCaller.fullName,
       customerPhone: portalCaller.phone || '09120000000',
-      direction: 'inbound',
+      direction: 'web_rtc',
+      conversationId: linkedConversationId,
+      customerId: portalCaller.customerId,
+      portalAccountId: portalCaller.portalAccountId,
+      firebaseUid: portalCaller.firebaseUid,
+      connectionMode: options?.connectionMode ?? 'live_webrtc',
     });
   }
 
   public async processCustomerPortalVoiceTurn(
     portalCaller: V1CustomerPortalCallerContext,
     sessionId: string,
-    input: { readonly spokenText: string; readonly endSession?: boolean },
+    input: {
+      readonly spokenText?: string;
+      readonly audioBase64?: string;
+      readonly audioMimeType?: string;
+      readonly interrupted?: boolean;
+      readonly endSession?: boolean;
+    },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
     readonly aiTurn?: OrchestrateAiTurnOutput;
@@ -7150,8 +7708,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
     }
     if (
-      existing.customerName !== portalCaller.fullName &&
-      (!portalCaller.phone || existing.customerPhone !== portalCaller.phone)
+      existing.customerId !== portalCaller.customerId ||
+      (existing.portalAccountId && existing.portalAccountId !== portalCaller.portalAccountId)
     ) {
       throw new V1AuthError(
         403,

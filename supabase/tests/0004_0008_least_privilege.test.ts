@@ -19,6 +19,7 @@ const EXPECTED_MIGRATIONS = [
   '20261115000000_v1_domain_crm_conversations_tickets_rag_ai_widget_voice.sql',
   '20261115010000_v1_least_privilege_and_security_remediation.sql',
   '20261115020000_v1_customer_portal_notifications_and_readiness.sql',
+  '20261116000000_v1_voice_ownership_and_customer_claim_security.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {

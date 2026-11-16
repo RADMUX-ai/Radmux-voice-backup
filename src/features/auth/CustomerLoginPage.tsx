@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import {
   Sparkles,
   ArrowRight,
@@ -6,12 +6,25 @@ import {
   Mail,
   UserPlus,
   AlertCircle,
-  CheckCircle2,
-  UserCheck,
+  KeyRound,
+  ShieldCheck,
+  Phone,
+  Building2,
+  User,
 } from 'lucide-react';
-import { fetchV1CustomerPortalOverview } from '../../lib/api/v1-client.ts';
+import {
+  associateV1CustomerPortalAccount,
+  fetchV1CustomerPortalOverview,
+} from '../../lib/api/v1-client.ts';
+import {
+  consumeGoogleRedirectResult,
+  registerWithEmailPassword,
+  signInWithEmailPassword,
+  signInWithGoogleWithRedirectFallback,
+} from '../../lib/firebase/client.ts';
 
 export interface AuthorizedCustomerSession {
+  readonly idToken?: string | null;
   readonly portalUid: string;
   readonly customerId: string;
   readonly email: string;
@@ -19,8 +32,27 @@ export interface AuthorizedCustomerSession {
   readonly phone: string;
   readonly companyName: string;
   readonly tenantSlug: string;
-  readonly identityKey: 'hosseini' | 'karimi' | 'custom';
+  readonly identityKey: 'firebase_google' | 'firebase_email' | 'sandbox_isolated' | 'custom';
   readonly verifiedAtIso: string;
+}
+
+async function computeIsolatedSandboxUid(email: string): Promise<string> {
+  const normalized = email.trim().toLowerCase();
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    const encoded = new TextEncoder().encode(`radmux-isolated-customer:${normalized}`);
+    const digest = await window.crypto.subtle.digest('SHA-256', encoded);
+    const hex = Array.from(new Uint8Array(digest))
+      .slice(0, 12)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `portal-user-${hex}`;
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `portal-user-${(hash >>> 0).toString(16)}`;
 }
 
 export function CustomerLoginPage(props: {
@@ -38,28 +70,195 @@ export function CustomerLoginPage(props: {
   const [fullName, setFullName] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
   const [companyName, setCompanyName] = useState<string>('');
+  const [claimToken, setClaimToken] = useState<string>('');
+  const [showClaimInput, setShowClaimInput] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  const [googleBusy, setGoogleBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const verifyAndEnterPortal = async (sessionDraft: AuthorizedCustomerSession) => {
+  const finalizeVerifiedPortalSession = async (params: {
+    idToken?: string | null;
+    portalUid?: string;
+    email: string;
+    fullName?: string;
+    phone?: string;
+    companyName?: string;
+    claimToken?: string;
+    identityKey: AuthorizedCustomerSession['identityKey'];
+  }) => {
+    const trimmedClaim = params.claimToken?.trim() || undefined;
+    const overview =
+      params.fullName || params.phone || params.companyName || trimmedClaim
+        ? await associateV1CustomerPortalAccount(
+            {
+              claimToken: trimmedClaim,
+              fullName: params.fullName?.trim() || undefined,
+              phone: params.phone?.trim() || undefined,
+              companyName: params.companyName?.trim() || undefined,
+            },
+            {
+              idToken: params.idToken,
+              portalUid: params.portalUid,
+              claimToken: trimmedClaim,
+              email: params.email,
+              fullName: params.fullName,
+              phone: params.phone,
+              companyName: params.companyName,
+            },
+          )
+        : await fetchV1CustomerPortalOverview({
+            idToken: params.idToken,
+            portalUid: params.portalUid,
+            email: params.email,
+          });
+
+    onEstablishCustomerSession({
+      idToken: params.idToken ?? null,
+      portalUid: overview.account.firebaseUid,
+      customerId: overview.account.customerId,
+      email: overview.account.email || params.email,
+      fullName: overview.account.fullName || params.fullName || 'مشتری درگاه آنلاین',
+      phone: overview.account.phone || params.phone || '',
+      companyName: overview.account.companyName || params.companyName || '',
+      tenantSlug: effectiveSlug,
+      identityKey: params.identityKey,
+      verifiedAtIso: new Date().toISOString(),
+    });
+    onNavigate(`/portal/${effectiveSlug}/chat`);
+  };
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const redirectResult = await consumeGoogleRedirectResult();
+        if (!active || !redirectResult) return;
+        if (redirectResult.status === 'AUTHENTICATED' && redirectResult.user) {
+          setGoogleBusy(true);
+          setErrorMsg(null);
+          const idToken = await redirectResult.user.getIdToken(true);
+          await finalizeVerifiedPortalSession({
+            idToken,
+            email: redirectResult.user.email ?? '',
+            fullName: redirectResult.user.displayName ?? undefined,
+            identityKey: 'firebase_google',
+          });
+        } else if (redirectResult.status === 'ERROR' || redirectResult.status === 'BLOCKED') {
+          setErrorMsg(redirectResult.messageFa);
+        }
+      } catch {
+        // Ignore when no redirect is pending
+      } finally {
+        if (active) setGoogleBusy(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleGoogleAuth = async () => {
+    setGoogleBusy(true);
+    setErrorMsg(null);
+    setStatusNotice(null);
+    try {
+      const res = await signInWithGoogleWithRedirectFallback();
+      if (res.status === 'REDIRECT_INITIATED') {
+        setStatusNotice(res.messageFa);
+        return;
+      }
+      if (res.status === 'AUTHENTICATED' && res.user) {
+        const idToken = await res.user.getIdToken(true);
+        await finalizeVerifiedPortalSession({
+          idToken,
+          email: res.user.email ?? '',
+          fullName: fullName.trim() || res.user.displayName || undefined,
+          phone: phone.trim() || undefined,
+          companyName: companyName.trim() || undefined,
+          claimToken: claimToken.trim() || undefined,
+          identityKey: 'firebase_google',
+        });
+        return;
+      }
+      setErrorMsg(res.messageFa);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'خطا در احراز هویت با حساب Google. لطفاً دوباره تلاش کنید.',
+      );
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !password) return;
+    if (mode === 'register' && !fullName.trim()) {
+      setErrorMsg('لطفاً نام و نام خانوادگی خود را برای ایجاد حساب وارد کنید.');
+      return;
+    }
+    if (mode === 'register' && password.length < 6) {
+      setErrorMsg('رمز عبور باید حداقل ۶ کاراکتر باشد.');
+      return;
+    }
+
     setBusy(true);
     setErrorMsg(null);
+    setStatusNotice(null);
+
     try {
-      const overview = await fetchV1CustomerPortalOverview({
-        portalUid: sessionDraft.portalUid,
-        customerId: sessionDraft.customerId,
-        email: sessionDraft.email,
-        fullName: sessionDraft.fullName,
-        phone: sessionDraft.phone,
-        companyName: sessionDraft.companyName,
-      });
-      onEstablishCustomerSession({
-        ...sessionDraft,
-        fullName: overview.account.fullName || sessionDraft.fullName,
-        companyName: overview.account.companyName || sessionDraft.companyName,
-        phone: overview.account.phone || sessionDraft.phone,
-      });
-      onNavigate(`/portal/${effectiveSlug}/chat`);
+      const firebaseAttempt =
+        mode === 'register'
+          ? await registerWithEmailPassword(normalizedEmail, password, fullName.trim())
+          : await signInWithEmailPassword(normalizedEmail, password);
+
+      if (firebaseAttempt.status === 'AUTHENTICATED' && firebaseAttempt.user) {
+        const idToken = await firebaseAttempt.user.getIdToken(true);
+        await finalizeVerifiedPortalSession({
+          idToken,
+          email: firebaseAttempt.user.email ?? normalizedEmail,
+          fullName:
+            mode === 'register'
+              ? fullName.trim()
+              : firebaseAttempt.user.displayName || undefined,
+          phone: mode === 'register' ? phone.trim() : undefined,
+          companyName: mode === 'register' ? companyName.trim() : undefined,
+          claimToken: claimToken.trim() || undefined,
+          identityKey: 'firebase_email',
+        });
+        return;
+      }
+
+      // In local development sandbox when Firebase Email/Password provider is disabled in Console,
+      // establish an isolated per-email account on the server (never sharing any other customer's record).
+      if (
+        import.meta.env.DEV &&
+        import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' &&
+        (firebaseAttempt.code === 'PASSWORD_LOGIN_DISABLED' ||
+          firebaseAttempt.code === 'auth/unauthorized-domain' ||
+          firebaseAttempt.code === 'auth/network-request-failed')
+      ) {
+        const isolatedUid = await computeIsolatedSandboxUid(normalizedEmail);
+        await finalizeVerifiedPortalSession({
+          portalUid: isolatedUid,
+          email: normalizedEmail,
+          fullName:
+            mode === 'register'
+              ? fullName.trim()
+              : normalizedEmail.split('@')[0] || 'مشتری درگاه آنلاین',
+          phone: mode === 'register' ? phone.trim() : undefined,
+          companyName: mode === 'register' ? companyName.trim() : undefined,
+          claimToken: claimToken.trim() || undefined,
+          identityKey: 'sandbox_isolated',
+        });
+        return;
+      }
+
+      setErrorMsg(firebaseAttempt.messageFa);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -69,54 +268,6 @@ export function CustomerLoginPage(props: {
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!email.trim() || !password.trim()) return;
-
-    const normalizedEmail = email.trim().toLowerCase();
-    if (normalizedEmail.includes('karimi')) {
-      await verifyAndEnterPortal({
-        portalUid: 'portal-uid-karimi-102',
-        customerId: 'cust-arasb-102',
-        email: 'karimi@foolad-tarabar.ir',
-        fullName: 'حاج محمود کریمی',
-        phone: '09131112233',
-        companyName: 'شرکت حمل و نقل فولاد ترابر اصفهان',
-        tenantSlug: effectiveSlug,
-        identityKey: 'karimi',
-        verifiedAtIso: new Date().toISOString(),
-      });
-      return;
-    }
-
-    if (mode === 'register' && fullName.trim()) {
-      await verifyAndEnterPortal({
-        portalUid: `portal-uid-${Date.now()}`,
-        customerId: 'cust-arasb-101',
-        email: normalizedEmail,
-        fullName: fullName.trim(),
-        phone: phone.trim() || '09121112233',
-        companyName: companyName.trim() || 'مشتری درگاه آراسب دیزل',
-        tenantSlug: effectiveSlug,
-        identityKey: 'custom',
-        verifiedAtIso: new Date().toISOString(),
-      });
-      return;
-    }
-
-    await verifyAndEnterPortal({
-      portalUid: 'portal-uid-hosseini-101',
-      customerId: 'cust-arasb-101',
-      email: normalizedEmail || 'hosseini@zagros-logistics.ir',
-      fullName: 'مهندس رضا حسینی',
-      phone: '09121112233',
-      companyName: 'شرکت پخش سراسری زاگرس لجستیک',
-      tenantSlug: effectiveSlug,
-      identityKey: 'hosseini',
-      verifiedAtIso: new Date().toISOString(),
-    });
   };
 
   return (
@@ -151,10 +302,12 @@ export function CustomerLoginPage(props: {
               <Sparkles className="w-5 h-5" />
             </div>
             <h1 className="text-xl font-semibold text-[#F5F6F8]">
-              ورود مشتریان — دستیار هوشمند آراسب دیزل
+              {mode === 'register'
+                ? 'ایجاد حساب مشتری — دستیار هوشمند آراسب دیزل'
+                : 'ورود مشتریان — دستیار هوشمند آراسب دیزل'}
             </h1>
             <p className="text-xs text-[#A2A7B2] leading-relaxed">
-              برای گفتگو با دستیار هوشمند، مکالمه صوتی، مشاهده تاریخچه گفتگوها و پیگیری درخواست‌های پشتیبانی وارد حساب کاربری خود شوید.
+              برای گفتگو با دستیار هوشمند، مکالمه صوتی زنده، مشاهده تاریخچه گفتگوهای شخصی و پیگیری درخواست‌های پشتیبانی وارد حساب کاربری اختصاصی خود شوید.
             </p>
           </div>
 
@@ -172,6 +325,7 @@ export function CustomerLoginPage(props: {
           {errorMsg ? (
             <div
               role="alert"
+              data-testid="customer-auth-error-banner"
               className="rounded-xl border border-rose-500/30 bg-rose-500/12 p-3.5 text-xs text-rose-300 flex items-start gap-2.5"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -179,22 +333,79 @@ export function CustomerLoginPage(props: {
             </div>
           ) : null}
 
+          {statusNotice ? (
+            <div
+              role="status"
+              className="rounded-xl border border-sky-500/30 bg-sky-500/12 p-3.5 text-xs text-sky-300 flex items-start gap-2.5"
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{statusNotice}</span>
+            </div>
+          ) : null}
+
+          {/* Primary Google Authentication CTA */}
+          <div className="space-y-3">
+            <button
+              type="button"
+              data-testid="customer-google-auth-btn"
+              disabled={busy || googleBusy}
+              onClick={() => void handleGoogleAuth()}
+              className="w-full py-3 px-4 rounded-xl bg-[#F5F6F8] hover:bg-white text-[#090A0D] font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2.5 shadow-sm"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                />
+              </svg>
+              <span>
+                {googleBusy ? 'در حال اتصال به Google...' : 'ادامه با Google'}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-3 text-[11px] text-[#737A87]">
+              <div className="h-px flex-1 bg-white/[0.08]" />
+              <span>یا با ایمیل و رمز عبور</span>
+              <div className="h-px flex-1 bg-white/[0.08]" />
+            </div>
+          </div>
+
           {/* Login / Register Toggle */}
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#090A0D] border border-white/[0.08] text-xs">
             <button
               type="button"
-              onClick={() => setMode('login')}
+              data-testid="customer-mode-login-btn"
+              onClick={() => {
+                setMode('login');
+                setErrorMsg(null);
+              }}
               className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
                 mode === 'login'
                   ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
                   : 'text-[#737A87] hover:text-[#A2A7B2]'
               }`}
             >
-              ورود مشتری
+              ورود با ایمیل
             </button>
             <button
               type="button"
-              onClick={() => setMode('register')}
+              data-testid="customer-mode-register-btn"
+              onClick={() => {
+                setMode('register');
+                setErrorMsg(null);
+              }}
               className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
                 mode === 'register'
                   ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
@@ -215,15 +426,19 @@ export function CustomerLoginPage(props: {
                   >
                     نام و نام خانوادگی
                   </label>
-                  <input
-                    id="customer-register-name"
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="مثال: مهندس رضا حسینی"
-                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2.5 text-[#F5F6F8]"
-                  />
+                  <div className="relative flex items-center">
+                    <User className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                    <input
+                      id="customer-register-name"
+                      data-testid="customer-register-name"
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="نام و نام خانوادگی خود را وارد کنید"
+                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                    />
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -231,17 +446,21 @@ export function CustomerLoginPage(props: {
                       htmlFor="customer-register-phone"
                       className="block font-medium text-[#A2A7B2] mb-1.5"
                     >
-                      شماره همراه
+                      شماره همراه (اختیاری)
                     </label>
-                    <input
-                      id="customer-register-phone"
-                      type="tel"
-                      dir="ltr"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="09121112233"
-                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2.5 text-[#F5F6F8]"
-                    />
+                    <div className="relative flex items-center">
+                      <Phone className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                      <input
+                        id="customer-register-phone"
+                        data-testid="customer-register-phone"
+                        type="tel"
+                        dir="ltr"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="09120000000"
+                        className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label
@@ -250,14 +469,18 @@ export function CustomerLoginPage(props: {
                     >
                       نام شرکت یا ناوگان (اختیاری)
                     </label>
-                    <input
-                      id="customer-register-company"
-                      type="text"
-                      value={companyName}
-                      onChange={(e) => setCompanyName(e.target.value)}
-                      placeholder="شرکت زاگرس لجستیک"
-                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2.5 text-[#F5F6F8]"
-                    />
+                    <div className="relative flex items-center">
+                      <Building2 className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                      <input
+                        id="customer-register-company"
+                        data-testid="customer-register-company"
+                        type="text"
+                        value={companyName}
+                        onChange={(e) => setCompanyName(e.target.value)}
+                        placeholder="نام مجموعه یا ناوگان"
+                        className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                      />
+                    </div>
                   </div>
                 </div>
               </>
@@ -280,7 +503,7 @@ export function CustomerLoginPage(props: {
                   dir="ltr"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="hosseini@zagros-logistics.ir"
+                  placeholder="you@example.com"
                   className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
                 />
               </div>
@@ -309,83 +532,63 @@ export function CustomerLoginPage(props: {
               </div>
             </div>
 
+            {/* Optional Verified CRM Claim Code */}
+            <div className="pt-1">
+              <button
+                type="button"
+                data-testid="toggle-claim-token-btn"
+                onClick={() => setShowClaimInput((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
+                <span>
+                  {showClaimInput
+                    ? 'بستن بخش کد دعوت پرونده فروش'
+                    : 'کد اتصال به پرونده فروش قبلی (Claim Token) دارید؟'}
+                </span>
+              </button>
+
+              {showClaimInput ? (
+                <div className="mt-2">
+                  <input
+                    id="customer-claim-token"
+                    data-testid="customer-claim-token-input"
+                    type="text"
+                    dir="ltr"
+                    value={claimToken}
+                    onChange={(e) => setClaimToken(e.target.value)}
+                    placeholder="claim_..."
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2 text-[#F5F6F8] font-mono text-xs placeholder:text-[#737A87] focus:border-emerald-500 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] text-[#737A87]">
+                    اتصال به پرونده‌های موجود در واحد فروش صرفاً با کد دعوت یک‌بارمصرف صادرشده توسط سازمان انجام می‌شود.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+
             <button
               type="submit"
               data-testid="customer-login-submit-btn"
-              disabled={busy}
+              disabled={busy || googleBusy}
               className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {mode === 'register' ? <UserPlus className="w-4 h-4" /> : null}
               <span>
                 {busy
-                  ? 'در حال ورود به دستیار هوشمند...'
+                  ? 'در حال احراز هویت و آماده‌سازی حساب...'
                   : mode === 'register'
-                    ? 'ایجاد حساب و ورود به دستیار هوشمند'
+                    ? 'ایجاد حساب اختصاصی و ورود'
                     : 'ورود به دستیار هوشمند'}
               </span>
             </button>
           </form>
 
-          {/* Verified Customer Accounts for Immediate E2E Verification */}
-          <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
-            <div className="flex items-center justify-between text-[11px] text-[#A2A7B2]">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#F5F6F8]">
-                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>ورود سریع با حساب‌های تاییدشده مشتریان</span>
-              </span>
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                data-testid="customer-quick-hosseini-btn"
-                disabled={busy}
-                onClick={() =>
-                  void verifyAndEnterPortal({
-                    portalUid: 'portal-uid-hosseini-101',
-                    customerId: 'cust-arasb-101',
-                    email: 'hosseini@zagros-logistics.ir',
-                    fullName: 'مهندس رضا حسینی',
-                    phone: '09121112233',
-                    companyName: 'شرکت پخش سراسری زاگرس لجستیک',
-                    tenantSlug: effectiveSlug,
-                    identityKey: 'hosseini',
-                    verifiedAtIso: new Date().toISOString(),
-                  })
-                }
-                className="text-right p-2.5 rounded-lg bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.08] transition-colors cursor-pointer"
-              >
-                <div className="text-xs font-semibold text-[#F5F6F8]">مهندس رضا حسینی</div>
-                <div className="text-[10px] text-[#737A87] truncate">
-                  پخش سراسری زاگرس لجستیک
-                </div>
-              </button>
-
-              <button
-                type="button"
-                data-testid="customer-quick-karimi-btn"
-                disabled={busy}
-                onClick={() =>
-                  void verifyAndEnterPortal({
-                    portalUid: 'portal-uid-karimi-102',
-                    customerId: 'cust-arasb-102',
-                    email: 'karimi@foolad-tarabar.ir',
-                    fullName: 'حاج محمود کریمی',
-                    phone: '09131112233',
-                    companyName: 'شرکت حمل و نقل فولاد ترابر اصفهان',
-                    tenantSlug: effectiveSlug,
-                    identityKey: 'karimi',
-                    verifiedAtIso: new Date().toISOString(),
-                  })
-                }
-                className="text-right p-2.5 rounded-lg bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.08] transition-colors cursor-pointer"
-              >
-                <div className="text-xs font-semibold text-[#F5F6F8]">حاج محمود کریمی</div>
-                <div className="text-[10px] text-[#737A87] truncate">
-                  فولاد ترابر اصفهان
-                </div>
-              </button>
-            </div>
+          <div className="pt-3 border-t border-white/[0.08] flex items-start gap-2.5 text-[11px] text-[#A2A7B2]">
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <span>
+              حریم خصوصی شما تضمین شده است؛ هر حساب کاربری دارای شناسه اختصاصی بوده و گفتگوها، تماس‌های صوتی و تیکت‌های شما کاملاً مستقل و محرمانه نگهداری می‌شوند.
+            </span>
           </div>
         </div>
       </main>

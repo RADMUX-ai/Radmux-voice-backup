@@ -121,17 +121,23 @@ export interface V1VoiceTurnEntryDto {
   readonly timestamp: string;
   readonly confidence?: number | null;
   readonly citations?: readonly V1CitationDto[];
+  readonly audioBase64Wav?: string | null;
+  readonly interrupted?: boolean;
 }
 
 export interface V1VoiceSessionDto {
   readonly id: string;
   readonly conversationId: string | null;
+  readonly customerId?: string | null;
+  readonly portalAccountId?: string | null;
+  readonly firebaseUid?: string | null;
   readonly customerName: string;
   readonly customerPhone: string;
   readonly direction: 'inbound' | 'outbound' | 'web_rtc';
   readonly status: 'active' | 'handoff_queued' | 'completed' | 'failed';
   readonly modelUsed: string;
   readonly connectionMode:
+    | 'live_webrtc'
     | 'live_ephemeral_session'
     | 'live_server_relay'
     | 'partial_text_relay'
@@ -144,6 +150,8 @@ export interface V1VoiceSessionDto {
   readonly transcript: readonly V1VoiceTurnEntryDto[];
   readonly detectedEntities: readonly string[];
   readonly groundedCitations: readonly V1CitationDto[];
+  readonly audioOutputBase64Wav?: string | null;
+  readonly audioMimeType?: string | null;
   readonly startedAt: string;
   readonly endedAt: string | null;
 }
@@ -475,6 +483,7 @@ export interface PortalCallerSessionOptions {
   readonly idToken?: string | null;
   readonly portalUid?: string;
   readonly customerId?: string;
+  readonly claimToken?: string;
   readonly email?: string;
   readonly fullName?: string;
   readonly phone?: string;
@@ -503,17 +512,21 @@ function buildCustomerPortalHeaders(
     'Content-Type': 'application/json',
   };
   if (options?.idToken && options.idToken.trim()) {
+    // Production path: server derives identity strictly from the verified Firebase ID token
     headers.Authorization = `Bearer ${options.idToken.trim()}`;
   } else if (
     import.meta.env.DEV &&
-    import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false'
+    import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' &&
+    options?.portalUid
   ) {
+    // Development sandbox fallback: strictly requires an explicit ephemeral sandbox UID (never a shared static customer ID)
     headers['x-radmux-dev-sandbox'] = 'true';
+    headers['x-radmux-portal-uid'] = encodeURIComponent(options.portalUid);
+    if (options.email) headers['x-radmux-portal-email'] = encodeURIComponent(options.email);
   }
-  if (options?.portalUid) headers['x-radmux-portal-uid'] = encodeURIComponent(options.portalUid);
-  if (options?.customerId)
-    headers['x-radmux-portal-customer-id'] = encodeURIComponent(options.customerId);
-  if (options?.email) headers['x-radmux-portal-email'] = encodeURIComponent(options.email);
+  if (options?.claimToken) {
+    headers['x-radmux-portal-claim-token'] = encodeURIComponent(options.claimToken);
+  }
   if (options?.fullName) headers['x-radmux-portal-name'] = encodeURIComponent(options.fullName);
   if (options?.phone) headers['x-radmux-portal-phone'] = encodeURIComponent(options.phone);
   if (options?.companyName)
@@ -1307,6 +1320,34 @@ export async function fetchV1CustomerPortalOverview(
   return data.overview as V1CustomerPortalOverviewDto;
 }
 
+export async function associateV1CustomerPortalAccount(
+  input: {
+    readonly claimToken?: string;
+    readonly fullName?: string;
+    readonly phone?: string;
+    readonly companyName?: string;
+    readonly city?: string;
+  },
+  options?: PortalCallerSessionOptions,
+): Promise<V1CustomerPortalOverviewDto> {
+  const res = await fetch('/api/v1/portal/auth/associate', {
+    method: 'POST',
+    headers: buildCustomerPortalHeaders({
+      ...options,
+      claimToken: input.claimToken ?? options?.claimToken,
+      fullName: input.fullName ?? options?.fullName,
+      phone: input.phone ?? options?.phone,
+      companyName: input.companyName ?? options?.companyName,
+    }),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در همگام‌سازی و ثبت حساب مشتری در سرور');
+  }
+  return data.overview as V1CustomerPortalOverviewDto;
+}
+
 export async function updateV1CustomerPortalProfile(
   patch: {
     readonly fullName?: string;
@@ -1487,11 +1528,18 @@ export async function fetchV1CustomerPortalVoiceSessions(
 
 export async function startV1CustomerPortalVoiceSession(
   options?: PortalCallerSessionOptions,
+  input?: {
+    readonly conversationId?: string | null;
+    readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+  },
 ): Promise<V1VoiceSessionDto> {
   const res = await fetch('/api/v1/portal/voice/sessions', {
     method: 'POST',
     headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify({}),
+    body: JSON.stringify({
+      conversationId: input?.conversationId ?? null,
+      connectionMode: input?.connectionMode ?? 'live_webrtc',
+    }),
   });
   const data = await res.json();
   if (!res.ok || !data.ok) {
@@ -1503,11 +1551,19 @@ export async function startV1CustomerPortalVoiceSession(
 export async function sendV1CustomerPortalVoiceTurn(
   input: {
     readonly sessionId: string;
-    readonly spokenText: string;
+    readonly spokenText?: string;
+    readonly audioBase64?: string;
+    readonly audioMimeType?: string;
+    readonly interrupted?: boolean;
     readonly endSession?: boolean;
   },
   options?: PortalCallerSessionOptions,
-): Promise<{ readonly session: V1VoiceSessionDto; readonly aiTurn?: V1AiTurnDto }> {
+): Promise<{
+  readonly session: V1VoiceSessionDto;
+  readonly aiTurn?: V1AiTurnDto;
+  readonly audioOutputBase64Wav?: string | null;
+  readonly audioMimeType?: string | null;
+}> {
   const res = await fetch('/api/v1/portal/voice/turns', {
     method: 'POST',
     headers: buildCustomerPortalHeaders(options),
@@ -1520,6 +1576,12 @@ export async function sendV1CustomerPortalVoiceTurn(
   return {
     session: data.session as V1VoiceSessionDto,
     aiTurn: data.aiTurn as V1AiTurnDto | undefined,
+    audioOutputBase64Wav: (data.audioOutputBase64Wav ??
+      data.session?.audioOutputBase64Wav ??
+      null) as string | null,
+    audioMimeType: (data.audioMimeType ?? data.session?.audioMimeType ?? 'audio/wav') as
+      | string
+      | null,
   };
 }
 

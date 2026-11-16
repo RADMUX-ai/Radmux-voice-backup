@@ -18,6 +18,7 @@ import {
 } from '../auth/authorize-tenant';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 import { verifyFirebaseIdToken } from '../auth/verify-token';
+import { FirebaseAuthConfigError } from '../auth/firebase-admin';
 import { evaluateEnvironmentDiagnostics } from '../config/env-diagnostics';
 import {
   type FoundationRepositoryPort,
@@ -214,7 +215,10 @@ async function resolveCallerContext(
     let verified;
     try {
       verified = await verifyFn(token, { env });
-    } catch {
+    } catch (err) {
+      if (err instanceof FirebaseAuthConfigError) {
+        throw new V1AuthError(503, err.code, err.message);
+      }
       throw new V1AuthError(
         401,
         'INVALID_BEARER_TOKEN',
@@ -363,8 +367,9 @@ async function resolveCustomerPortalCallerContext(
       const overview = await repo.associateOrGetCustomerPortalOverview({
         tenantId,
         firebaseUid,
-        customerId,
+        trustedTestCustomerId: customerId,
         email,
+        emailVerified: true,
         phone: customerId === 'cust-arasb-102' ? '09123334455' : '09123456789',
         fullName,
         companyName:
@@ -389,7 +394,10 @@ async function resolveCustomerPortalCallerContext(
     let verified;
     try {
       verified = await verifyFn(token, { env });
-    } catch {
+    } catch (err) {
+      if (err instanceof FirebaseAuthConfigError) {
+        throw new V1AuthError(503, err.code, err.message);
+      }
       throw new V1AuthError(
         401,
         'INVALID_BEARER_TOKEN',
@@ -421,14 +429,43 @@ async function resolveCustomerPortalCallerContext(
     const portalCompanyHeader = decodeHeaderVal(
       readHeader(req.headers, 'x-radmux-portal-company'),
     );
+    const portalClaimTokenHeader = decodeHeaderVal(
+      readHeader(req.headers, 'x-radmux-portal-claim-token'),
+    );
+
+    const bodyPayload =
+      req.method?.toUpperCase() === 'POST' && req.body ? parseJsonBody(req.body) : {};
+    const bodyClaimToken =
+      typeof bodyPayload.claimToken === 'string' && bodyPayload.claimToken.trim()
+        ? bodyPayload.claimToken.trim()
+        : undefined;
+    const bodyFullName =
+      typeof bodyPayload.fullName === 'string' && bodyPayload.fullName.trim()
+        ? bodyPayload.fullName.trim()
+        : undefined;
+    const bodyPhone =
+      typeof bodyPayload.phone === 'string' && bodyPayload.phone.trim()
+        ? bodyPayload.phone.trim()
+        : undefined;
+    const bodyCompany =
+      typeof bodyPayload.companyName === 'string' && bodyPayload.companyName.trim()
+        ? bodyPayload.companyName.trim()
+        : undefined;
 
     const overview = await repo.associateOrGetCustomerPortalOverview({
       tenantId,
       firebaseUid: verified.sub,
-      email: verified.email ?? `${verified.sub}@portal.radmux.ir`,
-      phone: portalPhoneHeader ?? '',
-      fullName: portalNameHeader || verified.name || verified.email?.split('@')[0] || 'مشتری پرتال',
-      companyName: portalCompanyHeader ?? '',
+      email: verified.email ?? '',
+      emailVerified: Boolean((verified as { email_verified?: boolean }).email_verified),
+      claimToken: bodyClaimToken || portalClaimTokenHeader,
+      phone: bodyPhone || portalPhoneHeader || '',
+      fullName:
+        bodyFullName ||
+        portalNameHeader ||
+        verified.name ||
+        verified.email?.split('@')[0] ||
+        'مشتری درگاه آنلاین',
+      companyName: bodyCompany || portalCompanyHeader || '',
     });
     return {
       tenantId: overview.account.tenantId,
@@ -462,33 +499,30 @@ async function resolveCustomerPortalCallerContext(
         'دسترسی به مستأجر دیگر مجاز نیست.',
       );
     }
-    const firebaseUid =
-      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-uid')) ||
-      'portal-customer-arasb-101';
-    const customerId =
-      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-customer-id')) ||
-      (firebaseUid === 'portal-customer-arasb-101' ? 'cust-arasb-101' : undefined);
+    const firebaseUid = decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-uid'));
+    if (!firebaseUid) {
+      throw new V1AuthError(
+        401,
+        'UNAUTHENTICATED',
+        'شناسه یکتای نشست مشتری در حالت Sandbox ارسال نشده است. دسترسی پیش‌فرض به مشتریان دیگر مسدود است.',
+      );
+    }
+    const claimToken = decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-claim-token'));
     const email =
       decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-email')) ||
-      (firebaseUid === 'portal-customer-arasb-101'
-        ? 'portal.customer@arasbdiesel.com'
-        : `${firebaseUid}@example.ir`);
+      `${firebaseUid}@portal.radmux.ir`;
     const fullName =
-      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-name')) ||
-      (firebaseUid === 'portal-customer-arasb-101'
-        ? 'حاج محمود رضایی (باربری رضایی)'
-        : 'مشتری پرتال آنلاین');
-    const phone =
-      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-phone')) || '09123456789';
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-name')) || 'مشتری درگاه آنلاین';
+    const phone = decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-phone')) || '';
     const companyName =
-      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-company')) ||
-      'باربری و حمل‌ونقل رضایی';
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-company')) || '';
 
     const overview = await repo.associateOrGetCustomerPortalOverview({
       tenantId,
       firebaseUid,
-      customerId,
+      claimToken,
       email,
+      emailVerified: false,
       phone,
       fullName,
       companyName,
@@ -758,19 +792,46 @@ export async function evaluateV1ApiRequest(
         (pathname === '/api/v1/portal/overview' && method === 'GET') ||
         (pathname === '/api/v1/portal/auth/associate' && method === 'POST')
       ) {
-        const overview = await repo.associateOrGetCustomerPortalOverview({
+        const body = method === 'POST' ? parseJsonBody(req.body) : {};
+        let overview = await repo.associateOrGetCustomerPortalOverview({
           tenantId: portalCaller.tenantId,
           firebaseUid: portalCaller.firebaseUid,
-          customerId: portalCaller.customerId,
           email: portalCaller.email,
-          phone: portalCaller.phone,
-          fullName: portalCaller.fullName,
-          companyName: portalCaller.companyName,
+          phone: typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : portalCaller.phone,
+          fullName:
+            typeof body.fullName === 'string' && body.fullName.trim()
+              ? body.fullName.trim()
+              : portalCaller.fullName,
+          companyName:
+            typeof body.companyName === 'string' && body.companyName.trim()
+              ? body.companyName.trim()
+              : portalCaller.companyName,
         });
+        if (
+          method === 'POST' &&
+          (body.fullName !== undefined ||
+            body.phone !== undefined ||
+            body.companyName !== undefined ||
+            body.city !== undefined)
+        ) {
+          overview = await repo.updateCustomerPortalProfile(
+            {
+              ...portalCaller,
+              portalAccountId: overview.account.id,
+              customerId: overview.account.customerId,
+            },
+            {
+              fullName: typeof body.fullName === 'string' ? body.fullName : undefined,
+              phone: typeof body.phone === 'string' ? body.phone : undefined,
+              companyName: typeof body.companyName === 'string' ? body.companyName : undefined,
+              city: typeof body.city === 'string' ? body.city : undefined,
+            },
+          );
+        }
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
-          body: { ok: true, overview },
+          body: { ok: true, overview, account: overview.account, customer: overview.customer },
         };
       }
 
@@ -928,7 +989,12 @@ export async function evaluateV1ApiRequest(
           };
         }
         if (method === 'POST') {
-          const session = await repo.startCustomerPortalVoiceSession(portalCaller);
+          const body = parseJsonBody(req.body);
+          const session = await repo.startCustomerPortalVoiceSession(portalCaller, {
+            conversationId: body.conversationId ? String(body.conversationId) : null,
+            connectionMode:
+              body.connectionMode === 'partial_text_relay' ? 'partial_text_relay' : 'live_webrtc',
+          });
           return {
             statusCode: 201,
             headers: DEFAULT_JSON_HEADERS,
@@ -942,6 +1008,9 @@ export async function evaluateV1ApiRequest(
         const sessionId = String(body.sessionId ?? '');
         const turnResult = await repo.processCustomerPortalVoiceTurn(portalCaller, sessionId, {
           spokenText: String(body.spokenText ?? body.callerTranscript ?? ''),
+          audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : undefined,
+          audioMimeType: typeof body.audioMimeType === 'string' ? body.audioMimeType : undefined,
+          interrupted: Boolean(body.interrupted),
           endSession: Boolean(body.endSession),
         });
         return {
@@ -1070,6 +1139,20 @@ export async function evaluateV1ApiRequest(
           body: { ok: true, customer },
         };
       }
+    }
+
+    if (pathname === '/api/v1/customers/claim-token' && method === 'POST') {
+      const body = parseJsonBody(req.body);
+      const created = await repo.createCustomerClaimInvitation(caller, {
+        customerId: String(body.customerId ?? ''),
+        invitedEmail: body.invitedEmail ? String(body.invitedEmail) : undefined,
+        expiresInHours: typeof body.expiresInHours === 'number' ? body.expiresInHours : 48,
+      });
+      return {
+        statusCode: 201,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, claimToken: created.rawClaimToken, ...created },
+      };
     }
 
     // ------------------------------------------------------------------------
@@ -1402,7 +1485,13 @@ export async function evaluateV1ApiRequest(
         const session = await repo.startVoiceSession(caller, {
           customerName: String(body.customerName ?? 'مشتری تماس صوتی'),
           customerPhone: body.customerPhone ? String(body.customerPhone) : undefined,
+          customerId: body.customerId ? String(body.customerId) : null,
+          portalAccountId: body.portalAccountId ? String(body.portalAccountId) : null,
+          conversationId: body.conversationId ? String(body.conversationId) : null,
+          firebaseUid: body.firebaseUid ? String(body.firebaseUid) : null,
           direction: body.direction as any,
+          connectionMode:
+            body.connectionMode === 'live_webrtc' ? 'live_webrtc' : 'partial_text_relay',
         });
         return {
           statusCode: 201,
@@ -1417,6 +1506,9 @@ export async function evaluateV1ApiRequest(
       const sessionId = String(body.sessionId ?? '');
       const turnResult = await repo.processVoiceTurn(caller, sessionId, {
         spokenText: String(body.spokenText ?? ''),
+        audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : undefined,
+        audioMimeType: typeof body.audioMimeType === 'string' ? body.audioMimeType : undefined,
+        interrupted: Boolean(body.interrupted),
         endSession: Boolean(body.endSession),
       });
       return {

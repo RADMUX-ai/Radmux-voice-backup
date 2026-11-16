@@ -289,6 +289,9 @@ export interface V1AiRunRecord {
   readonly modelUsed: string;
   readonly providerMode: V1AiProviderMode;
   readonly confidence: number | null;
+  readonly retrievalSimilarityScore?: number | null;
+  readonly groundingStatus?: 'grounded' | 'abstained' | 'unverified';
+  readonly executedTools?: readonly string[];
   readonly abstained: boolean;
   readonly handoffTriggered: boolean;
   readonly handoffReason: string | null;
@@ -394,9 +397,12 @@ export interface V1VoiceTurnEntry {
   readonly timestamp: string;
   readonly confidence?: number | null;
   readonly citations?: readonly V1CitationItem[];
+  readonly audioBase64Wav?: string | null;
+  readonly interrupted?: boolean;
 }
 
 export type V1VoiceConnectionMode =
+  | 'live_webrtc'
   | 'live_ephemeral_session'
   | 'live_server_relay'
   | 'partial_text_relay'
@@ -407,6 +413,9 @@ export type V1VoiceImplementationStatus = 'LIVE' | 'PARTIAL' | 'UNCONFIGURED';
 export interface V1VoiceSessionRecord {
   readonly id: string;
   readonly tenantId: string;
+  readonly customerId?: string | null;
+  readonly portalAccountId?: string | null;
+  readonly firebaseUid?: string | null;
   readonly conversationId: string | null;
   readonly customerName: string;
   readonly customerPhone: string;
@@ -422,8 +431,23 @@ export interface V1VoiceSessionRecord {
   readonly transcript: readonly V1VoiceTurnEntry[];
   readonly detectedEntities: readonly string[];
   readonly groundedCitations: readonly V1CitationItem[];
+  readonly audioOutputBase64Wav?: string | null;
+  readonly audioMimeType?: string | null;
   readonly startedAt: string;
   readonly endedAt: string | null;
+}
+
+export interface V1CustomerClaimInvitationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly claimTokenHash: string;
+  readonly invitedEmail: string | null;
+  readonly status: 'pending' | 'redeemed' | 'expired' | 'revoked';
+  readonly redeemedByFirebaseUid: string | null;
+  readonly redeemedAt: string | null;
+  readonly expiresAt: string;
+  readonly createdAt: string;
 }
 
 export interface V1TeamMemberRecord {

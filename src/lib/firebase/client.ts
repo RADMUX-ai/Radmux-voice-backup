@@ -7,6 +7,7 @@ import {
 } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
@@ -14,6 +15,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
   type Auth,
   type Unsubscribe,
   type User,
@@ -237,6 +239,44 @@ export function classifyFirebaseAuthError(
   }
 
   if (
+    rawCode === 'auth/email-already-in-use' ||
+    rawMessage.includes('EMAIL_EXISTS')
+  ) {
+    return {
+      status: 'ERROR',
+      method,
+      code: 'auth/email-already-in-use',
+      messageFa:
+        'این ایمیل قبلاً ثبت شده است. لطفاً وارد حساب خود شوید یا از دکمه «ادامه با Google» استفاده کنید.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (
+    rawCode === 'auth/account-exists-with-different-credential' ||
+    rawMessage.includes('FEDERATED_USER_ID_ALREADY_LINKED')
+  ) {
+    return {
+      status: 'ERROR',
+      method,
+      code: 'auth/account-exists-with-different-credential',
+      messageFa:
+        'این ایمیل قبلاً با روش دیگری (مانند Google یا رمز عبور) ثبت شده است. لطفاً با همان روش وارد شوید.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (rawCode === 'auth/weak-password' || rawMessage.includes('WEAK_PASSWORD')) {
+    return {
+      status: 'ERROR',
+      method,
+      code: 'auth/weak-password',
+      messageFa: 'رمز عبور انتخاب‌شده کوتاه است. لطفاً حداقل ۶ کاراکتر وارد کنید.',
+      technicalDetail: rawMessage,
+    };
+  }
+
+  if (
     rawCode === 'auth/invalid-credential' ||
     rawCode === 'auth/wrong-password' ||
     rawCode === 'auth/user-not-found' ||
@@ -409,6 +449,67 @@ export async function signInWithEmailPassword(
       code: 'AUTHENTICATED',
       messageFa: 'احراز هویت با ایمیل و رمز عبور با موفقیت انجام شد.',
       technicalDetail: `Authenticated UID: ${credential.user.uid}`,
+    };
+  } catch (err) {
+    return {
+      ...classifyFirebaseAuthError(err, 'email-password'),
+      user: null,
+    };
+  }
+}
+
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+  displayName?: string,
+  options?: {
+    auth?: Auth;
+    createEmailFn?: typeof createUserWithEmailAndPassword;
+    updateProfileFn?: typeof updateProfile;
+  },
+): Promise<FirebaseSignInAttemptResult> {
+  const normalizedEmail = email.trim();
+  if (!normalizedEmail || !password) {
+    return {
+      status: 'ERROR',
+      method: 'email-password',
+      user: null,
+      code: 'auth/missing-credentials',
+      messageFa: 'لطفاً ایمیل و رمز عبور را به صورت کامل وارد کنید.',
+      technicalDetail: 'Email and password must both be non-empty.',
+    };
+  }
+  if (password.length < 6) {
+    return {
+      status: 'ERROR',
+      method: 'email-password',
+      user: null,
+      code: 'auth/weak-password',
+      messageFa: 'رمز عبور باید حداقل ۶ کاراکتر باشد.',
+      technicalDetail: 'Password shorter than 6 characters.',
+    };
+  }
+
+  const auth = options?.auth ?? getFirebaseWebAuth();
+  const createFn = options?.createEmailFn ?? createUserWithEmailAndPassword;
+  const profileFn = options?.updateProfileFn ?? updateProfile;
+
+  try {
+    const credential = await createFn(auth, normalizedEmail, password);
+    if (displayName && displayName.trim()) {
+      try {
+        await profileFn(credential.user, { displayName: displayName.trim() });
+      } catch {
+        // Non-fatal profile display name update
+      }
+    }
+    return {
+      status: 'AUTHENTICATED',
+      method: 'email-password',
+      user: credential.user,
+      code: 'AUTHENTICATED',
+      messageFa: 'حساب کاربری شما با موفقیت ایجاد و وارد شد.',
+      technicalDetail: `Registered UID: ${credential.user.uid}`,
     };
   } catch (err) {
     return {

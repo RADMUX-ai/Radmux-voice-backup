@@ -69,6 +69,12 @@ test('parseAppRoute parses customer portal login and conversation-first subroute
     tenantSlug: 'arasb-diesel',
     subRoute: 'profile',
   });
+  assert.deepEqual(parseAppRoute('/portal/arasb-diesel/voice'), {
+    kind: 'portal_app',
+    pathname: '/portal/arasb-diesel/voice',
+    tenantSlug: 'arasb-diesel',
+    subRoute: 'voice',
+  });
 });
 
 test('getAdminPathForNav and getPortalPathForNav format paths accurately', () => {
@@ -77,5 +83,9 @@ test('getAdminPathForNav and getPortalPathForNav format paths accurately', () =>
   assert.equal(
     getPortalPathForNav('arasb-diesel', 'chat'),
     '/portal/arasb-diesel/chat',
+  );
+  assert.equal(
+    getPortalPathForNav('arasb-diesel', 'voice'),
+    '/portal/arasb-diesel/voice',
   );
 });

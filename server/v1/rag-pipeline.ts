@@ -238,26 +238,97 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
   return Math.max(0, Math.min(1, dot / denom));
 }
 
-export function lexicalOverlapScore(normalizedQuery: string, normalizedChunk: string): number {
-  const stopWords = new Set([
-    'است', 'شود', 'می', 'در', 'به', 'از', 'که', 'این', 'آن', 'با', 'را', 'برای',
-    'یا', 'چه', 'چقدر', 'چند', 'آیا', 'لطفا', 'سلام',
-  ]);
-  const queryTokens = normalizedQuery
-    .toLowerCase()
-    .split(/[\s،,.;:!?()[\]{}"'«»\-_/\\]+/)
-    .filter((t) => t.length >= 2 && !stopWords.has(t));
+const PERSIAN_QUERY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  ['6', '۶', 'شش'],
+  ['9', '۹', 'نه'],
+  ['19', '۱۹', 'نوزده'],
+  ['520', '۵۲۰', 'پانصد و بیست'],
+  ['270', '۲۷۰', 'دویست و هفتاد'],
+  ['154', '۱۵۴', 'صد و پنجاه و چهار'],
+  ['5000', '۵۰۰۰', 'پنج هزار'],
+  ['کاما', 'شکموتو', 'kama', 'shacmoto'],
+  ['شاکمن', 'shacman'],
+  ['اقساط', 'اقساطی', 'لیزینگ', 'قسطی', 'شرایطی', 'تسهیلات'],
+  ['نقد', 'نقدی', 'پیشفاکتور', 'پیش فاکتور'],
+  ['قیمت', 'بها', 'نرخ', 'چنده', 'فی'],
+  ['گارانتی', 'وارانتی', 'ضمانت', 'خدمات پس از فروش', 'سرویس اولیه'],
+  ['تحویل', 'موعد تحویل', 'زمان تحویل'],
+  ['قطعات', 'لوازم یدکی', 'قطعه', 'فیلتر', 'کلاچ', 'سنسور'],
+];
 
-  if (queryTokens.length === 0) return 0;
-  const chunkLower = normalizedChunk.toLowerCase();
-  let matched = 0;
-  for (const token of queryTokens) {
-    if (chunkLower.includes(token)) {
-      matched += 1;
+export function expandPersianConversationalQuery(rawQuery: string): string {
+  const norm = normalizePersianKnowledgeText(rawQuery).toLowerCase();
+  if (!norm) return '';
+  const extraTokens: string[] = [];
+  for (const group of PERSIAN_QUERY_SYNONYM_GROUPS) {
+    const normalizedGroup = group.map((item) => normalizePersianKnowledgeText(item).toLowerCase());
+    const matched = normalizedGroup.some(
+      (term) =>
+        term.length > 0 &&
+        (norm === term ||
+          norm.includes(` ${term} `) ||
+          norm.startsWith(`${term} `) ||
+          norm.endsWith(` ${term}`) ||
+          (term.length >= 3 && norm.includes(term))),
+    );
+    if (matched) {
+      for (const candidate of normalizedGroup) {
+        if (candidate && !norm.includes(candidate)) {
+          extraTokens.push(candidate);
+        }
+      }
     }
   }
-  return matched / queryTokens.length;
+  return extraTokens.length > 0 ? `${norm} ${extraTokens.join(' ')}` : norm;
 }
+
+export function lexicalOverlapScore(
+  normalizedQuery: string,
+  normalizedChunk: string,
+  headingContext = '',
+): number {
+  const stopWords = new Set([
+    'است', 'هست', 'بود', 'شود', 'می', 'در', 'به', 'از', 'که', 'این', 'آن', 'با', 'را', 'برای',
+    'یا', 'چه', 'چطور', 'چقدر', 'چند', 'چنده', 'آیا', 'لطفا', 'سلام', 'وقت', 'بخیر',
+    'بفرمایید', 'ممنون', 'رو', 'داره', 'دارید', 'میشه', 'راجع', 'درباره', 'مورد', 'چیست',
+  ]);
+  const baseTokens = normalizedQuery
+    .toLowerCase()
+    .split(/[\s،,.;:!?()[\]{}"'«»\-_/\\]+/)
+    .filter((t) => (t.length >= 2 || /^[0-9]$/.test(t)) && !stopWords.has(t));
+
+  if (baseTokens.length === 0) return 0;
+  const chunkLower = normalizedChunk.toLowerCase();
+  const headingLower = normalizePersianKnowledgeText(headingContext).toLowerCase();
+
+  let matched = 0;
+  let headingMatched = 0;
+
+  for (const token of baseTokens) {
+    const synonyms = [token];
+    for (const group of PERSIAN_QUERY_SYNONYM_GROUPS) {
+      const normGroup = group.map((g) => normalizePersianKnowledgeText(g).toLowerCase());
+      if (normGroup.includes(token)) {
+        for (const g of normGroup) {
+          if (!synonyms.includes(g)) synonyms.push(g);
+        }
+      }
+    }
+
+    const tokenHit = synonyms.some((cand) => chunkLower.includes(cand));
+    if (tokenHit) {
+      matched += 1;
+    }
+    if (headingLower && synonyms.some((cand) => headingLower.includes(cand))) {
+      headingMatched += 1;
+    }
+  }
+
+  const baseRatio = matched / baseTokens.length;
+  const headingRatio = headingMatched / baseTokens.length;
+  return Math.min(1, baseRatio * 0.72 + headingRatio * 0.28);
+}
+
 
 // ============================================================================
 // Real Binary Validation & Format-Specific Text Extraction (Stage 2, 3, 5)
@@ -1292,9 +1363,11 @@ export async function retrieveTenantGroundedChunks(
     candidateChunks.map((c) => c.embeddingProvider ?? 'deterministic_hybrid_64d'),
   );
 
+  const expandedQuery = expandPersianConversationalQuery(normalizedQuery);
+
   for (const provider of distinctProviders) {
     const queryEmb = await generateConsistentEmbedding({
-      normalizedText: normalizedQuery,
+      normalizedText: expandedQuery || normalizedQuery,
       preferredProvider: provider,
       strictProvider: true,
       embedAdapter: input.embedAdapter,
@@ -1320,7 +1393,8 @@ export async function retrieveTenantGroundedChunks(
     const vecScore = cosineSimilarity(matchingQueryVec!, chunk.embedding);
     const lexScore = lexicalOverlapScore(
       normalizedQuery,
-      `${parentDoc.title} ${parentDoc.code} ${chunk.headingContext} ${chunk.normalizedContent}`,
+      `${parentDoc.title} ${parentDoc.code} ${parentDoc.authoritativeFor.join(' ')} ${chunk.headingContext} ${chunk.normalizedContent}`,
+      chunk.headingContext,
     );
 
     const combinedScore = Number(Math.min(0.99, lexScore * 0.68 + vecScore * 0.32).toFixed(4));
@@ -1344,5 +1418,17 @@ export async function retrieveTenantGroundedChunks(
   }
 
   scored.sort((a, b) => b.similarityScore - a.similarityScore);
-  return scored.slice(0, topK);
+
+  const deduplicated: RetrievedChunkMatch[] = [];
+  const seenChecksums = new Set<string>();
+  for (const match of scored) {
+    const dedupKey = match.chunk.checksumSha256 || match.chunk.id;
+    if (seenChecksums.has(dedupKey)) continue;
+    seenChecksums.add(dedupKey);
+    deduplicated.push(match);
+    if (deduplicated.length >= topK) break;
+  }
+
+  return deduplicated;
 }
+

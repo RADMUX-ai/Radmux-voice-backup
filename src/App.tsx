@@ -471,10 +471,37 @@ export default function App() {
     }
   }, []);
 
+  const routeKindRef = useRef(route.kind);
+  const businessSessionRef = useRef(businessSession);
   useEffect(() => {
-    void checkHealthEndpoint();
-    void loadOperatorNotifications(null);
+    routeKindRef.current = route.kind;
+  }, [route.kind]);
+  useEffect(() => {
+    businessSessionRef.current = businessSession;
+  }, [businessSession]);
 
+  useEffect(() => {
+    if (route.kind === 'admin_workspace') {
+      void checkHealthEndpoint();
+      if (activeIdToken) {
+        void loadOperatorNotifications(activeIdToken);
+      }
+      if (firebaseUser && !handshakeResult && !handshakeLoading) {
+        void runServerHandshakeForUser(firebaseUser);
+      }
+    }
+  }, [
+    route.kind,
+    activeIdToken,
+    firebaseUser,
+    handshakeResult,
+    handshakeLoading,
+    checkHealthEndpoint,
+    loadOperatorNotifications,
+    runServerHandshakeForUser,
+  ]);
+
+  useEffect(() => {
     const unsubscribe = subscribeToFirebaseAuthState((nextUser) => {
       setFirebaseUser(nextUser);
       setAuthInitialized(true);
@@ -482,9 +509,13 @@ export default function App() {
       if (nextUser) {
         void nextUser.getIdToken(false).then((tok) => {
           setActiveIdToken(tok);
-          void loadOperatorNotifications(tok);
+          if (routeKindRef.current === 'admin_workspace' || businessSessionRef.current) {
+            void loadOperatorNotifications(tok);
+          }
         });
-        void runServerHandshakeForUser(nextUser);
+        if (routeKindRef.current === 'admin_workspace' || businessSessionRef.current) {
+          void runServerHandshakeForUser(nextUser);
+        }
       } else {
         setActiveIdToken(null);
         setHandshakeResult(null);
@@ -497,7 +528,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [checkHealthEndpoint, runServerHandshakeForUser, loadOperatorNotifications]);
+  }, [runServerHandshakeForUser, loadOperatorNotifications]);
 
   const handleGoogleSignIn = async (preferRedirect: boolean) => {
     setAuthActionBusy(true);
@@ -694,7 +725,7 @@ export default function App() {
 
   // ---------------------------------------------------------------------------
   // ROUTE 4: APPLICATION B — CUSTOMER AI ASSISTANT (/portal/:tenantSlug/*)
-  // Strict Authorization Guard: Business session without customer session cannot enter
+  // Strict Authorization Guard: Unauthenticated visitors or Business sessions cannot enter
   // ---------------------------------------------------------------------------
   if (route.kind === 'portal_app') {
     if (businessSession && !customerSession) {
@@ -704,6 +735,17 @@ export default function App() {
           onEstablishCustomerSession={establishCustomerSession}
           onNavigate={navigate}
           accessDeniedNotice="دسترسی تفکیک‌شده: نشست فعلی متعلق به «مدیر/کارشناس کسب‌وکار» است و مجاز به ورود مستقیم به محیط مشتری بدون احراز هویت مشتری نیست."
+        />
+      );
+    }
+
+    if (!customerSession && !firebaseUser) {
+      return (
+        <CustomerLoginPage
+          tenantSlug={route.tenantSlug}
+          onEstablishCustomerSession={establishCustomerSession}
+          onNavigate={navigate}
+          accessDeniedNotice="برای دسترسی به دستیار هوشمند، مکالمه صوتی زنده و پرونده‌های پشتیبانی، لطفاً ابتدا وارد حساب کاربری خود شوید."
         />
       );
     }
@@ -724,7 +766,7 @@ export default function App() {
 
   // ---------------------------------------------------------------------------
   // ROUTE 5: APPLICATION A — BUSINESS WORKSPACE (/admin/*)
-  // Strict Authorization Guard: Customer session cannot access /admin/*
+  // Strict Authorization Guard: Customer session or unauthenticated visitor cannot access /admin/*
   // ---------------------------------------------------------------------------
   if (customerSession && !businessSession) {
     return (
@@ -740,6 +782,24 @@ export default function App() {
         authBusy={authActionBusy}
         errorMessage={null}
         accessDeniedNotice="دسترسی غیرمجاز (HTTP 403): حساب کاربری مشتریان مجوز دسترسی به پنل مدیریت کسب‌وکار (/admin) را ندارد."
+      />
+    );
+  }
+
+  if (!businessSession && !firebaseUser) {
+    return (
+      <BusinessLoginPage
+        emailInput={emailInput}
+        passwordInput={passwordInput}
+        onEmailChange={setEmailInput}
+        onPasswordChange={setPasswordInput}
+        onEmailPasswordSubmit={handleEmailPasswordSignIn}
+        onGoogleSignIn={() => handleGoogleSignIn(false)}
+        onEstablishBusinessSession={establishBusinessSession}
+        onNavigate={navigate}
+        authBusy={authActionBusy}
+        errorMessage={null}
+        accessDeniedNotice="برای ورود به مرکز کنترل کسب‌وکار، لطفاً با حساب سازمانی دارای عضویت فعال وارد شوید."
       />
     );
   }
@@ -855,12 +915,12 @@ export default function App() {
                 <div className="text-xs font-semibold text-[#F5F6F8] truncate">
                   {firebaseUser?.email ??
                     businessSession?.displayNameFa ??
-                    'مهندس پیام مرادی'}
+                    'کاربر احراز هویت‌شده'}
                 </div>
                 <div className="text-[11px] text-[#737A87] truncate">
                   {meSnapshot?.activeTenant?.role_name_fa ??
                     businessSession?.roleNameFa ??
-                    'مالک و مدیر ارشد کسب‌وکار'}
+                    'عضو فعال تیم'}
                 </div>
               </div>
             ) : null}

@@ -13,6 +13,8 @@
  *   in Firebase Custom Claims.
  */
 
+import rawAppletConfig from '../../firebase-applet-config.json';
+
 export interface ServerEnvironmentMap {
   readonly [key: string]: string | undefined;
 }
@@ -58,7 +60,12 @@ export function resolveFirebaseServerConfig(
   overrideEnv?: ServerEnvironmentMap,
 ): FirebaseServerConfig {
   const env = getServerEnv(overrideEnv);
-  const rawProjectId = (env.FIREBASE_PROJECT_ID ?? '').trim();
+  const appletProjectId =
+    overrideEnv === undefined
+      ? ((rawAppletConfig as { projectId?: string } | undefined)?.projectId ?? '').trim()
+      : '';
+  const rawProjectId =
+    (env.FIREBASE_PROJECT_ID ?? env.VITE_FIREBASE_PROJECT_ID ?? '').trim() || appletProjectId;
 
   if (!rawProjectId) {
     throw new FirebaseAuthConfigError(

@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import healthHandler, {type NodeRequestLike, type NodeResponseLike} from './api/health.ts';
@@ -8,6 +9,23 @@ import identityBootstrapHandler, {
 } from './api/v1/identity/bootstrap.ts';
 import identityMeHandler from './api/v1/identity/me.ts';
 import v1RouterHandler from './api/v1/router.ts';
+
+function ensureLocalFirebaseProjectEnv(): void {
+  if (process.env.FIREBASE_PROJECT_ID?.trim()) return;
+  try {
+    const configPath = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
+        projectId?: string;
+      };
+      if (parsed.projectId?.trim()) {
+        process.env.FIREBASE_PROJECT_ID = parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // Ignore read/parse errors; server handlers still fail closed if unconfigured
+  }
+}
 
 function radmuxLocalApiHealthPlugin(): Plugin {
   const attachMiddleware = (middlewares: {
@@ -47,6 +65,7 @@ function radmuxLocalApiHealthPlugin(): Plugin {
   return {
     name: 'radmux-local-api-health',
     configureServer(server) {
+      ensureLocalFirebaseProjectEnv();
       if (
         process.env.NODE_ENV !== 'production' &&
         process.env.RADMUX_ENABLE_V1_SANDBOX === undefined
@@ -56,6 +75,7 @@ function radmuxLocalApiHealthPlugin(): Plugin {
       attachMiddleware(server.middlewares);
     },
     configurePreviewServer(previewServer) {
+      ensureLocalFirebaseProjectEnv();
       attachMiddleware(previewServer.middlewares);
     },
   };
