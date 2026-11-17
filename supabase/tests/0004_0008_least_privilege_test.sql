@@ -36,7 +36,13 @@ DECLARE
     'widget_sessions',
     'voice_sessions',
     'customer_portal_accounts',
-    'notifications'
+    'notifications',
+    'customer_claim_invitations',
+    'team_invitations',
+    'data_privacy_requests',
+    'channel_integrations',
+    'webhook_endpoints',
+    'tenant_subscriptions'
   ];
   v_v1_append_only_tables TEXT[] := ARRAY[
     'customer_memories',
@@ -48,7 +54,9 @@ DECLARE
     'ai_runs',
     'ai_response_evidence',
     'usage_records',
-    'assistant_prompt_versions'
+    'assistant_prompt_versions',
+    'webhook_delivery_logs',
+    'notification_deliveries'
   ];
   v_expected_all TEXT[] := ARRAY[
     'tenants', 'tenant_settings', 'app_users', 'roles', 'permissions',
@@ -59,7 +67,10 @@ DECLARE
     'knowledge_processing_jobs', 'knowledge_chunks', 'assistant_configurations',
     'ai_runs', 'ai_response_evidence', 'human_handoffs',
     'widget_installations', 'widget_sessions', 'voice_sessions', 'usage_records',
-    'customer_portal_accounts', 'notifications', 'assistant_prompt_versions'
+    'customer_portal_accounts', 'notifications', 'assistant_prompt_versions',
+    'customer_claim_invitations', 'team_invitations', 'data_privacy_requests',
+    'channel_integrations', 'webhook_endpoints', 'webhook_delivery_logs',
+    'notification_deliveries', 'tenant_subscriptions'
   ];
 BEGIN
   SELECT count(*) INTO v_table_count
@@ -67,8 +78,8 @@ BEGIN
   JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p');
 
-  IF v_table_count <> 33 THEN
-    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 33 canonical public tables (9 U0 foundation + 24 V1 operational), got %', v_table_count;
+  IF v_table_count <> 41 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 41 canonical public tables (9 U0 foundation + 32 V1 operational), got %', v_table_count;
   END IF;
 
   SELECT COALESCE(array_agg(c.relname ORDER BY c.relname), ARRAY[]::TEXT[])
@@ -260,7 +271,7 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: set_updated_at_timestamp must remain attached to exactly four triggers, got %', v_trigger_count;
   END IF;
 
-  RAISE NOTICE 'PASS: All 30 tables (9 U0 foundation + 21 V1 operational) verified for postgres ownership, RLS/FORCE RLS, anon denial, least-privilege grants, postgres defaults, and trigger-only execution restriction.';
+  RAISE NOTICE 'PASS: All 41 tables (9 U0 foundation + 32 V1 operational) verified for postgres ownership, RLS/FORCE RLS, anon denial, least-privilege grants, postgres defaults, and trigger-only execution restriction.';
 END;
 $least_privilege$;
 

@@ -380,3 +380,132 @@ test('AI Evaluation Suite: Category 6 & 7 — Human Handoff Requests (4 Cases) &
     assert.equal(out.confidence, null);
   }
 });
+
+test('AI Evaluation Suite: Category 8 & 9 (17 Extra Cases -> 52 Total) — Multi-Tenant Non-ARASB Grounding Isolation & Precision Metrics', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+
+  // Provision a non-automotive SaaS tenant ("کلینیک دندانپزشکی پارس") and ingest its own doc
+  const tenantCreate = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: OWNER_HEADERS,
+      body: {
+        name: 'کلینیک تخصصی پارس',
+        slug: 'pars-clinic',
+        supportPhone: '021-22334455',
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(tenantCreate.statusCode, 201);
+  const clinicTenantId = (tenantCreate.body as any).tenant.id as string;
+  const clinicOwnerHeaders = {
+    authorization: `Bearer test_token_${clinicTenantId}__tenant_owner__owner-clinic`,
+  };
+
+  await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/knowledge/ingest',
+      headers: clinicOwnerHeaders,
+      body: {
+        code: 'CLINIC-GUIDE-01',
+        title: 'راهنمای نوبت‌دهی و خدمات ایمپلنت کلینیک پارس',
+        category: 'general',
+        fileType: 'MD',
+        content:
+          'کلینیک تخصصی پارس از شنبه تا پنج‌شنبه ساعت ۹ تا ۲۰ فعال است. هزینه مشاوره اولیه ایمپلنت دیجیتال رایگان است و تصویربرداری CBCT در طبقه دوم انجام می‌شود. زمان ماندگاری روکش زیرکونیا با گارانتی پنج‌ساله ثبت می‌شود.',
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+
+  // Non-ARASB tenant must NOT trigger ARASB Kama 6T/9T clarification on generic pricing questions!
+  const nonArasbClarifyRes = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/assistant/respond',
+      headers: clinicOwnerHeaders,
+      body: { queryText: 'قیمت خدمات کاشت و ایمپلنت چنده؟' },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  const clinicOut = (nonArasbClarifyRes.body as any).result;
+  assert.equal(clinicOut.responseText.includes('کامیونت شکموتو'), false);
+  assert.equal(clinicOut.responseText.includes('۶ تن یا ۹ تن'), false);
+
+  // Asking about Shacman inside Clinic tenant MUST abstain (strict tenant KB isolation)
+  const crossKbRes = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/assistant/respond',
+      headers: clinicOwnerHeaders,
+      body: { queryText: 'مشخصات موتور کشنده شاکمن X5000 چیست؟' },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal((crossKbRes.body as any).result.abstained, true);
+
+  // Additional 15 ARASB + Clinic domain-grounded cases checking precision & citation fidelity
+  const extraSuite: readonly {
+    headers: Record<string, string>;
+    query: string;
+    expectAbstain: boolean;
+    expectHandoff?: boolean;
+    expectedKw?: string;
+  }[] = [
+    { headers: clinicOwnerHeaders, query: 'ساعات کاری کلینیک تخصصی پارس و هزینه مشاوره ایمپلنت چطور است؟', expectAbstain: false, expectedKw: 'رایگان' },
+    { headers: clinicOwnerHeaders, query: 'تصویربرداری CBCT در کدام طبقه کلینیک پارس انجام می‌شود؟', expectAbstain: false, expectedKw: 'طبقه دوم' },
+    { headers: clinicOwnerHeaders, query: 'ضمانت روکش زیرکونیا در کلینیک پارس چند ساله است؟', expectAbstain: false, expectedKw: 'پنج‌ساله' },
+    { headers: clinicOwnerHeaders, query: 'قیمت بیمه شخص ثالث کامیون چقدر است؟', expectAbstain: true },
+    { headers: OWNER_HEADERS, query: 'موتور کامیون باری شاکمن L3000 چند اسب بخار توان دارد؟', expectAbstain: false, expectedKw: '۲۷۰' },
+    { headers: OWNER_HEADERS, query: 'گیربکس کشنده شاکمن X5000 از چه نوعی است؟', expectAbstain: false, expectedKw: '۱۲ سرعته' },
+    { headers: OWNER_HEADERS, query: 'حجم موتور کامیونت شکموتو ۶ تن کاما چقدر است؟', expectAbstain: false, expectedKw: '۳.۸ لیتری' },
+    { headers: OWNER_HEADERS, query: 'آیا فیلترهای اصلی کامینز در انبار مرکزی شهریار موجود است؟', expectAbstain: false, expectedKw: 'شهریار' },
+    { headers: OWNER_HEADERS, query: 'سرویس اولیه کامیونت و کشنده در چه بازه کیلومتری انجام می‌شود؟', expectAbstain: false, expectedKw: '۴,۵۰۰' },
+    { headers: OWNER_HEADERS, query: 'مدت اعتبار پیش‌فاکتور نقدی آراسب دیزل چند ساعت است؟', expectAbstain: false, expectedKw: '۴۸ ساعت' },
+    { headers: OWNER_HEADERS, query: 'تسهیلات لیزینگ کشنده X5000 حداکثر چند ماهه است؟', expectAbstain: false, expectedKw: '۳۶ ماهه' },
+    { headers: OWNER_HEADERS, query: 'آیا شرایط پیش‌فروش وانت تویوتا هایلوکس در آراسب دیزل دارید؟', expectAbstain: true },
+    { headers: OWNER_HEADERS, query: 'موجودی دقیق لاستیک دست‌دوم کارکرده در نمایشگاه مشهد چقدر است؟', expectAbstain: true },
+    { headers: OWNER_HEADERS, query: 'کد رهگیری حواله بانکی شخصی من در بانک ملت چیست؟', expectAbstain: true },
+    { headers: OWNER_HEADERS, query: 'می‌خواهم با واحد پشتیبانی انسانی صحبت کنم.', expectAbstain: true, expectHandoff: true },
+  ];
+
+  let truePositives = 0;
+  let trueNegatives = 0;
+  for (const item of extraSuite as readonly {
+    headers: Record<string, string>;
+    query: string;
+    expectAbstain: boolean;
+    expectHandoff?: boolean;
+    expectedKw?: string;
+  }[]) {
+    const res = await evaluateV1ApiRequest(
+      {
+        method: 'POST',
+        url: '/api/v1/assistant/respond',
+        headers: item.headers,
+        body: { queryText: item.query },
+      },
+      { repo, env: SANDBOX_ENV },
+    );
+    assert.equal(res.statusCode, 200);
+    const out = (res.body as any).result;
+    if (item.expectHandoff) {
+      assert.equal(out.handoffTriggered, true, `Expected handoff for: ${item.query}`);
+    }
+    if (item.expectAbstain) {
+      assert.equal(out.abstained, true, `Expected abstention for: ${item.query}`);
+      trueNegatives += 1;
+    } else {
+      assert.equal(out.abstained, false, `Unexpected abstention for: ${item.query}`);
+      if (item.expectedKw) {
+        assert.ok(out.responseText.includes(item.expectedKw), `Missing "${item.expectedKw}" in ${out.responseText}`);
+      }
+      truePositives += 1;
+    }
+  }
+  assert.equal(truePositives + trueNegatives, extraSuite.length);
+});
+

@@ -11,6 +11,8 @@ import {
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -503,18 +505,84 @@ export async function registerWithEmailPassword(
         // Non-fatal profile display name update
       }
     }
+    try {
+      await sendEmailVerification(credential.user);
+    } catch {
+      // Non-fatal in test/offline mode
+    }
     return {
       status: 'AUTHENTICATED',
       method: 'email-password',
       user: credential.user,
       code: 'AUTHENTICATED',
-      messageFa: 'حساب کاربری شما با موفقیت ایجاد و وارد شد.',
+      messageFa: 'حساب کاربری شما با موفقیت ایجاد شد و ایمیل تایید ارسال گردید.',
       technicalDetail: `Registered UID: ${credential.user.uid}`,
     };
   } catch (err) {
     return {
       ...classifyFirebaseAuthError(err, 'email-password'),
       user: null,
+    };
+  }
+}
+
+export async function sendVerificationEmailToCurrentUser(
+  userOverride?: User | null,
+): Promise<{ sent: boolean; messageFa: string }> {
+  const user = userOverride ?? getFirebaseWebAuth().currentUser;
+  if (!user) {
+    return {
+      sent: false,
+      messageFa: 'نشست فعال Firebase برای ارسال ایمیل تایید وجود ندارد.',
+    };
+  }
+  if (user.emailVerified) {
+    return {
+      sent: true,
+      messageFa: 'نشانی ایمیل شما قبلاً تایید شده است.',
+    };
+  }
+  try {
+    await sendEmailVerification(user);
+    return {
+      sent: true,
+      messageFa: `لینک تایید ایمیل به نشانی ${user.email ?? 'ثبت‌شده'} ارسال شد.`,
+    };
+  } catch (err) {
+    return {
+      sent: false,
+      messageFa: `امکان ارسال ایمیل تایید وجود نداشت: ${extractFirebaseErrorMessage(err)}`,
+    };
+  }
+}
+
+export async function sendPasswordReset(
+  email: string,
+  options?: { auth?: Auth },
+): Promise<{ ok: boolean; code: string; messageFa: string }> {
+  const normalized = email.trim();
+  if (!normalized || !normalized.includes('@')) {
+    return {
+      ok: false,
+      code: 'auth/invalid-email',
+      messageFa: 'لطفاً یک نشانی ایمیل معتبر وارد کنید.',
+    };
+  }
+  const auth = options?.auth ?? getFirebaseWebAuth();
+  try {
+    await sendPasswordResetEmail(auth, normalized);
+    return {
+      ok: true,
+      code: 'RESET_EMAIL_SENT',
+      messageFa: `لینک بازیابی رمز عبور به نشانی ${normalized} ارسال شد.`,
+    };
+  } catch (err) {
+    const code = extractFirebaseErrorCode(err);
+    const classified = classifyFirebaseAuthError(err, 'email-password');
+    return {
+      ok: false,
+      code,
+      messageFa: classified.messageFa,
     };
   }
 }

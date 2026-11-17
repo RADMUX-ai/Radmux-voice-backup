@@ -16,9 +16,11 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
+  requestV1PortalVoiceLiveToken,
   sendV1CustomerPortalVoiceTurn,
   startV1CustomerPortalVoiceSession,
   type PortalCallerSessionOptions,
+  type V1VoiceLiveTokenDto,
   type V1VoiceSessionDto,
 } from '../../lib/api/v1-client.ts';
 
@@ -50,6 +52,36 @@ export const LIVE_VOICE_STATE_LABELS_FA: Record<LiveVoiceConnectionState, string
   ended: 'تماس پایان یافت',
   unconfigured: 'سرویس تنظیم نشده',
 };
+
+const AUDIO_WORKLET_PROCESSOR_CODE = `
+class RadmuxPcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buffer = new Float32Array(2048);
+    this._offset = 0;
+  }
+  process(inputs) {
+    const input = inputs && inputs[0];
+    if (!input || !input[0]) return true;
+    const channel = input[0];
+    let sumSq = 0;
+    for (let i = 0; i < channel.length; i += 1) {
+      const s = channel[i];
+      sumSq += s * s;
+      this._buffer[this._offset] = s;
+      this._offset += 1;
+      if (this._offset >= this._buffer.length) {
+        const rms = Math.sqrt(sumSq / Math.max(1, channel.length));
+        const copy = this._buffer.slice(0);
+        this.port.postMessage({ pcm: copy.buffer, rms, sampleRate }, [copy.buffer]);
+        this._offset = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('radmux-pcm-capture', RadmuxPcmCaptureProcessor);
+`;
 
 function downsampleSamplesTo16kHz(samples: Float32Array, sourceRate: number): Float32Array {
   if (!Number.isFinite(sourceRate) || sourceRate <= 0 || sourceRate === 16000) {
@@ -151,8 +183,11 @@ export function CustomerLiveVoicePage(props: {
     activeSession && activeSession.status === 'active' ? 'listening' : 'idle',
   );
   const [micPermission, setMicPermission] = useState<'prompt' | 'granted' | 'denied'>('prompt');
+  const [captureEngine, setCaptureEngine] = useState<'audioworklet' | 'scriptprocessor' | 'none'>('none');
+  const [liveTokenInfo, setLiveTokenInfo] = useState<V1VoiceLiveTokenDto | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [speakerEnabled, setSpeakerEnabled] = useState<boolean>(true);
+  const [vadAutoSend, setVadAutoSend] = useState<boolean>(false);
   const [audioLevel, setAudioLevel] = useState<number>(0);
   const [spokenDraft, setSpokenDraft] = useState<string>('');
   const [interimSpeechText, setInterimSpeechText] = useState<string>('');
@@ -165,6 +200,8 @@ export function CustomerLiveVoicePage(props: {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const workletBlobUrlRef = useRef<string | null>(null);
   const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
   const muteSinkGainRef = useRef<GainNode | null>(null);
   const activePlaybackSourceRef = useRef<AudioBufferSourceNode | null>(null);
@@ -172,6 +209,13 @@ export function CustomerLiveVoicePage(props: {
   const capturedSamplesRef = useRef<Float32Array[]>([]);
   const speechRecognitionRef = useRef<any>(null);
   const isMutedRef = useRef<boolean>(false);
+  const vadAutoSendRef = useRef<boolean>(false);
+  const lastSpeechDetectedAtRef = useRef<number>(0);
+  const callStartedAtMsRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    vadAutoSendRef.current = vadAutoSend;
+  }, [vadAutoSend]);
 
   const stopActiveAiAudioPlayback = useCallback((markInterrupted = false) => {
     if (activePlaybackSourceRef.current) {
@@ -201,6 +245,23 @@ export function CustomerLiveVoicePage(props: {
     if (animFrameRef.current !== null) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
+    }
+    if (workletNodeRef.current) {
+      try {
+        workletNodeRef.current.port.onmessage = null;
+        workletNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      workletNodeRef.current = null;
+    }
+    if (workletBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(workletBlobUrlRef.current);
+      } catch {
+        // Ignore
+      }
+      workletBlobUrlRef.current = null;
     }
     if (processorNodeRef.current) {
       try {
@@ -232,8 +293,10 @@ export function CustomerLiveVoicePage(props: {
       mediaStreamRef.current = null;
     }
     capturedSamplesRef.current = [];
+    lastSpeechDetectedAtRef.current = 0;
     setCapturedSampleCount(0);
     setAudioLevel(0);
+    setCaptureEngine('none');
   }, [stopActiveAiAudioPlayback]);
 
   useEffect(() => {
@@ -256,9 +319,14 @@ export function CustomerLiveVoicePage(props: {
     ) {
       return;
     }
+    if (!callStartedAtMsRef.current) {
+      callStartedAtMsRef.current = Date.now();
+    }
     const timer = window.setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
-    }, 1000);
+      if (callStartedAtMsRef.current) {
+        setElapsedSeconds(Math.max(0, Math.floor((Date.now() - callStartedAtMsRef.current) / 1000)));
+      }
+    }, 500);
     return () => window.clearInterval(timer);
   }, [voiceState]);
 
@@ -275,7 +343,8 @@ export function CustomerLiveVoicePage(props: {
       if (base64Wav && typeof window !== 'undefined') {
         try {
           const AudioCtx =
-            window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
           if (AudioCtx) {
             if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
               audioContextRef.current = new AudioCtx();
@@ -342,6 +411,18 @@ export function CustomerLiveVoicePage(props: {
     [speakerEnabled, stopActiveAiAudioPlayback],
   );
 
+  const appendPcmFrame = useCallback((samples: Float32Array, sourceRate: number, rms: number) => {
+    if (isMutedRef.current || activePlaybackSourceRef.current) return;
+    if (rms < 0.008) return;
+    lastSpeechDetectedAtRef.current = Date.now();
+    const pcm16k = downsampleSamplesTo16kHz(samples, sourceRate);
+    const currentTotal = capturedSamplesRef.current.reduce((s, c) => s + c.length, 0);
+    if (currentTotal + pcm16k.length <= 480000) {
+      capturedSamplesRef.current.push(pcm16k);
+      setCapturedSampleCount(currentTotal + pcm16k.length);
+    }
+  }, []);
+
   const startMicrophoneStreamAndMonitor = useCallback(async (): Promise<boolean> => {
     setVoiceState('requesting_mic');
     setErrorBanner(null);
@@ -353,7 +434,7 @@ export function CustomerLiveVoicePage(props: {
     ) {
       setMicPermission('denied');
       setErrorBanner(
-        'مرورگر فعلی از دسترسی مستقیم به میکروفن (WebAudio / getUserMedia) پشتیبانی نمی‌کند. می‌توانید جملات خود را در کادر صوتی زیر وارد کنید.',
+        'مرورگر فعلی از دسترسی مستقیم به میکروفن (AudioWorklet / getUserMedia) پشتیبانی نمی‌کند. می‌توانید جملات خود را در کادر صوتی زیر وارد کنید.',
       );
       return false;
     }
@@ -386,34 +467,50 @@ export function CustomerLiveVoicePage(props: {
         source.connect(analyser);
         analyserRef.current = analyser;
 
-        // Capture real 16kHz PCM audio frames into capturedSamplesRef when speech energy is detected
-        if (typeof ctx.createScriptProcessor === 'function') {
+        const muteSink = ctx.createGain();
+        muteSink.gain.value = 0;
+        muteSink.connect(ctx.destination);
+        muteSinkGainRef.current = muteSink;
+
+        let workletInitialized = false;
+        if (typeof AudioWorkletNode !== 'undefined' && ctx.audioWorklet) {
+          try {
+            const blob = new Blob([AUDIO_WORKLET_PROCESSOR_CODE], {
+              type: 'application/javascript',
+            });
+            const blobUrl = URL.createObjectURL(blob);
+            workletBlobUrlRef.current = blobUrl;
+            await ctx.audioWorklet.addModule(blobUrl);
+            const workletNode = new AudioWorkletNode(ctx, 'radmux-pcm-capture');
+            workletNode.port.onmessage = (ev: MessageEvent<{ pcm: ArrayBuffer; rms: number; sampleRate: number }>) => {
+              const floatSamples = new Float32Array(ev.data.pcm);
+              appendPcmFrame(floatSamples, ev.data.sampleRate || ctx.sampleRate, ev.data.rms);
+            };
+            source.connect(workletNode);
+            workletNode.connect(muteSink);
+            workletNodeRef.current = workletNode;
+            setCaptureEngine('audioworklet');
+            workletInitialized = true;
+          } catch {
+            workletInitialized = false;
+          }
+        }
+
+        if (!workletInitialized && typeof ctx.createScriptProcessor === 'function') {
           const processor = ctx.createScriptProcessor(4096, 1, 1);
-          const muteSink = ctx.createGain();
-          muteSink.gain.value = 0;
           source.connect(processor);
           processor.connect(muteSink);
-          muteSink.connect(ctx.destination);
           processorNodeRef.current = processor;
-          muteSinkGainRef.current = muteSink;
+          setCaptureEngine('scriptprocessor');
 
           processor.onaudioprocess = (audioEvent) => {
-            if (isMutedRef.current || activePlaybackSourceRef.current) return;
             const channel = audioEvent.inputBuffer.getChannelData(0);
             let sumSquares = 0;
             for (let i = 0; i < channel.length; i += 1) {
               sumSquares += channel[i] * channel[i];
             }
             const rms = Math.sqrt(sumSquares / Math.max(1, channel.length));
-            if (rms < 0.008) return;
-
-            const pcm16k = downsampleSamplesTo16kHz(channel, ctx.sampleRate);
-            const currentTotal = capturedSamplesRef.current.reduce((s, c) => s + c.length, 0);
-            // Cap buffer at ~30 seconds of 16kHz mono audio (480,000 samples)
-            if (currentTotal + pcm16k.length <= 480000) {
-              capturedSamplesRef.current.push(pcm16k);
-              setCapturedSampleCount(currentTotal + pcm16k.length);
-            }
+            appendPcmFrame(channel, ctx.sampleRate, rms);
           };
         }
 
@@ -428,7 +525,6 @@ export function CustomerLiveVoicePage(props: {
           const avg = sum / dataArray.length / 255;
           setAudioLevel(avg);
 
-          // Real-time Barge-in detection: if user speaks loudly while AI is speaking, interrupt AI playback
           if (avg > 0.35 && activePlaybackSourceRef.current) {
             stopActiveAiAudioPlayback(true);
           }
@@ -437,7 +533,6 @@ export function CustomerLiveVoicePage(props: {
         animFrameRef.current = requestAnimationFrame(updateMeter);
       }
 
-      // Initialize browser Persian SpeechRecognition if supported
       const SpeechRec =
         (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any })
           .SpeechRecognition ||
@@ -473,7 +568,7 @@ export function CustomerLiveVoicePage(props: {
           recognition.start();
           speechRecognitionRef.current = recognition;
         } catch {
-          // SpeechRecognition is optional enhancement over raw audio capture
+          // SpeechRecognition is optional enhancement over AudioWorklet capture
         }
       }
 
@@ -485,11 +580,12 @@ export function CustomerLiveVoicePage(props: {
       );
       return false;
     }
-  }, [stopActiveAiAudioPlayback]);
+  }, [appendPcmFrame, stopActiveAiAudioPlayback]);
 
   const handleStartLiveVoiceCall = async () => {
     setErrorBanner(null);
     setElapsedSeconds(0);
+    callStartedAtMsRef.current = Date.now();
     await startMicrophoneStreamAndMonitor();
 
     setVoiceState('connecting');
@@ -499,6 +595,14 @@ export function CustomerLiveVoicePage(props: {
         connectionMode: 'live_webrtc',
       });
       onSessionUpdated(created);
+
+      try {
+        const tokenPayload = await requestV1PortalVoiceLiveToken(created.id, callerOptions);
+        setLiveTokenInfo(tokenPayload);
+      } catch {
+        // Non-blocking fallback if ephemeral token endpoint unavailable
+      }
+
       setVoiceState('connected');
 
       const openingTurn = created.transcript[created.transcript.length - 1];
@@ -508,6 +612,7 @@ export function CustomerLiveVoicePage(props: {
         setVoiceState('listening');
       }
     } catch (err) {
+      callStartedAtMsRef.current = null;
       setVoiceState('disconnected');
       setErrorBanner(
         err instanceof Error ? err.message : 'خطا در برقراری نشست صوتی زنده با سرور.',
@@ -515,59 +620,88 @@ export function CustomerLiveVoicePage(props: {
     }
   };
 
-  const handleSendVoiceUtterance = async (e?: FormEvent, overrideText?: string) => {
-    if (e) e.preventDefault();
-    if (!activeSession || activeSession.status !== 'active') return;
+  const handleSendVoiceUtterance = useCallback(
+    async (e?: FormEvent, overrideText?: string) => {
+      if (e) e.preventDefault();
+      if (!activeSession || activeSession.status !== 'active') return;
 
-    const textToSend = (overrideText ?? spokenDraft ?? interimSpeechText).trim();
-    if (!textToSend && capturedSamplesRef.current.length === 0) return;
+      const textToSend = (overrideText ?? spokenDraft ?? interimSpeechText).trim();
+      if (!textToSend && capturedSamplesRef.current.length === 0) return;
 
-    const interruptedPrev = wasInterrupted || voiceState === 'speaking';
-    if (voiceState === 'speaking') {
-      stopActiveAiAudioPlayback(true);
-    }
-
-    setSpokenDraft('');
-    setInterimSpeechText('');
-    setWasInterrupted(false);
-    setVoiceState('processing');
-    setErrorBanner(null);
-
-    try {
-      let audioBase64: string | undefined;
-      if (capturedSamplesRef.current.length > 0) {
-        const merged = concatFloat32Chunks(capturedSamplesRef.current);
-        audioBase64 = encodePcm16SamplesToWavBase64(merged, 16000);
-        capturedSamplesRef.current = [];
-        setCapturedSampleCount(0);
+      const interruptedPrev = wasInterrupted || voiceState === 'speaking';
+      if (voiceState === 'speaking') {
+        stopActiveAiAudioPlayback(true);
       }
 
-      const res = await sendV1CustomerPortalVoiceTurn(
-        {
-          sessionId: activeSession.id,
-          spokenText: textToSend,
-          audioBase64,
-          audioMimeType: audioBase64 ? 'audio/wav' : undefined,
-          interrupted: interruptedPrev,
-        },
-        callerOptions,
-      );
+      setSpokenDraft('');
+      setInterimSpeechText('');
+      setWasInterrupted(false);
+      lastSpeechDetectedAtRef.current = 0;
+      setVoiceState('processing');
+      setErrorBanner(null);
 
-      onSessionUpdated(res.session);
-      const lastAiEntry = [...res.session.transcript]
-        .reverse()
-        .find((entry) => entry.speaker === 'ai_voice');
-      await playAiWavResponse(
-        res.audioOutputBase64Wav ?? lastAiEntry?.audioBase64Wav,
-        res.aiTurn?.responseText ?? lastAiEntry?.text ?? '',
-      );
-    } catch (err) {
-      setVoiceState('disconnected');
-      setErrorBanner(
-        err instanceof Error ? err.message : 'خطا در ارسال و پردازش نوبت صوتی.',
-      );
-    }
-  };
+      try {
+        let audioBase64: string | undefined;
+        if (capturedSamplesRef.current.length > 0) {
+          const merged = concatFloat32Chunks(capturedSamplesRef.current);
+          audioBase64 = encodePcm16SamplesToWavBase64(merged, 16000);
+          capturedSamplesRef.current = [];
+          setCapturedSampleCount(0);
+        }
+
+        const res = await sendV1CustomerPortalVoiceTurn(
+          {
+            sessionId: activeSession.id,
+            spokenText: textToSend,
+            audioBase64,
+            audioMimeType: audioBase64 ? 'audio/wav' : undefined,
+            interrupted: interruptedPrev,
+          },
+          callerOptions,
+        );
+
+        onSessionUpdated(res.session);
+        const lastAiEntry = [...res.session.transcript]
+          .reverse()
+          .find((entry) => entry.speaker === 'ai_voice');
+        await playAiWavResponse(
+          res.audioOutputBase64Wav ?? lastAiEntry?.audioBase64Wav,
+          res.aiTurn?.responseText ?? lastAiEntry?.text ?? '',
+        );
+      } catch (err) {
+        setVoiceState('disconnected');
+        setErrorBanner(
+          err instanceof Error ? err.message : 'خطا در ارسال و پردازش نوبت صوتی.',
+        );
+      }
+    },
+    [
+      activeSession,
+      callerOptions,
+      interimSpeechText,
+      onSessionUpdated,
+      playAiWavResponse,
+      spokenDraft,
+      stopActiveAiAudioPlayback,
+      voiceState,
+      wasInterrupted,
+    ],
+  );
+
+  useEffect(() => {
+    if (!vadAutoSend || voiceState !== 'listening') return;
+    const interval = window.setInterval(() => {
+      if (
+        vadAutoSendRef.current &&
+        capturedSamplesRef.current.length > 0 &&
+        lastSpeechDetectedAtRef.current > 0 &&
+        Date.now() - lastSpeechDetectedAtRef.current > 1400
+      ) {
+        void handleSendVoiceUtterance();
+      }
+    }, 350);
+    return () => window.clearInterval(interval);
+  }, [vadAutoSend, voiceState, handleSendVoiceUtterance]);
 
   const handleToggleMute = () => {
     const nextMuted = !isMuted;
@@ -582,6 +716,7 @@ export function CustomerLiveVoicePage(props: {
 
   const handleEndCall = async () => {
     teardownMicrophoneAndAudio();
+    callStartedAtMsRef.current = null;
     if (activeSession && activeSession.status === 'active') {
       try {
         const res = await sendV1CustomerPortalVoiceTurn(
@@ -643,9 +778,14 @@ export function CustomerLiveVoicePage(props: {
             </div>
             <p className="text-[11px] text-[#737A87] mt-0.5">
               حساب مشتری: {customerName} · زمان مکالمه:{' '}
-              <span className="font-mono" dir="ltr">
+              <span className="font-mono tabular-nums" dir="ltr">
                 {formattedDuration}
               </span>
+              {liveTokenInfo ? (
+                <span className="mr-2 text-[#60A5FA]" dir="ltr">
+                  · {liveTokenInfo.mode === 'gemini_live_ephemeral' ? 'Gemini Live Ephemeral' : 'Server Relay 16kHz'}
+                </span>
+              ) : null}
             </p>
           </div>
         </div>
@@ -690,6 +830,22 @@ export function CustomerLiveVoicePage(props: {
           </div>
         ) : null}
 
+        {liveTokenInfo ? (
+          <div
+            data-testid="live-voice-transport-banner"
+            className="w-full rounded-xl border border-white/[0.08] bg-[#101216] px-4 py-2.5 text-[11px] text-[#A2A7B2] flex flex-wrap items-center justify-between gap-2 text-right"
+          >
+            <span>{liveTokenInfo.diagnosticReasonFa}</span>
+            <span dir="ltr" className="font-mono text-[#60A5FA]">
+              {captureEngine === 'audioworklet'
+                ? 'AudioWorklet 16kHz PCM'
+                : captureEngine === 'scriptprocessor'
+                  ? 'ScriptProcessor Fallback'
+                  : 'Text/Voice Relay'}
+            </span>
+          </div>
+        ) : null}
+
         {/* Central Reactive Voice Orb */}
         <div className="relative flex items-center justify-center py-4">
           <div
@@ -708,7 +864,7 @@ export function CustomerLiveVoicePage(props: {
           >
             <div className="w-24 h-24 rounded-full bg-[#171A20] border border-white/[0.12] flex flex-col items-center justify-center gap-1">
               {voiceState === 'speaking' ? (
-                <Volume2 className="w-8 h-8 text-emerald-400 animate-pulse" />
+                <Volume2 className="w-8 h-8 text-emerald-400" />
               ) : isCallActive && !isMuted ? (
                 <Mic className="w-8 h-8 text-[#3B82F6]" />
               ) : isMuted ? (
@@ -729,10 +885,10 @@ export function CustomerLiveVoicePage(props: {
           </h2>
           <p className="text-xs text-[#A2A7B2] max-w-md mx-auto leading-relaxed">
             {!isCallActive
-              ? 'با فشردن دکمه «شروع مکالمه صوتی»، میکروفن شما فعال شده و می‌توانید به صورت زنده و طبیعی به زبان فارسی با دستیار هوشمند گفتگو کنید.'
+              ? 'با فشردن دکمه «شروع مکالمه صوتی»، میکروفن شما با موتور AudioWorklet فعال شده و می‌توانید به صورت زنده و طبیعی به زبان فارسی با دستیار هوشمند گفتگو کنید.'
               : voiceState === 'speaking'
                 ? 'دستیار در حال پاسخگویی صوتی است. هر زمان که صحبت کنید یا دکمه «قطع صحبت دستیار» را بزنید، پخش صوتی متوقف شده و نوبت به شما می‌رسد.'
-                : 'سؤال خود را درباره محصولات، قیمت روز، شرایط اقساطی یا گارانتی مطرح کنید.'}
+                : 'سؤال خود را درباره محصولات، خدمات، شرایط فروش یا پشتیبانی مطرح کنید.'}
           </p>
         </div>
 
@@ -751,7 +907,7 @@ export function CustomerLiveVoicePage(props: {
           </div>
         ) : (
           <div className="w-full space-y-4">
-            <div className="flex flex-wrap items-center justify-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 data-testid="voice-mute-toggle-btn"
@@ -798,6 +954,19 @@ export function CustomerLiveVoicePage(props: {
 
               <button
                 type="button"
+                data-testid="voice-vad-toggle-btn"
+                onClick={() => setVadAutoSend((v) => !v)}
+                className={`px-3 py-2.5 rounded-xl border text-xs transition-colors cursor-pointer ${
+                  vadAutoSend
+                    ? 'bg-[#2563EB]/20 border-[#3B82F6]/40 text-sky-300'
+                    : 'bg-[#171A20] border-white/[0.10] text-[#A2A7B2]'
+                }`}
+              >
+                {vadAutoSend ? 'ارسال خودکار با سکوت: روشن' : 'ارسال دستی / سکوت: خاموش'}
+              </button>
+
+              <button
+                type="button"
                 data-testid="end-live-voice-call-btn"
                 onClick={() => void handleEndCall()}
                 className="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-medium transition-colors cursor-pointer flex items-center gap-2"
@@ -807,9 +976,8 @@ export function CustomerLiveVoicePage(props: {
               </button>
             </div>
 
-            {/* Live Utterance / Speech Input Bar */}
             {capturedSampleCount > 0 ? (
-              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-300">
+              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-300 tabular-nums">
                 <span>
                   صوت دریافتی میکروفن آماده ارسال ({(capturedSampleCount / 16000).toFixed(1)} ثانیه، ۱۶kHz PCM)
                 </span>

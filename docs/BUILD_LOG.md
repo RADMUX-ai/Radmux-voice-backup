@@ -363,3 +363,27 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
 - Added root `vercel.json` with `git.deploymentEnabled=false` at commit `a70a396a164d11fb7b60ea0c773dc53274a63246`. This disables automatic Git deployments on every branch while preserving GitHub main synchronization. A manual Preview deployment can be created later after owner-selected commercial hosting and Preview-only secret setup.
 - The latest deployment aliases remain assigned; the connected Vercel tools exposed no delete-alias/delete-deployment action. No claim is made that the aliases were removed.
 - Project remains paused. Do not unpause, promote, deploy Production, disable SSO, or expose private env vars. Verify that the new `vercel.json` prevents further automatic builds before continuing.
+
+---
+
+## Entry 021 — Ultimate Project Completion Directive: Multi-Tenant SaaS, 9-Role RBAC, Real-Time Voice, GDPR Privacy & Dual-Portal Hardening (`2026-11-17`)
+
+- **Scope Executed:** Completed backend, SQL migration/test contracts, AI/RAG engine enhancements, Website Widget updates, Business Workspace (`Application A`), and Customer Portal + Live Voice (`Application B`) across Phases 1–6 while strictly preserving **ADR-0002** (zero Firestore usage; Supabase/PostgreSQL canonical persistence, Firebase strictly for Authentication) and the **CI Hash Lock Guard** (`package.json` and `bun.lock` untouched; zero `bun install` runs).
+- **SQL Migrations & Contracts Added:**
+  - `supabase/migrations/20261115020000_v1_customer_portal_notifications_prompt_versions.sql`
+  - `supabase/migrations/20261117000000_v1_multitenancy_channels_webhooks_privacy_billing_storage.sql` (adding tenant billing/subscriptions, team invitations, 9 canonical RBAC roles, channel integrations, webhook endpoints & delivery logs, privacy/GDPR consents & export/deletion requests, and private knowledge/voice storage bucket RLS).
+  - Least-privilege static & SQL contract tests (`supabase/tests/0004_0008_least_privilege.test.ts`, `supabase/tests/0009_v1_domain_security_and_rls_test.sql`).
+- **Backend (`server/v1/*`, `api/v1/events/stream.ts`, `vite.config.ts`) Implemented:**
+  - Dynamic multi-tenant discovery (`/api/v1/public/tenants`, `/api/v1/tenants`) & strict server-side `x-radmux-role` rejection (role derived solely from verified membership records).
+  - Full 9-role RBAC permission matrix + SHA-256 single-use Team Invitations (`/api/v1/team/invitations`).
+  - Bulk operations for conversations & tickets, CRM duplicate scan, knowledge archive/soft-delete lifecycle & semantic retrieval (`/api/v1/knowledge/retrieve`), real analytics overview (`/api/v1/analytics/overview`), channel integrations, HMAC-SHA256 webhooks with one-time signing secret exposure, subscription/quota enforcement (`402`), GDPR privacy consents/data export/deletion queue + redaction, SSE real-time stream (`/api/v1/events/stream`), and Live Voice ephemeral session token/capability endpoint (`/api/v1/portal/voice/live-token`).
+- **Frontend (`src/**`, `public/widget/radmux-loader.js`) Implemented & Verified:**
+  - Multi-tenant switcher + "ایجاد مستأجر جدید" modal in `OverviewSection.tsx`; dynamic tenant branding in `App.tsx`, `ChannelsSection.tsx`, `WebsiteWidgetSection.tsx`, `CustomerPortalView.tsx`, and `public/widget/radmux-loader.js`.
+  - Complete `AnalyticsSection` (real metrics, channel breakdown, citations, daily series, UTF-8 BOM CSV export), `TeamSection` (all 9 roles + one-time invite tokens), `IntegrationsSection` (channels, webhooks + HMAC delivery logs), `WorkspaceSettingsSection` (Billing & Quota plans + GDPR Privacy Requests review queue), and `KnowledgeBaseSection` (RAG retrieval test panel + archive/soft-delete lifecycle).
+  - Customer Portal (`CustomerPortalView.tsx`) email-verification banner + resend, `.md` transcript export, `recordingConsent` toggle, `.json` personal data export, deletion request modal; Live Voice (`CustomerLiveVoicePage.tsx`) `AudioWorkletNode` (`radmux-pcm-capture`, 16kHz PCM + RMS + `ScriptProcessorNode` fallback), drift-free call timer, and optional VAD silence auto-send.
+  - DEV-only (`import.meta.env.DEV`) sandbox entry buttons added in `BusinessLoginPage.tsx` and `CustomerLoginPage.tsx` so local evaluation runs cleanly without touching production fail-closed auth.
+- **Blocked Live Cloud Checks (Environment Prerequisites Missing in Container):**
+  - **BLOCKED:** Live Supabase SQL migration push (`20261115020000`, `20261117000000`) & live RLS/pgvector verification (`RADMUX_LIVE_SUPABASE_TEST=true` skipped; no Supabase CLI token or `SUPABASE_SERVICE_ROLE_KEY` / PostgreSQL credentials in container).
+  - **BLOCKED:** Live Firebase Admin custom-claim provisioning & live ID token verification (`FIREBASE_CLIENT_EMAIL` / `FIREBASE_PRIVATE_KEY` absent).
+  - **BLOCKED:** Live Gemini API / Gemini Live bidirectional WebSocket audio roundtrip (`GEMINI_API_KEY` absent or placeholder `"MY_GEMINI_API_KEY"`).
+  - **BLOCKED:** Live Vercel preview/production deployment (per Entry 020 governance & missing live Vercel tokens).

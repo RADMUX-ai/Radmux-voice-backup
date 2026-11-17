@@ -82,6 +82,8 @@ import {
 import {
   fetchV1OperatorNotifications,
   markV1OperatorNotificationReadApi,
+  setActiveV1TenantContext,
+  subscribeV1RealtimeStream,
   type V1NotificationDto,
 } from './lib/api/v1-client.ts';
 import { PageTransition } from './design-system/components/Primitives.tsx';
@@ -284,8 +286,16 @@ export default function App() {
 
   const [emailInput, setEmailInput] = useState<string>('');
   const [passwordInput, setPasswordInput] = useState<string>('');
-  const [tenantSlugFilter, setTenantSlugFilter] = useState<string>('arasb-diesel');
-  const tenantSlugFilterRef = useRef<string>('arasb-diesel');
+  const [tenantSlugFilter, setTenantSlugFilter] = useState<string>(() => {
+    const stored = readStoredSession<AuthorizedBusinessSession>(BUSINESS_SESSION_STORAGE_KEY);
+    if (stored?.tenantSlug) {
+      setActiveV1TenantContext({ tenantId: stored.tenantId, tenantSlug: stored.tenantSlug });
+      return stored.tenantSlug;
+    }
+    return 'arasb-diesel';
+  });
+  const [tenantEpoch, setTenantEpoch] = useState<number>(0);
+  const tenantSlugFilterRef = useRef<string>(tenantSlugFilter);
 
   const [providerProbe, setProviderProbe] =
     useState<FirebaseLiveProviderProbeResult | null>(null);
@@ -315,7 +325,11 @@ export default function App() {
 
   useEffect(() => {
     tenantSlugFilterRef.current = tenantSlugFilter;
-  }, [tenantSlugFilter]);
+    setActiveV1TenantContext({
+      tenantId: businessSession?.tenantId,
+      tenantSlug: tenantSlugFilter,
+    });
+  }, [tenantSlugFilter, businessSession?.tenantId]);
 
   const establishBusinessSession = useCallback((sess: AuthorizedBusinessSession) => {
     // Clear any customer session to maintain strict dual-application separation
@@ -323,6 +337,12 @@ export default function App() {
     writeStoredSession(CUSTOMER_SESSION_STORAGE_KEY, null);
     setBusinessSession(sess);
     writeStoredSession(BUSINESS_SESSION_STORAGE_KEY, sess);
+    setTenantSlugFilter(sess.tenantSlug || 'arasb-diesel');
+    setActiveV1TenantContext({
+      tenantId: sess.tenantId,
+      tenantSlug: sess.tenantSlug || 'arasb-diesel',
+    });
+    setTenantEpoch((prev) => prev + 1);
   }, []);
 
   const establishCustomerSession = useCallback((sess: AuthorizedCustomerSession) => {
@@ -332,6 +352,30 @@ export default function App() {
     setCustomerSession(sess);
     writeStoredSession(CUSTOMER_SESSION_STORAGE_KEY, sess);
   }, []);
+
+  const handleWorkspaceTenantChanged = useCallback(
+    (nextTenant: { id: string; slug: string; name: string }) => {
+      setTenantSlugFilter(nextTenant.slug);
+      setActiveV1TenantContext({
+        tenantId: nextTenant.id,
+        tenantSlug: nextTenant.slug,
+      });
+      setBusinessSession((prev) => {
+        if (!prev) return prev;
+        const updated: AuthorizedBusinessSession = {
+          ...prev,
+          tenantId: nextTenant.id,
+          tenantSlug: nextTenant.slug,
+          tenantNameFa: nextTenant.name,
+        };
+        writeStoredSession(BUSINESS_SESSION_STORAGE_KEY, updated);
+        return updated;
+      });
+      setTenantEpoch((prev) => prev + 1);
+      void loadOperatorNotifications(activeIdToken);
+    },
+    [activeIdToken],
+  );
 
   const checkHealthEndpoint = useCallback(async () => {
     setHealthState((prev) => ({
@@ -483,7 +527,7 @@ export default function App() {
   useEffect(() => {
     if (route.kind === 'admin_workspace') {
       void checkHealthEndpoint();
-      if (activeIdToken) {
+      if (activeIdToken || businessSession) {
         void loadOperatorNotifications(activeIdToken);
       }
       if (firebaseUser && !handshakeResult && !handshakeLoading) {
@@ -493,6 +537,8 @@ export default function App() {
   }, [
     route.kind,
     activeIdToken,
+    businessSession,
+    tenantEpoch,
     firebaseUser,
     handshakeResult,
     handshakeLoading,
@@ -500,6 +546,25 @@ export default function App() {
     loadOperatorNotifications,
     runServerHandshakeForUser,
   ]);
+
+  useEffect(() => {
+    if (route.kind !== 'admin_workspace' || (!activeIdToken && !businessSession)) {
+      return;
+    }
+    return subscribeV1RealtimeStream({
+      scope: 'operator',
+      idToken: activeIdToken,
+      onEvent: (ev) => {
+        if (
+          ev.event === 'notification.created' ||
+          ev.event.startsWith('conversation.') ||
+          ev.event.startsWith('ticket.')
+        ) {
+          void loadOperatorNotifications(activeIdToken);
+        }
+      },
+    });
+  }, [route.kind, activeIdToken, businessSession, tenantSlugFilter, loadOperatorNotifications]);
 
   useEffect(() => {
     const unsubscribe = subscribeToFirebaseAuthState((nextUser) => {
@@ -671,6 +736,7 @@ export default function App() {
     return (
       <RoleGatewayPage
         tenantSlug={tenantSlugFilter}
+        onSelectTenantSlug={setTenantSlugFilter}
         onNavigate={navigate}
       />
     );
@@ -682,6 +748,7 @@ export default function App() {
   if (route.kind === 'admin_login') {
     return (
       <BusinessLoginPage
+        tenantSlug={tenantSlugFilter}
         emailInput={emailInput}
         passwordInput={passwordInput}
         onEmailChange={setEmailInput}
@@ -759,6 +826,7 @@ export default function App() {
         idToken={activeIdToken}
         firebaseUserEmail={firebaseUser?.email ?? null}
         firebaseUserUid={firebaseUser?.uid ?? null}
+        firebaseEmailVerified={firebaseUser ? firebaseUser.emailVerified : true}
         onSignOutCustomer={() => void handleSignOutAll()}
       />
     );
@@ -771,6 +839,7 @@ export default function App() {
   if (customerSession && !businessSession) {
     return (
       <BusinessLoginPage
+        tenantSlug={tenantSlugFilter}
         emailInput={emailInput}
         passwordInput={passwordInput}
         onEmailChange={setEmailInput}
@@ -789,6 +858,7 @@ export default function App() {
   if (!businessSession && !firebaseUser) {
     return (
       <BusinessLoginPage
+        tenantSlug={tenantSlugFilter}
         emailInput={emailInput}
         passwordInput={passwordInput}
         onEmailChange={setEmailInput}
@@ -803,6 +873,12 @@ export default function App() {
       />
     );
   }
+
+  const activeTenantDisplayNameFa =
+    businessSession?.tenantNameFa ||
+    meSnapshot?.activeTenant?.tenant_name ||
+    tenantSlugFilter ||
+    'سازمان فعال';
 
   return (
     <div
@@ -825,7 +901,7 @@ export default function App() {
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-[#F5F6F8] truncate">
-                  آراسب دیزل
+                  {activeTenantDisplayNameFa}
                 </div>
                 <div className="text-[11px] text-[#737A87] truncate">
                   RADMUX Business OS
@@ -954,7 +1030,7 @@ export default function App() {
                   R
                 </div>
                 <span className="text-xs font-semibold text-[#F5F6F8]">
-                  گروه خودرویی آراسب دیزل
+                  {activeTenantDisplayNameFa}
                 </span>
               </div>
               <button
@@ -1024,7 +1100,7 @@ export default function App() {
               aria-label="مسیر صفحه"
               className="flex items-center gap-1.5 text-xs text-[#A2A7B2] truncate"
             >
-              <span className="hidden sm:inline">آراسب دیزل</span>
+              <span className="hidden sm:inline">{activeTenantDisplayNameFa}</span>
               <span aria-hidden="true" className="hidden sm:inline text-[#737A87]">
                 /
               </span>
@@ -1184,7 +1260,7 @@ export default function App() {
 
         {/* Main Workspace Viewport */}
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          <PageTransition idKey={activeOperatorNav}>
+          <PageTransition idKey={`${activeOperatorNav}-${tenantEpoch}`}>
             {activeOperatorNav === 'overview' ? (
               <OverviewSection
                 demoFixturesEnabled={demoFixturesEnabled}
@@ -1192,6 +1268,9 @@ export default function App() {
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
+                activeTenantSlug={tenantSlugFilter}
+                activeTenantNameFa={activeTenantDisplayNameFa}
+                onTenantChanged={handleWorkspaceTenantChanged}
               />
             ) : null}
 
@@ -1255,6 +1334,8 @@ export default function App() {
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
+                tenantSlug={tenantSlugFilter}
+                tenantDisplayNameFa={activeTenantDisplayNameFa}
               />
             ) : null}
 
@@ -1264,15 +1345,29 @@ export default function App() {
                 isDevRuntime={isDevRuntime}
                 onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
                 idToken={activeIdToken}
+                tenantDisplayNameFa={activeTenantDisplayNameFa}
               />
             ) : null}
 
             {activeOperatorNav === 'analytics' ? (
-              <AnalyticsSection idToken={activeIdToken} />
+              <AnalyticsSection
+                idToken={activeIdToken}
+                tenantDisplayNameFa={activeTenantDisplayNameFa}
+              />
             ) : null}
 
             {activeOperatorNav === 'settings' ? (
-              <WorkspaceSettingsSection idToken={activeIdToken} />
+              <WorkspaceSettingsSection
+                idToken={activeIdToken}
+                tenantDisplayNameFa={activeTenantDisplayNameFa}
+                onTenantNameUpdated={(name) =>
+                  handleWorkspaceTenantChanged({
+                    id: businessSession?.tenantId || '',
+                    slug: tenantSlugFilter,
+                    name,
+                  })
+                }
+              />
             ) : null}
 
             {activeOperatorNav === 'health' ? (

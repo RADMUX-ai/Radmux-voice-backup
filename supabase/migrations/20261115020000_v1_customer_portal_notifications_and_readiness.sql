@@ -59,7 +59,7 @@ AS $function$
   SELECT cpa.customer_id
   FROM public.customer_portal_accounts cpa
   WHERE cpa.tenant_id = p_tenant_id
-    AND cpa.firebase_uid = private.current_firebase_uid()
+    AND cpa.firebase_uid = public.current_firebase_uid()
     AND cpa.status = 'active'
   LIMIT 1;
 $function$;
@@ -157,7 +157,7 @@ CREATE POLICY customer_portal_accounts_select_policy ON public.customer_portal_a
   FOR SELECT TO authenticated
   USING (
     private.has_tenant_permission(tenant_id, 'conversations.read')
-    OR firebase_uid = private.current_firebase_uid()
+    OR firebase_uid = public.current_firebase_uid()
   );
 
 DROP POLICY IF EXISTS customer_portal_accounts_insert_policy ON public.customer_portal_accounts;
@@ -165,7 +165,7 @@ CREATE POLICY customer_portal_accounts_insert_policy ON public.customer_portal_a
   FOR INSERT TO authenticated
   WITH CHECK (
     private.has_tenant_permission(tenant_id, 'conversations.write')
-    OR firebase_uid = private.current_firebase_uid()
+    OR firebase_uid = public.current_firebase_uid()
   );
 
 DROP POLICY IF EXISTS customer_portal_accounts_update_policy ON public.customer_portal_accounts;
@@ -173,11 +173,11 @@ CREATE POLICY customer_portal_accounts_update_policy ON public.customer_portal_a
   FOR UPDATE TO authenticated
   USING (
     private.has_tenant_permission(tenant_id, 'conversations.write')
-    OR firebase_uid = private.current_firebase_uid()
+    OR firebase_uid = public.current_firebase_uid()
   )
   WITH CHECK (
     private.has_tenant_permission(tenant_id, 'conversations.write')
-    OR firebase_uid = private.current_firebase_uid()
+    OR firebase_uid = public.current_firebase_uid()
   );
 
 -- Policies for `notifications`

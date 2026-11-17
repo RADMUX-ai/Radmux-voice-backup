@@ -20,6 +20,8 @@ export function ChannelsSection(props: {
   readonly onNavigate: (target: OperatorNavKey) => void;
   readonly idToken?: string | null;
   readonly initialTab?: ChannelSubTab;
+  readonly tenantSlug?: string;
+  readonly tenantDisplayNameFa?: string;
 }) {
   const {
     demoFixturesEnabled,
@@ -28,15 +30,19 @@ export function ChannelsSection(props: {
     onNavigate,
     idToken,
     initialTab = 'widget',
+    tenantSlug = 'arasb-diesel',
+    tenantDisplayNameFa,
   } = props;
 
   const [activeTab, setActiveTab] = useState<ChannelSubTab>(initialTab);
   const [copiedPortalUrl, setCopiedPortalUrl] = useState<boolean>(false);
 
+  const effectiveSlug = tenantSlug.trim() || 'arasb-diesel';
+  const portalPath = `/portal/${effectiveSlug}/login`;
   const portalUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/portal/arasb-diesel/login`
-      : 'https://radmux.app/portal/arasb-diesel/login';
+      ? `${window.location.origin}${portalPath}`
+      : `https://radmux.app${portalPath}`;
 
   const handleCopyPortalLink = async () => {
     try {
@@ -52,7 +58,7 @@ export function ChannelsSection(props: {
     <div className="space-y-6" data-testid="channels-section">
       <PageHeader
         title="کانال‌های ارتباطی و نقاط تماس مشتری"
-        subtitle="مدیریت یکپارچه ویجت گفتگوی وب‌سایت، درگاه اختصاصی مشتریان، پشتیبانی صوتی و یکپارچه‌سازی‌های سازمانی"
+        subtitle={`مدیریت یکپارچه ویجت وب‌سایت، درگاه اختصاصی مشتریان و یکپارچه‌سازی‌های ${tenantDisplayNameFa || effectiveSlug}`}
         actions={
           <SegmentedControl
             ariaLabel="انتخاب کانال ارتباطی"
@@ -74,7 +80,7 @@ export function ChannelsSection(props: {
           {
             id: 'widget' as const,
             title: 'ویجت وب‌سایت',
-            desc: 'کد نصب و دامنه مجاز arasbdiesel.ir',
+            desc: 'اسکریپت نصب و دامنه‌های مجاز سرور',
             icon: Globe,
             status: 'فعال',
             tone: 'success' as const,
@@ -82,7 +88,7 @@ export function ChannelsSection(props: {
           {
             id: 'voice' as const,
             title: 'تعامل صوتی هوشمند',
-            desc: 'رله گفتار مستند سرور (Text-Relay)',
+            desc: 'صدای زنده AudioWorklet / رله سرور',
             icon: PhoneCall,
             status: 'آماده بهره‌برداری',
             tone: 'brand' as const,
@@ -90,7 +96,7 @@ export function ChannelsSection(props: {
           {
             id: 'customer_portal' as const,
             title: 'اپلیکیشن اختصاصی مشتری',
-            desc: '/portal/arasb-diesel/login',
+            desc: portalPath,
             icon: Sparkles,
             status: 'مستقل و فعال',
             tone: 'success' as const,
@@ -133,6 +139,8 @@ export function ChannelsSection(props: {
           demoFixturesEnabled={demoFixturesEnabled}
           isDevRuntime={isDevRuntime}
           idToken={idToken}
+          tenantDisplayNameFa={tenantDisplayNameFa}
+          tenantSlug={effectiveSlug}
         />
       ) : null}
 
@@ -163,7 +171,7 @@ export function ChannelsSection(props: {
                 <button
                   type="button"
                   onClick={() => void handleCopyPortalLink()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {copiedPortalUrl ? (
                     <>
@@ -178,8 +186,8 @@ export function ChannelsSection(props: {
                   )}
                 </button>
                 <a
-                  href="/portal/arasb-diesel/login"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-[#F5F6F8] font-medium"
+                  href={portalPath}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-[#F5F6F8] font-medium whitespace-nowrap shrink-0"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>مشاهده صفحه ورود مشتریان</span>
@@ -190,7 +198,7 @@ export function ChannelsSection(props: {
         </SurfacePanel>
       ) : null}
 
-      {activeTab === 'integrations' ? <IntegrationsSection /> : null}
+      {activeTab === 'integrations' ? <IntegrationsSection idToken={idToken} /> : null}
     </div>
   );
 }

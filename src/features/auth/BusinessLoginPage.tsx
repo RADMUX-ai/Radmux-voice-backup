@@ -8,53 +8,81 @@ import {
   CheckCircle2,
   KeyRound,
   ShieldCheck,
+  User,
 } from 'lucide-react';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { getFirebaseWebAuth } from '../../lib/firebase/client.ts';
+import { getFirebaseWebAuth, sendPasswordReset } from '../../lib/firebase/client.ts';
 import { completeIdentitySessionHandshake } from '../../auth/identity-bootstrap.ts';
-import { fetchV1TeamMembers } from '../../lib/api/v1-client.ts';
+import {
+  acceptV1TeamInvitationApi,
+  fetchV1TeamMembers,
+  fetchV1WorkspaceSettings,
+  setActiveV1TenantContext,
+} from '../../lib/api/v1-client.ts';
+
+export type BusinessRoleSlug =
+  | 'tenant_owner'
+  | 'tenant_admin'
+  | 'sales_manager'
+  | 'operations_manager'
+  | 'support_agent'
+  | 'sales_agent'
+  | 'ai_supervisor'
+  | 'marketer'
+  | 'viewer';
 
 export interface AuthorizedBusinessSession {
   readonly email: string;
   readonly displayNameFa: string;
   readonly roleNameFa: string;
-  readonly roleSlug: 'tenant_owner' | 'tenant_admin' | 'sales_manager' | 'support_agent';
+  readonly roleSlug: BusinessRoleSlug;
+  readonly tenantId?: string;
   readonly tenantSlug: string;
   readonly tenantNameFa: string;
   readonly verifiedAtIso: string;
 }
 
-function mapServerRoleToBusinessRoleSlug(
-  rawRole: string,
-): AuthorizedBusinessSession['roleSlug'] | null {
-  if (
-    rawRole === 'tenant_owner' ||
-    rawRole === 'tenant_admin' ||
-    rawRole === 'sales_manager' ||
-    rawRole === 'support_agent'
-  ) {
-    return rawRole;
+function mapServerRoleToBusinessRoleSlug(rawRole: string): BusinessRoleSlug | null {
+  switch (rawRole) {
+    case 'tenant_owner':
+    case 'tenant_admin':
+    case 'sales_manager':
+    case 'operations_manager':
+    case 'support_agent':
+    case 'sales_agent':
+    case 'ai_supervisor':
+    case 'marketer':
+    case 'viewer':
+      return rawRole;
+    default:
+      return null;
   }
-  if (rawRole === 'platform_operator') {
-    return 'tenant_admin';
-  }
-  return null;
 }
 
-function mapRoleSlugToPersianTitle(roleSlug: AuthorizedBusinessSession['roleSlug']): string {
+function mapRoleSlugToPersianTitle(roleSlug: BusinessRoleSlug): string {
   switch (roleSlug) {
     case 'tenant_owner':
       return 'مالک و مدیر ارشد کسب‌وکار';
     case 'tenant_admin':
       return 'مدیر سیستم و عملیات';
     case 'sales_manager':
-      return 'مدیر فروش و کارشناس ارشد';
+      return 'مدیر فروش و ناوگان';
+    case 'operations_manager':
+      return 'مدیر عملیات و کیفیت خدمات';
     case 'support_agent':
       return 'کارشناس پشتیبانی مشتریان';
+    case 'sales_agent':
+      return 'کارشناس فروش';
+    case 'ai_supervisor':
+      return 'ناظر هوش مصنوعی و دانش';
+    case 'marketer':
+      return 'کارشناس بازاریابی و ویجت';
+    case 'viewer':
+      return 'مشاهده‌گر و ممیز';
   }
 }
 
 export function BusinessLoginPage(props: {
+  readonly tenantSlug?: string;
   readonly emailInput: string;
   readonly passwordInput: string;
   readonly onEmailChange: (val: string) => void;
@@ -68,6 +96,7 @@ export function BusinessLoginPage(props: {
   readonly accessDeniedNotice?: string | null;
 }) {
   const {
+    tenantSlug,
     emailInput,
     passwordInput,
     onEmailChange,
@@ -84,6 +113,9 @@ export function BusinessLoginPage(props: {
   const [mode, setMode] = useState<'signin' | 'recovery' | 'invite'>('signin');
   const [recoveryEmail, setRecoveryEmail] = useState<string>('');
   const [inviteCode, setInviteCode] = useState<string>('');
+  const [inviteEmail, setInviteEmail] = useState<string>('');
+  const [inviteFullName, setInviteFullName] = useState<string>('');
+  const [inviteBusy, setInviteBusy] = useState<boolean>(false);
   const [localNotice, setLocalNotice] = useState<{
     tone: 'success' | 'danger' | 'info';
     text: string;
@@ -92,13 +124,14 @@ export function BusinessLoginPage(props: {
 
   const resolveServerVerifiedMembership = async (email: string): Promise<boolean> => {
     const normalizedEmail = email.trim().toLowerCase();
+    const targetSlug = tenantSlug?.trim() || undefined;
     setVerifyingWorkspace(true);
     try {
       const currentUser = getFirebaseWebAuth().currentUser;
       if (currentUser) {
         try {
           const handshake = await completeIdentitySessionHandshake(currentUser, {
-            tenantSlug: 'arasb-diesel',
+            tenantSlug: targetSlug,
           });
           const membership =
             handshake.me.activeTenant ??
@@ -113,13 +146,18 @@ export function BusinessLoginPage(props: {
               });
               return false;
             }
+            setActiveV1TenantContext({
+              tenantId: membership.tenant_id,
+              tenantSlug: membership.tenant_slug,
+            });
             onEstablishBusinessSession({
               email: handshake.me.user.email || normalizedEmail,
               displayNameFa: handshake.me.user.displayName || normalizedEmail,
               roleNameFa: mapRoleSlugToPersianTitle(roleSlug),
               roleSlug,
-              tenantSlug: membership.tenant_slug || 'arasb-diesel',
-              tenantNameFa: membership.tenant_name || 'گروه خودرویی آراسب دیزل',
+              tenantId: membership.tenant_id,
+              tenantSlug: membership.tenant_slug || targetSlug || 'arasb-diesel',
+              tenantNameFa: membership.tenant_name || 'سازمان فعال',
               verifiedAtIso: new Date().toISOString(),
             });
             onNavigate('/admin/overview');
@@ -135,9 +173,14 @@ export function BusinessLoginPage(props: {
         }
       }
 
-      // Check persisted V1 team memberships on the backend (strictly matching active membership row by email)
+      if (targetSlug) {
+        setActiveV1TenantContext({ tenantSlug: targetSlug });
+      }
       const idToken = currentUser ? await currentUser.getIdToken(false) : null;
-      const members = await fetchV1TeamMembers(idToken);
+      const [members, workspaceSettings] = await Promise.all([
+        fetchV1TeamMembers(idToken),
+        fetchV1WorkspaceSettings(idToken).catch(() => null),
+      ]);
       const matchedMember = members.find(
         (m) => m.email.trim().toLowerCase() === normalizedEmail && m.status === 'active',
       );
@@ -158,13 +201,17 @@ export function BusinessLoginPage(props: {
         return false;
       }
 
+      const resolvedTenantId = workspaceSettings?.tenantId || matchedMember.tenantId;
+      const resolvedSlug = workspaceSettings?.tenantSlug || targetSlug || 'arasb-diesel';
+      setActiveV1TenantContext({ tenantId: resolvedTenantId, tenantSlug: resolvedSlug });
       onEstablishBusinessSession({
         email: matchedMember.email,
         displayNameFa: matchedMember.fullName,
         roleNameFa: matchedMember.roleTitleFa || mapRoleSlugToPersianTitle(roleSlug),
         roleSlug,
-        tenantSlug: 'arasb-diesel',
-        tenantNameFa: 'گروه خودرویی آراسب دیزل',
+        tenantId: resolvedTenantId,
+        tenantSlug: resolvedSlug,
+        tenantNameFa: workspaceSettings?.displayNameFa || 'سازمان فعال',
         verifiedAtIso: new Date().toISOString(),
       });
       onNavigate('/admin/overview');
@@ -195,8 +242,6 @@ export function BusinessLoginPage(props: {
       return;
     }
 
-    // In local development sandbox when Firebase Email/Password provider is disabled in Console,
-    // verify against actual server-side team memberships (never auto-granting tenant_owner to arbitrary emails).
     if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false') {
       await resolveServerVerifiedMembership(normalizedEmail);
     }
@@ -215,28 +260,48 @@ export function BusinessLoginPage(props: {
     e.preventDefault();
     if (!recoveryEmail.trim()) return;
     setLocalNotice(null);
-    try {
-      await sendPasswordResetEmail(getFirebaseWebAuth(), recoveryEmail.trim());
-      setLocalNotice({
-        tone: 'success',
-        text: `لینک بازیابی رمز عبور به نشانی ${recoveryEmail.trim()} ارسال شد.`,
-      });
-    } catch {
-      setLocalNotice({
-        tone: 'info',
-        text: `درخواست بازیابی رمز عبور برای ${recoveryEmail.trim()} ثبت شد.`,
-      });
-    }
+    const res = await sendPasswordReset(recoveryEmail.trim());
+    setLocalNotice({
+      tone: res.ok ? 'success' : 'danger',
+      text: res.messageFa,
+    });
   };
 
   const handleAcceptInvite = async (e: FormEvent) => {
     e.preventDefault();
-    if (!inviteCode.trim()) return;
-    setLocalNotice({
-      tone: 'success',
-      text: `کد دعوت سازمانی ${inviteCode.trim()} ثبت شد. اکنون با ایمیل سازمانی تاییدشده خود وارد شوید.`,
-    });
-    setMode('signin');
+    if (!inviteCode.trim() || !inviteEmail.trim()) return;
+    setInviteBusy(true);
+    setLocalNotice(null);
+    try {
+      const currentUser = getFirebaseWebAuth().currentUser;
+      const idToken = currentUser ? await currentUser.getIdToken(false) : null;
+      const accepted = await acceptV1TeamInvitationApi({
+        token: inviteCode.trim(),
+        email: inviteEmail.trim().toLowerCase(),
+        fullName: inviteFullName.trim() || undefined,
+        idToken,
+      });
+      const roleSlug = mapServerRoleToBusinessRoleSlug(accepted.member.roleName) ?? 'support_agent';
+      setActiveV1TenantContext({ tenantId: accepted.tenantId });
+      onEstablishBusinessSession({
+        email: accepted.member.email,
+        displayNameFa: accepted.member.fullName,
+        roleNameFa: accepted.member.roleTitleFa || mapRoleSlugToPersianTitle(roleSlug),
+        roleSlug,
+        tenantId: accepted.tenantId,
+        tenantSlug: tenantSlug || 'arasb-diesel',
+        tenantNameFa: 'سازمان فعال',
+        verifiedAtIso: new Date().toISOString(),
+      });
+      onNavigate('/admin/overview');
+    } catch (err) {
+      setLocalNotice({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'خطا در تایید دعوت‌نامه سازمانی.',
+      });
+    } finally {
+      setInviteBusy(false);
+    }
   };
 
   return (
@@ -425,6 +490,22 @@ export function BusinessLoginPage(props: {
                   ورود با حساب سازمانی Google Workspace
                 </button>
 
+                {import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' ? (
+                  <button
+                    type="button"
+                    data-testid="admin-dev-sandbox-btn"
+                    disabled={authBusy || verifyingWorkspace}
+                    onClick={() => {
+                      setLocalNotice(null);
+                      const targetEmail = emailInput.trim().toLowerCase() || 'owner@arasbdiesel.com';
+                      void resolveServerVerifiedMembership(targetEmail);
+                    }}
+                    className="w-full py-2 px-4 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/30 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    ورود سریع محیط توسعه (Dev Sandbox)
+                  </button>
+                ) : null}
+
                 <div className="flex items-start gap-2 text-[11px] text-[#A2A7B2] pt-1">
                   <ShieldCheck className="w-4 h-4 text-[#3B82F6] shrink-0 mt-0.5" />
                   <span>
@@ -471,27 +552,71 @@ export function BusinessLoginPage(props: {
                   htmlFor="admin-invite-code"
                   className="block font-medium text-[#A2A7B2] mb-1.5"
                 >
-                  کد دعوت همکار یا کارشناس جدید
+                  کد یا توکن دعوت همکار جدید
                 </label>
                 <div className="relative flex items-center">
                   <KeyRound className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
                   <input
                     id="admin-invite-code"
+                    data-testid="admin-invite-code-input"
                     type="text"
                     required
                     dir="ltr"
                     value={inviteCode}
                     onChange={(e) => setInviteCode(e.target.value)}
-                    placeholder="INV-ARASB-2026"
+                    placeholder="rmx_inv_..."
                     className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="admin-invite-email"
+                  className="block font-medium text-[#A2A7B2] mb-1.5"
+                >
+                  ایمیل ثبت‌شده در دعوت‌نامه
+                </label>
+                <div className="relative flex items-center">
+                  <Mail className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                  <input
+                    id="admin-invite-email"
+                    data-testid="admin-invite-email-input"
+                    type="email"
+                    required
+                    dir="ltr"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="colleague@company.ir"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="admin-invite-fullname"
+                  className="block font-medium text-[#A2A7B2] mb-1.5"
+                >
+                  نام و نام خانوادگی (اختیاری)
+                </label>
+                <div className="relative flex items-center">
+                  <User className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                  <input
+                    id="admin-invite-fullname"
+                    type="text"
+                    value={inviteFullName}
+                    onChange={(e) => setInviteFullName(e.target.value)}
+                    placeholder="نام کامل همکار"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8]"
                   />
                 </div>
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer"
+                disabled={inviteBusy}
+                data-testid="admin-invite-submit-btn"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
               >
-                تایید دعوت‌نامه و فعال‌سازی دسترسی
+                {inviteBusy ? 'در حال فعال‌سازی عضویت...' : 'تایید دعوت‌نامه و فعال‌سازی دسترسی'}
               </button>
             </form>
           ) : null}

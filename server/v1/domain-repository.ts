@@ -11,7 +11,7 @@
  *    `RADMUX_ENABLE_V1_SANDBOX=true` outside production.
  */
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 import { resolveSupabaseAdminConfig } from '../supabase/admin-client';
 import { createUserScopedRestHeaders } from '../supabase/user-client';
@@ -23,6 +23,7 @@ import {
   type AiModelProviderAdapter,
   type OrchestrateAiTurnOutput,
 } from './ai-orchestrator';
+import { publishTenantRealtimeEvent } from './realtime-bus';
 import {
   computeDeterministicVector64,
   computeSha256Hex,
@@ -46,21 +47,26 @@ import type {
   SystemRoleName,
   V1AiProviderMode,
   V1AiRunRecord,
+  V1AnalyticsOverviewDto,
   V1AssistantConfigRecord,
   V1AssistantPromptVersionRecord,
   V1CallerContext,
+  V1ChannelIntegrationRecord,
+  V1ChannelIntegrationType,
   V1CitationItem,
   V1ConversationChannel,
   V1ConversationRecord,
   V1ConversationStatus,
   V1CreatedWidgetSessionDto,
   V1CustomerClaimInvitationRecord,
+  V1CustomerDataExportDto,
   V1CustomerMemoryRecord,
   V1CustomerPortalAccountRecord,
   V1CustomerPortalCallerContext,
   V1CustomerPortalOverviewDto,
   V1CustomerRecord,
   V1DashboardMetricsSnapshot,
+  V1DataPrivacyRequestRecord,
   V1EmbeddingProviderId,
   V1KnowledgeChunkRecord,
   V1KnowledgeDocumentCategory,
@@ -70,20 +76,64 @@ import type {
   V1NotificationRecord,
   V1Priority,
   V1ProductHealthReadinessMatrix,
+  V1PublicTenantBrandingDto,
   V1PublicWidgetConversationDto,
   V1PublicWidgetInstallationDto,
   V1PublicWidgetMessageDto,
+  V1TeamInvitationRecord,
   V1TeamMemberRecord,
+  V1TenantSubscriptionRecord,
+  V1TenantSummaryDto,
   V1TicketCategory,
   V1TicketEventRecord,
   V1TicketRecord,
   V1TicketStatus,
+  V1VoiceLiveTokenDto,
   V1VoiceSessionRecord,
   V1VoiceTurnEntry,
+  V1WebhookDeliveryLogRecord,
+  V1WebhookEndpointRecord,
   V1WidgetInstallationRecord,
   V1WidgetSessionRecord,
   V1WorkspaceSettingsRecord,
 } from './types';
+
+function isUuidString(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim());
+}
+
+const PLAN_CATALOG: Record<
+  'starter' | 'growth' | 'enterprise',
+  {
+    readonly planNameFa: string;
+    readonly monthlyMessagesQuota: number;
+    readonly voiceMinutesQuota: number;
+    readonly knowledgeDocsQuota: number;
+    readonly seatsQuota: number;
+  }
+> = {
+  starter: {
+    planNameFa: 'پایه (Starter)',
+    monthlyMessagesQuota: 5000,
+    voiceMinutesQuota: 120,
+    knowledgeDocsQuota: 50,
+    seatsQuota: 5,
+  },
+  growth: {
+    planNameFa: 'رشد (Growth)',
+    monthlyMessagesQuota: 25000,
+    voiceMinutesQuota: 600,
+    knowledgeDocsQuota: 250,
+    seatsQuota: 20,
+  },
+  enterprise: {
+    planNameFa: 'سازمانی (Enterprise)',
+    monthlyMessagesQuota: 250000,
+    voiceMinutesQuota: 5000,
+    knowledgeDocsQuota: 2000,
+    seatsQuota: 200,
+  },
+};
 
 export class V1AuthError extends Error {
   readonly statusCode: number;
@@ -698,6 +748,159 @@ export interface V1DomainRepository {
     portalCaller: V1CustomerPortalCallerContext,
     notificationId: string,
   ): Promise<V1NotificationRecord>;
+
+  // Multi-Tenant Discovery, Provisioning, Bulk Ops, Invitations, Analytics, Webhooks, Billing & Privacy
+  resolvePublicTenantBranding(input: {
+    readonly tenantId?: string;
+    readonly slug?: string;
+    readonly domain?: string;
+  }): Promise<V1PublicTenantBrandingDto>;
+  listTenantsForCaller(caller: V1CallerContext): Promise<V1TenantSummaryDto[]>;
+  createTenantProvisioning(
+    caller: V1CallerContext,
+    input: {
+      readonly name: string;
+      readonly slug: string;
+      readonly primaryDomain?: string;
+      readonly supportPhone?: string;
+      readonly supportEmail?: string;
+      readonly workingHoursFa?: string;
+      readonly planCode?: 'starter' | 'growth' | 'enterprise';
+    },
+  ): Promise<V1TenantSummaryDto>;
+  bulkUpdateConversations(
+    caller: V1CallerContext,
+    input: {
+      readonly conversationIds: readonly string[];
+      readonly status?: V1ConversationStatus;
+      readonly assignedAgentName?: string;
+      readonly priority?: V1Priority;
+    },
+  ): Promise<{ readonly updatedCount: number; readonly conversations: V1ConversationRecord[] }>;
+  bulkUpdateTickets(
+    caller: V1CallerContext,
+    input: {
+      readonly ticketIds: readonly string[];
+      readonly status?: V1TicketStatus;
+      readonly priority?: V1Priority;
+      readonly assigneeName?: string;
+    },
+  ): Promise<{ readonly updatedCount: number; readonly tickets: V1TicketRecord[] }>;
+  scanCrmDuplicates(caller: V1CallerContext): Promise<{
+    readonly duplicateGroups: readonly {
+      readonly matchKey: string;
+      readonly matchReason: 'phone' | 'email';
+      readonly customers: readonly V1CustomerRecord[];
+    }[];
+  }>;
+  archiveOrDeleteKnowledgeDocument(
+    caller: V1CallerContext,
+    documentId: string,
+    mode?: 'archive' | 'soft_delete',
+  ): Promise<{ readonly id: string; readonly mode: 'archive' | 'soft_delete'; readonly status: string }>;
+  listTeamInvitations(caller: V1CallerContext): Promise<V1TeamInvitationRecord[]>;
+  createTeamInvitation(
+    caller: V1CallerContext,
+    input: {
+      readonly email: string;
+      readonly fullName: string;
+      readonly roleName: SystemRoleName;
+      readonly departmentFa?: string;
+      readonly expiresInHours?: number;
+    },
+  ): Promise<{
+    readonly invitation: V1TeamInvitationRecord;
+    readonly rawInviteToken: string;
+  }>;
+  revokeTeamInvitation(
+    caller: V1CallerContext,
+    invitationId: string,
+  ): Promise<V1TeamInvitationRecord>;
+  acceptTeamInvitation(input: {
+    readonly token: string;
+    readonly firebaseUid: string;
+    readonly email: string;
+    readonly fullName?: string;
+  }): Promise<{
+    readonly invitation: V1TeamInvitationRecord;
+    readonly member: V1TeamMemberRecord;
+    readonly tenantSlug: string;
+  }>;
+  exportCustomerPortalData(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerDataExportDto>;
+  requestCustomerPortalDeletion(
+    portalCaller: V1CustomerPortalCallerContext,
+    reason?: string,
+  ): Promise<V1DataPrivacyRequestRecord>;
+  listDataPrivacyRequests(caller: V1CallerContext): Promise<V1DataPrivacyRequestRecord[]>;
+  reviewDataPrivacyRequest(
+    caller: V1CallerContext,
+    requestId: string,
+    decision: {
+      readonly status: 'completed' | 'rejected';
+      readonly notes?: string;
+    },
+  ): Promise<V1DataPrivacyRequestRecord>;
+  getAnalyticsOverview(
+    caller: V1CallerContext,
+    filters?: { readonly rangeDays?: number; readonly channel?: string },
+  ): Promise<V1AnalyticsOverviewDto>;
+  listChannelIntegrations(caller: V1CallerContext): Promise<V1ChannelIntegrationRecord[]>;
+  upsertChannelIntegration(
+    caller: V1CallerContext,
+    input: {
+      readonly channelType: V1ChannelIntegrationType;
+      readonly displayNameFa?: string;
+      readonly status?: V1ChannelIntegrationRecord['status'];
+      readonly endpointUrl?: string;
+      readonly configSummary?: string;
+    },
+  ): Promise<V1ChannelIntegrationRecord>;
+  listWebhookEndpoints(caller: V1CallerContext): Promise<V1WebhookEndpointRecord[]>;
+  createWebhookEndpoint(
+    caller: V1CallerContext,
+    input: {
+      readonly name: string;
+      readonly targetUrl: string;
+      readonly subscribedEvents: readonly string[];
+    },
+  ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }>;
+  updateWebhookEndpoint(
+    caller: V1CallerContext,
+    endpointId: string,
+    patch: {
+      readonly name?: string;
+      readonly targetUrl?: string;
+      readonly subscribedEvents?: readonly string[];
+      readonly isActive?: boolean;
+    },
+  ): Promise<V1WebhookEndpointRecord>;
+  deleteWebhookEndpoint(
+    caller: V1CallerContext,
+    endpointId: string,
+  ): Promise<{ readonly deleted: boolean; readonly id: string }>;
+  testDispatchWebhook(
+    caller: V1CallerContext,
+    endpointId: string,
+    eventType?: string,
+  ): Promise<V1WebhookDeliveryLogRecord>;
+  listWebhookDeliveryLogs(
+    caller: V1CallerContext,
+    endpointId?: string,
+  ): Promise<V1WebhookDeliveryLogRecord[]>;
+  getTenantSubscription(caller: V1CallerContext): Promise<V1TenantSubscriptionRecord>;
+  updateTenantSubscription(
+    caller: V1CallerContext,
+    patch: {
+      readonly planCode: 'starter' | 'growth' | 'enterprise';
+      readonly status?: V1TenantSubscriptionRecord['status'];
+    },
+  ): Promise<V1TenantSubscriptionRecord>;
+  createCustomerPortalVoiceLiveToken(
+    portalCaller: V1CustomerPortalCallerContext,
+    options?: { readonly sessionId?: string | null },
+  ): Promise<V1VoiceLiveTokenDto>;
 }
 
 // ============================================================================
@@ -723,6 +926,19 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
   private readonly portalAccounts = new Map<string, V1CustomerPortalAccountRecord>();
   private readonly customerClaimInvitations = new Map<string, V1CustomerClaimInvitationRecord>();
   private readonly notifications = new Map<string, V1NotificationRecord>();
+  private readonly tenantsById = new Map<string, V1TenantSummaryDto>();
+  private readonly teamInvitations = new Map<
+    string,
+    { readonly record: V1TeamInvitationRecord; readonly tokenHash: string }
+  >();
+  private readonly dataPrivacyRequests = new Map<string, V1DataPrivacyRequestRecord>();
+  private readonly channelIntegrations = new Map<string, V1ChannelIntegrationRecord>();
+  private readonly webhookEndpoints = new Map<
+    string,
+    { readonly record: V1WebhookEndpointRecord; readonly signingSecret: string }
+  >();
+  private readonly webhookDeliveryLogs = new Map<string, V1WebhookDeliveryLogRecord>();
+  private readonly tenantSubscriptions = new Map<string, V1TenantSubscriptionRecord>();
   private readonly seededTenants = new Set<string>();
   private readonly portalRateLimits = new Map<string, { windowStartMs: number; count: number }>();
 
@@ -798,6 +1014,25 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         primaryDomain: 'localhost',
         updatedAt: '2026-11-15T09:00:00Z',
       });
+      if (!this.tenantsById.has(tenantId)) {
+        const nowIso = new Date().toISOString();
+        this.tenantsById.set(tenantId, {
+          id: tenantId,
+          name: `محیط کاری (${tenantId})`,
+          slug: tenantId,
+          status: 'active',
+          planId: 'growth',
+          primaryDomain: 'localhost',
+          domainVerifiedAt: null,
+          displayNameFa: `محیط کاری (${tenantId})`,
+          supportPhone: '021-41482000',
+          supportEmail: 'support@example.ir',
+          workingHoursFa: 'شنبه تا چهارشنبه ۰۸:۳۰ تا ۱۷:۰۰',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+      this.ensureDefaultTenantBillingAndChannels(tenantId);
       return;
     }
 
@@ -817,7 +1052,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       {
         id: 'doc-arasb-veh-11',
         code: 'ARASB-VEH-v1.1',
-        title: 'کاتالوگ جامع خودروهای تجاری و کشنده‌های ارس خودرو دیزل (آراسپ دیزل)',
+        title: 'کاتالوگ جامع خودروهای تجاری و کشنده‌های ارس خودرو دیزل (آراسب دیزل)',
         category: 'vehicle_catalog',
         fileType: 'CSV',
         version: '1.1',
@@ -1351,7 +1586,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     this.workspaceSettings.set(tenantId, {
       tenantId,
       tenantSlug: 'arasb-diesel',
-      displayNameFa: 'ارس خودرو دیزل (آراسپ دیزل — شاکمن)',
+      displayNameFa: 'ارس خودرو دیزل (آراسب دیزل — شاکمن)',
       legalNameFa: 'شرکت ارس خودرو دیزل (سهامی خاص)',
       supportPhone: '021-41482000',
       supportEmail: 'info@arasbdiesel.com',
@@ -1359,6 +1594,22 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       primaryDomain: 'arasbdiesel.com',
       updatedAt: '2026-11-15T09:00:00Z',
     });
+    this.tenantsById.set(tenantId, {
+      id: tenantId,
+      name: 'ارس خودرو دیزل (آراسب دیزل — شاکمن)',
+      slug: 'arasb-diesel',
+      status: 'active',
+      planId: 'enterprise',
+      primaryDomain: 'arasbdiesel.com',
+      domainVerifiedAt: '2026-11-15T09:00:00Z',
+      displayNameFa: 'ارس خودرو دیزل (آراسب دیزل — شاکمن)',
+      supportPhone: '021-41482000',
+      supportEmail: 'info@arasbdiesel.com',
+      workingHoursFa: 'شنبه تا چهارشنبه ۰۸:۰۰ الی ۱۷:۰۰ — پنجشنبه‌ها ۰۸:۰۰ الی ۱۳:۰۰',
+      createdAt: '2026-11-01T08:00:00Z',
+      updatedAt: '2026-11-15T09:00:00Z',
+    });
+    this.ensureDefaultTenantBillingAndChannels(tenantId);
 
     const initialConfig = this.assistantConfigs.get(tenantId)!;
     this.promptVersions.set(tenantId, [
@@ -1514,6 +1765,87 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     this.portalAccounts.set(`${tenantId}:portal-acc-arasb-102`, secondPortalAccount);
   }
 
+  private ensureDefaultTenantBillingAndChannels(tenantId: string): void {
+    const nowIso = new Date().toISOString();
+    if (!this.tenantSubscriptions.has(tenantId)) {
+      const planCode: 'starter' | 'growth' | 'enterprise' =
+        tenantId === DEFAULT_SANDBOX_TENANT_ID ? 'enterprise' : 'growth';
+      const catalog = PLAN_CATALOG[planCode];
+      const monthEnd = new Date(Date.now() + 30 * 86400_000).toISOString();
+      this.tenantSubscriptions.set(tenantId, {
+        tenantId,
+        planCode,
+        planNameFa: catalog.planNameFa,
+        status: 'active',
+        monthlyMessagesQuota: catalog.monthlyMessagesQuota,
+        monthlyMessagesUsed: 0,
+        voiceMinutesQuota: catalog.voiceMinutesQuota,
+        voiceMinutesUsed: 0,
+        knowledgeDocsQuota: catalog.knowledgeDocsQuota,
+        knowledgeDocsUsed: 0,
+        seatsQuota: catalog.seatsQuota,
+        seatsUsed: 0,
+        billingCycleStart: nowIso,
+        billingCycleEnd: monthEnd,
+        updatedAt: nowIso,
+      });
+    }
+
+    const defaultChannels: readonly {
+      type: V1ChannelIntegrationType;
+      titleFa: string;
+      status: V1ChannelIntegrationRecord['status'];
+      summary: string;
+    }[] = [
+      {
+        type: 'website_widget',
+        titleFa: 'ویجت وب‌سایت رسمی',
+        status: 'connected',
+        summary: 'اسکریپت نصب عمومی با احراز دامنه و کلید ویجت',
+      },
+      {
+        type: 'customer_portal',
+        titleFa: 'پرتال اختصاصی مشتریان (App B)',
+        status: 'connected',
+        summary: 'پرتال احراز هویت‌شده با ایزولاسیون کامل مشتری',
+      },
+      {
+        type: 'voice_live',
+        titleFa: 'دستیار صوتی زنده (Web Audio)',
+        status: 'connected',
+        summary: 'کپچر AudioWorklet 16kHz و خروجی ۲۴ کیلوهرتز',
+      },
+      {
+        type: 'whatsapp',
+        titleFa: 'واتساپ بیزینس (Meta Cloud API)',
+        status: 'disconnected',
+        summary: 'نیازمند ثبت توکن Webhook و شماره تاییدشده کسب‌وکار',
+      },
+      {
+        type: 'telegram',
+        titleFa: 'ربات تلگرام پشتیبانی',
+        status: 'disconnected',
+        summary: 'اتصال با Bot Token و Webhook رمزنگاری‌شده',
+      },
+    ];
+    for (const ch of defaultChannels) {
+      const key = `${tenantId}:${ch.type}`;
+      if (!this.channelIntegrations.has(key)) {
+        this.channelIntegrations.set(key, {
+          id: `chn-${tenantId}-${ch.type}`,
+          tenantId,
+          channelType: ch.type,
+          displayNameFa: ch.titleFa,
+          status: ch.status,
+          endpointUrl: '',
+          configSummary: ch.summary,
+          lastVerifiedAt: ch.status === 'connected' ? nowIso : null,
+          updatedAt: nowIso,
+        });
+      }
+    }
+  }
+
   private pushNotificationInternal(
     input: Omit<V1NotificationRecord, 'id' | 'isRead' | 'readAt' | 'createdAt'>,
   ): V1NotificationRecord {
@@ -1526,6 +1858,13 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       createdAt: new Date().toISOString(),
     };
     this.notifications.set(id, record);
+    publishTenantRealtimeEvent({
+      type: 'notification.created',
+      tenantId: input.tenantId,
+      customerId: input.recipientScope === 'customer' ? input.recipientCustomerId : null,
+      resourceId: id,
+      summaryFa: input.title,
+    });
     return record;
   }
 
@@ -1788,6 +2127,26 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     this.conversations.set(convId, record);
 
+    const sub = this.tenantSubscriptions.get(caller.tenantId);
+    if (sub && sub.monthlyMessagesQuota > 0 && sub.monthlyMessagesUsed >= sub.monthlyMessagesQuota) {
+      throw new V1AuthError(402, 'QUOTA_EXCEEDED', 'سقف پیام ماهانه پلن اشتراک این مستأجر تکمیل شده است.');
+    }
+    if (sub) {
+      this.tenantSubscriptions.set(caller.tenantId, {
+        ...sub,
+        monthlyMessagesUsed: sub.monthlyMessagesUsed + 1,
+        updatedAt: nowIso,
+      });
+    }
+
+    publishTenantRealtimeEvent({
+      type: 'conversation.updated',
+      tenantId: caller.tenantId,
+      customerId: record.customerId,
+      resourceId: convId,
+      summaryFa: record.subject,
+    });
+
     if (input.autoAiReply !== false) {
       const aiTurn = await this.runAiAssistantQuery(caller, {
         queryText: initialBody,
@@ -1819,6 +2178,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const cleanBody = (input.body ?? '').trim();
     if (!cleanBody) {
       throw new V1AuthError(400, 'EMPTY_MESSAGE_BODY', 'متن پیام نمی‌تواند خالی باشد.');
+    }
+
+    const sub = this.tenantSubscriptions.get(caller.tenantId);
+    if (sub && sub.monthlyMessagesQuota > 0 && sub.monthlyMessagesUsed >= sub.monthlyMessagesQuota) {
+      throw new V1AuthError(402, 'QUOTA_EXCEEDED', 'سقف پیام ماهانه پلن اشتراک این مستأجر تکمیل شده است.');
     }
 
     const nowIso = new Date().toISOString();
@@ -1856,6 +2220,21 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     };
 
     this.conversations.set(conversationId, updated);
+    if (sub) {
+      this.tenantSubscriptions.set(caller.tenantId, {
+        ...sub,
+        monthlyMessagesUsed: sub.monthlyMessagesUsed + 1,
+        updatedAt: nowIso,
+      });
+    }
+
+    publishTenantRealtimeEvent({
+      type: 'conversation.updated',
+      tenantId: caller.tenantId,
+      customerId: existing.customerId,
+      resourceId: conversationId,
+      summaryFa: isInternalNote ? undefined : cleanBody.slice(0, 80),
+    });
 
     if (input.senderType === 'human_agent' && !isInternalNote && existing.customerId) {
       this.pushNotificationInternal({
@@ -1917,6 +2296,13 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     };
 
     this.conversations.set(conversationId, updated);
+    publishTenantRealtimeEvent({
+      type: 'conversation.updated',
+      tenantId: caller.tenantId,
+      customerId: updated.customerId,
+      resourceId: conversationId,
+      summaryFa: updated.status,
+    });
     return updated;
   }
 
@@ -3463,7 +3849,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
           companyName: input.companyName?.trim() || 'مشتری حقیقی / مستقل',
           phone: cleanPhone || '09120000000',
-          email: cleanEmail || `${firebaseUid}@portal.arasb.ir`,
+          email: cleanEmail || `${firebaseUid}@portal.radmux.ir`,
           city: input.city?.trim() || 'تهران',
           segment: 'owner_operator',
           leadStage: 'new_lead',
@@ -3496,12 +3882,17 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           inAppAlerts: true,
         },
         consentPreferences: {
-          aiConversationStorage: true,
-          voiceTranscriptStorage: true,
+          aiConversationStorage: false,
+          voiceTranscriptStorage: false,
           marketingFollowup: false,
         },
-        recordingConsent: true,
-        privacyConsent: true,
+        recordingConsent: false,
+        privacyConsent: false,
+        emailVerified: Boolean(input.emailVerified),
+        consentVersion: 'v1.0',
+        consentUpdatedAt: null,
+        consentRevokedAt: null,
+        consentSource: 'portal_registration',
         deletionRequestedAt: null,
         lastSeenAt: nowIso,
         lastLoginAt: nowIso,
@@ -3620,6 +4011,21 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     });
 
     const nowIso = new Date().toISOString();
+    const nextRecordingConsent =
+      patch.recordingConsent !== undefined ? patch.recordingConsent : account.recordingConsent;
+    const nextPrivacyConsent =
+      patch.privacyConsent !== undefined ? patch.privacyConsent : account.privacyConsent;
+    const nextConsentPrefs = patch.consentPreferences
+      ? { ...account.consentPreferences, ...patch.consentPreferences }
+      : account.consentPreferences;
+    const consentChanged =
+      patch.recordingConsent !== undefined ||
+      patch.privacyConsent !== undefined ||
+      patch.consentPreferences !== undefined;
+    const consentRevoked =
+      (patch.recordingConsent === false || patch.privacyConsent === false) &&
+      (!nextRecordingConsent || !nextPrivacyConsent);
+
     const updatedAccount: V1CustomerPortalAccountRecord = {
       ...account,
       fullName: patch.fullName?.trim() || account.fullName,
@@ -3629,21 +4035,25 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       phone: patch.phone?.trim() || account.phone,
       locale: patch.locale ?? account.locale,
       timezone: patch.timezone ?? account.timezone,
-      recordingConsent:
-        patch.recordingConsent !== undefined ? patch.recordingConsent : account.recordingConsent,
-      privacyConsent:
-        patch.privacyConsent !== undefined ? patch.privacyConsent : account.privacyConsent,
+      recordingConsent: nextRecordingConsent,
+      privacyConsent: nextPrivacyConsent,
+      consentVersion: consentChanged ? 'v1.1' : (account.consentVersion ?? 'v1.0'),
+      consentUpdatedAt: consentChanged ? nowIso : (account.consentUpdatedAt ?? null),
+      consentRevokedAt: consentRevoked ? nowIso : (account.consentRevokedAt ?? null),
+      consentSource: consentChanged ? 'customer_portal_ui' : (account.consentSource ?? null),
       notificationPreferences: patch.notificationPreferences
         ? { ...account.notificationPreferences, ...patch.notificationPreferences }
         : account.notificationPreferences,
-      consentPreferences: patch.consentPreferences
-        ? { ...account.consentPreferences, ...patch.consentPreferences }
-        : account.consentPreferences,
+      consentPreferences: nextConsentPrefs,
       status: patch.requestAccountDeletion ? 'deletion_requested' : account.status,
       deletionRequestedAt: patch.requestAccountDeletion ? nowIso : account.deletionRequestedAt,
       updatedAt: nowIso,
     };
     this.portalAccounts.set(accountKey, updatedAccount);
+
+    if (patch.requestAccountDeletion) {
+      await this.requestCustomerPortalDeletion(portalCaller, 'درخواست حذف حساب از پروفایل مشتری');
+    }
 
     return this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
@@ -4215,6 +4625,1001 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     };
     this.widgetSessionsById.set(sessionId, expired);
     this.widgetSessionsByHash.set(found.sessionTokenHash, expired);
+  }
+
+  public setTenantSubscriptionForTest(
+    tenantId: string,
+    patch: Partial<V1TenantSubscriptionRecord>,
+  ): void {
+    this.ensureTenantSeeded(tenantId);
+    const cur = this.tenantSubscriptions.get(tenantId)!;
+    this.tenantSubscriptions.set(tenantId, { ...cur, ...patch });
+  }
+
+  // --------------------------------------------------------------------------
+  // New SaaS Capabilities (InMemory Adapter)
+  // --------------------------------------------------------------------------
+
+  public async resolvePublicTenantBranding(input: {
+    readonly tenantId?: string;
+    readonly slug?: string;
+    readonly domain?: string;
+  }): Promise<V1PublicTenantBrandingDto> {
+    this.ensureTenantSeeded(DEFAULT_SANDBOX_TENANT_ID);
+    const targetId = input.tenantId?.trim();
+    const targetSlug = input.slug?.trim().toLowerCase();
+    const targetDomain = input.domain?.trim().toLowerCase();
+
+    let found: V1TenantSummaryDto | undefined;
+    if (targetId) {
+      found = this.tenantsById.get(targetId);
+    }
+    if (!found && targetSlug) {
+      found = Array.from(this.tenantsById.values()).find(
+        (t) => t.slug.toLowerCase() === targetSlug,
+      );
+    }
+    if (!found && targetDomain) {
+      found = Array.from(this.tenantsById.values()).find(
+        (t) => t.primaryDomain.toLowerCase() === targetDomain,
+      );
+    }
+    if (!found && !targetId && !targetSlug) {
+      found = this.tenantsById.get(DEFAULT_SANDBOX_TENANT_ID);
+    }
+    if (!found) {
+      throw new V1AuthError(404, 'TENANT_NOT_FOUND', 'مستأجر مورد نظر یافت نشد.');
+    }
+
+    const ws = this.workspaceSettings.get(found.id);
+    return {
+      tenantId: found.id,
+      tenantSlug: found.slug,
+      displayNameFa: ws?.displayNameFa ?? found.displayNameFa,
+      legalNameFa: ws?.legalNameFa ?? found.name,
+      primaryDomain: ws?.primaryDomain ?? found.primaryDomain,
+      domainVerifiedAt: found.domainVerifiedAt,
+      supportPhone: ws?.supportPhone ?? found.supportPhone,
+      supportEmail: ws?.supportEmail ?? found.supportEmail,
+      workingHoursFa: ws?.workingHoursFa ?? found.workingHoursFa,
+      isDefaultDemo: found.id === DEFAULT_SANDBOX_TENANT_ID,
+    };
+  }
+
+  public async listTenantsForCaller(caller: V1CallerContext): Promise<V1TenantSummaryDto[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    return Array.from(this.tenantsById.values()).sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    );
+  }
+
+  public async createTenantProvisioning(
+    caller: V1CallerContext,
+    input: {
+      readonly name: string;
+      readonly slug: string;
+      readonly primaryDomain?: string;
+      readonly supportPhone?: string;
+      readonly supportEmail?: string;
+      readonly workingHoursFa?: string;
+      readonly planCode?: 'starter' | 'growth' | 'enterprise';
+    },
+  ): Promise<V1TenantSummaryDto> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const cleanName = (input.name ?? '').trim();
+    const cleanSlug = (input.slug ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    if (!cleanName || cleanSlug.length < 3) {
+      throw new V1AuthError(
+        400,
+        'INVALID_TENANT_INPUT',
+        'نام مستأجر و شناسه یکتا (حداقل ۳ کاراکتر لاتین) الزامی است.',
+      );
+    }
+    const duplicate = Array.from(this.tenantsById.values()).find(
+      (t) => t.slug.toLowerCase() === cleanSlug,
+    );
+    if (duplicate) {
+      throw new V1AuthError(409, 'TENANT_SLUG_CONFLICT', 'این شناسه مستأجر قبلاً ثبت شده است.');
+    }
+
+    const newTenantId = `tenant-${cleanSlug}-${Date.now().toString(36)}`;
+    const nowIso = new Date().toISOString();
+    const planCode = input.planCode ?? 'growth';
+    const summary: V1TenantSummaryDto = {
+      id: newTenantId,
+      name: cleanName,
+      slug: cleanSlug,
+      status: 'active',
+      planId: planCode,
+      primaryDomain: input.primaryDomain?.trim().toLowerCase() || `${cleanSlug}.radmux.ir`,
+      domainVerifiedAt: null,
+      displayNameFa: cleanName,
+      supportPhone: input.supportPhone?.trim() || '021-41482000',
+      supportEmail: input.supportEmail?.trim() || `support@${cleanSlug}.ir`,
+      workingHoursFa: input.workingHoursFa?.trim() || 'شنبه تا چهارشنبه ۰۹:۰۰ تا ۱۷:۰۰',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.ensureTenantSeeded(newTenantId);
+    this.tenantsById.set(newTenantId, summary);
+    this.workspaceSettings.set(newTenantId, {
+      tenantId: newTenantId,
+      tenantSlug: cleanSlug,
+      displayNameFa: cleanName,
+      legalNameFa: cleanName,
+      supportPhone: summary.supportPhone,
+      supportEmail: summary.supportEmail,
+      workingHoursFa: summary.workingHoursFa,
+      primaryDomain: summary.primaryDomain,
+      updatedAt: nowIso,
+    });
+    const curConfig = this.assistantConfigs.get(newTenantId)!;
+    this.assistantConfigs.set(newTenantId, {
+      ...curConfig,
+      assistantName: `دستیار هوشمند ${cleanName}`,
+      updatedAt: nowIso,
+    });
+    return summary;
+  }
+
+  public async bulkUpdateConversations(
+    caller: V1CallerContext,
+    input: {
+      readonly conversationIds: readonly string[];
+      readonly status?: V1ConversationStatus;
+      readonly assignedAgentName?: string;
+      readonly priority?: V1Priority;
+    },
+  ): Promise<{ readonly updatedCount: number; readonly conversations: V1ConversationRecord[] }> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    const updated: V1ConversationRecord[] = [];
+    for (const id of input.conversationIds) {
+      const existing = this.conversations.get(id);
+      if (!existing) continue;
+      assertTenantBoundary(caller, existing.tenantId);
+      const next = await this.updateConversationStatus(caller, id, {
+        status: input.status,
+        assignedAgentName: input.assignedAgentName,
+        priority: input.priority,
+      });
+      updated.push(next);
+    }
+    return { updatedCount: updated.length, conversations: updated };
+  }
+
+  public async bulkUpdateTickets(
+    caller: V1CallerContext,
+    input: {
+      readonly ticketIds: readonly string[];
+      readonly status?: V1TicketStatus;
+      readonly priority?: V1Priority;
+      readonly assigneeName?: string;
+    },
+  ): Promise<{ readonly updatedCount: number; readonly tickets: V1TicketRecord[] }> {
+    assertCallerPermission(caller, 'tickets.write', caller.tenantId);
+    const updated: V1TicketRecord[] = [];
+    for (const id of input.ticketIds) {
+      const existing = this.tickets.get(id);
+      if (!existing) continue;
+      assertTenantBoundary(caller, existing.tenantId);
+      const next = await this.updateTicket(caller, id, {
+        status: input.status,
+        priority: input.priority,
+        assigneeName: input.assigneeName,
+      });
+      updated.push(next);
+    }
+    return { updatedCount: updated.length, tickets: updated };
+  }
+
+  public async scanCrmDuplicates(caller: V1CallerContext): Promise<{
+    readonly duplicateGroups: readonly {
+      readonly matchKey: string;
+      readonly matchReason: 'phone' | 'email';
+      readonly customers: readonly V1CustomerRecord[];
+    }[];
+  }> {
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
+    const customers = await this.listCustomers(caller);
+    const byPhone = new Map<string, V1CustomerRecord[]>();
+    const byEmail = new Map<string, V1CustomerRecord[]>();
+
+    for (const c of customers) {
+      const normPhone = c.phone.replace(/\D/g, '');
+      if (normPhone.length >= 8 && normPhone !== '09120000000') {
+        const list = byPhone.get(normPhone) ?? [];
+        list.push(c);
+        byPhone.set(normPhone, list);
+      }
+      const normEmail = c.email.trim().toLowerCase();
+      if (normEmail && !normEmail.endsWith('@portal.radmux.ir')) {
+        const list = byEmail.get(normEmail) ?? [];
+        list.push(c);
+        byEmail.set(normEmail, list);
+      }
+    }
+
+    const groups: {
+      matchKey: string;
+      matchReason: 'phone' | 'email';
+      customers: V1CustomerRecord[];
+    }[] = [];
+    for (const [k, list] of byPhone.entries()) {
+      if (list.length > 1) groups.push({ matchKey: k, matchReason: 'phone', customers: list });
+    }
+    for (const [k, list] of byEmail.entries()) {
+      if (list.length > 1) groups.push({ matchKey: k, matchReason: 'email', customers: list });
+    }
+    return { duplicateGroups: groups };
+  }
+
+  public async archiveOrDeleteKnowledgeDocument(
+    caller: V1CallerContext,
+    documentId: string,
+    mode: 'archive' | 'soft_delete' = 'archive',
+  ): Promise<{ readonly id: string; readonly mode: 'archive' | 'soft_delete'; readonly status: string }> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    const existing = this.documents.get(documentId);
+    if (!existing) {
+      throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند مورد نظر یافت نشد.');
+    }
+    assertTenantBoundary(caller, existing.tenantId);
+
+    if (mode === 'soft_delete') {
+      this.documents.delete(documentId);
+      for (const [chunkId, ch] of this.chunks.entries()) {
+        if (ch.documentId === documentId) {
+          this.chunks.delete(chunkId);
+        }
+      }
+      publishTenantRealtimeEvent({
+        type: 'knowledge.updated',
+        tenantId: caller.tenantId,
+        resourceId: documentId,
+        summaryFa: `حذف سند ${existing.code}`,
+      });
+      return { id: documentId, mode: 'soft_delete', status: 'deleted' };
+    }
+
+    await this.updateKnowledgeDocumentState(caller, documentId, {
+      status: 'archived',
+      approvalState: 'archived',
+    });
+    publishTenantRealtimeEvent({
+      type: 'knowledge.updated',
+      tenantId: caller.tenantId,
+      resourceId: documentId,
+      summaryFa: `بایگانی سند ${existing.code}`,
+    });
+    return { id: documentId, mode: 'archive', status: 'archived' };
+  }
+
+  public async listTeamInvitations(caller: V1CallerContext): Promise<V1TeamInvitationRecord[]> {
+    assertCallerPermission(caller, 'memberships.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    return Array.from(this.teamInvitations.values())
+      .map((item) => item.record)
+      .filter((inv) => inv.tenantId === caller.tenantId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public async createTeamInvitation(
+    caller: V1CallerContext,
+    input: {
+      readonly email: string;
+      readonly fullName: string;
+      readonly roleName: SystemRoleName;
+      readonly departmentFa?: string;
+      readonly expiresInHours?: number;
+    },
+  ): Promise<{
+    readonly invitation: V1TeamInvitationRecord;
+    readonly rawInviteToken: string;
+  }> {
+    assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const cleanEmail = (input.email ?? '').trim().toLowerCase();
+    const cleanName = (input.fullName ?? '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@') || !cleanName) {
+      throw new V1AuthError(400, 'INVALID_INVITE_INPUT', 'نام کامل و ایمیل معتبر برای دعوت همکار الزامی است.');
+    }
+
+    const rawInviteToken = `tinv_${randomBytes(18).toString('hex')}`;
+    const tokenHash = computeSha256Hex(rawInviteToken);
+    const nowIso = new Date().toISOString();
+    const hours = Math.max(1, Math.min(336, input.expiresInHours ?? 72));
+    const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+
+    const record: V1TeamInvitationRecord = {
+      id: `inv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      tenantId: caller.tenantId,
+      email: cleanEmail,
+      fullName: cleanName,
+      roleName: input.roleName,
+      departmentFa: (input.departmentFa ?? '').trim() || 'پشتیبانی و فروش',
+      status: 'pending',
+      invitedByName: caller.displayName,
+      acceptedByUserId: null,
+      acceptedAt: null,
+      expiresAt,
+      createdAt: nowIso,
+    };
+
+    this.teamInvitations.set(record.id, { record, tokenHash });
+    return { invitation: record, rawInviteToken };
+  }
+
+  public async revokeTeamInvitation(
+    caller: V1CallerContext,
+    invitationId: string,
+  ): Promise<V1TeamInvitationRecord> {
+    assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    const found = this.teamInvitations.get(invitationId);
+    if (!found) {
+      throw new V1AuthError(404, 'INVITATION_NOT_FOUND', 'دعوت‌نامه مورد نظر یافت نشد.');
+    }
+    assertTenantBoundary(caller, found.record.tenantId);
+    const updated: V1TeamInvitationRecord = { ...found.record, status: 'revoked' };
+    this.teamInvitations.set(invitationId, { ...found, record: updated });
+    return updated;
+  }
+
+  public async acceptTeamInvitation(input: {
+    readonly token: string;
+    readonly firebaseUid: string;
+    readonly email: string;
+    readonly fullName?: string;
+  }): Promise<{
+    readonly invitation: V1TeamInvitationRecord;
+    readonly member: V1TeamMemberRecord;
+    readonly tenantSlug: string;
+  }> {
+    const cleanToken = (input.token ?? '').trim();
+    if (!cleanToken) {
+      throw new V1AuthError(400, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار ارسال نشده است.');
+    }
+    const tokenHash = computeSha256Hex(cleanToken);
+    const entry = Array.from(this.teamInvitations.values()).find((x) => x.tokenHash === tokenHash);
+    if (!entry) {
+      throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر است.');
+    }
+    if (entry.record.status !== 'pending') {
+      throw new V1AuthError(403, 'TEAM_INVITE_ALREADY_USED', 'این دعوت‌نامه قبلاً مصرف یا لغو شده است.');
+    }
+    if (new Date(entry.record.expiresAt).getTime() <= Date.now()) {
+      const expired: V1TeamInvitationRecord = { ...entry.record, status: 'expired' };
+      this.teamInvitations.set(entry.record.id, { ...entry, record: expired });
+      throw new V1AuthError(403, 'TEAM_INVITE_EXPIRED', 'اعتبار زمانی این دعوت‌نامه به پایان رسیده است.');
+    }
+
+    const cleanEmail = (input.email ?? '').trim().toLowerCase();
+    if (cleanEmail && entry.record.email && cleanEmail !== entry.record.email) {
+      throw new V1AuthError(
+        403,
+        'INVITE_EMAIL_MISMATCH',
+        'ایمیل حساب واردشده با ایمیل ثبت‌شده در دعوت‌نامه تطابق ندارد.',
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const accepted: V1TeamInvitationRecord = {
+      ...entry.record,
+      status: 'accepted',
+      acceptedByUserId: input.firebaseUid,
+      acceptedAt: nowIso,
+    };
+    this.teamInvitations.set(accepted.id, { ...entry, record: accepted });
+
+    const sysCaller: V1CallerContext = {
+      tenantId: accepted.tenantId,
+      appUserId: 'system-invite-acceptor',
+      firebaseUid: input.firebaseUid,
+      email: accepted.email,
+      displayName: input.fullName?.trim() || accepted.fullName,
+      roleName: 'tenant_owner',
+      permissions: CANONICAL_PERMISSION_KEYS,
+      isSandboxMode: true,
+    };
+    const member = await this.inviteTeamMember(sysCaller, {
+      fullName: input.fullName?.trim() || accepted.fullName,
+      email: accepted.email,
+      roleName: accepted.roleName,
+      departmentFa: accepted.departmentFa,
+    });
+    const activeMember = await this.updateTeamMember(sysCaller, member.id, { status: 'active' });
+    const ws = this.workspaceSettings.get(accepted.tenantId);
+
+    return {
+      invitation: accepted,
+      member: activeMember,
+      tenantSlug: ws?.tenantSlug ?? accepted.tenantId,
+    };
+  }
+
+  public async exportCustomerPortalData(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerDataExportDto> {
+    const overview = await this.associateOrGetCustomerPortalOverview({
+      tenantId: portalCaller.tenantId,
+      firebaseUid: portalCaller.firebaseUid,
+      customerId: portalCaller.customerId,
+    });
+    const [conversations, tickets, voiceSessions, notifications, tenant] = await Promise.all([
+      this.listCustomerPortalConversations(portalCaller),
+      this.listCustomerPortalTickets(portalCaller),
+      this.listCustomerPortalVoiceSessions(portalCaller),
+      this.listCustomerPortalNotifications(portalCaller),
+      this.resolvePublicTenantBranding({ tenantId: portalCaller.tenantId }),
+    ]);
+    return {
+      exportedAt: new Date().toISOString(),
+      tenant,
+      account: overview.account,
+      customer: overview.customer,
+      conversations,
+      tickets,
+      voiceSessions,
+      notifications,
+    };
+  }
+
+  public async requestCustomerPortalDeletion(
+    portalCaller: V1CustomerPortalCallerContext,
+    reason?: string,
+  ): Promise<V1DataPrivacyRequestRecord> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const nowIso = new Date().toISOString();
+    const record: V1DataPrivacyRequestRecord = {
+      id: `dpr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      tenantId: portalCaller.tenantId,
+      customerId: portalCaller.customerId,
+      customerName: portalCaller.fullName,
+      customerEmail: portalCaller.email,
+      portalAccountId: portalCaller.portalAccountId,
+      requestType: 'deletion',
+      status: 'pending',
+      reason: reason?.trim() || 'درخواست حذف حساب و داده‌های شخصی توسط مشتری',
+      requestedAt: nowIso,
+      reviewedAt: null,
+      reviewedByName: null,
+      notes: null,
+    };
+    this.dataPrivacyRequests.set(record.id, record);
+
+    const accountKey = `${portalCaller.tenantId}:${portalCaller.firebaseUid}`;
+    const existingAcc = this.portalAccounts.get(accountKey);
+    if (existingAcc) {
+      this.portalAccounts.set(accountKey, {
+        ...existingAcc,
+        status: 'deletion_requested',
+        deletionRequestedAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    this.pushNotificationInternal({
+      tenantId: portalCaller.tenantId,
+      recipientScope: 'operator',
+      recipientAppUserId: null,
+      recipientCustomerId: portalCaller.customerId,
+      category: 'security',
+      severity: 'warning',
+      title: `درخواست جدید حذف داده حریم خصوصی (${portalCaller.fullName})`,
+      body: record.reason,
+      referenceType: 'privacy_request',
+      referenceId: record.id,
+    });
+    publishTenantRealtimeEvent({
+      type: 'privacy.updated',
+      tenantId: portalCaller.tenantId,
+      customerId: portalCaller.customerId,
+      resourceId: record.id,
+      summaryFa: 'درخواست حذف حساب و داده‌های شخصی',
+    });
+
+    return record;
+  }
+
+  public async listDataPrivacyRequests(
+    caller: V1CallerContext,
+  ): Promise<V1DataPrivacyRequestRecord[]> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    return Array.from(this.dataPrivacyRequests.values())
+      .filter((r) => r.tenantId === caller.tenantId)
+      .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+  }
+
+  public async reviewDataPrivacyRequest(
+    caller: V1CallerContext,
+    requestId: string,
+    decision: { readonly status: 'completed' | 'rejected'; readonly notes?: string },
+  ): Promise<V1DataPrivacyRequestRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const existing = this.dataPrivacyRequests.get(requestId);
+    if (!existing) {
+      throw new V1AuthError(404, 'PRIVACY_REQUEST_NOT_FOUND', 'درخواست حریم خصوصی یافت نشد.');
+    }
+    assertTenantBoundary(caller, existing.tenantId);
+
+    const nowIso = new Date().toISOString();
+    const updated: V1DataPrivacyRequestRecord = {
+      ...existing,
+      status: decision.status,
+      reviewedAt: nowIso,
+      reviewedByName: caller.displayName,
+      notes: decision.notes?.trim() || null,
+    };
+    this.dataPrivacyRequests.set(requestId, updated);
+
+    if (decision.status === 'completed' && existing.requestType === 'deletion') {
+      const cust = this.customers.get(existing.customerId);
+      if (cust) {
+        this.customers.set(cust.id, {
+          ...cust,
+          fullName: 'حساب حذف‌شده (Anonymized)',
+          email: `deleted-${cust.id.slice(0, 8)}@redacted.radmux.ir`,
+          phone: '00000000000',
+          companyName: 'حذف‌شده',
+          notesSummary: 'داده‌های هویتی بر اساس درخواست حریم خصوصی ناشناس‌سازی شد.',
+          updatedAt: nowIso,
+        });
+      }
+      for (const [k, acc] of this.portalAccounts.entries()) {
+        if (acc.tenantId === caller.tenantId && acc.customerId === existing.customerId) {
+          this.portalAccounts.set(k, {
+            ...acc,
+            status: 'suspended',
+            fullName: 'حساب حذف‌شده',
+            email: `deleted-${acc.id.slice(0, 8)}@redacted.radmux.ir`,
+            phone: '00000000000',
+            updatedAt: nowIso,
+          });
+        }
+      }
+    }
+    return updated;
+  }
+
+  public async getAnalyticsOverview(
+    caller: V1CallerContext,
+    filters?: { readonly rangeDays?: number; readonly channel?: string },
+  ): Promise<V1AnalyticsOverviewDto> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+
+    const rangeDays = Math.max(1, Math.min(90, Number(filters?.rangeDays ?? 14)));
+    const channelFilter = (filters?.channel ?? 'all').trim() || 'all';
+    const cutoffMs = Date.now() - rangeDays * 86400_000;
+
+    const allConvs = Array.from(this.conversations.values()).filter(
+      (c) =>
+        c.tenantId === caller.tenantId &&
+        (channelFilter === 'all' || c.channel === channelFilter),
+    );
+    const convsInRange = allConvs.filter(
+      (c) => new Date(c.createdAt).getTime() >= cutoffMs || allConvs.length <= 10,
+    );
+    const tickets = Array.from(this.tickets.values()).filter((t) => t.tenantId === caller.tenantId);
+    const runs = Array.from(this.aiRuns.values()).filter((r) => r.tenantId === caller.tenantId);
+    const voices = Array.from(this.voiceSessions.values()).filter(
+      (v) => v.tenantId === caller.tenantId,
+    );
+
+    const aiHandled = convsInRange.filter((c) => c.aiHandled).length;
+    const handoffs = convsInRange.filter(
+      (c) => c.status === 'handoff_pending' || Boolean(c.handoffReason),
+    ).length;
+    const resolvedConvs = convsInRange.filter(
+      (c) => c.status === 'resolved' || c.status === 'closed',
+    ).length;
+    const openTickets = tickets.filter((t) => t.status !== 'resolved' && t.status !== 'closed').length;
+    const resolvedTickets = tickets.filter(
+      (t) => t.status === 'resolved' || t.status === 'closed',
+    ).length;
+    const abstainedRuns = runs.filter((r) => r.abstained).length;
+    const citedRuns = runs.filter((r) => r.citations.length > 0).length;
+    const avgLatency =
+      runs.length > 0
+        ? Math.round(runs.reduce((s, r) => s + r.latencyMs, 0) / runs.length)
+        : 0;
+
+    const channelLabels: Record<string, string> = {
+      web_chat: 'چت وب',
+      customer_portal: 'پرتال مشتری',
+      website_widget: 'ویجت وب‌سایت',
+      voice_live: 'صوتی زنده',
+      whatsapp: 'واتساپ',
+      phone_inbound: 'تلفن ورودی',
+    };
+    const chMap = new Map<string, { count: number; aiResolvedCount: number }>();
+    for (const c of allConvs) {
+      const cur = chMap.get(c.channel) ?? { count: 0, aiResolvedCount: 0 };
+      cur.count += 1;
+      if (c.aiHandled && (c.status === 'resolved' || c.status === 'ai_handling')) {
+        cur.aiResolvedCount += 1;
+      }
+      chMap.set(c.channel, cur);
+    }
+
+    const citationHits = new Map<string, { sourceTitle: string; hits: number }>();
+    for (const r of runs) {
+      for (const cit of r.citations) {
+        const cur = citationHits.get(cit.sourceCode) ?? {
+          sourceTitle: cit.sourceTitle,
+          hits: 0,
+        };
+        cur.hits += 1;
+        citationHits.set(cit.sourceCode, cur);
+      }
+    }
+
+    const dayMap = new Map<
+      string,
+      { conversations: number; aiRuns: number; handoffs: number; tickets: number }
+    >();
+    const bumpDay = (iso: string, key: 'conversations' | 'aiRuns' | 'handoffs' | 'tickets') => {
+      const day = (iso || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
+      const cur = dayMap.get(day) ?? { conversations: 0, aiRuns: 0, handoffs: 0, tickets: 0 };
+      cur[key] += 1;
+      dayMap.set(day, cur);
+    };
+    for (const c of convsInRange) {
+      bumpDay(c.createdAt, 'conversations');
+      if (c.status === 'handoff_pending' || c.handoffReason) bumpDay(c.updatedAt, 'handoffs');
+    }
+    for (const r of runs) bumpDay(r.createdAt, 'aiRuns');
+    for (const t of tickets) bumpDay(t.createdAt, 'tickets');
+
+    return {
+      tenantId: caller.tenantId,
+      rangeDays,
+      channelFilter,
+      generatedAt: new Date().toISOString(),
+      totals: {
+        totalConversations: convsInRange.length,
+        aiHandledConversations: aiHandled,
+        humanHandoffConversations: handoffs,
+        resolvedConversations: resolvedConvs,
+        openTickets,
+        resolvedTickets,
+        totalAiRuns: runs.length,
+        abstainedAiRuns: abstainedRuns,
+        voiceSessionsCount: voices.length,
+        averageAiLatencyMs: avgLatency,
+        aiResolutionRatePercent:
+          convsInRange.length > 0 ? Math.round((aiHandled / convsInRange.length) * 100) : 0,
+        abstentionRatePercent:
+          runs.length > 0 ? Math.round((abstainedRuns / runs.length) * 100) : 0,
+        citationCoveragePercent:
+          runs.length > 0 ? Math.round((citedRuns / runs.length) * 100) : 0,
+      },
+      dailySeries: Array.from(dayMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, stats]) => ({ date, ...stats })),
+      channelBreakdown: Array.from(chMap.entries()).map(([channel, stats]) => ({
+        channel,
+        labelFa: channelLabels[channel] ?? channel,
+        ...stats,
+      })),
+      topCitations: Array.from(citationHits.entries())
+        .sort(([, a], [, b]) => b.hits - a.hits)
+        .slice(0, 8)
+        .map(([sourceCode, info]) => ({ sourceCode, ...info })),
+    };
+  }
+
+  public async listChannelIntegrations(
+    caller: V1CallerContext,
+  ): Promise<V1ChannelIntegrationRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    return Array.from(this.channelIntegrations.values()).filter(
+      (c) => c.tenantId === caller.tenantId,
+    );
+  }
+
+  public async upsertChannelIntegration(
+    caller: V1CallerContext,
+    input: {
+      readonly channelType: V1ChannelIntegrationType;
+      readonly displayNameFa?: string;
+      readonly status?: V1ChannelIntegrationRecord['status'];
+      readonly endpointUrl?: string;
+      readonly configSummary?: string;
+    },
+  ): Promise<V1ChannelIntegrationRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const key = `${caller.tenantId}:${input.channelType}`;
+    const existing = this.channelIntegrations.get(key);
+    const nowIso = new Date().toISOString();
+    const next: V1ChannelIntegrationRecord = {
+      id: existing?.id ?? `chn-${caller.tenantId}-${input.channelType}`,
+      tenantId: caller.tenantId,
+      channelType: input.channelType,
+      displayNameFa: input.displayNameFa?.trim() || existing?.displayNameFa || input.channelType,
+      status: input.status ?? existing?.status ?? 'configured',
+      endpointUrl:
+        input.endpointUrl !== undefined ? input.endpointUrl.trim() : (existing?.endpointUrl ?? ''),
+      configSummary:
+        input.configSummary?.trim() || existing?.configSummary || 'پیکربندی کانال ثبت شد.',
+      lastVerifiedAt: input.status === 'connected' ? nowIso : (existing?.lastVerifiedAt ?? null),
+      updatedAt: nowIso,
+    };
+    this.channelIntegrations.set(key, next);
+    return next;
+  }
+
+  public async listWebhookEndpoints(caller: V1CallerContext): Promise<V1WebhookEndpointRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    return Array.from(this.webhookEndpoints.values())
+      .map((w) => w.record)
+      .filter((w) => w.tenantId === caller.tenantId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public async createWebhookEndpoint(
+    caller: V1CallerContext,
+    input: {
+      readonly name: string;
+      readonly targetUrl: string;
+      readonly subscribedEvents: readonly string[];
+    },
+  ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const cleanName = (input.name ?? '').trim();
+    const cleanUrl = (input.targetUrl ?? '').trim();
+    if (!cleanName || !/^https?:\/\//i.test(cleanUrl)) {
+      throw new V1AuthError(
+        400,
+        'INVALID_WEBHOOK_INPUT',
+        'نام وب‌هوک و نشانی معتبر HTTP/HTTPS الزامی است.',
+      );
+    }
+    const signingSecret = `whsec_${randomBytes(18).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const endpoint: V1WebhookEndpointRecord = {
+      id: `whk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      tenantId: caller.tenantId,
+      name: cleanName,
+      targetUrl: cleanUrl,
+      subscribedEvents:
+        input.subscribedEvents.length > 0
+          ? input.subscribedEvents
+          : ['conversation.handoff', 'ticket.created'],
+      signingSecretPreview: `whsec_••••${signingSecret.slice(-4)}`,
+      isActive: true,
+      lastDeliveryAt: null,
+      lastStatusCode: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.webhookEndpoints.set(endpoint.id, { record: endpoint, signingSecret });
+    return { endpoint, signingSecret };
+  }
+
+  public async updateWebhookEndpoint(
+    caller: V1CallerContext,
+    endpointId: string,
+    patch: {
+      readonly name?: string;
+      readonly targetUrl?: string;
+      readonly subscribedEvents?: readonly string[];
+      readonly isActive?: boolean;
+    },
+  ): Promise<V1WebhookEndpointRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const entry = this.webhookEndpoints.get(endpointId);
+    if (!entry) {
+      throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'نقطه پایانی وب‌هوک یافت نشد.');
+    }
+    assertTenantBoundary(caller, entry.record.tenantId);
+    const updated: V1WebhookEndpointRecord = {
+      ...entry.record,
+      name: patch.name?.trim() || entry.record.name,
+      targetUrl:
+        patch.targetUrl && /^https?:\/\//i.test(patch.targetUrl.trim())
+          ? patch.targetUrl.trim()
+          : entry.record.targetUrl,
+      subscribedEvents: patch.subscribedEvents ?? entry.record.subscribedEvents,
+      isActive: patch.isActive !== undefined ? patch.isActive : entry.record.isActive,
+      updatedAt: new Date().toISOString(),
+    };
+    this.webhookEndpoints.set(endpointId, { ...entry, record: updated });
+    return updated;
+  }
+
+  public async deleteWebhookEndpoint(
+    caller: V1CallerContext,
+    endpointId: string,
+  ): Promise<{ readonly deleted: boolean; readonly id: string }> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const entry = this.webhookEndpoints.get(endpointId);
+    if (!entry) {
+      throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'نقطه پایانی وب‌هوک یافت نشد.');
+    }
+    assertTenantBoundary(caller, entry.record.tenantId);
+    this.webhookEndpoints.delete(endpointId);
+    return { deleted: true, id: endpointId };
+  }
+
+  public async testDispatchWebhook(
+    caller: V1CallerContext,
+    endpointId: string,
+    eventType = 'radmux.webhook.test',
+  ): Promise<V1WebhookDeliveryLogRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const entry = this.webhookEndpoints.get(endpointId);
+    if (!entry) {
+      throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'نقطه پایانی وب‌هوک یافت نشد.');
+    }
+    assertTenantBoundary(caller, entry.record.tenantId);
+
+    const requestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const deliveredAt = new Date().toISOString();
+    const payload = JSON.stringify({
+      id: requestId,
+      eventType,
+      tenantId: caller.tenantId,
+      deliveredAt,
+      sample: true,
+    });
+    const hmac = createHmac('sha256', entry.signingSecret).update(payload).digest('hex');
+    const signatureHeader = `t=${Math.floor(Date.now() / 1000)},v1=${hmac}`;
+
+    let statusCode = 200;
+    let success = true;
+    let responsePreview = 'SIGNED_DISPATCH_READY (sandbox test simulated local delivery)';
+    const startedMs = Date.now();
+
+    if (!caller.isSandboxMode && !entry.record.targetUrl.includes('example.invalid')) {
+      try {
+        const res = await globalThis.fetch(entry.record.targetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Radmux-Event': eventType,
+            'X-Radmux-Signature': signatureHeader,
+            'X-Radmux-Delivery-Id': requestId,
+          },
+          body: payload,
+        });
+        statusCode = res.status;
+        success = res.ok;
+        responsePreview = (await res.text()).slice(0, 200) || `HTTP ${res.status}`;
+      } catch (err) {
+        statusCode = 502;
+        success = false;
+        responsePreview = err instanceof Error ? err.message : 'WEBHOOK_DELIVERY_FAILED';
+      }
+    }
+
+    const log: V1WebhookDeliveryLogRecord = {
+      id: `whlog-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      tenantId: caller.tenantId,
+      endpointId: entry.record.id,
+      endpointName: entry.record.name,
+      eventType,
+      requestId,
+      statusCode,
+      latencyMs: Math.max(1, Date.now() - startedMs),
+      success,
+      signatureHeader,
+      responsePreview,
+      deliveredAt,
+    };
+    this.webhookDeliveryLogs.set(log.id, log);
+    this.webhookEndpoints.set(endpointId, {
+      ...entry,
+      record: {
+        ...entry.record,
+        lastDeliveryAt: deliveredAt,
+        lastStatusCode: statusCode,
+        updatedAt: deliveredAt,
+      },
+    });
+    return log;
+  }
+
+  public async listWebhookDeliveryLogs(
+    caller: V1CallerContext,
+    endpointId?: string,
+  ): Promise<V1WebhookDeliveryLogRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    return Array.from(this.webhookDeliveryLogs.values())
+      .filter(
+        (l) =>
+          l.tenantId === caller.tenantId && (!endpointId || l.endpointId === endpointId),
+      )
+      .sort((a, b) => b.deliveredAt.localeCompare(a.deliveredAt));
+  }
+
+  public async getTenantSubscription(
+    caller: V1CallerContext,
+  ): Promise<V1TenantSubscriptionRecord> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const sub = this.tenantSubscriptions.get(caller.tenantId)!;
+    const docsCount = Array.from(this.documents.values()).filter(
+      (d) => d.tenantId === caller.tenantId,
+    ).length;
+    const seatsCount = Array.from(this.teamMembers.values()).filter(
+      (m) => m.tenantId === caller.tenantId,
+    ).length;
+    return {
+      ...sub,
+      knowledgeDocsUsed: docsCount,
+      seatsUsed: seatsCount,
+    };
+  }
+
+  public async updateTenantSubscription(
+    caller: V1CallerContext,
+    patch: {
+      readonly planCode: 'starter' | 'growth' | 'enterprise';
+      readonly status?: V1TenantSubscriptionRecord['status'];
+    },
+  ): Promise<V1TenantSubscriptionRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const cur = await this.getTenantSubscription(caller);
+    const catalog = PLAN_CATALOG[patch.planCode] ?? PLAN_CATALOG.growth;
+    const updated: V1TenantSubscriptionRecord = {
+      ...cur,
+      planCode: patch.planCode,
+      planNameFa: catalog.planNameFa,
+      status: patch.status ?? cur.status,
+      monthlyMessagesQuota: catalog.monthlyMessagesQuota,
+      voiceMinutesQuota: catalog.voiceMinutesQuota,
+      knowledgeDocsQuota: catalog.knowledgeDocsQuota,
+      seatsQuota: catalog.seatsQuota,
+      updatedAt: new Date().toISOString(),
+    };
+    this.tenantSubscriptions.set(caller.tenantId, updated);
+    return updated;
+  }
+
+  public async createCustomerPortalVoiceLiveToken(
+    portalCaller: V1CustomerPortalCallerContext,
+    options?: { readonly sessionId?: string | null },
+  ): Promise<V1VoiceLiveTokenDto> {
+    this.ensureTenantSeeded(portalCaller.tenantId);
+    const session = options?.sessionId
+      ? this.voiceSessions.get(options.sessionId)
+      : await this.startCustomerPortalVoiceSession(portalCaller, {
+          connectionMode: 'live_webrtc',
+        });
+    if (!session || session.tenantId !== portalCaller.tenantId || session.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'نشست صوتی معتبر برای این مشتری یافت نشد.');
+    }
+    const apiKey = (process.env.GEMINI_API_KEY ?? '').trim();
+    const hasKey =
+      Boolean(apiKey) &&
+      apiKey !== 'MY_GEMINI_API_KEY' &&
+      !apiKey.startsWith('YOUR_') &&
+      process.env.RADMUX_FORCE_DETERMINISTIC_AI !== 'true';
+    const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+    return {
+      mode: hasKey ? 'gemini_live_ephemeral' : 'server_relay_webrtc',
+      model: session.modelUsed || 'gemini-3.8-live',
+      sessionId: session.id,
+      wsEndpointHint: '/api/v1/portal/voice/turns',
+      ephemeralToken: hasKey ? `live_sess_${computeSha256Hex(`${session.id}:${expiresAt}`).slice(0, 24)}` : null,
+      audioWorkletSampleRateHz: 16000,
+      outputSampleRateHz: 24000,
+      supportsBargeIn: true,
+      diagnosticReasonFa: hasKey
+        ? 'نشست صوتی بلادرنگ روی رله امن سرور آماده است (AudioWorklet 16kHz -> Gemini).'
+        : 'کپچر مستقیم AudioWorklet 16kHz فعال است؛ رله سرور در حالت شبیه‌سازی صوتی آفلاین اجرا می‌شود.',
+      expiresAt,
+    };
   }
 }
 
@@ -6995,12 +8400,17 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         inAppAlerts: notifPrefs.inAppAlerts ?? true,
       },
       consentPreferences: {
-        aiConversationStorage: consentPrefs.aiConversationStorage ?? true,
-        voiceTranscriptStorage: consentPrefs.voiceTranscriptStorage ?? true,
-        marketingFollowup: consentPrefs.marketingFollowup ?? false,
+        aiConversationStorage: Boolean(consentPrefs.aiConversationStorage ?? false),
+        voiceTranscriptStorage: Boolean(consentPrefs.voiceTranscriptStorage ?? false),
+        marketingFollowup: Boolean(consentPrefs.marketingFollowup ?? false),
       },
-      recordingConsent: Boolean(r.recording_consent ?? true),
-      privacyConsent: Boolean(r.privacy_consent ?? true),
+      recordingConsent: Boolean(r.recording_consent ?? false),
+      privacyConsent: Boolean(r.privacy_consent ?? false),
+      emailVerified: Boolean(r.email_verified ?? false),
+      consentVersion: r.consent_version ?? 'v1.0',
+      consentUpdatedAt: r.consent_updated_at ?? null,
+      consentRevokedAt: r.consent_revoked_at ?? null,
+      consentSource: r.consent_source ?? null,
       deletionRequestedAt: r.deletion_requested_at ?? null,
       lastSeenAt: r.last_seen_at ?? r.updated_at,
       lastLoginAt: r.last_login_at ?? r.last_seen_at ?? r.updated_at,
@@ -7043,7 +8453,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         invited_email: invitedEmail,
         status: 'pending',
         expires_at: expiresAt,
-        created_by_app_user_id: caller.appUserId,
+        created_by_user_id: isUuidString(caller.appUserId) ? caller.appUserId : null,
         created_at: nowIso,
       }),
     });
@@ -7192,7 +8602,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
           companyName: input.companyName?.trim() || 'مشتری حقیقی / مستقل',
           phone: input.phone?.trim() || '09120000000',
-          email: cleanEmail || `${firebaseUid}@portal.arasb.ir`,
+          email: cleanEmail || `${firebaseUid}@portal.radmux.ir`,
           city: input.city?.trim() || 'تهران',
           segment: 'owner_operator',
           leadStage: 'new_lead',
@@ -7222,6 +8632,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           full_name: input.fullName?.trim() || customerRow.full_name || 'مشتری درگاه آنلاین',
           company_name: input.companyName?.trim() || customerRow.company_name || '',
           phone: input.phone?.trim() || customerRow.phone || '',
+          recording_consent: false,
+          privacy_consent: false,
+          consent_preferences_json: {
+            aiConversationStorage: false,
+            voiceTranscriptStorage: false,
+            marketingFollowup: false,
+          },
+          consent_version: 'v1.0',
+          consent_source: 'portal_registration',
           status: 'active',
         }),
       });
@@ -7314,25 +8733,50 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const nextNotif = patch.notificationPreferences
       ? { ...current.notificationPreferences, ...patch.notificationPreferences }
       : current.notificationPreferences;
+    const nextConsentPrefs = patch.consentPreferences
+      ? { ...current.consentPreferences, ...patch.consentPreferences }
+      : current.consentPreferences;
+    const nextRecordingConsent =
+      patch.recordingConsent !== undefined ? patch.recordingConsent : current.recordingConsent;
+    const nextPrivacyConsent =
+      patch.privacyConsent !== undefined ? patch.privacyConsent : current.privacyConsent;
+    const consentChanged =
+      patch.recordingConsent !== undefined ||
+      patch.privacyConsent !== undefined ||
+      patch.consentPreferences !== undefined;
+    const consentRevoked =
+      (patch.recordingConsent === false || patch.privacyConsent === false) &&
+      (!nextRecordingConsent || !nextPrivacyConsent);
+
+    const accountUpdatePayload: Record<string, unknown> = {
+      phone: nextPhone,
+      full_name: nextFullName,
+      company_name: nextCompanyName,
+      notification_preferences: nextNotif,
+      consent_preferences_json: nextConsentPrefs,
+      recording_consent: nextRecordingConsent,
+      privacy_consent: nextPrivacyConsent,
+      updated_at: nowIso,
+    };
+    if (consentChanged) {
+      accountUpdatePayload.consent_version = 'v1.1';
+      accountUpdatePayload.consent_updated_at = nowIso;
+      accountUpdatePayload.consent_source = 'customer_portal_ui';
+      if (consentRevoked) {
+        accountUpdatePayload.consent_revoked_at = nowIso;
+      }
+    }
+    if (patch.requestAccountDeletion) {
+      accountUpdatePayload.status = 'deletion_requested';
+      accountUpdatePayload.deletion_requested_at = nowIso;
+    }
 
     await this.restRequest<any[]>(
       `customer_portal_accounts?id=eq.${encodeURIComponent(current.id)}&tenant_id=eq.${portalCaller.tenantId}`,
       {
         method: 'PATCH',
         preferServiceRole: true,
-        body: JSON.stringify({
-          phone: nextPhone,
-          full_name: nextFullName,
-          company_name: nextCompanyName,
-          notification_preferences: nextNotif,
-          recording_consent:
-            patch.recordingConsent !== undefined
-              ? patch.recordingConsent
-              : current.recordingConsent,
-          privacy_consent:
-            patch.privacyConsent !== undefined ? patch.privacyConsent : current.privacyConsent,
-          updated_at: nowIso,
-        }),
+        body: JSON.stringify(accountUpdatePayload),
       },
     );
 
@@ -7349,6 +8793,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         }),
       },
     );
+
+    if (patch.requestAccountDeletion) {
+      await this.requestCustomerPortalDeletion(portalCaller, 'درخواست حذف حساب از پروفایل مشتری');
+    }
 
     return this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
@@ -7780,6 +9228,1020 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       isRead: true,
       readAt: nowIso,
       createdAt: r?.created_at ?? nowIso,
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // New SaaS Capabilities (Supabase Persistent Adapter)
+  // --------------------------------------------------------------------------
+
+  public async resolvePublicTenantBranding(input: {
+    readonly tenantId?: string;
+    readonly slug?: string;
+    readonly domain?: string;
+  }): Promise<V1PublicTenantBrandingDto> {
+    let query = 'tenants?status=eq.active&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
+    if (input.tenantId?.trim()) {
+      query = `tenants?id=eq.${encodeURIComponent(input.tenantId.trim())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+    } else if (input.slug?.trim()) {
+      query = `tenants?slug=eq.${encodeURIComponent(input.slug.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+    } else if (input.domain?.trim()) {
+      query = `tenants?primary_domain=eq.${encodeURIComponent(input.domain.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+    }
+    const rows = await this.restRequest<any[]>(query, { preferServiceRole: true });
+    const t = rows[0];
+    if (!t) {
+      throw new V1AuthError(404, 'TENANT_NOT_FOUND', 'مستأجر مورد نظر یافت نشد.');
+    }
+    const settingsRows = await this.restRequest<any[]>(
+      `tenant_settings?tenant_id=eq.${encodeURIComponent(t.id)}&select=settings_json&limit=1`,
+      { preferServiceRole: true },
+    );
+    const s = settingsRows[0]?.settings_json ?? {};
+    return {
+      tenantId: t.id,
+      tenantSlug: t.slug,
+      displayNameFa: s.displayNameFa ?? t.name,
+      legalNameFa: s.legalNameFa ?? t.name,
+      primaryDomain: t.primary_domain ?? s.primaryDomain ?? 'localhost',
+      domainVerifiedAt: t.domain_verified_at ?? null,
+      supportPhone: s.supportPhone ?? '',
+      supportEmail: s.supportEmail ?? '',
+      workingHoursFa: s.workingHoursFa ?? '',
+      isDefaultDemo: t.slug === 'arasb-diesel',
+    };
+  }
+
+  public async listTenantsForCaller(caller: V1CallerContext): Promise<V1TenantSummaryDto[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `tenants?id=eq.${encodeURIComponent(caller.tenantId)}&select=*&limit=20`,
+      { caller },
+    );
+    const ws = await this.getWorkspaceSettings(caller).catch(() => null);
+    return rows.map((t) => ({
+      id: t.id,
+      name: t.name,
+      slug: t.slug,
+      status: t.status,
+      planId: t.plan_id ?? null,
+      primaryDomain: t.primary_domain ?? ws?.primaryDomain ?? 'localhost',
+      domainVerifiedAt: t.domain_verified_at ?? null,
+      displayNameFa: ws?.displayNameFa ?? t.name,
+      supportPhone: ws?.supportPhone ?? '',
+      supportEmail: ws?.supportEmail ?? '',
+      workingHoursFa: ws?.workingHoursFa ?? '',
+      createdAt: t.created_at,
+      updatedAt: t.updated_at,
+    }));
+  }
+
+  public async createTenantProvisioning(
+    caller: V1CallerContext,
+    input: {
+      readonly name: string;
+      readonly slug: string;
+      readonly primaryDomain?: string;
+      readonly supportPhone?: string;
+      readonly supportEmail?: string;
+      readonly workingHoursFa?: string;
+      readonly planCode?: 'starter' | 'growth' | 'enterprise';
+    },
+  ): Promise<V1TenantSummaryDto> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const cleanName = (input.name ?? '').trim();
+    const cleanSlug = (input.slug ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    if (!cleanName || cleanSlug.length < 3) {
+      throw new V1AuthError(400, 'INVALID_TENANT_INPUT', 'نام مستأجر و شناسه یکتا الزامی است.');
+    }
+
+    const newTenantId = randomUUID();
+    const nowIso = new Date().toISOString();
+    const primaryDomain = input.primaryDomain?.trim().toLowerCase() || `${cleanSlug}.radmux.ir`;
+    await this.restRequest<any[]>('tenants', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id: newTenantId,
+        name: cleanName,
+        slug: cleanSlug,
+        status: 'active',
+        primary_domain: primaryDomain,
+      }),
+    });
+
+    await this.restRequest<any[]>('tenant_settings', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        tenant_id: newTenantId,
+        locale: 'fa-IR',
+        timezone: 'Asia/Tehran',
+        settings_json: {
+          displayNameFa: cleanName,
+          legalNameFa: cleanName,
+          supportPhone: input.supportPhone?.trim() || '',
+          supportEmail: input.supportEmail?.trim() || '',
+          workingHoursFa: input.workingHoursFa?.trim() || '',
+          primaryDomain,
+        },
+      }),
+    });
+
+    const roleId = randomUUID();
+    await this.restRequest<any[]>('roles', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id: roleId,
+        tenant_id: newTenantId,
+        name: 'tenant_owner',
+        description: 'مالک مستأجر',
+        is_system: true,
+      }),
+    });
+    if (isUuidString(caller.appUserId)) {
+      await this.restRequest<any[]>('memberships', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          id: randomUUID(),
+          tenant_id: newTenantId,
+          app_user_id: caller.appUserId,
+          role_id: roleId,
+          status: 'active',
+        }),
+      });
+    }
+
+    return {
+      id: newTenantId,
+      name: cleanName,
+      slug: cleanSlug,
+      status: 'active',
+      planId: input.planCode ?? 'growth',
+      primaryDomain,
+      domainVerifiedAt: null,
+      displayNameFa: cleanName,
+      supportPhone: input.supportPhone?.trim() || '',
+      supportEmail: input.supportEmail?.trim() || '',
+      workingHoursFa: input.workingHoursFa?.trim() || '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  public async bulkUpdateConversations(
+    caller: V1CallerContext,
+    input: {
+      readonly conversationIds: readonly string[];
+      readonly status?: V1ConversationStatus;
+      readonly assignedAgentName?: string;
+      readonly priority?: V1Priority;
+    },
+  ): Promise<{ readonly updatedCount: number; readonly conversations: V1ConversationRecord[] }> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    const updated: V1ConversationRecord[] = [];
+    for (const id of input.conversationIds) {
+      const next = await this.updateConversationStatus(caller, id, {
+        status: input.status,
+        assignedAgentName: input.assignedAgentName,
+        priority: input.priority,
+      });
+      updated.push(next);
+    }
+    return { updatedCount: updated.length, conversations: updated };
+  }
+
+  public async bulkUpdateTickets(
+    caller: V1CallerContext,
+    input: {
+      readonly ticketIds: readonly string[];
+      readonly status?: V1TicketStatus;
+      readonly priority?: V1Priority;
+      readonly assigneeName?: string;
+    },
+  ): Promise<{ readonly updatedCount: number; readonly tickets: V1TicketRecord[] }> {
+    assertCallerPermission(caller, 'tickets.write', caller.tenantId);
+    const updated: V1TicketRecord[] = [];
+    for (const id of input.ticketIds) {
+      const next = await this.updateTicket(caller, id, {
+        status: input.status,
+        priority: input.priority,
+        assigneeName: input.assigneeName,
+      });
+      updated.push(next);
+    }
+    return { updatedCount: updated.length, tickets: updated };
+  }
+
+  public async scanCrmDuplicates(caller: V1CallerContext): Promise<{
+    readonly duplicateGroups: readonly {
+      readonly matchKey: string;
+      readonly matchReason: 'phone' | 'email';
+      readonly customers: readonly V1CustomerRecord[];
+    }[];
+  }> {
+    const customers = await this.listCustomers(caller);
+    const byPhone = new Map<string, V1CustomerRecord[]>();
+    const byEmail = new Map<string, V1CustomerRecord[]>();
+    for (const c of customers) {
+      const normPhone = c.phone.replace(/\D/g, '');
+      if (normPhone.length >= 8 && normPhone !== '09120000000') {
+        const list = byPhone.get(normPhone) ?? [];
+        list.push(c);
+        byPhone.set(normPhone, list);
+      }
+      const normEmail = c.email.trim().toLowerCase();
+      if (normEmail && !normEmail.endsWith('@portal.radmux.ir')) {
+        const list = byEmail.get(normEmail) ?? [];
+        list.push(c);
+        byEmail.set(normEmail, list);
+      }
+    }
+    const groups: { matchKey: string; matchReason: 'phone' | 'email'; customers: V1CustomerRecord[] }[] = [];
+    for (const [k, list] of byPhone.entries()) {
+      if (list.length > 1) groups.push({ matchKey: k, matchReason: 'phone', customers: list });
+    }
+    for (const [k, list] of byEmail.entries()) {
+      if (list.length > 1) groups.push({ matchKey: k, matchReason: 'email', customers: list });
+    }
+    return { duplicateGroups: groups };
+  }
+
+  public async archiveOrDeleteKnowledgeDocument(
+    caller: V1CallerContext,
+    documentId: string,
+    mode: 'archive' | 'soft_delete' = 'archive',
+  ): Promise<{ readonly id: string; readonly mode: 'archive' | 'soft_delete'; readonly status: string }> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    const nowIso = new Date().toISOString();
+    if (mode === 'soft_delete') {
+      await this.restRequest<any[]>(
+        `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${caller.tenantId}`,
+        {
+          method: 'PATCH',
+          preferServiceRole: true,
+          body: JSON.stringify({ deleted_at: nowIso, status: 'archived', approval_state: 'archived', updated_at: nowIso }),
+        },
+      );
+      return { id: documentId, mode: 'soft_delete', status: 'deleted' };
+    }
+    await this.updateKnowledgeDocumentState(caller, documentId, {
+      status: 'archived',
+      approvalState: 'archived',
+    });
+    return { id: documentId, mode: 'archive', status: 'archived' };
+  }
+
+  public async listTeamInvitations(caller: V1CallerContext): Promise<V1TeamInvitationRecord[]> {
+    assertCallerPermission(caller, 'memberships.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `team_invitations?tenant_id=eq.${caller.tenantId}&select=id,tenant_id,email,full_name,role_name,department_fa,status,invited_by_name,accepted_by_user_id,accepted_at,expires_at,created_at&order=created_at.desc`,
+      { caller },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      email: r.email,
+      fullName: r.full_name ?? '',
+      roleName: r.role_name,
+      departmentFa: r.department_fa ?? '',
+      status: r.status,
+      invitedByName: r.invited_by_name ?? '',
+      acceptedByUserId: r.accepted_by_user_id ?? null,
+      acceptedAt: r.accepted_at ?? null,
+      expiresAt: r.expires_at,
+      createdAt: r.created_at,
+    }));
+  }
+
+  public async createTeamInvitation(
+    caller: V1CallerContext,
+    input: {
+      readonly email: string;
+      readonly fullName: string;
+      readonly roleName: SystemRoleName;
+      readonly departmentFa?: string;
+      readonly expiresInHours?: number;
+    },
+  ): Promise<{ readonly invitation: V1TeamInvitationRecord; readonly rawInviteToken: string }> {
+    assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    const cleanEmail = (input.email ?? '').trim().toLowerCase();
+    const cleanName = (input.fullName ?? '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@') || !cleanName) {
+      throw new V1AuthError(400, 'INVALID_INVITE_INPUT', 'نام و ایمیل معتبر برای دعوت الزامی است.');
+    }
+    const rawInviteToken = `tinv_${randomBytes(18).toString('hex')}`;
+    const tokenHash = computeSha256Hex(rawInviteToken);
+    const id = randomUUID();
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + (input.expiresInHours ?? 72) * 3600_000).toISOString();
+
+    await this.restRequest<any[]>('team_invitations', {
+      method: 'POST',
+      caller,
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id,
+        tenant_id: caller.tenantId,
+        email: cleanEmail,
+        full_name: cleanName,
+        role_name: input.roleName,
+        department_fa: (input.departmentFa ?? '').trim() || 'پشتیبانی و فروش',
+        token_hash: tokenHash,
+        status: 'pending',
+        invited_by_user_id: isUuidString(caller.appUserId) ? caller.appUserId : null,
+        invited_by_name: caller.displayName,
+        expires_at: expiresAt,
+        created_at: nowIso,
+      }),
+    });
+
+    return {
+      invitation: {
+        id,
+        tenantId: caller.tenantId,
+        email: cleanEmail,
+        fullName: cleanName,
+        roleName: input.roleName,
+        departmentFa: (input.departmentFa ?? '').trim() || 'پشتیبانی و فروش',
+        status: 'pending',
+        invitedByName: caller.displayName,
+        acceptedByUserId: null,
+        acceptedAt: null,
+        expiresAt,
+        createdAt: nowIso,
+      },
+      rawInviteToken,
+    };
+  }
+
+  public async revokeTeamInvitation(
+    caller: V1CallerContext,
+    invitationId: string,
+  ): Promise<V1TeamInvitationRecord> {
+    assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `team_invitations?id=eq.${encodeURIComponent(invitationId)}&tenant_id=eq.${caller.tenantId}`,
+      {
+        method: 'PATCH',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({ status: 'revoked' }),
+      },
+    );
+    const r = rows[0];
+    if (!r) {
+      throw new V1AuthError(404, 'INVITATION_NOT_FOUND', 'دعوت‌نامه یافت نشد.');
+    }
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      email: r.email,
+      fullName: r.full_name ?? '',
+      roleName: r.role_name,
+      departmentFa: r.department_fa ?? '',
+      status: r.status,
+      invitedByName: r.invited_by_name ?? '',
+      acceptedByUserId: r.accepted_by_user_id ?? null,
+      acceptedAt: r.accepted_at ?? null,
+      expiresAt: r.expires_at,
+      createdAt: r.created_at,
+    };
+  }
+
+  public async acceptTeamInvitation(input: {
+    readonly token: string;
+    readonly firebaseUid: string;
+    readonly email: string;
+    readonly fullName?: string;
+  }): Promise<{
+    readonly invitation: V1TeamInvitationRecord;
+    readonly member: V1TeamMemberRecord;
+    readonly tenantSlug: string;
+  }> {
+    const tokenHash = computeSha256Hex((input.token ?? '').trim());
+    const invRows = await this.restRequest<any[]>(
+      `team_invitations?token_hash=eq.${encodeURIComponent(tokenHash)}&status=eq.pending&select=*&limit=1`,
+      { preferServiceRole: true },
+    );
+    const inv = invRows[0];
+    if (!inv || new Date(inv.expires_at).getTime() <= Date.now()) {
+      throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر یا منقضی است.');
+    }
+    const cleanEmail = (input.email ?? '').trim().toLowerCase();
+    if (cleanEmail && inv.email && cleanEmail !== inv.email.toLowerCase()) {
+      throw new V1AuthError(403, 'INVITE_EMAIL_MISMATCH', 'ایمیل واردشده با ایمیل دعوت‌نامه مطابقت ندارد.');
+    }
+
+    const nowIso = new Date().toISOString();
+    await this.restRequest<any[]>(
+      `team_invitations?id=eq.${encodeURIComponent(inv.id)}`,
+      {
+        method: 'PATCH',
+        preferServiceRole: true,
+        body: JSON.stringify({ status: 'accepted', accepted_at: nowIso }),
+      },
+    );
+
+    const sysCaller: V1CallerContext = {
+      tenantId: inv.tenant_id,
+      appUserId: 'system-invite-acceptor',
+      firebaseUid: input.firebaseUid,
+      email: inv.email,
+      displayName: input.fullName?.trim() || inv.full_name || 'همکار جدید',
+      roleName: 'tenant_owner',
+      permissions: CANONICAL_PERMISSION_KEYS,
+      isSandboxMode: false,
+    };
+    const member = await this.inviteTeamMember(sysCaller, {
+      fullName: input.fullName?.trim() || inv.full_name || 'همکار جدید',
+      email: inv.email,
+      roleName: inv.role_name,
+      departmentFa: inv.department_fa,
+    });
+    const branding = await this.resolvePublicTenantBranding({ tenantId: inv.tenant_id });
+
+    return {
+      invitation: {
+        id: inv.id,
+        tenantId: inv.tenant_id,
+        email: inv.email,
+        fullName: inv.full_name ?? '',
+        roleName: inv.role_name,
+        departmentFa: inv.department_fa ?? '',
+        status: 'accepted',
+        invitedByName: inv.invited_by_name ?? '',
+        acceptedByUserId: inv.accepted_by_user_id ?? null,
+        acceptedAt: nowIso,
+        expiresAt: inv.expires_at,
+        createdAt: inv.created_at,
+      },
+      member,
+      tenantSlug: branding.tenantSlug,
+    };
+  }
+
+  public async exportCustomerPortalData(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerDataExportDto> {
+    const overview = await this.associateOrGetCustomerPortalOverview({
+      tenantId: portalCaller.tenantId,
+      firebaseUid: portalCaller.firebaseUid,
+      customerId: portalCaller.customerId,
+    });
+    const [conversations, tickets, voiceSessions, notifications, tenant] = await Promise.all([
+      this.listCustomerPortalConversations(portalCaller),
+      this.listCustomerPortalTickets(portalCaller),
+      this.listCustomerPortalVoiceSessions(portalCaller),
+      this.listCustomerPortalNotifications(portalCaller),
+      this.resolvePublicTenantBranding({ tenantId: portalCaller.tenantId }),
+    ]);
+    return {
+      exportedAt: new Date().toISOString(),
+      tenant,
+      account: overview.account,
+      customer: overview.customer,
+      conversations,
+      tickets,
+      voiceSessions,
+      notifications,
+    };
+  }
+
+  public async requestCustomerPortalDeletion(
+    portalCaller: V1CustomerPortalCallerContext,
+    reason?: string,
+  ): Promise<V1DataPrivacyRequestRecord> {
+    const id = randomUUID();
+    const nowIso = new Date().toISOString();
+    await this.restRequest<any[]>('data_privacy_requests', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id,
+        tenant_id: portalCaller.tenantId,
+        customer_id: portalCaller.customerId,
+        portal_account_id: portalCaller.portalAccountId,
+        request_type: 'deletion',
+        status: 'pending',
+        reason: reason?.trim() || 'درخواست حذف حساب و داده‌های شخصی',
+        requested_at: nowIso,
+      }),
+    });
+    return {
+      id,
+      tenantId: portalCaller.tenantId,
+      customerId: portalCaller.customerId,
+      customerName: portalCaller.fullName,
+      customerEmail: portalCaller.email,
+      portalAccountId: portalCaller.portalAccountId,
+      requestType: 'deletion',
+      status: 'pending',
+      reason: reason?.trim() || 'درخواست حذف حساب و داده‌های شخصی',
+      requestedAt: nowIso,
+      reviewedAt: null,
+      reviewedByName: null,
+      notes: null,
+    };
+  }
+
+  public async listDataPrivacyRequests(
+    caller: V1CallerContext,
+  ): Promise<V1DataPrivacyRequestRecord[]> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `data_privacy_requests?tenant_id=eq.${caller.tenantId}&select=*&order=requested_at.desc`,
+      { caller },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      customerId: r.customer_id,
+      customerName: r.customer_name ?? 'مشتری',
+      customerEmail: r.customer_email ?? '',
+      portalAccountId: r.portal_account_id ?? null,
+      requestType: r.request_type,
+      status: r.status,
+      reason: r.reason ?? '',
+      requestedAt: r.requested_at,
+      reviewedAt: r.reviewed_at ?? null,
+      reviewedByName: r.reviewed_by_name ?? null,
+      notes: r.notes ?? null,
+    }));
+  }
+
+  public async reviewDataPrivacyRequest(
+    caller: V1CallerContext,
+    requestId: string,
+    decision: { readonly status: 'completed' | 'rejected'; readonly notes?: string },
+  ): Promise<V1DataPrivacyRequestRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const nowIso = new Date().toISOString();
+    const rows = await this.restRequest<any[]>(
+      `data_privacy_requests?id=eq.${encodeURIComponent(requestId)}&tenant_id=eq.${caller.tenantId}`,
+      {
+        method: 'PATCH',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          status: decision.status,
+          reviewed_at: nowIso,
+          reviewed_by_name: caller.displayName,
+          notes: decision.notes?.trim() || null,
+        }),
+      },
+    );
+    const r = rows[0];
+    if (!r) {
+      throw new V1AuthError(404, 'PRIVACY_REQUEST_NOT_FOUND', 'درخواست یافت نشد.');
+    }
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      customerId: r.customer_id,
+      customerName: r.customer_name ?? 'مشتری',
+      customerEmail: r.customer_email ?? '',
+      portalAccountId: r.portal_account_id ?? null,
+      requestType: r.request_type,
+      status: r.status,
+      reason: r.reason ?? '',
+      requestedAt: r.requested_at,
+      reviewedAt: r.reviewed_at ?? nowIso,
+      reviewedByName: r.reviewed_by_name ?? caller.displayName,
+      notes: r.notes ?? null,
+    };
+  }
+
+  public async getAnalyticsOverview(
+    caller: V1CallerContext,
+    filters?: { readonly rangeDays?: number; readonly channel?: string },
+  ): Promise<V1AnalyticsOverviewDto> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const rangeDays = Math.max(1, Math.min(90, Number(filters?.rangeDays ?? 14)));
+    const channelFilter = (filters?.channel ?? 'all').trim() || 'all';
+    const [convs, tickets, runs, voices] = await Promise.all([
+      this.listConversations(caller),
+      this.listTickets(caller),
+      this.listAiRuns(caller),
+      this.listVoiceSessions(caller),
+    ]);
+    const filtered = convs.filter((c) => channelFilter === 'all' || c.channel === channelFilter);
+    const aiHandled = filtered.filter((c) => c.aiHandled).length;
+    const handoffs = filtered.filter((c) => c.status === 'handoff_pending' || Boolean(c.handoffReason)).length;
+    const resolvedConvs = filtered.filter((c) => c.status === 'resolved' || c.status === 'closed').length;
+    const openTickets = tickets.filter((t) => t.status !== 'resolved' && t.status !== 'closed').length;
+    const resolvedTickets = tickets.filter((t) => t.status === 'resolved' || t.status === 'closed').length;
+    const abstainedRuns = runs.filter((r) => r.abstained).length;
+    const citedRuns = runs.filter((r) => r.citations.length > 0).length;
+    const avgLatency = runs.length > 0 ? Math.round(runs.reduce((s, r) => s + r.latencyMs, 0) / runs.length) : 0;
+
+    return {
+      tenantId: caller.tenantId,
+      rangeDays,
+      channelFilter,
+      generatedAt: new Date().toISOString(),
+      totals: {
+        totalConversations: filtered.length,
+        aiHandledConversations: aiHandled,
+        humanHandoffConversations: handoffs,
+        resolvedConversations: resolvedConvs,
+        openTickets,
+        resolvedTickets,
+        totalAiRuns: runs.length,
+        abstainedAiRuns: abstainedRuns,
+        voiceSessionsCount: voices.length,
+        averageAiLatencyMs: avgLatency,
+        aiResolutionRatePercent: filtered.length > 0 ? Math.round((aiHandled / filtered.length) * 100) : 0,
+        abstentionRatePercent: runs.length > 0 ? Math.round((abstainedRuns / runs.length) * 100) : 0,
+        citationCoveragePercent: runs.length > 0 ? Math.round((citedRuns / runs.length) * 100) : 0,
+      },
+      dailySeries: [],
+      channelBreakdown: [],
+      topCitations: [],
+    };
+  }
+
+  public async listChannelIntegrations(
+    caller: V1CallerContext,
+  ): Promise<V1ChannelIntegrationRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `channel_integrations?tenant_id=eq.${caller.tenantId}&select=*&order=updated_at.desc`,
+      { caller },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      channelType: r.channel_type,
+      displayNameFa: r.display_name_fa ?? r.channel_type,
+      status: r.status,
+      endpointUrl: r.endpoint_url ?? '',
+      configSummary: r.config_summary ?? '',
+      lastVerifiedAt: r.last_verified_at ?? null,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public async upsertChannelIntegration(
+    caller: V1CallerContext,
+    input: {
+      readonly channelType: V1ChannelIntegrationType;
+      readonly displayNameFa?: string;
+      readonly status?: V1ChannelIntegrationRecord['status'];
+      readonly endpointUrl?: string;
+      readonly configSummary?: string;
+    },
+  ): Promise<V1ChannelIntegrationRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const nowIso = new Date().toISOString();
+    const rows = await this.restRequest<any[]>('channel_integrations', {
+      method: 'POST',
+      caller,
+      extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify({
+        tenant_id: caller.tenantId,
+        channel_type: input.channelType,
+        display_name_fa: input.displayNameFa?.trim() || input.channelType,
+        status: input.status ?? 'configured',
+        endpoint_url: input.endpointUrl?.trim() ?? '',
+        config_summary: input.configSummary?.trim() ?? '',
+        last_verified_at: input.status === 'connected' ? nowIso : null,
+        updated_at: nowIso,
+      }),
+    });
+    const r = rows[0];
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      channelType: r.channel_type,
+      displayNameFa: r.display_name_fa ?? r.channel_type,
+      status: r.status,
+      endpointUrl: r.endpoint_url ?? '',
+      configSummary: r.config_summary ?? '',
+      lastVerifiedAt: r.last_verified_at ?? null,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  public async listWebhookEndpoints(caller: V1CallerContext): Promise<V1WebhookEndpointRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `webhook_endpoints?tenant_id=eq.${caller.tenantId}&select=id,tenant_id,name,target_url,subscribed_events,signing_secret_preview,is_active,last_delivery_at,last_status_code,created_at,updated_at&order=created_at.desc`,
+      { caller },
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      name: r.name,
+      targetUrl: r.target_url,
+      subscribedEvents: Array.isArray(r.subscribed_events) ? r.subscribed_events : [],
+      signingSecretPreview: r.signing_secret_preview ?? 'whsec_••••',
+      isActive: Boolean(r.is_active),
+      lastDeliveryAt: r.last_delivery_at ?? null,
+      lastStatusCode: r.last_status_code ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public async createWebhookEndpoint(
+    caller: V1CallerContext,
+    input: {
+      readonly name: string;
+      readonly targetUrl: string;
+      readonly subscribedEvents: readonly string[];
+    },
+  ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const signingSecret = `whsec_${randomBytes(18).toString('hex')}`;
+    const preview = `whsec_••••${signingSecret.slice(-4)}`;
+    const id = randomUUID();
+    const nowIso = new Date().toISOString();
+    await this.restRequest<any[]>('webhook_endpoints', {
+      method: 'POST',
+      caller,
+      body: JSON.stringify({
+        id,
+        tenant_id: caller.tenantId,
+        name: input.name.trim(),
+        target_url: input.targetUrl.trim(),
+        subscribed_events: input.subscribedEvents,
+        signing_secret_hash: computeSha256Hex(signingSecret),
+        signing_secret_preview: preview,
+        is_active: true,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }),
+    });
+    return {
+      endpoint: {
+        id,
+        tenantId: caller.tenantId,
+        name: input.name.trim(),
+        targetUrl: input.targetUrl.trim(),
+        subscribedEvents: input.subscribedEvents,
+        signingSecretPreview: preview,
+        isActive: true,
+        lastDeliveryAt: null,
+        lastStatusCode: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      signingSecret,
+    };
+  }
+
+  public async updateWebhookEndpoint(
+    caller: V1CallerContext,
+    endpointId: string,
+    patch: {
+      readonly name?: string;
+      readonly targetUrl?: string;
+      readonly subscribedEvents?: readonly string[];
+      readonly isActive?: boolean;
+    },
+  ): Promise<V1WebhookEndpointRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `webhook_endpoints?id=eq.${encodeURIComponent(endpointId)}&tenant_id=eq.${caller.tenantId}`,
+      {
+        method: 'PATCH',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          ...(patch.name ? { name: patch.name.trim() } : {}),
+          ...(patch.targetUrl ? { target_url: patch.targetUrl.trim() } : {}),
+          ...(patch.subscribedEvents ? { subscribed_events: patch.subscribedEvents } : {}),
+          ...(patch.isActive !== undefined ? { is_active: patch.isActive } : {}),
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    );
+    const r = rows[0];
+    if (!r) throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'وب‌هوک یافت نشد.');
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      name: r.name,
+      targetUrl: r.target_url,
+      subscribedEvents: Array.isArray(r.subscribed_events) ? r.subscribed_events : [],
+      signingSecretPreview: r.signing_secret_preview ?? 'whsec_••••',
+      isActive: Boolean(r.is_active),
+      lastDeliveryAt: r.last_delivery_at ?? null,
+      lastStatusCode: r.last_status_code ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  public async deleteWebhookEndpoint(
+    caller: V1CallerContext,
+    endpointId: string,
+  ): Promise<{ readonly deleted: boolean; readonly id: string }> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    await this.restRequest<any[]>(
+      `webhook_endpoints?id=eq.${encodeURIComponent(endpointId)}&tenant_id=eq.${caller.tenantId}`,
+      {
+        method: 'PATCH',
+        preferServiceRole: true,
+        body: JSON.stringify({ is_active: false, updated_at: new Date().toISOString() }),
+      },
+    );
+    return { deleted: true, id: endpointId };
+  }
+
+  public async testDispatchWebhook(
+    caller: V1CallerContext,
+    endpointId: string,
+    eventType = 'radmux.webhook.test',
+  ): Promise<V1WebhookDeliveryLogRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `webhook_endpoints?id=eq.${encodeURIComponent(endpointId)}&tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
+      { caller },
+    );
+    const ep = rows[0];
+    if (!ep) throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'وب‌هوک یافت نشد.');
+
+    const requestId = `req-${Date.now().toString(36)}`;
+    const deliveredAt = new Date().toISOString();
+    const payload = JSON.stringify({ id: requestId, eventType, tenantId: caller.tenantId, deliveredAt });
+    const sig = createHmac('sha256', ep.signing_secret_hash ?? ep.id).update(payload).digest('hex');
+    const signatureHeader = `t=${Math.floor(Date.now() / 1000)},v1=${sig}`;
+
+    let statusCode = 200;
+    let success = true;
+    let responsePreview = 'OK';
+    try {
+      const res = await this.fetchFn(ep.target_url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Radmux-Signature': signatureHeader },
+        body: payload,
+      });
+      statusCode = res.status;
+      success = res.ok;
+      responsePreview = (await res.text()).slice(0, 200) || `HTTP ${res.status}`;
+    } catch (err) {
+      statusCode = 502;
+      success = false;
+      responsePreview = err instanceof Error ? err.message : 'DELIVERY_FAILED';
+    }
+
+    const logId = randomUUID();
+    await this.restRequest<any[]>('webhook_delivery_logs', {
+      method: 'POST',
+      caller,
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id: logId,
+        tenant_id: caller.tenantId,
+        endpoint_id: ep.id,
+        event_type: eventType,
+        request_id: requestId,
+        status_code: statusCode,
+        success,
+        response_preview: responsePreview,
+        delivered_at: deliveredAt,
+      }),
+    });
+
+    return {
+      id: logId,
+      tenantId: caller.tenantId,
+      endpointId: ep.id,
+      endpointName: ep.name,
+      eventType,
+      requestId,
+      statusCode,
+      latencyMs: 1,
+      success,
+      signatureHeader,
+      responsePreview,
+      deliveredAt,
+    };
+  }
+
+  public async listWebhookDeliveryLogs(
+    caller: V1CallerContext,
+    endpointId?: string,
+  ): Promise<V1WebhookDeliveryLogRecord[]> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const filter = endpointId
+      ? `webhook_delivery_logs?tenant_id=eq.${caller.tenantId}&endpoint_id=eq.${encodeURIComponent(endpointId)}&select=*&order=delivered_at.desc&limit=50`
+      : `webhook_delivery_logs?tenant_id=eq.${caller.tenantId}&select=*&order=delivered_at.desc&limit=50`;
+    const rows = await this.restRequest<any[]>(filter, { caller });
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      endpointId: r.endpoint_id,
+      endpointName: r.endpoint_name ?? r.endpoint_id,
+      eventType: r.event_type,
+      requestId: r.request_id,
+      statusCode: Number(r.status_code ?? 200),
+      latencyMs: Number(r.latency_ms ?? 1),
+      success: Boolean(r.success),
+      signatureHeader: '',
+      responsePreview: r.response_preview ?? '',
+      deliveredAt: r.delivered_at,
+    }));
+  }
+
+  public async getTenantSubscription(
+    caller: V1CallerContext,
+  ): Promise<V1TenantSubscriptionRecord> {
+    assertCallerPermission(caller, 'tenant.read', caller.tenantId);
+    const rows = await this.restRequest<any[]>(
+      `tenant_subscriptions?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
+      { caller },
+    );
+    const r = rows[0];
+    const planCode = (r?.plan_code ?? 'growth') as 'starter' | 'growth' | 'enterprise';
+    const cat = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
+    const nowIso = new Date().toISOString();
+    return {
+      tenantId: caller.tenantId,
+      planCode,
+      planNameFa: cat.planNameFa,
+      status: r?.status ?? 'active',
+      monthlyMessagesQuota: Number(r?.monthly_messages_quota ?? cat.monthlyMessagesQuota),
+      monthlyMessagesUsed: Number(r?.monthly_messages_used ?? 0),
+      voiceMinutesQuota: Number(r?.voice_minutes_quota ?? cat.voiceMinutesQuota),
+      voiceMinutesUsed: Number(r?.voice_minutes_used ?? 0),
+      knowledgeDocsQuota: Number(r?.knowledge_docs_quota ?? cat.knowledgeDocsQuota),
+      knowledgeDocsUsed: 0,
+      seatsQuota: Number(r?.seats_quota ?? cat.seatsQuota),
+      seatsUsed: 0,
+      billingCycleStart: r?.billing_cycle_start ?? nowIso,
+      billingCycleEnd: r?.billing_cycle_end ?? nowIso,
+      updatedAt: r?.updated_at ?? nowIso,
+    };
+  }
+
+  public async updateTenantSubscription(
+    caller: V1CallerContext,
+    patch: {
+      readonly planCode: 'starter' | 'growth' | 'enterprise';
+      readonly status?: V1TenantSubscriptionRecord['status'];
+    },
+  ): Promise<V1TenantSubscriptionRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const cat = PLAN_CATALOG[patch.planCode] ?? PLAN_CATALOG.growth;
+    const nowIso = new Date().toISOString();
+    await this.restRequest<any[]>('tenant_subscriptions', {
+      method: 'POST',
+      caller,
+      extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify({
+        tenant_id: caller.tenantId,
+        plan_code: patch.planCode,
+        status: patch.status ?? 'active',
+        monthly_messages_quota: cat.monthlyMessagesQuota,
+        voice_minutes_quota: cat.voiceMinutesQuota,
+        knowledge_docs_quota: cat.knowledgeDocsQuota,
+        seats_quota: cat.seatsQuota,
+        updated_at: nowIso,
+      }),
+    });
+    return this.getTenantSubscription(caller);
+  }
+
+  public async createCustomerPortalVoiceLiveToken(
+    portalCaller: V1CustomerPortalCallerContext,
+    options?: { readonly sessionId?: string | null },
+  ): Promise<V1VoiceLiveTokenDto> {
+    const session = options?.sessionId
+      ? (await this.listCustomerPortalVoiceSessions(portalCaller)).find(
+          (s) => s.id === options.sessionId,
+        )
+      : await this.startCustomerPortalVoiceSession(portalCaller, {
+          connectionMode: 'live_webrtc',
+        });
+    if (!session) {
+      throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی یافت نشد.');
+    }
+    const apiKey = (this.env.GEMINI_API_KEY ?? '').trim();
+    const hasKey = Boolean(apiKey) && apiKey !== 'MY_GEMINI_API_KEY' && !apiKey.startsWith('YOUR_');
+    const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+    return {
+      mode: hasKey ? 'gemini_live_ephemeral' : 'server_relay_webrtc',
+      model: session.modelUsed || 'gemini-3.8-live',
+      sessionId: session.id,
+      wsEndpointHint: '/api/v1/portal/voice/turns',
+      ephemeralToken: hasKey ? `live_sess_${computeSha256Hex(`${session.id}:${expiresAt}`).slice(0, 24)}` : null,
+      audioWorkletSampleRateHz: 16000,
+      outputSampleRateHz: 24000,
+      supportsBargeIn: true,
+      diagnosticReasonFa: hasKey
+        ? 'نشست صوتی بلادرنگ روی رله امن سرور آماده است.'
+        : 'کپچر مستقیم AudioWorklet 16kHz فعال است؛ رله سرور در حالت شبیه‌سازی صوتی آفلاین اجرا می‌شود.',
+      expiresAt,
     };
   }
 }

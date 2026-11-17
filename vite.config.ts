@@ -9,6 +9,7 @@ import identityBootstrapHandler, {
 } from './api/v1/identity/bootstrap.ts';
 import identityMeHandler from './api/v1/identity/me.ts';
 import v1RouterHandler from './api/v1/router.ts';
+import eventsStreamHandler, {type SseResponseLike} from './api/v1/events/stream.ts';
 
 function ensureLocalFirebaseProjectEnv(): void {
   if (process.env.FIREBASE_PROJECT_ID?.trim()) return;
@@ -32,7 +33,7 @@ function radmuxLocalApiHealthPlugin(): Plugin {
     use: (
       fn: (
         req: NodeRequestLike & NodeRequestWithBodyLike,
-        res: NodeResponseLike,
+        res: SseResponseLike,
         next: () => void,
       ) => void,
     ) => void;
@@ -52,6 +53,13 @@ function radmuxLocalApiHealthPlugin(): Plugin {
       }
       if (requestPath === '/api/v1/identity/me' || requestPath === '/api/v1/identity/me/') {
         void identityMeHandler(req, res);
+        return;
+      }
+      if (
+        requestPath === '/api/v1/events/stream' ||
+        requestPath === '/api/v1/events/stream/'
+      ) {
+        void eventsStreamHandler(req, res);
         return;
       }
       if (requestPath.startsWith('/api/v1/')) {

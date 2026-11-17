@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpLeft,
   MessageSquare,
@@ -10,18 +10,25 @@ import {
   Clock,
   CheckCircle2,
   RefreshCw,
+  Building2,
+  Plus,
 } from 'lucide-react';
 import type { DateRangePreset, OperatorNavKey, TicketLifecycleStatus } from '../../types/workspace.ts';
 import {
+  createV1TenantProvisioningApi,
   fetchV1Conversations,
   fetchV1DashboardMetrics,
+  fetchV1Tenants,
   fetchV1Tickets,
   type V1ConversationServerDto,
   type V1DashboardMetricsDto,
+  type V1TenantSummaryDto,
   type V1TicketServerDto,
 } from '../../lib/api/v1-client.ts';
 import {
+  InlineFeedbackBanner,
   MetricStrip,
+  ModalDialog,
   PageHeader,
   SegmentedControl,
   SurfacePanel,
@@ -51,25 +58,50 @@ export function OverviewSection(props: {
   onEnableSampleFixtures: () => void;
   onNavigate: (target: OperatorNavKey) => void;
   idToken?: string | null;
+  activeTenantSlug?: string;
+  activeTenantNameFa?: string;
+  onTenantChanged?: (tenant: { id: string; slug: string; name: string }) => void;
 }) {
-  const { onNavigate, idToken } = props;
+  const {
+    onNavigate,
+    idToken,
+    activeTenantSlug = 'arasb-diesel',
+    activeTenantNameFa,
+    onTenantChanged,
+  } = props;
   const [dateRange, setDateRange] = useState<DateRangePreset>('7d');
   const [liveMetrics, setLiveMetrics] = useState<V1DashboardMetricsDto | null>(null);
   const [liveConversations, setLiveConversations] = useState<readonly V1ConversationServerDto[]>([]);
   const [liveTickets, setLiveTickets] = useState<readonly V1TicketServerDto[]>([]);
+  const [tenants, setTenants] = useState<readonly V1TenantSummaryDto[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [createTenantModalOpen, setCreateTenantModalOpen] = useState<boolean>(false);
+  const [newTenantName, setNewTenantName] = useState<string>('');
+  const [newTenantSlug, setNewTenantSlug] = useState<string>('');
+  const [newTenantDomain, setNewTenantDomain] = useState<string>('');
+  const [newTenantPhone, setNewTenantPhone] = useState<string>('');
+  const [newTenantEmail, setNewTenantEmail] = useState<string>('');
+  const [newTenantHours, setNewTenantHours] = useState<string>('شنبه تا چهارشنبه ۰۹:۰۰ تا ۱۷:۰۰');
+  const [newTenantPlan, setNewTenantPlan] = useState<'starter' | 'growth' | 'enterprise'>('growth');
+  const [creatingTenant, setCreatingTenant] = useState<boolean>(false);
+  const [feedback, setFeedback] = useState<{
+    message: string;
+    tone: 'success' | 'warning' | 'danger' | 'info';
+  } | null>(null);
 
   const loadOverviewData = useCallback(async () => {
     setLoading(true);
     try {
-      const [metricsRes, convRes, ticketRes] = await Promise.all([
+      const [metricsRes, convRes, ticketRes, tenantList] = await Promise.all([
         fetchV1DashboardMetrics(idToken),
         fetchV1Conversations(idToken).catch(() => []),
         fetchV1Tickets(idToken).catch(() => []),
+        fetchV1Tenants(idToken).catch(() => []),
       ]);
       if (metricsRes) setLiveMetrics(metricsRes);
       setLiveConversations(convRes);
       setLiveTickets(ticketRes);
+      setTenants(tenantList);
     } finally {
       setLoading(false);
     }
@@ -77,7 +109,65 @@ export function OverviewSection(props: {
 
   useEffect(() => {
     void loadOverviewData();
-  }, [loadOverviewData]);
+  }, [loadOverviewData, activeTenantSlug]);
+
+  const handleSelectTenantSlug = (slug: string) => {
+    const matched = tenants.find((t) => t.slug === slug);
+    if (!matched) return;
+    onTenantChanged?.({
+      id: matched.id,
+      slug: matched.slug,
+      name: matched.name,
+    });
+    setFeedback({
+      tone: 'info',
+      message: `فضای کاری فعال به «${matched.name}» تغییر یافت.`,
+    });
+  };
+
+  const handleCreateTenantSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newTenantName.trim() || !newTenantSlug.trim() || creatingTenant) return;
+    setCreatingTenant(true);
+    setFeedback(null);
+    try {
+      const created = await createV1TenantProvisioningApi(
+        {
+          name: newTenantName.trim(),
+          slug: newTenantSlug.trim().toLowerCase(),
+          primaryDomain: newTenantDomain.trim() || undefined,
+          supportPhone: newTenantPhone.trim() || undefined,
+          supportEmail: newTenantEmail.trim() || undefined,
+          workingHoursFa: newTenantHours.trim() || undefined,
+          planCode: newTenantPlan,
+        },
+        idToken,
+      );
+      setCreateTenantModalOpen(false);
+      setNewTenantName('');
+      setNewTenantSlug('');
+      setNewTenantDomain('');
+      setNewTenantPhone('');
+      setNewTenantEmail('');
+      onTenantChanged?.({
+        id: created.id,
+        slug: created.slug,
+        name: created.name,
+      });
+      await loadOverviewData();
+      setFeedback({
+        tone: 'success',
+        message: `مستأجر جدید «${created.name}» با شناسه ${created.slug} راه‌اندازی و فعال شد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ایجاد مستأجر جدید',
+      });
+    } finally {
+      setCreatingTenant(false);
+    }
+  };
 
   const todayPersian = useMemo(() => {
     try {
@@ -263,15 +353,54 @@ export function OverviewSection(props: {
     }));
   }, [liveTickets]);
 
+  const currentTenantObj = tenants.find((t) => t.slug === activeTenantSlug);
+  const resolvedTenantDisplayName =
+    activeTenantNameFa || currentTenantObj?.name || activeTenantSlug;
+
   return (
     <div className="space-y-6" data-testid="overview-section">
       {/* Page Header */}
       <PageHeader
         title="نمای کلی عملیات"
-        subtitle="پایش لحظه‌ای گفتگوهای مشتریان، صف ارجاع کارشناسان، عملکرد دستیار هوشمند و وضعیت تیکت‌های گروه خودرویی آراسب دیزل"
-        metaItems={todayPersian ? [todayPersian, 'داده‌های زنده سرور'] : ['داده‌های زنده سرور']}
+        subtitle={`پایش لحظه‌ای گفتگوهای مشتریان، صف ارجاع کارشناسان، عملکرد دستیار هوشمند و وضعیت تیکت‌های ${resolvedTenantDisplayName}`}
+        metaItems={
+          todayPersian
+            ? [todayPersian, resolvedTenantDisplayName, 'داده‌های زنده سرور']
+            : [resolvedTenantDisplayName, 'داده‌های زنده سرور']
+        }
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {tenants.length > 0 ? (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Building2 className="w-3.5 h-3.5 text-[#737A87] shrink-0" aria-hidden="true" />
+                <select
+                  aria-label="انتخاب مستأجر یا کسب‌وکار فعال"
+                  data-testid="overview-tenant-switcher"
+                  value={
+                    tenants.some((t) => t.slug === activeTenantSlug)
+                      ? activeTenantSlug
+                      : tenants[0]?.slug ?? ''
+                  }
+                  onChange={(e) => handleSelectTenantSlug(e.target.value)}
+                  className="max-w-[230px] truncate rounded-lg border border-white/[0.10] bg-[#171A20] px-2.5 py-1.5 text-xs text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none whitespace-nowrap"
+                >
+                  {tenants.map((t) => (
+                    <option key={t.id} value={t.slug}>
+                      {t.name} ({t.slug})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+            <button
+              type="button"
+              data-testid="overview-create-tenant-btn"
+              onClick={() => setCreateTenantModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.10] bg-[#171A20] hover:bg-[#1D2128] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span>ایجاد مستأجر جدید</span>
+            </button>
             <SegmentedControl
               ariaLabel="انتخاب بازه زمانی گزارش"
               value={dateRange}
@@ -291,6 +420,10 @@ export function OverviewSection(props: {
           </div>
         }
       />
+
+      {feedback ? (
+        <InlineFeedbackBanner tone={feedback.tone} message={feedback.message} />
+      ) : null}
 
       {/* Primary Quick Actions Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -511,6 +644,128 @@ export function OverviewSection(props: {
           </div>
         </SurfacePanel>
       </div>
+
+      <ModalDialog
+        open={createTenantModalOpen}
+        onClose={() => setCreateTenantModalOpen(false)}
+        title="راه‌اندازی سازمان / مستأجر جدید"
+        subtitle="ایجاد فضای کاری ایزوله به همراه تنظیمات پیش‌فرض، پایگاه دانش مجزا و کلید ویجت اختصاصی"
+      >
+        <form onSubmit={(e) => void handleCreateTenantSubmit(e)} className="space-y-3.5 text-xs">
+          <div>
+            <label className="block font-medium text-[#A2A7B2] mb-1">
+              نام تجاری کسب‌وکار (فارسی) <span className="text-rose-400">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              data-testid="create-tenant-name-input"
+              value={newTenantName}
+              onChange={(e) => setNewTenantName(e.target.value)}
+              placeholder="مثال: گروه فناوری پارس"
+              className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87]"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-[#A2A7B2] mb-1">
+                شناسه یکتا (Slug انگلیسی) <span className="text-rose-400">*</span>
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                required
+                data-testid="create-tenant-slug-input"
+                value={newTenantSlug}
+                onChange={(e) =>
+                  setNewTenantSlug(
+                    e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+                  )
+                }
+                placeholder="pars-tech"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 font-mono text-[#F5F6F8] placeholder:text-[#737A87]"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-[#A2A7B2] mb-1">دامنه اصلی وب‌سایت</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={newTenantDomain}
+                onChange={(e) => setNewTenantDomain(e.target.value)}
+                placeholder="parstech.ir"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 font-mono text-[#F5F6F8] placeholder:text-[#737A87]"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-[#A2A7B2] mb-1">تلفن پشتیبانی</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={newTenantPhone}
+                onChange={(e) => setNewTenantPhone(e.target.value)}
+                placeholder="021-88000000"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 font-mono text-[#F5F6F8] placeholder:text-[#737A87]"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-[#A2A7B2] mb-1">ایمیل پشتیبانی</label>
+              <input
+                type="email"
+                dir="ltr"
+                value={newTenantEmail}
+                onChange={(e) => setNewTenantEmail(e.target.value)}
+                placeholder="support@parstech.ir"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 font-mono text-[#F5F6F8] placeholder:text-[#737A87]"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-[#A2A7B2] mb-1">ساعات پاسخگویی</label>
+              <input
+                type="text"
+                value={newTenantHours}
+                onChange={(e) => setNewTenantHours(e.target.value)}
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8]"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-[#A2A7B2] mb-1">طرح اشتراک اولیه</label>
+              <select
+                value={newTenantPlan}
+                onChange={(e) =>
+                  setNewTenantPlan(e.target.value as 'starter' | 'growth' | 'enterprise')
+                }
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8]"
+              >
+                <option value="starter">پایه (Starter)</option>
+                <option value="growth">رشد (Growth)</option>
+                <option value="enterprise">سازمانی (Enterprise)</option>
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateTenantModalOpen(false)}
+              className="px-3.5 py-2 rounded-lg border border-white/[0.10] bg-[#1D2128] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
+            >
+              انصراف
+            </button>
+            <button
+              type="submit"
+              disabled={creatingTenant}
+              data-testid="confirm-create-tenant-btn"
+              className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              {creatingTenant ? 'در حال ایجاد...' : 'ایجاد و فعال‌سازی سازمان'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
     </div>
   );
 }

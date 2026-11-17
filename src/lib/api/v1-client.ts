@@ -351,11 +351,14 @@ export interface V1TeamMemberDto {
   readonly fullName: string;
   readonly email: string;
   readonly roleName:
-    | 'platform_operator'
     | 'tenant_owner'
     | 'tenant_admin'
     | 'sales_manager'
+    | 'operations_manager'
     | 'support_agent'
+    | 'sales_agent'
+    | 'ai_supervisor'
+    | 'marketer'
     | 'viewer';
   readonly roleTitleFa: string;
   readonly departmentFa: string;
@@ -444,8 +447,12 @@ export interface V1CustomerPortalAccountDto {
   readonly phone: string;
   readonly fullName: string;
   readonly companyName: string;
-  readonly status: 'active' | 'suspended' | 'pending_verification';
+  readonly status: 'active' | 'suspended' | 'deletion_requested' | 'pending_verification';
   readonly preferredLanguage: 'fa-IR';
+  readonly emailVerified?: boolean;
+  readonly recordingConsent: boolean;
+  readonly privacyConsent: boolean;
+  readonly deletionRequestedAt: string | null;
   readonly notificationPreferences: {
     readonly emailAlerts: boolean;
     readonly smsAlerts: boolean;
@@ -468,6 +475,14 @@ export interface V1CustomerPortalOverviewDto {
   readonly supportPhone: string;
   readonly supportEmail: string;
   readonly workingHoursFa: string;
+  readonly tenantBranding?: {
+    readonly tenantId: string;
+    readonly tenantSlug: string;
+    readonly displayNameFa: string;
+    readonly supportPhone: string;
+    readonly supportEmail: string;
+    readonly workingHoursFa: string;
+  };
   readonly stats: {
     readonly activeConversationsCount: number;
     readonly openTicketsCount: number;
@@ -483,11 +498,32 @@ export interface PortalCallerSessionOptions {
   readonly idToken?: string | null;
   readonly portalUid?: string;
   readonly customerId?: string;
+  readonly tenantId?: string;
+  readonly tenantSlug?: string;
   readonly claimToken?: string;
   readonly email?: string;
   readonly fullName?: string;
   readonly phone?: string;
   readonly companyName?: string;
+}
+
+let activeV1TenantContext: { tenantId?: string; tenantSlug?: string } = {};
+
+export function setActiveV1TenantContext(ctx: {
+  readonly tenantId?: string;
+  readonly tenantSlug?: string;
+}): void {
+  activeV1TenantContext = {
+    tenantId: ctx.tenantId?.trim() || undefined,
+    tenantSlug: ctx.tenantSlug?.trim() || undefined,
+  };
+}
+
+export function getActiveV1TenantContext(): {
+  readonly tenantId?: string;
+  readonly tenantSlug?: string;
+} {
+  return activeV1TenantContext;
 }
 
 function buildWorkspaceHeaders(idToken?: string | null): Record<string, string> {
@@ -502,6 +538,12 @@ function buildWorkspaceHeaders(idToken?: string | null): Record<string, string> 
   ) {
     headers['x-radmux-dev-sandbox'] = 'true';
   }
+  if (activeV1TenantContext.tenantId) {
+    headers['x-radmux-tenant-id'] = activeV1TenantContext.tenantId;
+  }
+  if (activeV1TenantContext.tenantSlug) {
+    headers['x-radmux-tenant-slug'] = activeV1TenantContext.tenantSlug;
+  }
   return headers;
 }
 
@@ -512,17 +554,21 @@ function buildCustomerPortalHeaders(
     'Content-Type': 'application/json',
   };
   if (options?.idToken && options.idToken.trim()) {
-    // Production path: server derives identity strictly from the verified Firebase ID token
     headers.Authorization = `Bearer ${options.idToken.trim()}`;
   } else if (
     import.meta.env.DEV &&
     import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' &&
     options?.portalUid
   ) {
-    // Development sandbox fallback: strictly requires an explicit ephemeral sandbox UID (never a shared static customer ID)
     headers['x-radmux-dev-sandbox'] = 'true';
     headers['x-radmux-portal-uid'] = encodeURIComponent(options.portalUid);
     if (options.email) headers['x-radmux-portal-email'] = encodeURIComponent(options.email);
+  }
+  if (options?.tenantId) {
+    headers['x-radmux-tenant-id'] = options.tenantId;
+  }
+  if (options?.tenantSlug) {
+    headers['x-radmux-tenant-slug'] = options.tenantSlug;
   }
   if (options?.claimToken) {
     headers['x-radmux-portal-claim-token'] = encodeURIComponent(options.claimToken);
@@ -970,11 +1016,11 @@ export async function ingestV1KnowledgeDocumentApi(
 
 function normalizeAssistantConfigDto(raw: Record<string, unknown>): V1AssistantConfigDto {
   return {
-    tenantId: String(raw.tenantId ?? 'tenant-arasb-001'),
+    tenantId: String(raw.tenantId ?? activeV1TenantContext.tenantId ?? ''),
     assistantNameFa: String(
-      raw.assistantNameFa ?? raw.assistantName ?? 'مشاور هوشمند فروش و خدمات آراسب دیزل',
+      raw.assistantNameFa ?? raw.assistantName ?? 'مشاور هوشمند فروش و پشتیبانی',
     ),
-    primaryModel: String(raw.primaryModel ?? raw.textModel ?? 'gemini-2.5-flash'),
+    primaryModel: String(raw.primaryModel ?? raw.textModel ?? 'gemini-4-hydrogen'),
     fallbackModel: String(raw.fallbackModel ?? 'deterministic-policy-v1'),
     temperature: typeof raw.temperature === 'number' ? raw.temperature : 0.2,
     confidenceThreshold:
@@ -991,7 +1037,7 @@ function normalizeAssistantConfigDto(raw: Record<string, unknown>): V1AssistantC
     systemInstructionFa: String(
       raw.systemInstructionFa ??
         raw.personaInstructions ??
-        'شما دستیار رسمی فروش، لیزینگ و خدمات پس از فروش شرکت ارس خودرو دیزل (آراسپ دیزل) هستید.',
+        'شما دستیار رسمی فروش، پشتیبانی و خدمات مشتریان سازمان هستید.',
     ),
     safetyGuardrailsFa: Array.isArray(raw.safetyGuardrailsFa)
       ? (raw.safetyGuardrailsFa as string[])
@@ -1057,13 +1103,13 @@ export async function fetchV1AssistantVersions(
   const rawList = Array.isArray(data.versions) ? data.versions : [];
   return rawList.map((item: Record<string, unknown>, idx: number) => ({
     id: String(item.id ?? `ver-${idx}`),
-    tenantId: String(item.tenantId ?? 'tenant-arasb-001'),
+    tenantId: String(item.tenantId ?? activeV1TenantContext.tenantId ?? ''),
     versionNumber: typeof item.versionNumber === 'number' ? item.versionNumber : idx + 1,
     labelFa: String(item.labelFa ?? item.versionLabel ?? `نسخه شماره ${idx + 1}`),
     systemInstructionFa: String(
       item.systemInstructionFa ?? item.personaInstructions ?? '',
     ),
-    primaryModel: String(item.primaryModel ?? item.textModel ?? 'gemini-2.5-flash'),
+    primaryModel: String(item.primaryModel ?? item.textModel ?? 'gemini-4-hydrogen'),
     fallbackModel: String(item.fallbackModel ?? 'deterministic-policy-v1'),
     temperature: typeof item.temperature === 'number' ? item.temperature : 0.2,
     confidenceThreshold:
@@ -1078,7 +1124,7 @@ export async function fetchV1AssistantVersions(
     safetyGuardrailsFa: Array.isArray(item.safetyGuardrailsFa)
       ? (item.safetyGuardrailsFa as string[])
       : [],
-    createdByName: String(item.createdByName ?? item.actorName ?? 'مدیر سیستم آراسب دیزل'),
+    createdByName: String(item.createdByName ?? item.actorName ?? 'مدیر سیستم'),
     isActive: Boolean(item.isActive ?? idx === 0),
     createdAt: String(item.createdAt ?? new Date().toISOString()),
   }));
@@ -1353,6 +1399,9 @@ export async function updateV1CustomerPortalProfile(
     readonly fullName?: string;
     readonly companyName?: string;
     readonly phone?: string;
+    readonly city?: string;
+    readonly recordingConsent?: boolean;
+    readonly privacyConsent?: boolean;
     readonly notificationPreferences?: Partial<
       V1CustomerPortalAccountDto['notificationPreferences']
     >;
@@ -1612,4 +1661,853 @@ export async function markV1CustomerPortalNotificationRead(
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'خطا در علامت‌گذاری اعلان پرتال مشتری');
   }
+}
+
+// ============================================================================
+// Multi-Tenancy, Invitations, Analytics, Integrations, Billing, Privacy & SSE
+// ============================================================================
+
+export interface V1PublicTenantBrandingDto {
+  readonly tenantId: string;
+  readonly tenantSlug: string;
+  readonly displayNameFa: string;
+  readonly legalNameFa: string;
+  readonly primaryDomain: string;
+  readonly domainVerifiedAt: string | null;
+  readonly supportPhone: string;
+  readonly supportEmail: string;
+  readonly workingHoursFa: string;
+  readonly isDefaultDemo: boolean;
+}
+
+export interface V1TenantSummaryDto {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly status: 'active' | 'suspended' | 'pending_setup' | 'archived';
+  readonly planId: string | null;
+  readonly primaryDomain: string;
+  readonly domainVerifiedAt: string | null;
+  readonly displayNameFa: string;
+  readonly supportPhone: string;
+  readonly supportEmail: string;
+  readonly workingHoursFa: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface V1TeamInvitationDto {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly email: string;
+  readonly fullName: string;
+  readonly roleName: V1TeamMemberDto['roleName'];
+  readonly departmentFa: string;
+  readonly status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  readonly invitedByName: string;
+  readonly acceptedByUserId: string | null;
+  readonly acceptedAt: string | null;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+}
+
+export interface V1DataPrivacyRequestDto {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly customerName: string;
+  readonly customerEmail: string;
+  readonly portalAccountId: string | null;
+  readonly requestType: 'export' | 'deletion';
+  readonly status: 'pending' | 'in_review' | 'completed' | 'rejected';
+  readonly reason: string;
+  readonly requestedAt: string;
+  readonly reviewedAt: string | null;
+  readonly reviewedByName: string | null;
+  readonly notes: string | null;
+}
+
+export type V1ChannelIntegrationType =
+  | 'web_chat'
+  | 'website_widget'
+  | 'customer_portal'
+  | 'voice_live'
+  | 'whatsapp'
+  | 'telegram'
+  | 'phone_inbound'
+  | 'email';
+
+export interface V1ChannelIntegrationDto {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly channelType: V1ChannelIntegrationType;
+  readonly displayNameFa: string;
+  readonly status: 'connected' | 'configured' | 'disconnected' | 'error';
+  readonly endpointUrl: string;
+  readonly configSummary: string;
+  readonly lastVerifiedAt: string | null;
+  readonly updatedAt: string;
+}
+
+export interface V1WebhookEndpointDto {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly name: string;
+  readonly targetUrl: string;
+  readonly subscribedEvents: readonly string[];
+  readonly signingSecretPreview: string;
+  readonly isActive: boolean;
+  readonly lastDeliveryAt: string | null;
+  readonly lastStatusCode: number | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface V1WebhookDeliveryLogDto {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly endpointId: string;
+  readonly endpointName: string;
+  readonly eventType: string;
+  readonly requestId: string;
+  readonly statusCode: number;
+  readonly latencyMs: number;
+  readonly success: boolean;
+  readonly signatureHeader: string;
+  readonly responsePreview: string;
+  readonly deliveredAt: string;
+}
+
+export interface V1TenantSubscriptionDto {
+  readonly tenantId: string;
+  readonly planCode: 'starter' | 'growth' | 'enterprise';
+  readonly planNameFa: string;
+  readonly status: 'active' | 'trialing' | 'past_due';
+  readonly monthlyMessagesQuota: number;
+  readonly monthlyMessagesUsed: number;
+  readonly voiceMinutesQuota: number;
+  readonly voiceMinutesUsed: number;
+  readonly knowledgeDocsQuota: number;
+  readonly knowledgeDocsUsed: number;
+  readonly seatsQuota: number;
+  readonly seatsUsed: number;
+  readonly billingCycleStart: string;
+  readonly billingCycleEnd: string;
+  readonly updatedAt: string;
+}
+
+export interface V1AnalyticsOverviewDto {
+  readonly tenantId: string;
+  readonly rangeDays: number;
+  readonly channelFilter: string;
+  readonly generatedAt: string;
+  readonly totals: {
+    readonly totalConversations: number;
+    readonly aiHandledConversations: number;
+    readonly humanHandoffConversations: number;
+    readonly resolvedConversations: number;
+    readonly openTickets: number;
+    readonly resolvedTickets: number;
+    readonly totalAiRuns: number;
+    readonly abstainedAiRuns: number;
+    readonly voiceSessionsCount: number;
+    readonly averageAiLatencyMs: number;
+    readonly aiResolutionRatePercent: number;
+    readonly abstentionRatePercent: number;
+    readonly citationCoveragePercent: number;
+  };
+  readonly dailySeries: readonly {
+    readonly date: string;
+    readonly conversations: number;
+    readonly aiRuns: number;
+    readonly handoffs: number;
+    readonly tickets: number;
+  }[];
+  readonly channelBreakdown: readonly {
+    readonly channel: string;
+    readonly labelFa: string;
+    readonly count: number;
+    readonly aiResolvedCount: number;
+  }[];
+  readonly topCitations: readonly {
+    readonly sourceCode: string;
+    readonly sourceTitle: string;
+    readonly hits: number;
+  }[];
+}
+
+export interface V1VoiceLiveTokenDto {
+  readonly mode: 'gemini_live_ephemeral' | 'server_relay_webrtc';
+  readonly model: string;
+  readonly sessionId: string;
+  readonly wsEndpointHint: string | null;
+  readonly ephemeralToken: string | null;
+  readonly audioWorkletSampleRateHz: 16000;
+  readonly outputSampleRateHz: 24000;
+  readonly supportsBargeIn: true;
+  readonly diagnosticReasonFa: string;
+  readonly expiresAt: string;
+}
+
+export interface V1DuplicateCustomerGroupDto {
+  readonly key: string;
+  readonly matchReason: 'phone' | 'email';
+  readonly customers: readonly V1CustomerServerDto[];
+}
+
+export async function fetchPublicTenantBranding(params?: {
+  readonly slug?: string;
+  readonly tenantId?: string;
+  readonly domain?: string;
+}): Promise<V1PublicTenantBrandingDto> {
+  const qs = new URLSearchParams();
+  if (params?.slug) qs.set('slug', params.slug);
+  if (params?.tenantId) qs.set('tenantId', params.tenantId);
+  if (params?.domain) qs.set('domain', params.domain);
+  const queryStr = qs.toString();
+  const res = await fetch(`/api/v1/public/tenant${queryStr ? `?${queryStr}` : ''}`, {
+    method: 'GET',
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'سازمان درخواستی یافت نشد.');
+  }
+  return data.tenant as V1PublicTenantBrandingDto;
+}
+
+export async function fetchV1Tenants(
+  idToken?: string | null,
+): Promise<readonly V1TenantSummaryDto[]> {
+  const res = await fetch('/api/v1/tenants', {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت فهرست سازمان‌ها');
+  }
+  return data.tenants as V1TenantSummaryDto[];
+}
+
+export async function createV1TenantProvisioningApi(
+  input: {
+    readonly name: string;
+    readonly slug: string;
+    readonly primaryDomain?: string;
+    readonly supportPhone?: string;
+    readonly supportEmail?: string;
+    readonly workingHoursFa?: string;
+    readonly planCode?: 'starter' | 'growth' | 'enterprise';
+  },
+  idToken?: string | null,
+): Promise<V1TenantSummaryDto> {
+  const res = await fetch('/api/v1/tenants', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در ایجاد سازمان جدید');
+  }
+  return data.tenant as V1TenantSummaryDto;
+}
+
+export async function fetchV1AnalyticsOverview(
+  params?: { readonly rangeDays?: number; readonly channel?: string },
+  idToken?: string | null,
+): Promise<V1AnalyticsOverviewDto> {
+  const qs = new URLSearchParams();
+  if (params?.rangeDays) qs.set('rangeDays', String(params.rangeDays));
+  if (params?.channel) qs.set('channel', params.channel);
+  const res = await fetch(`/api/v1/analytics/overview${qs.toString() ? `?${qs.toString()}` : ''}`, {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت گزارش‌های تحلیلی');
+  }
+  return data.analytics as V1AnalyticsOverviewDto;
+}
+
+export async function bulkUpdateV1ConversationsApi(
+  input: {
+    readonly conversationIds: readonly string[];
+    readonly status?:
+      | 'open'
+      | 'ai_handling'
+      | 'handoff_pending'
+      | 'human_assigned'
+      | 'waiting_customer'
+      | 'needs_human'
+      | 'assigned_human'
+      | 'resolved'
+      | 'closed';
+    readonly assignedAgentName?: string;
+    readonly priority?: 'low' | 'normal' | 'medium' | 'high' | 'urgent';
+  },
+  idToken?: string | null,
+): Promise<{ readonly updatedCount: number; readonly conversations: readonly V1ConversationServerDto[] }> {
+  const res = await fetch('/api/v1/conversations/bulk', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در اعمال عملیات گروهی گفتگوها');
+  }
+  return {
+    updatedCount: Number(data.updatedCount ?? 0),
+    conversations: (data.conversations ?? []) as V1ConversationServerDto[],
+  };
+}
+
+export async function bulkUpdateV1TicketsApi(
+  input: {
+    readonly ticketIds: readonly string[];
+    readonly status?:
+      | 'open'
+      | 'in_progress'
+      | 'waiting_on_customer'
+      | 'waiting_customer'
+      | 'escalated'
+      | 'resolved'
+      | 'closed';
+    readonly priority?: 'low' | 'medium' | 'high' | 'urgent' | 'critical';
+    readonly assigneeName?: string;
+  },
+  idToken?: string | null,
+): Promise<{ readonly updatedCount: number; readonly tickets: readonly V1TicketServerDto[] }> {
+  const res = await fetch('/api/v1/tickets/bulk', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در اعمال عملیات گروهی تیکت‌ها');
+  }
+  return {
+    updatedCount: Number(data.updatedCount ?? 0),
+    tickets: (data.tickets ?? []) as V1TicketServerDto[],
+  };
+}
+
+export async function scanV1CrmDuplicates(
+  idToken?: string | null,
+): Promise<{ readonly groups: readonly V1DuplicateCustomerGroupDto[]; readonly scannedCount: number }> {
+  const res = await fetch('/api/v1/customers/duplicates', {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در اسکن مشتریان تکراری');
+  }
+  const rawGroups = Array.isArray(data.groups)
+    ? data.groups
+    : Array.isArray(data.duplicateGroups)
+      ? data.duplicateGroups
+      : [];
+  const normalizedGroups: V1DuplicateCustomerGroupDto[] = rawGroups.map(
+    (g: Record<string, unknown>) => ({
+      key: String(g.key ?? g.matchKey ?? ''),
+      matchReason: g.matchReason === 'email' ? 'email' : 'phone',
+      customers: (Array.isArray(g.customers) ? g.customers : []) as V1CustomerServerDto[],
+    }),
+  );
+  return {
+    groups: normalizedGroups,
+    scannedCount: Number(data.scannedCount ?? normalizedGroups.reduce((acc, g) => acc + g.customers.length, 0)),
+  };
+}
+
+export async function archiveOrDeleteV1KnowledgeDocumentApi(
+  documentId: string,
+  mode: 'archive' | 'soft_delete' = 'archive',
+  idToken?: string | null,
+): Promise<{ readonly id: string; readonly status: string; readonly removedChunks: number }> {
+  const res = await fetch('/api/v1/knowledge/documents/archive', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ id: documentId, mode }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در بایگانی یا حذف سند دانش');
+  }
+  return data.result as { readonly id: string; readonly status: string; readonly removedChunks: number };
+}
+
+export interface V1KnowledgeRetrievedMatchDto {
+  readonly chunk: V1KnowledgeChunkSummaryDto & {
+    readonly documentCode?: string;
+    readonly documentTitle?: string;
+    readonly documentVersion?: string;
+  };
+  readonly score: number;
+}
+
+export async function retrieveV1KnowledgeApi(
+  query: string,
+  topK = 4,
+  idToken?: string | null,
+): Promise<readonly V1KnowledgeRetrievedMatchDto[]> {
+  const res = await fetch('/api/v1/knowledge/retrieve', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ query, topK }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در جستجوی معنایی پایگاه دانش');
+  }
+  const rawMatches = Array.isArray(data.matches) ? data.matches : [];
+  return rawMatches.map((m: Record<string, unknown>) => {
+    const chunk = (m.chunk ?? {}) as Record<string, unknown>;
+    const doc = (m.document ?? {}) as Record<string, unknown>;
+    const rawScore = typeof m.similarityScore === 'number'
+      ? m.similarityScore
+      : typeof m.score === 'number'
+        ? m.score
+        : 0;
+    return {
+      chunk: {
+        id: String(chunk.id ?? ''),
+        chunkIndex: Number(chunk.chunkIndex ?? 0),
+        headingContext: String(chunk.headingContext ?? ''),
+        content: String(chunk.content ?? ''),
+        embeddingProvider: String(chunk.embeddingProvider ?? ''),
+        embeddingModel: String(chunk.embeddingModel ?? ''),
+        embeddingDimension: Number(chunk.embeddingDimension ?? 0),
+        documentCode: String(chunk.documentCode ?? doc.code ?? ''),
+        documentTitle: String(chunk.documentTitle ?? doc.title ?? ''),
+        documentVersion: String(chunk.documentVersion ?? doc.version ?? ''),
+      },
+      score: rawScore,
+    };
+  });
+}
+
+export async function fetchV1TeamInvitations(
+  idToken?: string | null,
+): Promise<readonly V1TeamInvitationDto[]> {
+  const res = await fetch('/api/v1/team/invitations', {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت دعوت‌نامه‌های تیم');
+  }
+  return (data.invitations ?? []) as V1TeamInvitationDto[];
+}
+
+export async function createV1TeamInvitationApi(
+  input: {
+    readonly email: string;
+    readonly fullName: string;
+    readonly roleName: V1TeamMemberDto['roleName'];
+    readonly departmentFa?: string;
+    readonly expiresInHours?: number;
+  },
+  idToken?: string | null,
+): Promise<{ readonly invitation: V1TeamInvitationDto; readonly rawInviteToken: string }> {
+  const res = await fetch('/api/v1/team/invitations', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در صدور دعوت‌نامه همکار');
+  }
+  return {
+    invitation: data.invitation as V1TeamInvitationDto,
+    rawInviteToken: String(data.rawInviteToken ?? ''),
+  };
+}
+
+export async function revokeV1TeamInvitationApi(
+  invitationId: string,
+  idToken?: string | null,
+): Promise<V1TeamInvitationDto> {
+  const res = await fetch('/api/v1/team/invitations/revoke', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ invitationId }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در لغو دعوت‌نامه');
+  }
+  return data.invitation as V1TeamInvitationDto;
+}
+
+export async function acceptV1TeamInvitationApi(input: {
+  readonly token: string;
+  readonly email: string;
+  readonly fullName?: string;
+  readonly idToken?: string | null;
+  readonly sandboxUid?: string;
+}): Promise<{ readonly member: V1TeamMemberDto; readonly tenantId: string }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (input.idToken && input.idToken.trim()) {
+    headers.Authorization = `Bearer ${input.idToken.trim()}`;
+  } else if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false') {
+    headers['x-radmux-dev-sandbox'] = 'true';
+    headers['x-radmux-sandbox-uid'] =
+      input.sandboxUid?.trim() || `fb-invite-${input.email.trim().toLowerCase()}`;
+    headers['x-radmux-sandbox-email'] = input.email.trim().toLowerCase();
+  }
+  const res = await fetch('/api/v1/team/invitations/accept', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      token: input.token,
+      email: input.email,
+      fullName: input.fullName,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در پذیرش دعوت‌نامه همکار');
+  }
+  return {
+    member: data.member as V1TeamMemberDto,
+    tenantId: String(data.tenantId ?? ''),
+  };
+}
+
+export async function fetchV1PrivacyRequests(
+  idToken?: string | null,
+): Promise<readonly V1DataPrivacyRequestDto[]> {
+  const res = await fetch('/api/v1/privacy/requests', {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت درخواست‌های حریم خصوصی');
+  }
+  return (data.requests ?? []) as V1DataPrivacyRequestDto[];
+}
+
+export async function reviewV1PrivacyRequestApi(
+  input: { readonly id: string; readonly status: 'completed' | 'rejected'; readonly notes?: string },
+  idToken?: string | null,
+): Promise<V1DataPrivacyRequestDto> {
+  const res = await fetch('/api/v1/privacy/requests', {
+    method: 'PATCH',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در بررسی درخواست حریم خصوصی');
+  }
+  return data.request as V1DataPrivacyRequestDto;
+}
+
+export async function fetchV1ChannelIntegrations(
+  idToken?: string | null,
+): Promise<readonly V1ChannelIntegrationDto[]> {
+  const res = await fetch('/api/v1/integrations/channels', {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت کانال‌های یکپارچه');
+  }
+  return (data.channels ?? []) as V1ChannelIntegrationDto[];
+}
+
+export async function upsertV1ChannelIntegrationApi(
+  input: {
+    readonly channelType: V1ChannelIntegrationType;
+    readonly displayNameFa?: string;
+    readonly status?: V1ChannelIntegrationDto['status'];
+    readonly endpointUrl?: string;
+    readonly configSummary?: string;
+  },
+  idToken?: string | null,
+): Promise<V1ChannelIntegrationDto> {
+  const res = await fetch('/api/v1/integrations/channels', {
+    method: 'PUT',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در ذخیره پیکربندی کانال');
+  }
+  return data.channel as V1ChannelIntegrationDto;
+}
+
+export async function fetchV1WebhookEndpoints(
+  idToken?: string | null,
+): Promise<readonly V1WebhookEndpointDto[]> {
+  const res = await fetch('/api/v1/integrations/webhooks', {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت وب‌هوک‌ها');
+  }
+  return (data.webhooks ?? []) as V1WebhookEndpointDto[];
+}
+
+export async function createV1WebhookEndpointApi(
+  input: { readonly name: string; readonly targetUrl: string; readonly subscribedEvents: readonly string[] },
+  idToken?: string | null,
+): Promise<{ readonly webhook: V1WebhookEndpointDto; readonly signingSecret: string }> {
+  const res = await fetch('/api/v1/integrations/webhooks', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در ثبت وب‌هوک جدید');
+  }
+  return {
+    webhook: data.webhook as V1WebhookEndpointDto,
+    signingSecret: String(data.signingSecret ?? ''),
+  };
+}
+
+export async function updateV1WebhookEndpointApi(
+  input: { readonly id: string; readonly name?: string; readonly targetUrl?: string; readonly isActive?: boolean; readonly subscribedEvents?: readonly string[] },
+  idToken?: string | null,
+): Promise<V1WebhookEndpointDto> {
+  const res = await fetch('/api/v1/integrations/webhooks', {
+    method: 'PATCH',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در ویرایش وب‌هوک');
+  }
+  return data.webhook as V1WebhookEndpointDto;
+}
+
+export async function deleteV1WebhookEndpointApi(
+  id: string,
+  idToken?: string | null,
+): Promise<void> {
+  const res = await fetch(`/api/v1/integrations/webhooks?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در حذف وب‌هوک');
+  }
+}
+
+export async function testV1WebhookEndpointApi(
+  endpointId: string,
+  eventType = 'conversation.handoff',
+  idToken?: string | null,
+): Promise<V1WebhookDeliveryLogDto> {
+  const res = await fetch('/api/v1/integrations/webhooks/test', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ endpointId, eventType }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در ارسال تست وب‌هوک');
+  }
+  return data.deliveryLog as V1WebhookDeliveryLogDto;
+}
+
+export async function fetchV1WebhookLogs(
+  endpointId?: string,
+  idToken?: string | null,
+): Promise<readonly V1WebhookDeliveryLogDto[]> {
+  const qs = endpointId ? `?endpointId=${encodeURIComponent(endpointId)}` : '';
+  const res = await fetch(`/api/v1/integrations/webhooks/logs${qs}`, {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت لاگ ارسال وب‌هوک');
+  }
+  return (data.logs ?? []) as V1WebhookDeliveryLogDto[];
+}
+
+export async function fetchV1TenantSubscription(
+  idToken?: string | null,
+): Promise<V1TenantSubscriptionDto> {
+  const res = await fetch('/api/v1/billing/subscription', {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت وضعیت اشتراک و سهمیه');
+  }
+  return data.subscription as V1TenantSubscriptionDto;
+}
+
+export async function updateV1TenantSubscriptionApi(
+  planCode: 'starter' | 'growth' | 'enterprise',
+  idToken?: string | null,
+): Promise<V1TenantSubscriptionDto> {
+  const res = await fetch('/api/v1/billing/subscription', {
+    method: 'PATCH',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ planCode }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در تغییر پلن اشتراک');
+  }
+  return data.subscription as V1TenantSubscriptionDto;
+}
+
+export async function exportV1CustomerPortalData(
+  options?: PortalCallerSessionOptions,
+): Promise<Record<string, unknown>> {
+  const res = await fetch('/api/v1/portal/account/export', {
+    method: 'GET',
+    headers: buildCustomerPortalHeaders(options),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در استخراج فایل داده‌های شخصی');
+  }
+  return (data.exportData ?? data) as Record<string, unknown>;
+}
+
+export async function requestV1CustomerPortalDeletion(
+  reason: string,
+  options?: PortalCallerSessionOptions,
+): Promise<V1DataPrivacyRequestDto> {
+  const res = await fetch('/api/v1/portal/account/deletion-request', {
+    method: 'POST',
+    headers: buildCustomerPortalHeaders(options),
+    body: JSON.stringify({ reason }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در ثبت درخواست حذف حساب');
+  }
+  return data.request as V1DataPrivacyRequestDto;
+}
+
+export async function requestV1PortalVoiceLiveToken(
+  sessionId?: string | null,
+  options?: PortalCallerSessionOptions,
+): Promise<V1VoiceLiveTokenDto> {
+  const res = await fetch('/api/v1/portal/voice/live-token', {
+    method: 'POST',
+    headers: buildCustomerPortalHeaders(options),
+    body: JSON.stringify({ sessionId: sessionId ?? null }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت توکن تماس صوتی زنده');
+  }
+  return (data.liveToken ?? data) as V1VoiceLiveTokenDto;
+}
+
+export interface V1RealtimeStreamEvent {
+  readonly id?: string;
+  readonly event: string;
+  readonly data: Record<string, unknown>;
+}
+
+export function subscribeV1RealtimeStream(params: {
+  readonly scope: 'operator' | 'portal';
+  readonly idToken?: string | null;
+  readonly portalOptions?: PortalCallerSessionOptions;
+  readonly onEvent: (ev: V1RealtimeStreamEvent) => void;
+  readonly onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected') => void;
+}): () => void {
+  const controller = new AbortController();
+  let stopped = false;
+
+  const headers: Record<string, string> =
+    params.scope === 'portal'
+      ? buildCustomerPortalHeaders(params.portalOptions)
+      : buildWorkspaceHeaders(params.idToken);
+  delete headers['Content-Type'];
+  headers.Accept = 'text/event-stream';
+
+  const url =
+    params.scope === 'portal'
+      ? `/api/v1/events/stream?scope=portal${
+          params.portalOptions?.tenantSlug
+            ? `&tenantSlug=${encodeURIComponent(params.portalOptions.tenantSlug)}`
+            : ''
+        }`
+      : '/api/v1/events/stream';
+
+  const runStream = async () => {
+    params.onStatusChange?.('connecting');
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        params.onStatusChange?.('disconnected');
+        return;
+      }
+      params.onStatusChange?.('connected');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (!stopped) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() ?? '';
+        for (const block of blocks) {
+          if (!block.trim() || block.startsWith(':')) continue;
+          let eventName = 'message';
+          let eventId: string | undefined;
+          const dataLines: string[] = [];
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('id:')) eventId = line.slice(3).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (dataLines.length === 0) continue;
+          try {
+            const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+            params.onEvent({ id: eventId, event: eventName, data: parsed });
+          } catch {
+            // ignore non-JSON frame
+          }
+        }
+      }
+    } catch {
+      // aborted or transient network disconnect
+    } finally {
+      if (!stopped) {
+        params.onStatusChange?.('disconnected');
+      }
+    }
+  };
+
+  void runStream();
+
+  return () => {
+    stopped = true;
+    controller.abort();
+  };
 }

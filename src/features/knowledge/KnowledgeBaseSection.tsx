@@ -9,6 +9,8 @@ import {
   AlertTriangle,
   Sparkles,
   BookOpen,
+  Search,
+  Trash2,
 } from 'lucide-react';
 import type {
   KnowledgeCategory,
@@ -22,9 +24,12 @@ import {
   getKnowledgeStatusMeta,
 } from '../../utils/workspace-domain.ts';
 import {
+  archiveOrDeleteV1KnowledgeDocumentApi,
   fetchV1KnowledgeDocuments,
   ingestV1KnowledgeDocumentApi,
+  retrieveV1KnowledgeApi,
   updateV1KnowledgeDocumentStateApi,
+  type V1KnowledgeChunkSummaryDto,
   type V1KnowledgeDocumentServerDto,
   type V1KnowledgeIngestionResultDto,
 } from '../../lib/api/v1-client.ts';
@@ -36,6 +41,7 @@ import {
   SegmentedControl,
   SlideOverDrawer,
   StatusDotText,
+  SurfacePanel,
 } from '../../design-system/components/Primitives.tsx';
 
 const CATEGORY_TABS: readonly { id: KnowledgeCategory; labelFa: string }[] = [
@@ -145,6 +151,20 @@ export function KnowledgeBaseSection(props: {
   const [publishImmediately, setPublishImmediately] = useState<boolean>(true);
   const [ingesting, setIngesting] = useState<boolean>(false);
   const [stateUpdating, setStateUpdating] = useState<boolean>(false);
+  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
+  const [ragQuery, setRagQuery] = useState<string>('');
+  const [ragSearching, setRagSearching] = useState<boolean>(false);
+  const [ragMatches, setRagMatches] = useState<
+    readonly {
+      readonly chunk: V1KnowledgeChunkSummaryDto & {
+        documentCode?: string;
+        documentTitle?: string;
+        documentVersion?: string;
+      };
+      readonly score: number;
+    }[]
+  >([]);
+  const [ragSearchedOnce, setRagSearchedOnce] = useState<boolean>(false);
   const [lastIngestedResult, setLastIngestedResult] =
     useState<V1KnowledgeIngestionResultDto | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -246,22 +266,27 @@ export function KnowledgeBaseSection(props: {
   ) => {
     setStateUpdating(true);
     setFeedback(null);
+    setConfirmDeleteDocId(null);
     try {
-      await updateV1KnowledgeDocumentStateApi(
-        {
-          id: docId,
-          status: nextStatus,
-          approvalState: nextStatus === 'published' ? 'published' : nextStatus,
-        },
-        idToken,
-      );
+      if (nextStatus === 'archived') {
+        await archiveOrDeleteV1KnowledgeDocumentApi(docId, 'archive', idToken);
+      } else {
+        await updateV1KnowledgeDocumentStateApi(
+          {
+            id: docId,
+            status: nextStatus,
+            approvalState: nextStatus === 'published' ? 'published' : nextStatus,
+          },
+          idToken,
+        );
+      }
       await refreshLiveDocuments();
       setFeedback({
         tone: 'success',
         message:
           nextStatus === 'published'
             ? 'سند تایید شد و در پاسخ‌های دستیار هوشمند فعال گردید.'
-            : 'وضعیت سند به بایگانی تغییر یافت.',
+            : 'سند با موفقیت به بایگانی منتقل و از چرخه بازیابی خارج شد.',
       });
     } catch (err) {
       setFeedback({
@@ -270,6 +295,47 @@ export function KnowledgeBaseSection(props: {
       });
     } finally {
       setStateUpdating(false);
+    }
+  };
+
+  const handleSoftDeleteDocument = async (docId: string) => {
+    setStateUpdating(true);
+    setFeedback(null);
+    try {
+      const res = await archiveOrDeleteV1KnowledgeDocumentApi(docId, 'soft_delete', idToken);
+      setConfirmDeleteDocId(null);
+      await refreshLiveDocuments();
+      setFeedback({
+        tone: 'info',
+        message: `سند به‌صورت نرم حذف شد و ${res.removedChunks} قطعه برداری از شاخص جستجو پاک گردید.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در حذف نرم سند دانش',
+      });
+    } finally {
+      setStateUpdating(false);
+    }
+  };
+
+  const handleRunRagRetrievalTest = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = ragQuery.trim();
+    if (!trimmed || ragSearching) return;
+    setRagSearching(true);
+    setFeedback(null);
+    try {
+      const matches = await retrieveV1KnowledgeApi(trimmed, 4, idToken);
+      setRagMatches(matches);
+      setRagSearchedOnce(true);
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در اجرای جستجوی معنایی پایگاه دانش',
+      });
+    } finally {
+      setRagSearching(false);
     }
   };
 
@@ -506,25 +572,58 @@ export function KnowledgeBaseSection(props: {
                 </div>
 
                 {/* Approval & Lifecycle Actions */}
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/75">
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.08]">
                   <button
                     type="button"
                     disabled={stateUpdating || activeDoc.status === 'indexed'}
                     onClick={() => void handleToggleDocumentState(activeDoc.id, 'published')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>تایید و انتشار برای دستیار هوشمند</span>
                   </button>
                   <button
                     type="button"
+                    data-testid="kb-archive-doc-btn"
                     disabled={stateUpdating || activeDoc.status === 'archived'}
                     onClick={() => void handleToggleDocumentState(activeDoc.id, 'archived')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#1D2128] hover:bg-[#262B35] text-[#F5F6F8] text-xs font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
                   >
-                    <Archive className="w-3.5 h-3.5 text-slate-500" />
+                    <Archive className="w-3.5 h-3.5 text-[#A2A7B2]" />
                     <span>انتقال به بایگانی</span>
                   </button>
+                  {confirmDeleteDocId === activeDoc.id ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="kb-confirm-soft-delete-btn"
+                        disabled={stateUpdating}
+                        onClick={() => void handleSoftDeleteDocument(activeDoc.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>تایید حذف نرم</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteDocId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-[#101216] text-[#A2A7B2] hover:text-[#F5F6F8] text-xs cursor-pointer"
+                      >
+                        انصراف
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="kb-soft-delete-doc-btn"
+                      disabled={stateUpdating}
+                      onClick={() => setConfirmDeleteDocId(activeDoc.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>حذف نرم</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -611,6 +710,68 @@ export function KnowledgeBaseSection(props: {
         </section>
       </div>
 
+      {/* Interactive RAG Semantic Retrieval Sandbox */}
+      <SurfacePanel
+        title="آزمون بازیابی معنایی پایگاه دانش (RAG Retrieval)"
+        subtitle="بررسی رتبه‌بندی قطعات دانش و امتیاز شباهت برداری پیش از پاسخگویی به مشتری"
+        actions={<Search className="w-4 h-4 text-[#737A87]" />}
+      >
+        <div className="space-y-4 text-xs">
+          <form onSubmit={(e) => void handleRunRagRetrievalTest(e)} className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              data-testid="kb-rag-query-input"
+              value={ragQuery}
+              onChange={(e) => setRagQuery(e.target.value)}
+              placeholder="عبارت یا پرسش نمونه برای بررسی قطعات بازیابی‌شده..."
+              className="flex-1 rounded-xl border border-white/[0.12] bg-[#101216] px-3.5 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+            />
+            <button
+              type="submit"
+              data-testid="kb-rag-search-btn"
+              disabled={ragSearching || !ragQuery.trim()}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>{ragSearching ? 'در حال جستجو...' : 'آزمایش بازیابی RAG'}</span>
+            </button>
+          </form>
+
+          {ragSearchedOnce && ragMatches.length === 0 ? (
+            <div className="rounded-xl border border-white/[0.08] bg-[#101216] p-4 text-center text-[#737A87]">
+              قطعه منطبقی با آستانه شباهت برای این پرسش یافت نشد.
+            </div>
+          ) : null}
+
+          {ragMatches.length > 0 ? (
+            <div data-testid="kb-rag-results" className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {ragMatches.map((m, idx) => (
+                <div
+                  key={`${m.chunk.id || m.chunk.chunkIndex}-${idx}`}
+                  className="rounded-xl border border-white/[0.09] bg-[#101216] p-3.5 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#F5F6F8] truncate">
+                      {m.chunk.documentTitle || m.chunk.headingContext || 'سند سازمانی'}
+                    </span>
+                    <span className="text-[11px] font-mono text-emerald-400 tabular-nums shrink-0" dir="ltr">
+                      score {(m.score * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[#60A5FA]" dir="ltr">
+                    {m.chunk.documentCode ? `${m.chunk.documentCode} · ` : ''}
+                    {m.chunk.headingContext || `Chunk #${m.chunk.chunkIndex + 1}`}
+                  </div>
+                  <p className="text-[#A2A7B2] leading-relaxed line-clamp-3">
+                    {m.chunk.content}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </SurfacePanel>
+
       {/* Slide-Over Drawer: Upload & Ingest Document */}
       <SlideOverDrawer
         open={uploadDrawerOpen}
@@ -625,22 +786,22 @@ export function KnowledgeBaseSection(props: {
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">کد مرجع سند</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">کد مرجع سند</label>
               <input
                 type="text"
                 dir="ltr"
                 value={newCode}
                 onChange={(e) => setNewCode(e.target.value)}
                 required
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 font-mono text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">دسته‌بندی</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">دسته‌بندی</label>
               <select
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
               >
                 <option value="catalog">کاتالوگ مشخصات فنی خودرو</option>
                 <option value="sales_circular">بخشنامه فروش و لیزینگ</option>
@@ -652,81 +813,81 @@ export function KnowledgeBaseSection(props: {
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">عنوان رسمی سند</label>
+            <label className="block font-medium text-[#A2A7B2] mb-1">عنوان رسمی سند</label>
             <input
               type="text"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="مثال: کاتالوگ مشخصات فنی کشنده شکموتو X5000"
+              placeholder="مثال: کاتالوگ فنی و راهنمای خدمات محصول"
               required
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
 
-          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 space-y-2">
-            <label className="block font-medium text-slate-800">
+          <div className="rounded-xl border border-dashed border-white/[0.16] bg-[#101216] p-4 space-y-2">
+            <label className="block font-medium text-[#F5F6F8]">
               انتخاب فایل سند (PDF, DOCX, TXT, MD, CSV)
             </label>
             <input
               type="file"
               accept=".pdf,.docx,.txt,.md,.csv"
               onChange={handleBinaryFileChange}
-              className="block w-full text-xs text-slate-600 file:ml-3 file:rounded-lg file:border-0 file:bg-[#0066CC] file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-[#0052A3] cursor-pointer"
+              className="block w-full text-xs text-[#A2A7B2] file:ml-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-[#1D4ED8] cursor-pointer"
             />
             {selectedFileName ? (
-              <p className="text-[11px] font-medium text-emerald-700">
+              <p className="text-[11px] font-medium text-emerald-400">
                 فایل انتخاب‌شده: <span dir="ltr">{selectedFileName}</span>
               </p>
             ) : (
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-[#737A87]">
                 می‌توانید فایل باینری انتخاب کنید یا متن سند را مستقیماً در کادر زیر وارد نمایید.
               </p>
             )}
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">
+            <label className="block font-medium text-[#A2A7B2] mb-1">
               محتوای متنی سند (برای قطعه‌بندی و استخراج بردارهای معنایی)
             </label>
             <textarea
               rows={6}
               value={newContent}
               onChange={(e) => setNewContent(e.target.value)}
-              placeholder="متن کامل بخشنامه، مشخصات فنی خودرو یا شرایط گارانتی را وارد کنید..."
+              placeholder="متن کامل بخشنامه، مشخصات فنی یا شرایط گارانتی را وارد کنید..."
               required={!selectedFileBase64}
-              className="w-full rounded-xl border border-slate-200 p-3 text-slate-900 leading-relaxed focus:border-[#0066CC] focus:outline-none"
+              className="w-full rounded-xl border border-white/[0.12] bg-[#101216] p-3 text-[#F5F6F8] leading-relaxed focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+          <label className="flex items-center gap-2 text-xs text-[#A2A7B2] cursor-pointer">
             <input
               type="checkbox"
               checked={publishImmediately}
               onChange={(e) => setPublishImmediately(e.target.checked)}
-              className="rounded border-slate-300 text-[#0066CC]"
+              className="rounded border-white/20 text-[#2563EB]"
             />
             <span>انتشار فوری و فعال‌سازی در پاسخ‌های دستیار هوشمند پس از پردازش</span>
           </label>
 
           {lastIngestedResult ? (
-            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900">
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-3 text-xs text-emerald-300">
               آخرین سند پردازش‌شده: {lastIngestedResult.document.title} (
               {lastIngestedResult.chunks.length} قطعه)
             </div>
           ) : null}
 
-          <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+          <div className="pt-3 border-t border-white/[0.08] flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setUploadDrawerOpen(false)}
-              className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="px-4 py-2 rounded-lg border border-white/[0.12] bg-[#1D2128] text-[#F5F6F8] hover:bg-[#262B35] cursor-pointer"
             >
               انصراف
             </button>
             <button
               type="submit"
               disabled={ingesting}
-              className="px-4 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
             >
               {ingesting ? 'در حال قطعه‌بندی و نمایه‌سازی...' : 'پردازش و ذخیره سند'}
             </button>

@@ -20,6 +20,7 @@ const EXPECTED_MIGRATIONS = [
   '20261115010000_v1_least_privilege_and_security_remediation.sql',
   '20261115020000_v1_customer_portal_notifications_and_readiness.sql',
   '20261116000000_v1_voice_ownership_and_customer_claim_security.sql',
+  '20261117000000_v1_multitenancy_invitations_channels_billing_privacy.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -84,13 +85,13 @@ test('7. Migration 0008 is the recorded idempotent postgres default-table ACL ha
   assert.doesNotMatch(sql, /ALTER\s+DEFAULT\s+PRIVILEGES\s+FOR\s+ROLE\s+supabase_admin/i);
 });
 
-test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 33 tables, and performs no mutations', () => {
+test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 41 tables, and performs no mutations', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
   const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
   assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(sql.trim(), /ROLLBACK;\s*$/i);
-  assert.match(sql, /v_table_count\s*<>\s*33/);
+  assert.match(sql, /v_table_count\s*<>\s*41/);
   assert.doesNotMatch(
     withoutStringLiterals,
     /^\s*(INSERT\s+INTO|UPDATE\b|DELETE\s+FROM|DROP\b|ALTER\b|CREATE\b)/im
@@ -125,4 +126,23 @@ test('11. V1 customer portal, notifications, and prompt versions migration enfor
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.assistant_prompt_versions/i);
   assert.match(sql, /ALTER TABLE public\.customer_portal_accounts FORCE ROW LEVEL SECURITY/i);
   assert.match(sql, /REVOKE UPDATE, DELETE ON TABLE public\.assistant_prompt_versions FROM PUBLIC, anon, authenticated/i);
+  assert.doesNotMatch(sql, /private\.current_firebase_uid\(\)/i);
+});
+
+test('12. V1 multi-tenancy, channels, webhooks, privacy, billing, and storage RLS migration enforces least privilege', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[12]), 'utf8');
+  for (const tbl of [
+    'team_invitations',
+    'data_privacy_requests',
+    'channel_integrations',
+    'webhook_endpoints',
+    'webhook_delivery_logs',
+    'notification_deliveries',
+    'tenant_subscriptions',
+  ]) {
+    assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS public\\.${tbl}`, 'i'));
+  }
+  assert.match(sql, /'live_webrtc'/i);
+  assert.match(sql, /ALTER COLUMN recording_consent SET DEFAULT false/i);
+  assert.match(sql, /portal-attachments/i);
 });

@@ -223,6 +223,18 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM public.notifications WHERE tenant_id = v_tenant_a;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A notifications'; END IF;
 
+  SELECT count(*) INTO v_cnt FROM public.team_invitations WHERE tenant_id = v_tenant_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A team_invitations'; END IF;
+
+  SELECT count(*) INTO v_cnt FROM public.data_privacy_requests WHERE tenant_id = v_tenant_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A data_privacy_requests'; END IF;
+
+  SELECT count(*) INTO v_cnt FROM public.webhook_endpoints WHERE tenant_id = v_tenant_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A webhook_endpoints'; END IF;
+
+  SELECT count(*) INTO v_cnt FROM public.tenant_subscriptions WHERE tenant_id = v_tenant_a;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'TEST_FAILURE: Tenant B read Tenant A tenant_subscriptions'; END IF;
+
   -- Cross-tenant RPC match must return 0
   SELECT count(*) INTO v_cnt
   FROM public.match_tenant_knowledge_chunks(v_tenant_a, v_vec_zero::extensions.vector(64), 'deterministic_hybrid_64d', 10);

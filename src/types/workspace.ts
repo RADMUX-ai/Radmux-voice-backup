@@ -263,9 +263,12 @@ export interface TeamRoleDefinition {
     | 'tenant_owner'
     | 'tenant_admin'
     | 'sales_manager'
+    | 'operations_manager'
     | 'support_agent'
-    | 'viewer'
-    | 'platform_operator';
+    | 'sales_agent'
+    | 'ai_supervisor'
+    | 'marketer'
+    | 'viewer';
   roleNameFa: string;
   hierarchyLevel: number;
   descriptionFa: string;

@@ -22,6 +22,7 @@ import { SAMPLE_CONVERSATIONS, SAMPLE_CUSTOMERS } from '../fixtures/arasb-sample
 import { filterConversations, getPriorityMeta } from '../../utils/workspace-domain.ts';
 import {
   appendV1ConversationMessageApi,
+  bulkUpdateV1ConversationsApi,
   createV1ConversationApi,
   fetchV1Conversations,
   updateV1ConversationStatusApi,
@@ -58,11 +59,11 @@ function mapServerConversationToUiRecord(
   return {
     id: srv.id,
     code: srv.code,
-    customerId: srv.customerId ?? 'cust-arasb-101',
+    customerId: srv.customerId ?? `cust-${srv.id}`,
     customerNameFa: srv.customerName,
-    customerCompanyFa: srv.customerCompany || 'مشتری آراسب دیزل',
-    customerPhone: srv.customerPhone || '09120000000',
-    customerEmail: 'customer@arasbdiesel.com',
+    customerCompanyFa: srv.customerCompany || 'مشتری سازمانی',
+    customerPhone: srv.customerPhone || '—',
+    customerEmail: '',
     subjectFa: srv.subject,
     channel: mappedChannel,
     status: mappedStatus,
@@ -151,6 +152,7 @@ export function ConversationsInboxSection(props: {
     tone: 'success' | 'warning' | 'danger' | 'info';
   } | null>(null);
   const [mobilePane, setMobilePane] = useState<MobileInboxPane>('list');
+  const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
 
   // New conversation modal
   const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
@@ -229,7 +231,7 @@ export function ConversationsInboxSection(props: {
         {
           conversationId: activeConversation.id,
           senderType: composerMode === 'internal_note' ? 'system_note' : 'human_agent',
-          senderName: 'کارشناس پشتیبانی آراسب دیزل',
+          senderName: 'کارشناس پشتیبانی',
           body: draftText.trim(),
           isInternalNote: composerMode === 'internal_note',
         },
@@ -290,6 +292,47 @@ export function ConversationsInboxSection(props: {
     }
   };
 
+  const handleToggleSelectConv = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handleBulkConversationAction = async (patch: {
+    status?: 'resolved' | 'human_assigned';
+    priority?: 'urgent' | 'high';
+    assignedAgentName?: string;
+    labelFa: string;
+  }) => {
+    if (selectedIds.length === 0 || actionBusy) return;
+    setActionBusy(true);
+    setFeedbackBanner(null);
+    try {
+      const res = await bulkUpdateV1ConversationsApi(
+        {
+          conversationIds: selectedIds,
+          status: patch.status,
+          priority: patch.priority,
+          assignedAgentName: patch.assignedAgentName,
+        },
+        idToken,
+      );
+      setSelectedIds([]);
+      await refreshLiveConversations();
+      setFeedbackBanner({
+        tone: 'success',
+        message: `${patch.labelFa} برای ${res.updatedCount || selectedIds.length} گفتگو اعمال شد.`,
+      });
+    } catch (err) {
+      setFeedbackBanner({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در عملیات گروهی گفتگوها',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleCreateConversation = async (e: FormEvent) => {
     e.preventDefault();
     if (!newCustomerName.trim() || !newSubject.trim() || actionBusy) return;
@@ -299,7 +342,7 @@ export function ConversationsInboxSection(props: {
       const res = await createV1ConversationApi(
         {
           customerName: newCustomerName.trim(),
-          customerCompany: newCustomerCompany.trim() || 'مشتری آراسب دیزل',
+          customerCompany: newCustomerCompany.trim() || 'مشتری سازمانی',
           customerPhone: newCustomerPhone.trim() || '09120000000',
           subject: newSubject.trim(),
           channel: 'web_chat',
@@ -482,6 +525,77 @@ export function ConversationsInboxSection(props: {
                 <option value="portal_ticket">درگاه مشتری</option>
               </select>
             </div>
+
+            {filteredConversations.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                <label className="inline-flex items-center gap-1.5 text-[#A2A7B2] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    aria-label="انتخاب همه گفتگوهای قابل مشاهده"
+                    checked={
+                      filteredConversations.length > 0 &&
+                      filteredConversations.every((c) => selectedIds.includes(c.id))
+                    }
+                    onChange={(e) =>
+                      setSelectedIds(
+                        e.target.checked ? filteredConversations.map((c) => c.id) : [],
+                      )
+                    }
+                    className="rounded border-white/20"
+                  />
+                  <span>
+                    {selectedIds.length > 0
+                      ? `${selectedIds.length} گفتگو انتخاب‌شده`
+                      : 'انتخاب چندتایی'}
+                  </span>
+                </label>
+
+                {selectedIds.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5" data-testid="conversations-bulk-bar">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void handleBulkConversationAction({
+                          status: 'resolved',
+                          labelFa: 'تغییر وضعیت به حل‌شده',
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-emerald-600/90 hover:bg-emerald-600 text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      حل‌شده گروهی
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void handleBulkConversationAction({
+                          status: 'human_assigned',
+                          assignedAgentName: 'تیم پشتیبانی',
+                          labelFa: 'ارجاع به کارشناس',
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      اختصاص گروهی
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void handleBulkConversationAction({
+                          priority: 'urgent',
+                          labelFa: 'تنظیم اولویت فوری',
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-amber-600/90 hover:bg-amber-600 text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      فوری
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {filteredConversations.length === 0 ? (
@@ -504,20 +618,29 @@ export function ConversationsInboxSection(props: {
             <ul className="divide-y divide-slate-200/75 max-h-[660px] overflow-y-auto">
               {filteredConversations.map((conv) => {
                 const isSelected = activeConversation?.id === conv.id;
+                const isChecked = selectedIds.includes(conv.id);
                 const priorityMeta = getPriorityMeta(conv.priority);
                 return (
-                  <li key={conv.id}>
+                  <li
+                    key={conv.id}
+                    className={`flex items-start gap-2.5 px-3 py-3 transition-colors relative ${
+                      isSelected ? 'bg-[#0066CC]/[0.06]' : 'bg-white hover:bg-slate-50/80'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`انتخاب گفتگوی ${conv.customerNameFa}`}
+                      checked={isChecked}
+                      onChange={() => handleToggleSelectConv(conv.id)}
+                      className="mt-1 rounded border-white/20 shrink-0 cursor-pointer"
+                    />
                     <button
                       type="button"
                       onClick={() => {
                         setSelectedConversationId(conv.id);
                         setMobilePane('thread');
                       }}
-                      className={`w-full text-right p-4 transition-colors cursor-pointer space-y-1.5 relative ${
-                        isSelected
-                          ? 'bg-[#0066CC]/[0.06]'
-                          : 'bg-white hover:bg-slate-50/80'
-                      }`}
+                      className="flex-1 min-w-0 text-right cursor-pointer space-y-1.5"
                     >
                       {isSelected ? (
                         <span
@@ -935,61 +1058,61 @@ export function ConversationsInboxSection(props: {
         <form onSubmit={(e) => void handleCreateConversation(e)} className="space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">نام و نام خانوادگی مشتری</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">نام و نام خانوادگی مشتری</label>
               <input
                 type="text"
                 required
                 value={newCustomerName}
                 onChange={(e) => setNewCustomerName(e.target.value)}
                 placeholder="مثال: مهندس رضا حسینی"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">نام شرکت یا سازمان</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">نام شرکت یا سازمان</label>
               <input
                 type="text"
                 value={newCustomerCompany}
                 onChange={(e) => setNewCustomerCompany(e.target.value)}
                 placeholder="مثال: ترابر لجستیک پارس"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">شماره تماس</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">شماره تماس</label>
               <input
                 type="tel"
                 dir="ltr"
                 value={newCustomerPhone}
                 onChange={(e) => setNewCustomerPhone(e.target.value)}
                 placeholder="0912..."
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 font-mono text-right focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] font-mono text-right focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">موضوع گفتگو</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">موضوع گفتگو</label>
               <input
                 type="text"
                 required
                 value={newSubject}
                 onChange={(e) => setNewSubject(e.target.value)}
-                placeholder="استعلام شرایط فروش کامیونت کاما ۶ تن"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                placeholder="مثال: استعلام شرایط فروش یا پشتیبانی"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">پیام اولیه مشتری</label>
+            <label className="block font-medium text-[#A2A7B2] mb-1">پیام اولیه مشتری</label>
             <textarea
               rows={3}
               value={newInitialMessage}
               onChange={(e) => setNewInitialMessage(e.target.value)}
               placeholder="متن پرسش یا درخواست مشتری را وارد کنید..."
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
 
@@ -997,14 +1120,14 @@ export function ConversationsInboxSection(props: {
             <button
               type="button"
               onClick={() => setCreateModalOpen(false)}
-              className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="px-4 py-2 rounded-lg border border-white/[0.10] bg-[#1D2128] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
             >
               انصراف
             </button>
             <button
               type="submit"
               disabled={actionBusy}
-              className="px-4 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
             >
               {actionBusy ? 'در حال ایجاد...' : 'ثبت و شروع گفتگو'}
             </button>

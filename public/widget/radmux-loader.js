@@ -65,9 +65,9 @@
       isOpen: false,
       activeTab: 'chat', // 'chat' | 'ticket'
       installation: {
-        launcherTextFa: 'مشاوره هوشمند ارس‌ب دیزل',
+        launcherTextFa: 'پشتیبانی و فروش آنلاین',
         welcomeMessageFa:
-          'سلام! من دستیار هوشمند رادموکس هستم. سوال فنی یا استعلام قیمت دارید؟',
+          'سلام! من دستیار هوشمند رادموکس هستم. سوال یا درخواست پشتیبانی دارید؟',
         primaryColorHex: '#0f766e',
         position: 'bottom-left',
         offlineTicketFallback: true,
@@ -190,7 +190,7 @@
           escapeHtml(state.visitorName === 'بازدیدکننده وب‌سایت' ? '' : state.visitorName) +
           '" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;" />' +
           '<input id="radmux-ticket-title" type="text" required placeholder="موضوع درخواست یا تیکت" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;" />' +
-          '<textarea id="radmux-ticket-desc" rows="3" required placeholder="شرح درخواست یا شماره شاسی..." style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;"></textarea>' +
+          '<textarea id="radmux-ticket-desc" rows="3" required placeholder="شرح کامل درخواست یا شماره پیگیری..." style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;"></textarea>' +
           errorHtml +
           '<button type="submit" ' +
           (state.sending ? 'disabled' : '') +

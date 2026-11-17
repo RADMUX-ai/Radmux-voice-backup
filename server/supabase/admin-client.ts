@@ -82,6 +82,9 @@ export const ARASB_SYSTEM_ROLE_IDS: Readonly<Record<SystemRoleSlug, string>> = O
   support_agent: '00000000-0000-4000-8000-000000000104',
   ai_supervisor: '00000000-0000-4000-8000-000000000105',
   viewer: '00000000-0000-4000-8000-000000000106',
+  operations_manager: '00000000-0000-4000-8000-000000000107',
+  sales_agent: '00000000-0000-4000-8000-000000000108',
+  marketer: '00000000-0000-4000-8000-000000000109',
 });
 
 function fallbackDisplayName(email: string | null | undefined, firebaseUid: string): string {
@@ -137,8 +140,15 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
     });
 
     const roleNames: readonly SystemRoleSlug[] = [
-      'tenant_owner', 'tenant_admin', 'sales_manager',
-      'support_agent', 'ai_supervisor', 'viewer',
+      'tenant_owner',
+      'tenant_admin',
+      'sales_manager',
+      'operations_manager',
+      'support_agent',
+      'sales_agent',
+      'ai_supervisor',
+      'marketer',
+      'viewer',
     ];
     for (const name of roleNames) {
       const id = ARASB_SYSTEM_ROLE_IDS[name];

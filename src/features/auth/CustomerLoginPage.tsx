@@ -14,11 +14,15 @@ import {
 } from 'lucide-react';
 import {
   associateV1CustomerPortalAccount,
+  fetchPublicTenantBranding,
   fetchV1CustomerPortalOverview,
+  updateV1CustomerPortalProfile,
+  type V1PublicTenantBrandingDto,
 } from '../../lib/api/v1-client.ts';
 import {
   consumeGoogleRedirectResult,
   registerWithEmailPassword,
+  sendPasswordReset,
   signInWithEmailPassword,
   signInWithGoogleWithRedirectFallback,
 } from '../../lib/firebase/client.ts';
@@ -64,7 +68,8 @@ export function CustomerLoginPage(props: {
   const { tenantSlug, onEstablishCustomerSession, onNavigate, accessDeniedNotice } = props;
   const effectiveSlug = tenantSlug.trim() || 'arasb-diesel';
 
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [branding, setBranding] = useState<V1PublicTenantBrandingDto | null>(null);
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [fullName, setFullName] = useState<string>('');
@@ -72,10 +77,30 @@ export function CustomerLoginPage(props: {
   const [companyName, setCompanyName] = useState<string>('');
   const [claimToken, setClaimToken] = useState<string>('');
   const [showClaimInput, setShowClaimInput] = useState<boolean>(false);
+
+  // Explicit default-false consents (never pre-checked)
+  const [privacyConsent, setPrivacyConsent] = useState<boolean>(false);
+  const [recordingConsent, setRecordingConsent] = useState<boolean>(false);
+  const [aiConversationStorage, setAiConversationStorage] = useState<boolean>(false);
+
   const [busy, setBusy] = useState<boolean>(false);
   const [googleBusy, setGoogleBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchPublicTenantBranding({ slug: effectiveSlug })
+      .then((res) => {
+        if (active) setBranding(res);
+      })
+      .catch(() => {
+        if (active) setBranding(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveSlug]);
 
   const finalizeVerifiedPortalSession = async (params: {
     idToken?: string | null;
@@ -86,6 +111,7 @@ export function CustomerLoginPage(props: {
     companyName?: string;
     claimToken?: string;
     identityKey: AuthorizedCustomerSession['identityKey'];
+    applyConsents?: boolean;
   }) => {
     const trimmedClaim = params.claimToken?.trim() || undefined;
     const overview =
@@ -100,6 +126,7 @@ export function CustomerLoginPage(props: {
             {
               idToken: params.idToken,
               portalUid: params.portalUid,
+              tenantSlug: effectiveSlug,
               claimToken: trimmedClaim,
               email: params.email,
               fullName: params.fullName,
@@ -110,8 +137,28 @@ export function CustomerLoginPage(props: {
         : await fetchV1CustomerPortalOverview({
             idToken: params.idToken,
             portalUid: params.portalUid,
+            tenantSlug: effectiveSlug,
             email: params.email,
           });
+
+    if (params.applyConsents) {
+      await updateV1CustomerPortalProfile(
+        {
+          privacyConsent,
+          recordingConsent,
+          consentPreferences: {
+            aiConversationStorage,
+            voiceTranscriptStorage: recordingConsent,
+          },
+        },
+        {
+          idToken: params.idToken,
+          portalUid: params.portalUid ?? overview.account.firebaseUid,
+          tenantSlug: effectiveSlug,
+          email: params.email,
+        },
+      ).catch(() => null);
+    }
 
     onEstablishCustomerSession({
       idToken: params.idToken ?? null,
@@ -196,7 +243,26 @@ export function CustomerLoginPage(props: {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !password) return;
+    if (!normalizedEmail) return;
+
+    if (mode === 'reset') {
+      setBusy(true);
+      setErrorMsg(null);
+      setStatusNotice(null);
+      try {
+        const res = await sendPasswordReset(normalizedEmail);
+        if (res.ok) {
+          setStatusNotice(res.messageFa);
+        } else {
+          setErrorMsg(res.messageFa);
+        }
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (!password) return;
     if (mode === 'register' && !fullName.trim()) {
       setErrorMsg('لطفاً نام و نام خانوادگی خود را برای ایجاد حساب وارد کنید.');
       return;
@@ -229,12 +295,11 @@ export function CustomerLoginPage(props: {
           companyName: mode === 'register' ? companyName.trim() : undefined,
           claimToken: claimToken.trim() || undefined,
           identityKey: 'firebase_email',
+          applyConsents: mode === 'register',
         });
         return;
       }
 
-      // In local development sandbox when Firebase Email/Password provider is disabled in Console,
-      // establish an isolated per-email account on the server (never sharing any other customer's record).
       if (
         import.meta.env.DEV &&
         import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' &&
@@ -254,6 +319,7 @@ export function CustomerLoginPage(props: {
           companyName: mode === 'register' ? companyName.trim() : undefined,
           claimToken: claimToken.trim() || undefined,
           identityKey: 'sandbox_isolated',
+          applyConsents: mode === 'register',
         });
         return;
       }
@@ -270,12 +336,13 @@ export function CustomerLoginPage(props: {
     }
   };
 
+  const tenantTitle = branding?.displayNameFa || effectiveSlug;
+
   return (
     <div
       data-testid="customer-login-page"
       className="min-h-screen bg-[#090A0D] text-[#F5F6F8] flex flex-col justify-between p-6"
     >
-      {/* Top Bar */}
       <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
         <button
           type="button"
@@ -294,7 +361,6 @@ export function CustomerLoginPage(props: {
         </div>
       </header>
 
-      {/* Main Customer Auth Card */}
       <main className="flex-1 flex items-center justify-center py-8">
         <div className="max-w-md w-full bg-[#101216] border border-white/[0.09] rounded-2xl p-7 sm:p-8 space-y-6 shadow-2xl">
           <div className="space-y-2">
@@ -303,8 +369,10 @@ export function CustomerLoginPage(props: {
             </div>
             <h1 className="text-xl font-semibold text-[#F5F6F8]">
               {mode === 'register'
-                ? 'ایجاد حساب مشتری — دستیار هوشمند آراسب دیزل'
-                : 'ورود مشتریان — دستیار هوشمند آراسب دیزل'}
+                ? `ایجاد حساب مشتری — ${tenantTitle}`
+                : mode === 'reset'
+                  ? `بازیابی رمز عبور — ${tenantTitle}`
+                  : `ورود مشتریان — ${tenantTitle}`}
             </h1>
             <p className="text-xs text-[#A2A7B2] leading-relaxed">
               برای گفتگو با دستیار هوشمند، مکالمه صوتی زنده، مشاهده تاریخچه گفتگوهای شخصی و پیگیری درخواست‌های پشتیبانی وارد حساب کاربری اختصاصی خود شوید.
@@ -343,7 +411,6 @@ export function CustomerLoginPage(props: {
             </div>
           ) : null}
 
-          {/* Primary Google Authentication CTA */}
           <div className="space-y-3">
             <button
               type="button"
@@ -382,16 +449,16 @@ export function CustomerLoginPage(props: {
             </div>
           </div>
 
-          {/* Login / Register Toggle */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#090A0D] border border-white/[0.08] text-xs">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#090A0D] border border-white/[0.08] text-xs">
             <button
               type="button"
               data-testid="customer-mode-login-btn"
               onClick={() => {
                 setMode('login');
                 setErrorMsg(null);
+                setStatusNotice(null);
               }}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'login'
                   ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
                   : 'text-[#737A87] hover:text-[#A2A7B2]'
@@ -405,14 +472,31 @@ export function CustomerLoginPage(props: {
               onClick={() => {
                 setMode('register');
                 setErrorMsg(null);
+                setStatusNotice(null);
               }}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'register'
                   ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
                   : 'text-[#737A87] hover:text-[#A2A7B2]'
               }`}
             >
-              ثبت‌نام مشتری جدید
+              ثبت‌نام جدید
+            </button>
+            <button
+              type="button"
+              data-testid="customer-mode-reset-btn"
+              onClick={() => {
+                setMode('reset');
+                setErrorMsg(null);
+                setStatusNotice(null);
+              }}
+              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                mode === 'reset'
+                  ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
+                  : 'text-[#737A87] hover:text-[#A2A7B2]'
+              }`}
+            >
+              بازیابی رمز
             </button>
           </div>
 
@@ -467,7 +551,7 @@ export function CustomerLoginPage(props: {
                       htmlFor="customer-register-company"
                       className="block font-medium text-[#A2A7B2] mb-1.5"
                     >
-                      نام شرکت یا ناوگان (اختیاری)
+                      نام شرکت یا سازمان (اختیاری)
                     </label>
                     <div className="relative flex items-center">
                       <Building2 className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
@@ -477,7 +561,7 @@ export function CustomerLoginPage(props: {
                         type="text"
                         value={companyName}
                         onChange={(e) => setCompanyName(e.target.value)}
-                        placeholder="نام مجموعه یا ناوگان"
+                        placeholder="نام مجموعه"
                         className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
                       />
                     </div>
@@ -509,63 +593,101 @@ export function CustomerLoginPage(props: {
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="customer-login-password"
-                className="block font-medium text-[#A2A7B2] mb-1.5"
-              >
-                رمز عبور
-              </label>
-              <div className="relative flex items-center">
-                <Lock className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
-                <input
-                  id="customer-login-password"
-                  data-testid="customer-login-password"
-                  type="password"
-                  required
-                  dir="ltr"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Optional Verified CRM Claim Code */}
-            <div className="pt-1">
-              <button
-                type="button"
-                data-testid="toggle-claim-token-btn"
-                onClick={() => setShowClaimInput((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-[11px] text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
-                <span>
-                  {showClaimInput
-                    ? 'بستن بخش کد دعوت پرونده فروش'
-                    : 'کد اتصال به پرونده فروش قبلی (Claim Token) دارید؟'}
-                </span>
-              </button>
-
-              {showClaimInput ? (
-                <div className="mt-2">
+            {mode !== 'reset' ? (
+              <div>
+                <label
+                  htmlFor="customer-login-password"
+                  className="block font-medium text-[#A2A7B2] mb-1.5"
+                >
+                  رمز عبور
+                </label>
+                <div className="relative flex items-center">
+                  <Lock className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
                   <input
-                    id="customer-claim-token"
-                    data-testid="customer-claim-token-input"
-                    type="text"
+                    id="customer-login-password"
+                    data-testid="customer-login-password"
+                    type="password"
+                    required
                     dir="ltr"
-                    value={claimToken}
-                    onChange={(e) => setClaimToken(e.target.value)}
-                    placeholder="claim_..."
-                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2 text-[#F5F6F8] font-mono text-xs placeholder:text-[#737A87] focus:border-emerald-500 focus:outline-none"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
                   />
-                  <p className="mt-1 text-[10px] text-[#737A87]">
-                    اتصال به پرونده‌های موجود در واحد فروش صرفاً با کد دعوت یک‌بارمصرف صادرشده توسط سازمان انجام می‌شود.
-                  </p>
                 </div>
-              ) : null}
-            </div>
+              </div>
+            ) : null}
+
+            {mode === 'register' ? (
+              <div className="space-y-2.5 pt-1 border-t border-white/[0.06] text-[11px] text-[#A2A7B2]">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="consent-privacy-checkbox"
+                    checked={privacyConsent}
+                    onChange={(e) => setPrivacyConsent(e.target.checked)}
+                    className="mt-0.5 rounded border-white/20 bg-[#171A20]"
+                  />
+                  <span>با شرایط پردازش داده‌ها و حریم خصوصی برای ارائه خدمات پشتیبانی موافقم.</span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="consent-ai-storage-checkbox"
+                    checked={aiConversationStorage}
+                    onChange={(e) => setAiConversationStorage(e.target.checked)}
+                    className="mt-0.5 rounded border-white/20 bg-[#171A20]"
+                  />
+                  <span>اجازه ذخیره تاریخچه گفتگو با دستیار هوشمند را در حساب شخصی خود می‌دهم.</span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="consent-recording-checkbox"
+                    checked={recordingConsent}
+                    onChange={(e) => setRecordingConsent(e.target.checked)}
+                    className="mt-0.5 rounded border-white/20 bg-[#171A20]"
+                  />
+                  <span>اجازه ذخیره رونوشت مکالمات صوتی را برای پیگیری بعدی می‌دهم.</span>
+                </label>
+              </div>
+            ) : null}
+
+            {mode !== 'reset' ? (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  data-testid="toggle-claim-token-btn"
+                  onClick={() => setShowClaimInput((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    {showClaimInput
+                      ? 'بستن بخش کد دعوت پرونده فروش'
+                      : 'کد اتصال به پرونده فروش قبلی (Claim Token) دارید؟'}
+                  </span>
+                </button>
+
+                {showClaimInput ? (
+                  <div className="mt-2">
+                    <input
+                      id="customer-claim-token"
+                      data-testid="customer-claim-token-input"
+                      type="text"
+                      dir="ltr"
+                      value={claimToken}
+                      onChange={(e) => setClaimToken(e.target.value)}
+                      placeholder="claim_..."
+                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2 text-[#F5F6F8] font-mono text-xs placeholder:text-[#737A87] focus:border-emerald-500 focus:outline-none"
+                    />
+                    <p className="mt-1 text-[10px] text-[#737A87]">
+                      اتصال به پرونده‌های موجود در واحد فروش صرفاً با کد دعوت یک‌بارمصرف صادرشده توسط سازمان انجام می‌شود.
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <button
               type="submit"
@@ -576,12 +698,56 @@ export function CustomerLoginPage(props: {
               {mode === 'register' ? <UserPlus className="w-4 h-4" /> : null}
               <span>
                 {busy
-                  ? 'در حال احراز هویت و آماده‌سازی حساب...'
+                  ? 'در حال پردازش...'
                   : mode === 'register'
                     ? 'ایجاد حساب اختصاصی و ورود'
-                    : 'ورود به دستیار هوشمند'}
+                    : mode === 'reset'
+                      ? 'ارسال لینک بازیابی رمز عبور'
+                      : 'ورود به دستیار هوشمند'}
               </span>
             </button>
+
+            {import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' ? (
+              <button
+                type="button"
+                data-testid="customer-dev-sandbox-btn"
+                disabled={busy || googleBusy}
+                onClick={async () => {
+                  const targetEmail =
+                    email.trim().toLowerCase() || 'm.rezaei@setarehtarabar.ir';
+                  setBusy(true);
+                  setErrorMsg(null);
+                  setStatusNotice(null);
+                  try {
+                    const isolatedUid = await computeIsolatedSandboxUid(targetEmail);
+                    await finalizeVerifiedPortalSession({
+                      portalUid: isolatedUid,
+                      email: targetEmail,
+                      fullName:
+                        fullName.trim() ||
+                        targetEmail.split('@')[0] ||
+                        'مشتری درگاه آنلاین',
+                      phone: phone.trim() || undefined,
+                      companyName: companyName.trim() || undefined,
+                      claimToken: claimToken.trim() || undefined,
+                      identityKey: 'sandbox_isolated',
+                      applyConsents: mode === 'register',
+                    });
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof Error
+                        ? err.message
+                        : 'خطا در ورود آزمایشی محیط توسعه.',
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="w-full py-2 px-4 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/30 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                ورود سریع محیط توسعه (Dev Sandbox)
+              </button>
+            ) : null}
           </form>
 
           <div className="pt-3 border-t border-white/[0.08] flex items-start gap-2.5 text-[11px] text-[#A2A7B2]">

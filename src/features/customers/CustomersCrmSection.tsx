@@ -10,6 +10,8 @@ import {
   MessageSquare,
   TicketCheck,
   Plus,
+  Download,
+  CopyCheck,
 } from 'lucide-react';
 import type {
   CustomerCrmRecord,
@@ -21,8 +23,10 @@ import { filterCustomers } from '../../utils/workspace-domain.ts';
 import {
   createV1CustomerApi,
   fetchV1Customers,
+  scanV1CrmDuplicates,
   updateV1CustomerApi,
   type V1CustomerServerDto,
+  type V1DuplicateCustomerGroupDto,
 } from '../../lib/api/v1-client.ts';
 import {
   CleanEmptyState,
@@ -76,7 +80,7 @@ function mapServerCustomerToUiRecord(srv: V1CustomerServerDto): CustomerCrmRecor
     fullNameFa: srv.fullName,
     organizationFa: srv.companyName || 'مشتری حقیقی',
     phone: srv.phone,
-    email: srv.email || 'info@arasbdiesel.com',
+    email: srv.email || 'ثبت نشده',
     cityFa: srv.city || 'تهران',
     lifecycleStatus,
     assignedOwnerFa: srv.assignedOwnerName || 'واحد فروش سازمانی',
@@ -165,6 +169,10 @@ export function CustomersCrmSection(props: {
 
   // Add memory / note state
   const [newMemoryText, setNewMemoryText] = useState<string>('');
+  const [duplicateGroups, setDuplicateGroups] = useState<readonly V1DuplicateCustomerGroupDto[] | null>(
+    null,
+  );
+  const [scanningDuplicates, setScanningDuplicates] = useState<boolean>(false);
 
   const refreshCustomers = useCallback(async () => {
     try {
@@ -289,6 +297,56 @@ export function CustomersCrmSection(props: {
     }
   };
 
+  const handleScanDuplicates = async () => {
+    if (scanningDuplicates) return;
+    setScanningDuplicates(true);
+    setFeedback(null);
+    try {
+      const res = await scanV1CrmDuplicates(idToken);
+      setDuplicateGroups(res.groups);
+      setFeedback({
+        tone: res.groups.length > 0 ? 'warning' : 'success',
+        message:
+          res.groups.length > 0
+            ? `${res.groups.length} گروه مشتری تکراری بر اساس تلفن یا ایمیل شناسایی شد.`
+            : `اسکن تکمیل شد: در میان ${res.scannedCount} پرونده، مورد تکراری یافت نشد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در اسکن مشتریان تکراری',
+      });
+    } finally {
+      setScanningDuplicates(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const header = ['کد', 'نام و نام خانوادگی', 'شرکت', 'تلفن', 'ایمیل', 'شهر', 'وضعیت', 'محصول'];
+    const rows = filteredCustomers.map((c) => [
+      c.code,
+      c.fullNameFa,
+      c.organizationFa,
+      c.phone,
+      c.email,
+      c.cityFa,
+      getCustomerLifecycleMeta(c.lifecycleStatus).labelFa,
+      c.interestedProductsFa.join(' | '),
+    ]);
+    const escapeCell = (val: string) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const csvContent =
+      '\uFEFF' + [header, ...rows].map((row) => row.map(escapeCell).join(',')).join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `radmux-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   if (!demoFixturesEnabled && liveCustomers.length === 0) {
     return (
       <div className="space-y-6" data-testid="customers-crm-section">
@@ -322,7 +380,7 @@ export function CustomersCrmSection(props: {
         title="مشتریان"
         subtitle="فهرست یکپارچه مشتریان سازمانی و حقیقی، سوابق گفتگوها، تیکت‌های فعال و حافظه تاییدشده"
         actions={
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl
               ariaLabel="فیلتر چرخه عمر مشتریان"
               value={lifecycleFilter}
@@ -332,8 +390,27 @@ export function CustomersCrmSection(props: {
             />
             <button
               type="button"
+              data-testid="crm-scan-duplicates-btn"
+              disabled={scanningDuplicates}
+              onClick={() => void handleScanDuplicates()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.10] bg-[#171A20] hover:bg-[#1D2128] text-[#F5F6F8] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <CopyCheck className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span>{scanningDuplicates ? 'در حال اسکن...' : 'اسکن تکراری‌ها'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="crm-export-csv-btn"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.10] bg-[#171A20] hover:bg-[#1D2128] text-[#F5F6F8] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span>خروجی CSV</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setCreateModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <UserPlus className="w-3.5 h-3.5" />
               <span>افزودن مشتری</span>
@@ -348,6 +425,58 @@ export function CustomersCrmSection(props: {
           tone={feedback.tone}
           onDismiss={() => setFeedback(null)}
         />
+      ) : null}
+
+      {duplicateGroups !== null ? (
+        <SurfacePanel
+          title="نتایج بررسی مشتریان تکراری"
+          subtitle="گروه‌های دارای شماره تماس یا ایمیل مشترک"
+          actions={
+            <button
+              type="button"
+              onClick={() => setDuplicateGroups(null)}
+              className="text-xs text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
+            >
+              بستن گزارش
+            </button>
+          }
+        >
+          {duplicateGroups.length === 0 ? (
+            <p className="text-xs text-[#A2A7B2]">
+              هیچ مشتری تکراری در این سازمان شناسایی نشد.
+            </p>
+          ) : (
+            <div className="space-y-2.5 text-xs">
+              {duplicateGroups.map((grp, idx) => (
+                <div
+                  key={`${grp.matchReason}-${grp.key}-${idx}`}
+                  className="p-3 rounded-lg bg-[#101216] border border-white/[0.09] space-y-2"
+                >
+                  <div className="flex items-center justify-between text-[#A2A7B2]">
+                    <span>
+                      تشابه بر اساس {grp.matchReason === 'phone' ? 'شماره تماس' : 'ایمیل'}
+                    </span>
+                    <code dir="ltr" className="font-mono text-[#F5F6F8]">
+                      {grp.key}
+                    </code>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {grp.customers.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSelectedCustomerId(c.id)}
+                        className="px-2.5 py-1 rounded bg-[#1D2128] hover:bg-[#232831] border border-white/[0.08] text-[#F5F6F8] cursor-pointer"
+                      >
+                        {c.fullName} ({c.companyName || c.phone})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </SurfacePanel>
       ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -656,36 +785,36 @@ export function CustomersCrmSection(props: {
         open={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         title="افزودن پرونده مشتری جدید"
-        subtitle="ثبت مشخصات مشتری حقیقی یا حقوقی در سیستم CRM آراسب دیزل"
+        subtitle="ثبت مشخصات مشتری حقیقی یا حقوقی در سیستم CRM سازمان"
       >
         <form onSubmit={(e) => void handleCreateCustomer(e)} className="space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">نام و نام خانوادگی</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">نام و نام خانوادگی</label>
               <input
                 type="text"
                 required
                 value={newFullName}
                 onChange={(e) => setNewFullName(e.target.value)}
                 placeholder="مثال: علی محمدی"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">نام شرکت یا سازمان</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">نام شرکت یا سازمان</label>
               <input
                 type="text"
                 value={newCompany}
                 onChange={(e) => setNewCompany(e.target.value)}
                 placeholder="مثال: حمل و نقل سپهر"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">شماره همراه یا تلفن</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">شماره همراه یا تلفن</label>
               <input
                 type="tel"
                 required
@@ -693,51 +822,51 @@ export function CustomersCrmSection(props: {
                 value={newPhone}
                 onChange={(e) => setNewPhone(e.target.value)}
                 placeholder="0912..."
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 font-mono text-right focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] font-mono text-right focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">پست الکترونیک</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">پست الکترونیک</label>
               <input
                 type="email"
                 dir="ltr"
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
                 placeholder="client@company.ir"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 font-mono text-right focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] font-mono text-right focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">شهر / استان</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">شهر / استان</label>
               <input
                 type="text"
                 value={newCity}
                 onChange={(e) => setNewCity(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">محصول مورد تقاضا</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">محصول یا خدمت مورد تقاضا</label>
               <input
                 type="text"
                 value={newProduct}
                 onChange={(e) => setNewProduct(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">یادداشت اولیه پرونده</label>
+            <label className="block font-medium text-[#A2A7B2] mb-1">یادداشت اولیه پرونده</label>
             <textarea
               rows={2}
               value={newNotes}
               onChange={(e) => setNewNotes(e.target.value)}
               placeholder="توضیحات تکمیلی در خصوص نیاز مشتری..."
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
 
@@ -745,14 +874,14 @@ export function CustomersCrmSection(props: {
             <button
               type="button"
               onClick={() => setCreateModalOpen(false)}
-              className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="px-4 py-2 rounded-lg border border-white/[0.10] bg-[#1D2128] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
             >
               انصراف
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="px-4 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
             >
               {busy ? 'در حال ثبت...' : 'ذخیره پرونده مشتری'}
             </button>

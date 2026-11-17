@@ -33,23 +33,25 @@ export function WebsiteWidgetSection(props: {
   demoFixturesEnabled: boolean;
   isDevRuntime: boolean;
   idToken?: string | null;
+  tenantDisplayNameFa?: string;
+  tenantSlug?: string;
 }) {
-  const { idToken } = props;
+  const { idToken, tenantDisplayNameFa, tenantSlug } = props;
 
   const [studioTab, setStudioTab] = useState<WidgetStudioTab>('appearance');
-  const [widgetTitle, setWidgetTitle] = useState<string>('مشاور هوشمند فروش و خدمات آراسب دیزل');
+  const [widgetTitle, setWidgetTitle] = useState<string>(
+    `مشاور هوشمند فروش و خدمات ${tenantDisplayNameFa || 'سازمان'}`,
+  );
   const [welcomeMessage, setWelcomeMessage] = useState<string>(
-    'سلام! چطور می‌توانم در بررسی مشخصات کامیونت‌های کاما، شرایط لیزینگ یا خدمات پس از فروش به شما کمک کنم؟',
+    'سلام! چطور می‌توانم در بررسی محصولات، شرایط فروش یا خدمات پس از فروش به شما کمک کنم؟',
   );
   const [primaryColor, setPrimaryColor] = useState<string>('#0066CC');
   const [accentColor, setAccentColor] = useState<string>('#0284C7');
   const [position, setPosition] = useState<'bottom-right' | 'bottom-left'>('bottom-left');
   const [enableVoiceBeta, setEnableVoiceBeta] = useState<boolean>(true);
   const [enableProactiveGreeting, setEnableProactiveGreeting] = useState<boolean>(true);
-  const [publicWidgetKey, setPublicWidgetKey] = useState<string>('wgt_arasb_prod_v1');
-  const [allowedDomainsText, setAllowedDomainsText] = useState<string>(
-    'arasbdiesel.com, www.arasbdiesel.com, localhost',
-  );
+  const [publicWidgetKey, setPublicWidgetKey] = useState<string>('');
+  const [allowedDomainsText, setAllowedDomainsText] = useState<string>('localhost');
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
   const [copiedEmbed, setCopiedEmbed] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
@@ -58,13 +60,11 @@ export function WebsiteWidgetSection(props: {
   } | null>(null);
 
   // Live Interactive Visitor Preview state
-  const [visitorName, setVisitorName] = useState<string>('مسعود رضایی (بازدیدکننده سایت)');
-  const [visitorPhone, setVisitorPhone] = useState<string>('09123456789');
+  const [visitorName, setVisitorName] = useState<string>('بازدیدکننده وب‌سایت');
+  const [visitorPhone, setVisitorPhone] = useState<string>('');
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [liveMessages, setLiveMessages] = useState<readonly V1WidgetMessageDto[]>([]);
-  const [chatInput, setChatInput] = useState<string>(
-    'مشخصات فنی کامیونت کاما ۶ تن و شرایط گارانتی آن چیست؟',
-  );
+  const [chatInput, setChatInput] = useState<string>('');
   const [sendingChat, setSendingChat] = useState<boolean>(false);
 
   useEffect(() => {
@@ -182,14 +182,16 @@ export function WebsiteWidgetSection(props: {
     }
   };
 
+  const loaderBaseOrigin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://your-radmux-domain.com';
   const embedSnippet = `<script
-  src="https://cdn.radmux.ai/widget/v1/loader.js"
-  data-tenant-slug="arasb-diesel"
-  data-widget-key="${publicWidgetKey}"
+  src="${loaderBaseOrigin}/widget/radmux-loader.js"
+  data-radmux-key="${publicWidgetKey || 'YOUR_PUBLIC_WIDGET_KEY'}"
+  data-tenant-slug="${tenantSlug || 'your-tenant'}"
   data-locale="fa-IR"
   data-dir="rtl"
   data-position="${position}"
-  async
+  defer
 ></script>`;
 
   const handleCopySnippet = () => {
@@ -452,7 +454,9 @@ export function WebsiteWidgetSection(props: {
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-xs font-semibold truncate">{widgetTitle}</h3>
-                      <p className="text-[11px] text-white/80">پاسخگویی برخط آراسب دیزل</p>
+                      <p className="text-[11px] text-white/80">
+                        پاسخگویی برخط {tenantDisplayNameFa || 'سازمان'}
+                      </p>
                     </div>
                   </div>
                   {sessionToken ? (

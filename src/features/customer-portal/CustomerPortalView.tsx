@@ -22,19 +22,27 @@ import {
   ChevronUp,
   Clock,
   Radio,
+  Download,
+  Trash2,
+  MailCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import type { PortalSubRoute } from '../../app/routing/useAppRouter.ts';
 import type { AuthorizedCustomerSession } from '../auth/CustomerLoginPage.tsx';
+import { sendVerificationEmailToCurrentUser } from '../../lib/firebase/client.ts';
 import {
   createV1CustomerPortalConversation,
   createV1CustomerPortalTicket,
+  exportV1CustomerPortalData,
   fetchV1CustomerPortalConversations,
   fetchV1CustomerPortalNotifications,
   fetchV1CustomerPortalOverview,
   fetchV1CustomerPortalTickets,
   markV1CustomerPortalNotificationRead,
   replyV1CustomerPortalTicket,
+  requestV1CustomerPortalDeletion,
   sendV1CustomerPortalMessage,
+  subscribeV1RealtimeStream,
   updateV1CustomerPortalConversationStatus,
   updateV1CustomerPortalProfile,
   type PortalCallerSessionOptions,
@@ -51,7 +59,7 @@ import {
 } from '../../design-system/components/Primitives.tsx';
 import { CustomerLiveVoicePage } from './CustomerLiveVoicePage.tsx';
 
-const KNOWLEDGE_SUGGESTIONS: readonly {
+const ARASB_KNOWLEDGE_SUGGESTIONS: readonly {
   readonly id: string;
   readonly categoryFa: string;
   readonly titleFa: string;
@@ -84,6 +92,38 @@ const KNOWLEDGE_SUGGESTIONS: readonly {
     titleFa: 'استعلام موجودی قطعات اصلی و فیلترها',
     promptFa:
       'نحوه سفارش قطعات یدکی اصلی کاما و دسترسی به نمایندگی‌های خدمات پس از فروش در استان‌ها چگونه است؟',
+  },
+];
+
+const GENERAL_KNOWLEDGE_SUGGESTIONS: readonly {
+  readonly id: string;
+  readonly categoryFa: string;
+  readonly titleFa: string;
+  readonly promptFa: string;
+}[] = [
+  {
+    id: 'products-specs',
+    categoryFa: 'مشخصات و خدمات',
+    titleFa: 'آشنایی با محصولات و سرویس‌های رسمی سازمان',
+    promptFa: 'لطفاً فهرست محصولات یا خدمات اصلی این مجموعه و مشخصات کلیدی آن‌ها را توضیح دهید.',
+  },
+  {
+    id: 'sales-pricing',
+    categoryFa: 'فروش و شرایط پرداخت',
+    titleFa: 'شرایط فروش، پیش‌فاکتور و ثبت سفارش',
+    promptFa: 'شرایط ثبت سفارش، مراحل صدور پیش‌فاکتور و زمان تحویل محصولات چگونه است؟',
+  },
+  {
+    id: 'warranty-support',
+    categoryFa: 'گارانتی و پشتیبانی',
+    titleFa: 'پوشش گارانتی و خدمات پس از فروش',
+    promptFa: 'شرایط گارانتی، پشتیبانی فنی و ساعات پاسخگویی واحد خدمات پس از فروش چیست؟',
+  },
+  {
+    id: 'human-handoff',
+    categoryFa: 'ارتباط با کارشناس',
+    titleFa: 'پیگیری سفارش و ارتباط مستقیم با کارشناس',
+    promptFa: 'مایل به پیگیری درخواست قبلی خود و گفتگو با کارشناس فروش یا پشتیبانی هستم.',
   },
 ];
 
@@ -136,6 +176,7 @@ export function CustomerPortalView(props: {
   readonly idToken?: string | null;
   readonly firebaseUserEmail?: string | null;
   readonly firebaseUserUid?: string | null;
+  readonly firebaseEmailVerified?: boolean;
   readonly onSignOutCustomer: () => void;
 }) {
   const {
@@ -146,6 +187,7 @@ export function CustomerPortalView(props: {
     idToken,
     firebaseUserEmail,
     firebaseUserUid,
+    firebaseEmailVerified = true,
     onSignOutCustomer,
   } = props;
 
@@ -197,7 +239,15 @@ export function CustomerPortalView(props: {
   const [inAppAlerts, setInAppAlerts] = useState<boolean>(true);
   const [aiStorageConsent, setAiStorageConsent] = useState<boolean>(true);
   const [voiceStorageConsent, setVoiceStorageConsent] = useState<boolean>(true);
+  const [recordingConsent, setRecordingConsent] = useState<boolean>(true);
   const [marketingConsent, setMarketingConsent] = useState<boolean>(false);
+
+  // Email verification banner & GDPR controls
+  const [verifyBannerDismissed, setVerifyBannerDismissed] = useState<boolean>(false);
+  const [sendingVerification, setSendingVerification] = useState<boolean>(false);
+  const [deletionModalOpen, setDeletionModalOpen] = useState<boolean>(false);
+  const [deletionReason, setDeletionReason] = useState<string>('');
+  const [exportingData, setExportingData] = useState<boolean>(false);
 
   const isAuthenticatedCustomer = Boolean(
     customerSession?.portalUid || firebaseUserUid || idToken,
@@ -219,6 +269,7 @@ export function CustomerPortalView(props: {
         fullName: customerSession.fullName,
         phone: customerSession.phone,
         companyName: customerSession.companyName,
+        tenantSlug: effectiveSlug,
       };
     }
     if (firebaseUserUid) {
@@ -226,12 +277,14 @@ export function CustomerPortalView(props: {
         idToken: effectiveToken,
         portalUid: firebaseUserUid,
         email: firebaseUserEmail ?? undefined,
+        tenantSlug: effectiveSlug,
       };
     }
     return {
       idToken: effectiveToken,
+      tenantSlug: effectiveSlug,
     };
-  }, [customerSession, idToken, firebaseUserUid, firebaseUserEmail]);
+  }, [customerSession, idToken, firebaseUserUid, firebaseUserEmail, effectiveSlug]);
 
   const refreshPortalData = useCallback(async () => {
     if (!isAuthenticatedCustomer) {
@@ -268,6 +321,7 @@ export function CustomerPortalView(props: {
       setInAppAlerts(ov.account.notificationPreferences.inAppAlerts);
       setAiStorageConsent(ov.account.consentPreferences.aiConversationStorage);
       setVoiceStorageConsent(ov.account.consentPreferences.voiceTranscriptStorage);
+      setRecordingConsent(ov.account.recordingConsent ?? true);
       setMarketingConsent(ov.account.consentPreferences.marketingFollowup);
     } catch (err) {
       setFeedback({
@@ -282,6 +336,23 @@ export function CustomerPortalView(props: {
   useEffect(() => {
     void refreshPortalData();
   }, [refreshPortalData]);
+
+  useEffect(() => {
+    if (!isAuthenticatedCustomer) return;
+    return subscribeV1RealtimeStream({
+      scope: 'portal',
+      portalOptions: callerOptions(),
+      onEvent: (ev) => {
+        if (
+          ev.event === 'conversation.updated' ||
+          ev.event === 'ticket.updated' ||
+          ev.event === 'notification.created'
+        ) {
+          void refreshPortalData();
+        }
+      },
+    });
+  }, [isAuthenticatedCustomer, callerOptions, refreshPortalData]);
 
   const activeConversation = useMemo(
     () => (selectedConvId ? conversations.find((c) => c.id === selectedConvId) ?? null : null),
@@ -486,6 +557,7 @@ export function CustomerPortalView(props: {
           fullName: profileFullName.trim(),
           companyName: profileCompany.trim(),
           phone: profilePhone.trim(),
+          recordingConsent,
           notificationPreferences: {
             emailAlerts,
             smsAlerts,
@@ -513,6 +585,112 @@ export function CustomerPortalView(props: {
       setBusy(false);
     }
   };
+
+  const handleDownloadTranscript = (conv: V1ConversationServerDto) => {
+    const lines = [
+      `# ${conv.subject} (${conv.code})`,
+      `سازمان: ${tenantBrandName}`,
+      `تاریخ ایجاد: ${new Date(conv.createdAt).toLocaleString('fa-IR')}`,
+      '',
+      ...conv.messages
+        .filter((m) => !m.isInternalNote)
+        .map(
+          (m) =>
+            `### ${m.senderType === 'customer' ? 'شما' : m.senderName} (${new Date(m.createdAt).toLocaleTimeString('fa-IR')})\n${m.body}\n`,
+        ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `radmux-transcript-${conv.code}.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportPersonalData = async () => {
+    if (exportingData) return;
+    setExportingData(true);
+    setFeedback(null);
+    try {
+      const exported = await exportV1CustomerPortalData(callerOptions());
+      const blob = new Blob([JSON.stringify(exported, null, 2)], {
+        type: 'application/json;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `radmux-my-data-${effectiveSlug}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      setFeedback({
+        tone: 'success',
+        message: 'فایل جامع داده‌های شخصی و گفتگوهای شما با فرمت JSON دانلود شد.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در استخراج فایل داده‌های شخصی',
+      });
+    } finally {
+      setExportingData(false);
+    }
+  };
+
+  const handleSubmitDeletionRequest = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!deletionReason.trim() || busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await requestV1CustomerPortalDeletion(deletionReason.trim(), callerOptions());
+      setDeletionModalOpen(false);
+      setDeletionReason('');
+      await refreshPortalData();
+      setFeedback({
+        tone: 'info',
+        message: 'درخواست حذف حساب و پاکسازی داده‌ها ثبت شد و در صف بررسی مدیر سازمان قرار گرفت.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در ثبت درخواست حذف حساب',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    if (sendingVerification) return;
+    setSendingVerification(true);
+    try {
+      const res = await sendVerificationEmailToCurrentUser();
+      setFeedback({
+        tone: res.sent ? 'success' : 'warning',
+        message: res.messageFa,
+      });
+    } finally {
+      setSendingVerification(false);
+    }
+  };
+
+  const tenantBrandName =
+    overview?.tenantBranding?.displayNameFa ||
+    overview?.tenantDisplayNameFa ||
+    effectiveSlug;
+
+  const tenantWorkingHours = overview?.tenantBranding?.workingHoursFa || overview?.workingHoursFa || '';
+  const tenantSupportPhone = overview?.tenantBranding?.supportPhone || overview?.supportPhone || '';
+
+  const activeSuggestions =
+    effectiveSlug === 'arasb-diesel'
+      ? ARASB_KNOWLEDGE_SUGGESTIONS
+      : GENERAL_KNOWLEDGE_SUGGESTIONS;
 
   const handoffStatusLabel = useMemo(() => {
     if (!activeConversation) return null;
@@ -542,7 +720,7 @@ export function CustomerPortalView(props: {
             </div>
             <div className="min-w-0">
               <div className="text-xs font-semibold text-[#F5F6F8] truncate">
-                {overview?.tenantDisplayNameFa || 'آراسب دیزل'}
+                {tenantBrandName}
               </div>
               <div className="text-[10px] text-[#737A87] truncate">
                 دستیار هوشمند مشتریان
@@ -824,7 +1002,7 @@ export function CustomerPortalView(props: {
                 {subRoute === 'chat'
                   ? activeConversation
                     ? activeConversation.subject
-                    : 'دستیار هوشمند آراسب دیزل'
+                    : `دستیار هوشمند ${tenantBrandName}`
                   : subRoute === 'voice'
                     ? 'مکالمه صوتی زنده با دستیار هوشمند'
                     : subRoute === 'conversations'
@@ -936,6 +1114,40 @@ export function CustomerPortalView(props: {
           </div>
         </header>
 
+        {firebaseUserUid && !firebaseEmailVerified && !verifyBannerDismissed ? (
+          <div
+            data-testid="portal-verify-email-banner"
+            className="max-w-4xl w-full mx-auto px-4 sm:px-6 pt-4"
+          >
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/12 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-amber-200">
+                <MailCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  نشانی ایمیل شما ({firebaseUserEmail}) هنوز تایید نشده است. برای امنیت کامل حساب، لطفاً ایمیل خود را تایید کنید.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={sendingVerification}
+                  onClick={() => void handleResendVerificationEmail()}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#090A0D] font-semibold cursor-pointer"
+                >
+                  {sendingVerification ? 'در حال ارسال...' : 'ارسال مجدد ایمیل تایید'}
+                </button>
+                <button
+                  type="button"
+                  aria-label="بستن اعلان تایید ایمیل"
+                  onClick={() => setVerifyBannerDismissed(true)}
+                  className="p-1 text-amber-200/70 hover:text-amber-100 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {feedback ? (
           <div className="max-w-4xl w-full mx-auto px-4 sm:px-6 pt-4">
             <InlineFeedbackBanner
@@ -963,13 +1175,14 @@ export function CustomerPortalView(props: {
                     سلام! چطور میتونم کمکتون کنم؟
                   </h1>
                   <p className="text-xs sm:text-sm text-[#A2A7B2] leading-relaxed">
-                    دستیار هوشمند {overview?.tenantDisplayNameFa || 'گروه خودرویی آراسب دیزل'} آماده پاسخگویی مستند درباره مشخصات فنی خودروها، شرایط فروش، گارانتی و خدمات پس از فروش است.
+                    دستیار هوشمند {tenantBrandName} آماده پاسخگویی مستند به پایگاه دانش رسمی این مجموعه است.
+                    {tenantWorkingHours ? ` (${tenantWorkingHours})` : ''}
                   </p>
                 </div>
 
                 {/* Contextual Suggestion Prompts from Published Knowledge */}
                 <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-3xl">
-                  {KNOWLEDGE_SUGGESTIONS.map((item) => (
+                  {activeSuggestions.map((item) => (
                     <button
                       key={item.id}
                       type="button"
@@ -1052,11 +1265,20 @@ export function CustomerPortalView(props: {
                       </span>
                     </div>
                     <p className="text-[11px] text-[#737A87]">
-                      پاسخ‌ها مستند به پایگاه دانش رسمی {overview?.tenantDisplayNameFa || 'آراسب دیزل'} هستند.
+                      پاسخ‌ها مستند به پایگاه دانش رسمی {tenantBrandName} هستند.
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="portal-download-transcript-btn"
+                      onClick={() => handleDownloadTranscript(activeConversation)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-[#A2A7B2] hover:text-[#F5F6F8] font-medium cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>دانلود متن گفتگو</span>
+                    </button>
                     <button
                       type="button"
                       onClick={handleOpenContextualTicketModal}
@@ -1248,7 +1470,7 @@ export function CustomerPortalView(props: {
         {subRoute === 'voice' ? (
           <CustomerLiveVoicePage
             tenantSlug={effectiveSlug}
-            tenantNameFa={overview?.tenantDisplayNameFa || 'آراسب دیزل'}
+            tenantNameFa={tenantBrandName}
             customerName={
               overview?.account.fullName || customerSession?.fullName || 'حساب مشتری'
             }
@@ -1693,7 +1915,7 @@ export function CustomerPortalView(props: {
                 <h2 className="text-sm font-semibold text-[#F5F6F8]">
                   حریم خصوصی و حافظه دستیار هوشمند
                 </h2>
-                <div className="space-y-2">
+                  <div className="space-y-2">
                   {[
                     {
                       label: 'ذخیره تاریخچه گفتگوهای متنی جهت شخصی‌سازی پاسخ‌های بعدی',
@@ -1701,12 +1923,17 @@ export function CustomerPortalView(props: {
                       onChange: setAiStorageConsent,
                     },
                     {
+                      label: 'اجازه ضبط و پردازش جریان صوتی در تماس زنده (Recording Consent)',
+                      checked: recordingConsent,
+                      onChange: setRecordingConsent,
+                    },
+                    {
                       label: 'نگهداری رونوشت مکالمات صوتی در پرونده مشتری',
                       checked: voiceStorageConsent,
                       onChange: setVoiceStorageConsent,
                     },
                     {
-                      label: 'دریافت اطلاعیه بخشنامه‌های جدید فروش و لیزینگ',
+                      label: 'دریافت اطلاعیه بخشنامه‌های جدید فروش و خدمات',
                       checked: marketingConsent,
                       onChange: setMarketingConsent,
                     },
@@ -1738,9 +1965,108 @@ export function CustomerPortalView(props: {
                 </button>
               </div>
             </form>
+
+            {/* Personal Data Export & Account Deletion (GDPR) */}
+            <div className="bg-[#171A20] border border-white/[0.09] rounded-2xl p-6 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#F5F6F8]">
+                    مالکیت داده‌ها، دریافت آرشیو و حذف حساب کاربری
+                  </h2>
+                  <p className="text-[#A2A7B2] mt-0.5">
+                    تماس با پشتیبانی {tenantBrandName}
+                    {tenantSupportPhone ? `: ${tenantSupportPhone}` : ''}
+                  </p>
+                </div>
+                {overview?.account.status === 'deletion_requested' ||
+                overview?.account.deletionRequestedAt ? (
+                  <StatusDotText label="درخواست حذف در صف بررسی" tone="warning" />
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  data-testid="portal-export-my-data-btn"
+                  disabled={exportingData}
+                  onClick={() => void handleExportPersonalData()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#101216] hover:bg-[#1D2128] border border-white/[0.12] text-[#F5F6F8] font-medium cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <span>{exportingData ? 'در حال آماده‌سازی...' : 'دریافت خروجی داده‌های شخصی (JSON)'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="portal-open-deletion-modal-btn"
+                  disabled={
+                    busy ||
+                    overview?.account.status === 'deletion_requested' ||
+                    Boolean(overview?.account.deletionRequestedAt)
+                  }
+                  onClick={() => setDeletionModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 font-medium cursor-pointer disabled:opacity-45"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>درخواست حذف حساب و پاکسازی داده‌ها</span>
+                </button>
+              </div>
+            </div>
           </div>
         ) : null}
       </div>
+
+      {/* Account Deletion Request Modal */}
+      <ModalDialog
+        open={deletionModalOpen}
+        onClose={() => setDeletionModalOpen(false)}
+        title="ثبت درخواست حذف حساب و پاکسازی داده‌ها"
+        subtitle="درخواست شما برای بررسی مدیر امنیت اطلاعات سازمان ارسال می‌شود"
+      >
+        <form onSubmit={(e) => void handleSubmitDeletionRequest(e)} className="space-y-4 text-xs">
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 p-3.5 flex items-start gap-2.5 text-rose-200 leading-relaxed">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+            <span>
+              پس از تایید مدیر سازمان، اطلاعات هویتی و سوابق تماس شما مطابق سیاست حفاظت از داده‌ها ناشناس یا حذف خواهد شد.
+            </span>
+          </div>
+          <div>
+            <label
+              htmlFor="portal-deletion-reason"
+              className="block font-medium text-[#A2A7B2] mb-1.5"
+            >
+              علت درخواست حذف حساب
+            </label>
+            <textarea
+              id="portal-deletion-reason"
+              data-testid="portal-deletion-reason-input"
+              rows={3}
+              required
+              value={deletionReason}
+              onChange={(e) => setDeletionReason(e.target.value)}
+              placeholder="لطفاً دلیل درخواست حذف حساب خود را بنویسید..."
+              className="w-full rounded-xl border border-white/[0.10] bg-[#101216] p-3 text-[#F5F6F8]"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDeletionModalOpen(false)}
+              className="px-4 py-2 rounded-xl bg-[#101216] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
+            >
+              انصراف
+            </button>
+            <button
+              type="submit"
+              data-testid="portal-submit-deletion-btn"
+              disabled={busy || !deletionReason.trim()}
+              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              ثبت نهایی درخواست حذف
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
 
       {/* New Ticket Modal */}
       <ModalDialog
@@ -1764,7 +2090,7 @@ export function CustomerPortalView(props: {
               required
               value={ticketTitle}
               onChange={(e) => setTicketTitle(e.target.value)}
-              placeholder="مثال: درخواست پیش‌فاکتور رسمی کامیونت کاما ۶ تن"
+              placeholder="مثال: درخواست استعلام یا پیگیری پشتیبانی"
               className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3.5 py-2.5 text-[#F5F6F8]"
             />
           </div>
@@ -1784,9 +2110,9 @@ export function CustomerPortalView(props: {
                 className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3 py-2.5 text-[#F5F6F8]"
               >
                 <option value="price_inquiry">فروش و استعلام پیش‌فاکتور</option>
-                <option value="fleet_sales">فروش سازمانی و ناوگانی</option>
+                <option value="fleet_sales">فروش سازمانی</option>
                 <option value="warranty_service">گارانتی و خدمات پس از فروش</option>
-                <option value="spare_parts">تأمین قطعات یدکی</option>
+                <option value="spare_parts">تأمین قطعات و خدمات</option>
               </select>
             </div>
             <div>
@@ -1828,7 +2154,7 @@ export function CustomerPortalView(props: {
               required
               value={ticketDescription}
               onChange={(e) => setTicketDescription(e.target.value)}
-              placeholder="جزئیات درخواست، تعداد خودرو یا شماره شاسی را بنویسید..."
+              placeholder="جزئیات درخواست یا شماره پیگیری خود را بنویسید..."
               className="w-full rounded-xl border border-white/[0.10] bg-[#101216] p-3.5 text-[#F5F6F8]"
             />
           </div>

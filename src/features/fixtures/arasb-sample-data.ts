@@ -1075,19 +1075,51 @@ export const CANONICAL_RBAC_ROLES: readonly TeamRoleDefinition[] = [
     ],
   },
   {
+    roleSlug: 'operations_manager',
+    roleNameFa: 'مدیر عملیات و کیفیت خدمات (Operations Manager)',
+    hierarchyLevel: 70,
+    descriptionFa:
+      'نظارت بر SLA تیکت‌ها، صف ارجاع گفتگوها، اتصال کانال‌ها و مدیریت حریم خصوصی مشتریان.',
+    permissions: [
+      'tenant.read',
+      'conversations.read',
+      'conversations.write',
+      'tickets.read',
+      'tickets.write',
+      'customers.read',
+      'analytics.read',
+      'privacy.manage',
+    ],
+  },
+  {
+    roleSlug: 'sales_agent',
+    roleNameFa: 'کارشناس فروش (Sales Agent)',
+    hierarchyLevel: 45,
+    descriptionFa:
+      'پیگیری سرنخ‌های فروش، پاسخگویی به استعلام‌های فروش و به‌روزرسانی وضعیت مشتریان.',
+    permissions: ['tenant.read', 'knowledge.read', 'conversations.read', 'conversations.write', 'customers.read', 'customers.write'],
+  },
+  {
+    roleSlug: 'ai_supervisor',
+    roleNameFa: 'ناظر هوش مصنوعی و دانش (AI Supervisor)',
+    hierarchyLevel: 65,
+    descriptionFa:
+      'مدیریت پرامپت‌ها، تنظیمات مدل، تایید اسناد پایگاه دانش و بررسی خطاها یا استنکاف‌های دستیار.',
+    permissions: ['tenant.read', 'knowledge.read', 'knowledge.write', 'knowledge.publish', 'assistant.manage', 'analytics.read'],
+  },
+  {
+    roleSlug: 'marketer',
+    roleNameFa: 'کارشناس بازاریابی و ویجت (Marketer)',
+    hierarchyLevel: 35,
+    descriptionFa: 'مدیریت ویجت وب‌سایت، پیام‌های خوشامدگویی، کانال‌ها و گزارش‌های کمپین.',
+    permissions: ['tenant.read', 'widget.manage', 'analytics.read'],
+  },
+  {
     roleSlug: 'viewer',
     roleNameFa: 'مشاهده‌گر و ممیز (Viewer)',
     hierarchyLevel: 20,
     descriptionFa: 'دسترسی فقط‌خواندنی به داشبورد، گزارش‌ها و اسناد مجاز بدون امکان تغییر داده‌ها.',
     permissions: ['tenant.read', 'knowledge.read', 'conversations.read', 'tickets.read', 'analytics.read'],
-  },
-  {
-    roleSlug: 'platform_operator',
-    roleNameFa: 'اپراتور زیرساخت پلتفرم (Platform Operator)',
-    hierarchyLevel: 90,
-    descriptionFa:
-      'نقش عملیاتی سطح پلتفرم با اصل حداقل دسترسی (Least-Privilege) و ثبت کامل در جدول audit_logs بدون دسترسی پیش‌فرض به محتوای خصوصی.',
-    permissions: ['tenant.read', 'audit.read'],
   },
 ];
 

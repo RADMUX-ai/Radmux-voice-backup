@@ -23,6 +23,7 @@ import {
   getTicketStatusMeta,
 } from '../../utils/workspace-domain.ts';
 import {
+  bulkUpdateV1TicketsApi,
   createV1TicketApi,
   fetchV1Tickets,
   updateV1TicketApi,
@@ -76,9 +77,9 @@ function mapServerTicketToUiRecord(srv: V1TicketServerDto): SupportTicketRecord 
     code: srv.ticketCode,
     titleFa: srv.title,
     descriptionFa: srv.description,
-    customerId: srv.customerId ?? 'cust-arasb-101',
+    customerId: srv.customerId ?? `cust-${srv.id}`,
     customerNameFa: srv.customerName,
-    customerCompanyFa: 'مشتری آراسب دیزل',
+    customerCompanyFa: 'مشتری سازمانی',
     priority: mappedPriority,
     status: srv.status as TicketLifecycleStatus,
     assignedAgentFa: srv.assigneeName,
@@ -129,6 +130,7 @@ export function TicketsManagementSection(props: {
   const [commentVisibility, setCommentVisibility] = useState<'public' | 'internal'>(
     'public',
   );
+  const [selectedTicketIds, setSelectedTicketIds] = useState<readonly string[]>([]);
   const [actionBusy, setActionBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
     message: string;
@@ -261,6 +263,47 @@ export function TicketsManagementSection(props: {
     }
   };
 
+  const handleToggleTicketSelect = (id: string) => {
+    setSelectedTicketIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handleBulkTicketUpdate = async (patch: {
+    status?: 'in_progress' | 'resolved' | 'closed';
+    priority?: 'high' | 'urgent';
+    assigneeName?: string;
+    labelFa: string;
+  }) => {
+    if (selectedTicketIds.length === 0 || actionBusy) return;
+    setActionBusy(true);
+    setFeedback(null);
+    try {
+      const res = await bulkUpdateV1TicketsApi(
+        {
+          ticketIds: selectedTicketIds,
+          status: patch.status,
+          priority: patch.priority,
+          assigneeName: patch.assigneeName,
+        },
+        idToken,
+      );
+      setSelectedTicketIds([]);
+      await refreshLiveTickets();
+      setFeedback({
+        tone: 'success',
+        message: `${patch.labelFa} برای ${res.updatedCount || selectedTicketIds.length} تیکت اعمال شد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در بروزرسانی گروهی تیکت‌ها',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   if (!demoFixturesEnabled && liveTickets.length === 0) {
     return (
       <div className="space-y-6" data-testid="tickets-management-section">
@@ -334,33 +377,106 @@ export function TicketsManagementSection(props: {
           aria-label="فهرست تیکت‌ها"
           className="lg:col-span-6 rmx-surface rounded-xl overflow-hidden"
         >
-          <div className="p-3.5 border-b border-slate-200/80 bg-slate-50/50 flex flex-col sm:flex-row gap-2.5">
-            <SearchInput
-              id="ticket-search-input"
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="جستجوی کد تیکت، عنوان یا نام مشتری..."
-              className="flex-1"
-            />
-            <select
-              aria-label="فیلتر اولویت تیکت"
-              value={priorityFilter}
-              onChange={(e) =>
-                setPriorityFilter(e.target.value as ConversationPriority | 'all')
-              }
-              className="sm:w-40 rounded-lg border border-slate-200/90 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-[#0066CC] focus:outline-none"
-            >
-              <option value="all">همه اولویت‌ها</option>
-              <option value="urgent">فوری</option>
-              <option value="high">بالا</option>
-              <option value="normal">عادی</option>
-              <option value="low">پایین</option>
-            </select>
+          <div className="p-3.5 border-b border-slate-200/80 bg-slate-50/50 space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <SearchInput
+                id="ticket-search-input"
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="جستجوی کد تیکت، عنوان یا نام مشتری..."
+                className="flex-1"
+              />
+              <select
+                aria-label="فیلتر اولویت تیکت"
+                value={priorityFilter}
+                onChange={(e) =>
+                  setPriorityFilter(e.target.value as ConversationPriority | 'all')
+                }
+                className="sm:w-40 rounded-lg border border-slate-200/90 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-[#0066CC] focus:outline-none"
+              >
+                <option value="all">همه اولویت‌ها</option>
+                <option value="urgent">فوری</option>
+                <option value="high">بالا</option>
+                <option value="normal">عادی</option>
+                <option value="low">پایین</option>
+              </select>
+            </div>
+
+            {filteredTickets.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <label className="inline-flex items-center gap-1.5 text-[#A2A7B2] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    aria-label="انتخاب همه تیکت‌های قابل مشاهده"
+                    checked={
+                      filteredTickets.length > 0 &&
+                      filteredTickets.every((t) => selectedTicketIds.includes(t.id))
+                    }
+                    onChange={(e) =>
+                      setSelectedTicketIds(
+                        e.target.checked ? filteredTickets.map((t) => t.id) : [],
+                      )
+                    }
+                    className="rounded border-white/20"
+                  />
+                  <span>
+                    {selectedTicketIds.length > 0
+                      ? `${selectedTicketIds.length} تیکت انتخاب‌شده`
+                      : 'انتخاب چندتایی'}
+                  </span>
+                </label>
+
+                {selectedTicketIds.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5" data-testid="tickets-bulk-bar">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void handleBulkTicketUpdate({
+                          status: 'in_progress',
+                          labelFa: 'تغییر وضعیت به در حال پیگیری',
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      در حال پیگیری
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void handleBulkTicketUpdate({
+                          status: 'resolved',
+                          labelFa: 'بستن و حل‌شدن گروهی',
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-emerald-600/90 hover:bg-emerald-600 text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      حل‌شده گروهی
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void handleBulkTicketUpdate({
+                          priority: 'high',
+                          labelFa: 'افزایش اولویت به بالا',
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-amber-600/90 hover:bg-amber-600 text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      اولویت بالا
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           <ul className="divide-y divide-slate-200/75 max-h-[640px] overflow-y-auto">
             {filteredTickets.map((tck) => {
               const isSelected = activeTicket?.id === tck.id;
+              const isChecked = selectedTicketIds.includes(tck.id);
               const statusMeta = getTicketStatusMeta(tck.status);
               const priorityMeta = getPriorityMeta(tck.priority);
               const statusTone =
@@ -373,13 +489,23 @@ export function TicketsManagementSection(props: {
                       : 'warning';
 
               return (
-                <li key={tck.id}>
+                <li
+                  key={tck.id}
+                  className={`flex items-start gap-2.5 px-3 py-3 transition-colors relative ${
+                    isSelected ? 'bg-[#0066CC]/[0.06]' : 'bg-white hover:bg-slate-50/80'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={`انتخاب تیکت ${tck.code}`}
+                    checked={isChecked}
+                    onChange={() => handleToggleTicketSelect(tck.id)}
+                    className="mt-1 rounded border-white/20 shrink-0 cursor-pointer"
+                  />
                   <button
                     type="button"
                     onClick={() => setSelectedTicketId(tck.id)}
-                    className={`w-full text-right p-4 transition-colors cursor-pointer space-y-1.5 relative ${
-                      isSelected ? 'bg-[#0066CC]/[0.06]' : 'bg-white hover:bg-slate-50/80'
-                    }`}
+                    className="flex-1 min-w-0 text-right cursor-pointer space-y-1.5"
                   >
                     {isSelected ? (
                       <span
@@ -642,35 +768,35 @@ export function TicketsManagementSection(props: {
       >
         <form onSubmit={(e) => void handleCreateTicketSubmit(e)} className="space-y-4 text-xs">
           <div>
-            <label className="block font-medium text-slate-700 mb-1">عنوان تیکت</label>
+            <label className="block font-medium text-[#A2A7B2] mb-1">عنوان تیکت</label>
             <input
               type="text"
               required
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="مثال: استعلام پیش‌فاکتور رسمی ۳ دستگاه کامیونت کاما"
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              placeholder="مثال: درخواست پیش‌فاکتور یا پیگیری پشتیبانی"
+              className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">نام مشتری</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">نام مشتری</label>
               <input
                 type="text"
                 required
                 value={newCustomerName}
                 onChange={(e) => setNewCustomerName(e.target.value)}
                 placeholder="نام مشتری..."
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">دسته‌بندی</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">دسته‌بندی</label>
               <select
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-slate-800 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-2.5 py-2 text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
               >
                 <option value="price_inquiry">استعلام قیمت و فروش</option>
                 <option value="leasing_Circular">تسهیلات و لیزینگ</option>
@@ -679,11 +805,11 @@ export function TicketsManagementSection(props: {
               </select>
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">اولویت</label>
+              <label className="block font-medium text-[#A2A7B2] mb-1">اولویت</label>
               <select
                 value={newPriority}
                 onChange={(e) => setNewPriority(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-slate-800 focus:border-[#0066CC] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-2.5 py-2 text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
               >
                 <option value="medium">عادی</option>
                 <option value="high">بالا</option>
@@ -694,18 +820,18 @@ export function TicketsManagementSection(props: {
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">شرح درخواست</label>
+            <label className="block font-medium text-[#A2A7B2] mb-1">شرح درخواست</label>
             <textarea
               rows={3}
               value={newDescription}
               onChange={(e) => setNewDescription(e.target.value)}
               placeholder="جزئیات درخواست مشتری یا مورد ارجاعی..."
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.12] bg-[#101216] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
 
           <div className="flex items-center justify-between pt-2">
-            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1 text-[11px] text-[#737A87]">
               <AlertCircle className="w-3.5 h-3.5" />
               <span>مهلت SLA بر اساس اولویت به‌صورت خودکار محاسبه می‌شود</span>
             </span>
@@ -713,14 +839,14 @@ export function TicketsManagementSection(props: {
               <button
                 type="button"
                 onClick={() => setCreateModalOpen(false)}
-                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2 rounded-lg border border-white/[0.10] bg-[#1D2128] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
               >
                 انصراف
               </button>
               <button
                 type="submit"
                 disabled={actionBusy}
-                className="px-4 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
               >
                 {actionBusy ? 'در حال ثبت...' : 'ذخیره تیکت'}
               </button>

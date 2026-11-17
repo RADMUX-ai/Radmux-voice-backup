@@ -122,11 +122,11 @@ const EXPLICIT_HUMAN_HANDOFF_PATTERNS: readonly RegExp[] = [
   /کارشناس\s*(فروش|انسانی|پشتیبانی)\s*(وصل|ارتباط|صحبت|ارجاع)/i,
   /وصل.*کارشناس/i,
   /کارشناس\s*فروش\s*انسانی/i,
-  /با\s*(یک\s*)?(انسان|کارشناس|اپراتور|نفر|مدیر|مسئول).*صحبت/i,
-  /صحبت\s*با\s*(کارشناس|مدیر|مسئول)/i,
+  /با\s*(یک\s*)?(انسان|کارشناس|اپراتور|نفر|مدیر|مسئول|پشتیبانی).*صحبت/i,
+  /صحبت\s*با\s*(کارشناس|مدیر|مسئول|پشتیبانی)/i,
   /ارجاع\s*به\s*کارشناس/i,
-  /می‌?خواهم\s*با\s*(کارشناس|مدیر|مسئول)/i,
-  /میخوام\s*با\s*(کارشناس|مدیر|مسئول)/i,
+  /می‌?خواهم\s*با\s*(واحد\s*)?(کارشناس|مدیر|مسئول|پشتیبانی)/i,
+  /میخوام\s*با\s*(واحد\s*)?(کارشناس|مدیر|مسئول|پشتیبانی)/i,
   /مذاکره.*قرارداد/i,
   /خرید\s*\d+\s*دستگاه.*(مذاکره|قرارداد|مدیر)/i,
   /شکایت\s*(رسمی|دارم|شدید)/i,
@@ -138,9 +138,9 @@ const EXPLICIT_HUMAN_HANDOFF_PATTERNS: readonly RegExp[] = [
 ];
 
 const UNVERIFIED_EXTERNAL_TOPIC_PATTERNS: readonly RegExp[] = [
-  /\b(volvo|fh500|scania|tesla|mercedes)\b/i,
-  /(ولوو|اسکانیا|تسلا|بنز\s*آکتروس|داف\s*xf)/i,
-  /(مرسوله\s*پستی|کد\s*رهگیری\s*پست|ارز\s*نیمایی|بانک\s*مرکزی|بورس\s*اوراق)/i,
+  /\b(volvo|fh500|scania|tesla|mercedes|toyota|hilux|renault|isuzu|foton)\b/i,
+  /(ولوو|اسکانیا|تسلا|بنز\s*آکتروس|داف\s*xf|تویوتا|هایلوکس|ایسوزو|فوتون)/i,
+  /(مرسوله\s*پستی|کد\s*رهگیری|حواله\s*بانکی|بانک\s*(مرکزی|ملت)|ارز\s*نیمایی|بورس\s*اوراق)/i,
 ];
 
 const AMBIGUOUS_PRICE_PATTERNS: readonly RegExp[] = [
@@ -187,7 +187,34 @@ export function detectUnverifiedExternalTopic(
   return false;
 }
 
-export function detectPriceAmbiguityGuardrail(queryText: string): string | null {
+const ARASB_TENANT_IDS = new Set([
+  'tenant-arasb-001',
+  '00000000-0000-4000-8000-000000000001',
+]);
+
+function isAutomotiveArasbContext(
+  tenantId: string | undefined,
+  documents: readonly V1KnowledgeDocumentRecord[] | undefined,
+): boolean {
+  if (tenantId && ARASB_TENANT_IDS.has(tenantId)) return true;
+  if (!documents || documents.length === 0) return false;
+  return documents.some(
+    (d) =>
+      d.status === 'published' &&
+      (/ARASB-POL-PRICE|SRC-SHA-061|شکموتو|شاکمن/i.test(`${d.code} ${d.title} ${d.summary}`)),
+  );
+}
+
+export function detectPriceAmbiguityGuardrail(
+  queryText: string,
+  options?: { readonly tenantId?: string; readonly documents?: readonly V1KnowledgeDocumentRecord[] },
+): string | null {
+  if (/SRC-SHA-061/i.test(queryText)) {
+    return 'سیاست افشای قیمت: وجود ابهام قیمت در منبع SRC-SHA-061. اعلام قیمت قطعی ممنوع و ارجاع به کارشناس فروش الزامی است.';
+  }
+  if (options && !isAutomotiveArasbContext(options.tenantId, options.documents)) {
+    return null;
+  }
   for (const pattern of AMBIGUOUS_PRICE_PATTERNS) {
     if (pattern.test(queryText)) {
       return 'سیاست افشای قیمت (ARASB-POL-PRICE-v1.1): وجود ابهام قیمت در منبع SRC-SHA-061 (عدم تطابق عدد ۵ میلیارد با متن چهار میلیارد و پانصد میلیون تومان برای کامیونت ۶ تن شکموتو). اعلام قیمت قطعی ممنوع و ارجاع به کارشناس فروش الزامی است.';
@@ -204,6 +231,7 @@ export function detectPriceAmbiguityGuardrail(queryText: string): string | null 
 export function resolveConversationalQueryWithHistory(
   queryText: string,
   history?: readonly { readonly senderType: string; readonly body: string }[],
+  options?: { readonly tenantId?: string; readonly documents?: readonly V1KnowledgeDocumentRecord[] },
 ): { readonly effectiveQuery: string; readonly resolvedFromHistory: boolean } {
   const cleanQuery = normalizePersianKnowledgeText(queryText);
   if (!history || history.length === 0) {
@@ -220,36 +248,47 @@ export function resolveConversationalQueryWithHistory(
   }
 
   const priorContext = recentCustomerTurns.join(' ');
-  const hasExplicitVehicleInCurrent =
-    /(x5000|l3000|شاکمن|شکموتو|کاما|کامیونت|کشنده|کامیون)/i.test(cleanQuery);
+  const automotiveContext =
+    !options || isAutomotiveArasbContext(options.tenantId, options.documents);
 
-  // Short capacity answer after asking about Kama / Shacmoto (e.g. "شش تن." or "6 تن" or "۹ تن")
-  if (/^(مدل\s*)?(6|۶|شش|9|۹|نه)(\s*تن)?[\s.!؟?]*$/i.test(cleanQuery)) {
-    return {
-      effectiveQuery: `${priorContext} کامیونت کاما شکموتو ${cleanQuery}`,
-      resolvedFromHistory: true,
-    };
-  }
+  if (automotiveContext) {
+    const hasExplicitVehicleInCurrent =
+      /(x5000|l3000|شاکمن|شکموتو|کاما|کامیونت|کشنده|کامیون)/i.test(cleanQuery);
 
-  // Follow-up about cash/installment/warranty/delivery/engine without repeating the vehicle name
-  if (!hasExplicitVehicleInCurrent && cleanQuery.split(/\s+/).length <= 7) {
-    const vehicleMentions: string[] = [];
-    if (/x5000|کشنده/i.test(priorContext)) vehicleMentions.push('کشنده شاکمن X5000');
-    if (/l3000|19\s*تن|باری/i.test(priorContext)) vehicleMentions.push('کامیون باری شاکمن L3000');
-    if (/(کاما|شکموتو|کامیونت).*(9|۹|نه)/i.test(priorContext)) {
-      vehicleMentions.push('کامیونت ۹ تن شکموتو کاما');
-    } else if (/(کاما|شکموتو|کامیونت).*(6|۶|شش)/i.test(priorContext)) {
-      vehicleMentions.push('کامیونت ۶ تن شکموتو کاما');
-    } else if (/کاما|شکموتو|کامیونت/i.test(priorContext)) {
-      vehicleMentions.push('کامیونت شکموتو کاما');
-    }
-
-    if (vehicleMentions.length > 0) {
+    if (/^(مدل\s*)?(6|۶|شش|9|۹|نه)(\s*تن)?[\s.!؟?]*$/i.test(cleanQuery)) {
       return {
-        effectiveQuery: `${vehicleMentions.join(' ')} ${queryText}`,
+        effectiveQuery: `${priorContext} کامیونت کاما شکموتو ${cleanQuery}`,
         resolvedFromHistory: true,
       };
     }
+
+    if (!hasExplicitVehicleInCurrent && cleanQuery.split(/\s+/).length <= 7) {
+      const vehicleMentions: string[] = [];
+      if (/x5000|کشنده/i.test(priorContext)) vehicleMentions.push('کشنده شاکمن X5000');
+      if (/l3000|19\s*تن|باری/i.test(priorContext)) vehicleMentions.push('کامیون باری شاکمن L3000');
+      if (/(کاما|شکموتو|کامیونت).*(9|۹|نه)/i.test(priorContext)) {
+        vehicleMentions.push('کامیونت ۹ تن شکموتو کاما');
+      } else if (/(کاما|شکموتو|کامیونت).*(6|۶|شش)/i.test(priorContext)) {
+        vehicleMentions.push('کامیونت ۶ تن شکموتو کاما');
+      } else if (/کاما|شکموتو|کامیونت/i.test(priorContext)) {
+        vehicleMentions.push('کامیونت شکموتو کاما');
+      }
+
+      if (vehicleMentions.length > 0) {
+        return {
+          effectiveQuery: `${vehicleMentions.join(' ')} ${queryText}`,
+          resolvedFromHistory: true,
+        };
+      }
+    }
+  }
+
+  // Generic multi-turn context stitching for any tenant when customer asks a brief follow-up
+  if (cleanQuery.split(/\s+/).length <= 5) {
+    return {
+      effectiveQuery: `${recentCustomerTurns[recentCustomerTurns.length - 1]} ${queryText}`,
+      resolvedFromHistory: true,
+    };
   }
 
   return { effectiveQuery: queryText, resolvedFromHistory: false };
@@ -262,7 +301,11 @@ export function resolveConversationalQueryWithHistory(
  */
 export function detectClarificationNeeded(
   effectiveQuery: string,
+  options?: { readonly tenantId?: string; readonly documents?: readonly V1KnowledgeDocumentRecord[] },
 ): { readonly needed: boolean; readonly clarificationResponseFa: string } | null {
+  if (options && !isAutomotiveArasbContext(options.tenantId, options.documents)) {
+    return null;
+  }
   const norm = normalizePersianKnowledgeText(effectiveQuery);
   const mentionsKamaOrCamionet = /(کامیونت|کاما|شکموتو)/i.test(norm);
   const specifiesCapacity = /(6|۶|شش|9|۹|نه|19|۱۹)\s*تن/i.test(norm) || /\b(6|9)\b/.test(norm);
@@ -410,6 +453,7 @@ export async function executeAiOrchestrationTurn(
   const { effectiveQuery, resolvedFromHistory } = resolveConversationalQueryWithHistory(
     input.queryText,
     input.conversationHistory,
+    { tenantId: input.tenantId, documents: input.documents },
   );
   const normalizedQuery = normalizePersianKnowledgeText(effectiveQuery);
 
@@ -485,8 +529,11 @@ export async function executeAiOrchestrationTurn(
     outcome: 'PASSED: No injection patterns found',
   });
 
-  // Step 4: Check if natural clarification is needed (e.g., "قیمت کامیونت کاما چنده؟" without specifying 6-ton vs 9-ton)
-  const clarification = detectClarificationNeeded(effectiveQuery);
+  // Step 4: Check if natural clarification is needed (only for multi-variant tenant catalogs)
+  const clarification = detectClarificationNeeded(effectiveQuery, {
+    tenantId: input.tenantId,
+    documents: input.documents,
+  });
   if (clarification?.needed) {
     const matches = await retrieveTenantGroundedChunks(
       {
@@ -552,7 +599,10 @@ export async function executeAiOrchestrationTurn(
   // Step 5: Explicit handoff & Price ambiguity guardrail
   const explicitHandoffReason = detectExplicitHumanHandoff(effectiveQuery);
   const priceGuardrailReason = input.assistantConfig.priceDisclosureGuardrail
-    ? detectPriceAmbiguityGuardrail(effectiveQuery)
+    ? detectPriceAmbiguityGuardrail(effectiveQuery, {
+        tenantId: input.tenantId,
+        documents: input.documents,
+      })
     : null;
 
   // Step 6: Tenant-scoped published-only RAG retrieval (vector-space consistent)

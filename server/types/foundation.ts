@@ -18,8 +18,11 @@ export type SystemRoleSlug =
   | 'tenant_owner'
   | 'tenant_admin'
   | 'sales_manager'
+  | 'operations_manager'
   | 'support_agent'
+  | 'sales_agent'
   | 'ai_supervisor'
+  | 'marketer'
   | 'viewer';
 
 /** Exact 17-key permission catalog seeded by U0-1. */
@@ -86,7 +89,13 @@ export const SYSTEM_ROLE_PERMISSIONS: Readonly<
     'tenant.read', 'memberships.read', 'roles.read',
     'conversations.read', 'conversations.write',
     'tickets.read', 'tickets.write', 'knowledge.read',
-    'campaigns.approve', 'audit_logs.write', 'events.read', 'events.write',
+    'knowledge.manage', 'campaigns.approve', 'audit_logs.write', 'events.read', 'events.write',
+  ],
+  operations_manager: [
+    'tenant.read', 'memberships.read', 'roles.read',
+    'audit_logs.read', 'audit_logs.write', 'events.read', 'events.write',
+    'conversations.read', 'conversations.write',
+    'tickets.read', 'tickets.write', 'knowledge.read', 'knowledge.manage',
   ],
   support_agent: [
     'tenant.read', 'memberships.read', 'roles.read',
@@ -94,10 +103,20 @@ export const SYSTEM_ROLE_PERMISSIONS: Readonly<
     'tickets.read', 'tickets.write', 'knowledge.read',
     'audit_logs.write', 'events.write',
   ],
+  sales_agent: [
+    'tenant.read', 'memberships.read', 'roles.read',
+    'conversations.read', 'conversations.write',
+    'tickets.read', 'tickets.write', 'knowledge.read',
+    'audit_logs.write', 'events.write',
+  ],
   ai_supervisor: [
     'tenant.read', 'memberships.read', 'roles.read',
-    'conversations.read', 'tickets.read', 'knowledge.read',
+    'conversations.read', 'conversations.write',
+    'tickets.read', 'tickets.write', 'knowledge.read',
     'knowledge.manage', 'audit_logs.read', 'audit_logs.write', 'events.read',
+  ],
+  marketer: [
+    'tenant.read', 'knowledge.read', 'events.read', 'campaigns.approve',
   ],
   viewer: [
     'tenant.read', 'memberships.read', 'roles.read',
@@ -109,8 +128,11 @@ export const SYSTEM_ROLE_LABELS_FA: Readonly<Record<SystemRoleSlug, string>> = O
   tenant_owner: 'مالک مستأجر',
   tenant_admin: 'مدیر سیستم مستأجر',
   sales_manager: 'مدیر فروش',
+  operations_manager: 'مدیر عملیات',
   support_agent: 'کارشناس پشتیبانی و فروش',
+  sales_agent: 'کارشناس فروش',
   ai_supervisor: 'ناظر هوش مصنوعی و دانش',
+  marketer: 'کارشناس بازاریابی',
   viewer: 'مشاهده‌گر',
 });
 

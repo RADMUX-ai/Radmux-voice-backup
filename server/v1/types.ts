@@ -546,6 +546,11 @@ export interface V1CustomerPortalAccountRecord {
   };
   readonly recordingConsent: boolean;
   readonly privacyConsent: boolean;
+  readonly emailVerified?: boolean;
+  readonly consentVersion?: string;
+  readonly consentUpdatedAt?: string | null;
+  readonly consentRevokedAt?: string | null;
+  readonly consentSource?: string | null;
   readonly deletionRequestedAt: string | null;
   readonly lastSeenAt: string;
   readonly lastLoginAt: string;
@@ -694,4 +699,199 @@ export interface V1ProductHealthReadinessMatrix {
   readonly modules: readonly V1ProductHealthCapabilityItem[];
 }
 
+// ----------------------------------------------------------------------------
+// 12. Multi-Tenant Provisioning, Invitations, Analytics, Webhooks, Billing & Privacy
+// ----------------------------------------------------------------------------
 
+export interface V1PublicTenantBrandingDto {
+  readonly tenantId: string;
+  readonly tenantSlug: string;
+  readonly displayNameFa: string;
+  readonly legalNameFa: string;
+  readonly primaryDomain: string;
+  readonly domainVerifiedAt: string | null;
+  readonly supportPhone: string;
+  readonly supportEmail: string;
+  readonly workingHoursFa: string;
+  readonly isDefaultDemo: boolean;
+}
+
+export interface V1TenantSummaryDto {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly status: 'active' | 'suspended' | 'pending_setup' | 'archived';
+  readonly planId: string | null;
+  readonly primaryDomain: string;
+  readonly domainVerifiedAt: string | null;
+  readonly displayNameFa: string;
+  readonly supportPhone: string;
+  readonly supportEmail: string;
+  readonly workingHoursFa: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface V1TeamInvitationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly email: string;
+  readonly fullName: string;
+  readonly roleName: SystemRoleName;
+  readonly departmentFa: string;
+  readonly status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  readonly invitedByName: string;
+  readonly acceptedByUserId: string | null;
+  readonly acceptedAt: string | null;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+}
+
+export interface V1DataPrivacyRequestRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly customerName: string;
+  readonly customerEmail: string;
+  readonly portalAccountId: string | null;
+  readonly requestType: 'export' | 'deletion';
+  readonly status: 'pending' | 'in_review' | 'completed' | 'rejected';
+  readonly reason: string;
+  readonly requestedAt: string;
+  readonly reviewedAt: string | null;
+  readonly reviewedByName: string | null;
+  readonly notes: string | null;
+}
+
+export type V1ChannelIntegrationType =
+  | 'web_chat'
+  | 'website_widget'
+  | 'customer_portal'
+  | 'voice_live'
+  | 'whatsapp'
+  | 'telegram'
+  | 'phone_inbound'
+  | 'email';
+
+export interface V1ChannelIntegrationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly channelType: V1ChannelIntegrationType;
+  readonly displayNameFa: string;
+  readonly status: 'connected' | 'configured' | 'disconnected' | 'error';
+  readonly endpointUrl: string;
+  readonly configSummary: string;
+  readonly lastVerifiedAt: string | null;
+  readonly updatedAt: string;
+}
+
+export interface V1WebhookEndpointRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly name: string;
+  readonly targetUrl: string;
+  readonly subscribedEvents: readonly string[];
+  readonly signingSecretPreview: string;
+  readonly isActive: boolean;
+  readonly lastDeliveryAt: string | null;
+  readonly lastStatusCode: number | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface V1WebhookDeliveryLogRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly endpointId: string;
+  readonly endpointName: string;
+  readonly eventType: string;
+  readonly requestId: string;
+  readonly statusCode: number;
+  readonly latencyMs: number;
+  readonly success: boolean;
+  readonly signatureHeader: string;
+  readonly responsePreview: string;
+  readonly deliveredAt: string;
+}
+
+export interface V1TenantSubscriptionRecord {
+  readonly tenantId: string;
+  readonly planCode: 'starter' | 'growth' | 'enterprise';
+  readonly planNameFa: string;
+  readonly status: 'active' | 'trialing' | 'past_due';
+  readonly monthlyMessagesQuota: number;
+  readonly monthlyMessagesUsed: number;
+  readonly voiceMinutesQuota: number;
+  readonly voiceMinutesUsed: number;
+  readonly knowledgeDocsQuota: number;
+  readonly knowledgeDocsUsed: number;
+  readonly seatsQuota: number;
+  readonly seatsUsed: number;
+  readonly billingCycleStart: string;
+  readonly billingCycleEnd: string;
+  readonly updatedAt: string;
+}
+
+export interface V1AnalyticsOverviewDto {
+  readonly tenantId: string;
+  readonly rangeDays: number;
+  readonly channelFilter: string;
+  readonly generatedAt: string;
+  readonly totals: {
+    readonly totalConversations: number;
+    readonly aiHandledConversations: number;
+    readonly humanHandoffConversations: number;
+    readonly resolvedConversations: number;
+    readonly openTickets: number;
+    readonly resolvedTickets: number;
+    readonly totalAiRuns: number;
+    readonly abstainedAiRuns: number;
+    readonly voiceSessionsCount: number;
+    readonly averageAiLatencyMs: number;
+    readonly aiResolutionRatePercent: number;
+    readonly abstentionRatePercent: number;
+    readonly citationCoveragePercent: number;
+  };
+  readonly dailySeries: readonly {
+    readonly date: string;
+    readonly conversations: number;
+    readonly aiRuns: number;
+    readonly handoffs: number;
+    readonly tickets: number;
+  }[];
+  readonly channelBreakdown: readonly {
+    readonly channel: string;
+    readonly labelFa: string;
+    readonly count: number;
+    readonly aiResolvedCount: number;
+  }[];
+  readonly topCitations: readonly {
+    readonly sourceCode: string;
+    readonly sourceTitle: string;
+    readonly hits: number;
+  }[];
+}
+
+export interface V1CustomerDataExportDto {
+  readonly exportedAt: string;
+  readonly tenant: V1PublicTenantBrandingDto;
+  readonly account: V1CustomerPortalAccountRecord;
+  readonly customer: V1CustomerRecord;
+  readonly conversations: readonly V1ConversationRecord[];
+  readonly tickets: readonly V1TicketRecord[];
+  readonly voiceSessions: readonly V1VoiceSessionRecord[];
+  readonly notifications: readonly V1NotificationRecord[];
+}
+
+export interface V1VoiceLiveTokenDto {
+  readonly mode: 'gemini_live_ephemeral' | 'server_relay_webrtc';
+  readonly model: string;
+  readonly sessionId: string;
+  readonly wsEndpointHint: string | null;
+  readonly ephemeralToken: string | null;
+  readonly audioWorkletSampleRateHz: 16000;
+  readonly outputSampleRateHz: 24000;
+  readonly supportsBargeIn: true;
+  readonly diagnosticReasonFa: string;
+  readonly expiresAt: string;
+}
