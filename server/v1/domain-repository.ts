@@ -10000,134 +10000,35 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly member: V1TeamMemberRecord;
     readonly tenantSlug: string;
   }> {
-    const cleanUid = (input.firebaseUid ?? '').trim();
-    if (!cleanUid) {
-      throw new V1AuthError(401, 'UNAUTHENTICATED', 'شناسه Firebase معتبر برای پذیرش دعوت الزامی است.');
-    }
-    const tokenHash = computeSha256Hex((input.token ?? '').trim());
-    const invRows = await this.restRequest<any[]>(
-      `team_invitations?token_hash=eq.${encodeURIComponent(tokenHash)}&select=*&limit=1`,
-      { preferServiceRole: true },
-    );
-    const inv = invRows[0];
-    if (!inv || inv.status !== 'pending' || new Date(inv.expires_at).getTime() <= Date.now()) {
-      throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر، مصرف‌شده یا منقضی است.');
-    }
-    const cleanEmail = (input.email ?? '').trim().toLowerCase();
-    if (!cleanEmail || !inv.email || cleanEmail !== inv.email.toLowerCase()) {
-      throw new V1AuthError(403, 'INVITE_EMAIL_MISMATCH', 'ایمیل واردشده با ایمیل دعوت‌نامه مطابقت ندارد.');
+    const token = (input.token ?? '').trim();
+    const firebaseUid = (input.firebaseUid ?? '').trim();
+    const email = (input.email ?? '').trim().toLowerCase();
+    if (!token || !firebaseUid || !email) {
+      throw new V1AuthError(400, 'INVALID_TEAM_INVITE_INPUT', 'کد دعوت، شناسه Firebase و ایمیل تأییدشده الزامی است.');
     }
 
-    const nowIso = new Date().toISOString();
-    // Atomic single-use claim on `status=eq.pending`
-    const claimedRows = await this.restRequest<any[]>(
-      `team_invitations?id=eq.${encodeURIComponent(inv.id)}&status=eq.pending`,
-      {
-        method: 'PATCH',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'return=representation' },
-        body: JSON.stringify({ status: 'accepted', accepted_at: nowIso, updated_at: nowIso }),
-      },
-    );
-    if (!claimedRows[0]) {
-      throw new V1AuthError(403, 'TEAM_INVITE_ALREADY_USED', 'این دعوت‌نامه قبلاً استفاده یا لغو شده است.');
-    }
-
-    const roleRows = await this.restRequest<any[]>(
-      `roles?tenant_id=eq.${inv.tenant_id}&name=eq.${encodeURIComponent(inv.role_name)}&select=id,name,description&limit=1`,
-      { preferServiceRole: true },
-    );
-    const targetRole = roleRows[0];
-    if (!targetRole) {
-      throw new V1AuthError(400, 'ROLE_NOT_FOUND_IN_TENANT', `نقش «${inv.role_name}» در مستأجر یافت نشد.`);
-    }
-
-    const resolvedDisplayName = input.fullName?.trim() || inv.full_name || 'همکار جدید';
-    const existingByUid = await this.restRequest<any[]>(
-      `app_users?firebase_uid=eq.${encodeURIComponent(cleanUid)}&select=id,firebase_uid,email,display_name,status&limit=1`,
-      { preferServiceRole: true },
-    );
-    let appUserId = existingByUid[0]?.id as string | undefined;
-    if (!appUserId) {
-      const existingByEmail = await this.restRequest<any[]>(
-        `app_users?email=eq.${encodeURIComponent(inv.email.toLowerCase())}&select=id,firebase_uid,status&limit=1`,
-        { preferServiceRole: true },
-      );
-      if (existingByEmail[0]) {
-        appUserId = existingByEmail[0].id;
-        await this.restRequest<any[]>(`app_users?id=eq.${encodeURIComponent(appUserId!)}`, {
-          method: 'PATCH',
-          preferServiceRole: true,
-          body: JSON.stringify({
-            firebase_uid: cleanUid,
-            display_name: resolvedDisplayName,
-            status: 'active',
-            last_seen_at: nowIso,
-            updated_at: nowIso,
-          }),
-        });
-      }
-    } else if (existingByUid[0]?.status !== 'active') {
-      await this.restRequest<any[]>(`app_users?id=eq.${encodeURIComponent(appUserId)}`, {
-        method: 'PATCH',
-        preferServiceRole: true,
-        body: JSON.stringify({ status: 'active', last_seen_at: nowIso, updated_at: nowIso }),
-      });
-    }
-
-    if (!appUserId) {
-      appUserId = randomUUID();
-      await this.restRequest<any[]>('app_users', {
-        method: 'POST',
-        preferServiceRole: true,
-        body: JSON.stringify({
-          id: appUserId,
-          firebase_uid: cleanUid,
-          email: inv.email.toLowerCase(),
-          display_name: resolvedDisplayName,
-          status: 'active',
-          last_seen_at: nowIso,
-        }),
-      });
-    }
-
-    const membershipId = randomUUID();
-    const upsertedMemberships = await this.restRequest<any[]>(
-      'memberships?on_conflict=tenant_id,app_user_id',
-      {
-        method: 'POST',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({
-          id: membershipId,
-          tenant_id: inv.tenant_id,
-          app_user_id: appUserId,
-          role_id: targetRole.id,
-          status: 'active',
-          updated_at: nowIso,
-        }),
-      },
-    );
-
-    await this.restRequest<any[]>(`team_invitations?id=eq.${encodeURIComponent(inv.id)}`, {
-      method: 'PATCH',
+    // The RPC locks the invitation and commits identity, membership, invitation
+    // state, and audit record in one PostgreSQL transaction. A failure rolls
+    // back all writes, leaving the invitation pending and reusable.
+    const rows = await this.restRequest<any[]>('rpc/radmux_accept_team_invitation', {
+      method: 'POST',
       preferServiceRole: true,
-      body: JSON.stringify({ accepted_by_user_id: appUserId, updated_at: nowIso }),
+      body: JSON.stringify({
+        p_token_hash: computeSha256Hex(token),
+        p_firebase_uid: firebaseUid,
+        p_email: email,
+        p_display_name: input.fullName?.trim() || '',
+      }),
     });
+    const result = rows[0]?.result_json;
+    const inv = result?.invitation;
+    const persistedMember = result?.member;
+    if (!inv?.id || !persistedMember?.id || !result?.tenant_slug) {
+      throw new V1AuthError(502, 'TEAM_INVITE_ACCEPTANCE_FAILED', 'پایگاه داده نتیجه معتبر برای پذیرش دعوت‌نامه برنگرداند.');
+    }
 
-    await this.recordAuditLog({
-      tenantId: inv.tenant_id,
-      actorType: 'user',
-      actorAppUserId: appUserId,
-      action: 'team.invitation.accepted',
-      resourceType: 'team_invitations',
-      resourceId: inv.id,
-      metadata: { roleName: inv.role_name, email: inv.email },
-    });
-
-    const branding = await this.resolvePublicTenantBranding({ tenantId: inv.tenant_id });
     const roleName = inv.role_name as SystemRoleName;
-
+    const acceptedAt = inv.accepted_at ?? new Date().toISOString();
     return {
       invitation: {
         id: inv.id,
@@ -10138,25 +10039,25 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         departmentFa: inv.department_fa ?? '',
         status: 'accepted',
         invitedByName: inv.invited_by_name ?? '',
-        acceptedByUserId: appUserId,
-        acceptedAt: nowIso,
+        acceptedByUserId: inv.accepted_by_user_id,
+        acceptedAt,
         expiresAt: inv.expires_at,
         createdAt: inv.created_at,
       },
       member: {
-        id: upsertedMemberships[0]?.id ?? membershipId,
-        tenantId: inv.tenant_id,
-        fullName: resolvedDisplayName,
-        email: inv.email,
+        id: persistedMember.id,
+        tenantId: persistedMember.tenant_id,
+        fullName: persistedMember.full_name,
+        email: persistedMember.email,
         roleName,
-        roleTitleFa: targetRole.description ?? roleName,
-        departmentFa: inv.department_fa ?? 'پشتیبانی و فروش',
+        roleTitleFa: persistedMember.role_title_fa ?? roleName,
+        departmentFa: persistedMember.department_fa ?? 'پشتیبانی و فروش',
         status: 'active',
         permissions: ROLE_PERMISSION_MATRIX[roleName] ?? ROLE_PERMISSION_MATRIX.viewer,
         activeConversations: 0,
-        lastActiveAt: nowIso,
+        lastActiveAt: acceptedAt,
       },
-      tenantSlug: branding.tenantSlug,
+      tenantSlug: result.tenant_slug,
     };
   }
 

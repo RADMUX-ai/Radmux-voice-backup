@@ -21,6 +21,13 @@ BEGIN
      OR has_function_privilege('anon', 'public.radmux_create_tenant_with_owner(uuid,text,text,text,uuid,text,integer,integer,integer,integer,jsonb)', 'EXECUTE') THEN
     RAISE EXCEPTION 'TEST_FAILURE: public/authenticated roles can execute tenant provisioning';
   END IF;
+  IF NOT has_function_privilege('service_role', 'public.radmux_accept_team_invitation(text,text,text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'TEST_FAILURE: service_role cannot execute atomic team invitation acceptance';
+  END IF;
+  IF has_function_privilege('authenticated', 'public.radmux_accept_team_invitation(text,text,text,text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.radmux_accept_team_invitation(text,text,text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'TEST_FAILURE: authenticated/anon can execute privileged invitation acceptance';
+  END IF;
   IF NOT has_function_privilege('service_role', 'public.radmux_get_tenant_usage(uuid,timestamp with time zone,timestamp with time zone)', 'EXECUTE') THEN
     RAISE EXCEPTION 'TEST_FAILURE: service_role cannot execute tenant usage aggregate';
   END IF;

@@ -27,6 +27,7 @@ const EXPECTED_MIGRATIONS = [
   '20261117000000_v1_multitenancy_invitations_channels_billing_privacy.sql',
   '20261117010000_v1_phase1_stabilization_and_rls_hardening.sql',
   '20261119000000_phase1_1_security_persistence_hardening.sql',
+  '20261119010000_atomic_team_invitation_acceptance.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -198,4 +199,17 @@ test('15. Phase 1.1 security migration encrypts webhook secrets, restricts verif
   assert.match(sql, /tenant.settings.manage/);
   assert.match(sql, /knowledge.manage/);
   assert.match(sql, /operations_manager/);
+});
+
+
+test('16. Atomic team invitation acceptance migration uses a service-only transactional RPC', () => {
+  const file = '20261119010000_atomic_team_invitation_acceptance.sql';
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.radmux_accept_team_invitation/i);
+  assert.match(sql, /FOR UPDATE/i);
+  assert.match(sql, /pg_advisory_xact_lock/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\\.radmux_accept_team_invitation/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_accept_team_invitation[\\s\\S]*TO service_role/i);
+  assert.match(sql, /ON CONFLICT \\(tenant_id, app_user_id\\)/i);
+  assert.match(sql, /team\\.invitation\\.accepted/i);
 });
