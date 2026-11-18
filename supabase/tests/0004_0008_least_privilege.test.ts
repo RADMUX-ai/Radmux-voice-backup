@@ -27,6 +27,7 @@ const EXPECTED_MIGRATIONS = [
   '20261117000000_v1_multitenancy_invitations_channels_billing_privacy.sql',
   '20261117010000_v1_phase1_stabilization_and_rls_hardening.sql',
   '20261118000000_phase1_1_security_integrity.sql',
+  '20261118010000_membership_role_hierarchy_guard.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -216,4 +217,27 @@ test('15. Phase 1.1 migration isolates encrypted webhook secrets, verifies domai
   assert.match(sqlTest, /has_table_privilege/);
   assert.match(sqlTest, /has_function_privilege/);
   assert.match(sqlTest, /permission matrix differ/i);
+});
+
+
+test('16. Phase 1.1 membership role hierarchy is enforced at the PostgreSQL table boundary', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[15]), 'utf8');
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.enforce_membership_role_hierarchy/i);
+  assert.match(sql, /trg_membership_role_hierarchy_guard/i);
+  assert.match(sql, /private\\.current_app_user_id\\(\\)/i);
+  assert.match(sql, /MEMBERSHIP_ROLE_ASSIGNMENT_FORBIDDEN/i);
+  assert.match(sql, /v_jwt_role = 'service_role'/i);
+  assert.match(sql.trim(), /COMMIT;\\s*$/i);
+});
+
+test('17. Membership role hierarchy SQL test covers direct INSERT, UPDATE escalation, and owner delegation', () => {
+  const sql = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/tests/0012_membership_role_hierarchy_rls_test.sql'),
+    'utf8',
+  );
+  assert.match(sql.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
+  assert.match(sql.trim(), /ROLLBACK;\\s*$/i);
+  assert.match(sql, /direct membership INSERT/i);
+  assert.match(sql, /direct membership UPDATE/i);
+  assert.match(sql, /tenant_owner could not assign tenant_admin/i);
 });
