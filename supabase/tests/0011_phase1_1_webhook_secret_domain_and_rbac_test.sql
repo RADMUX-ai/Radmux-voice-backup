@@ -8,7 +8,7 @@ SET LOCAL ROLE service_role;
 
 DO $test$
 DECLARE
-  v_tenant_id UUID;
+  v_tenant_id UUID := gen_random_uuid();
   v_endpoint_id UUID := gen_random_uuid();
   v_secret TEXT := 'v1.test.encrypted-secret-material';
   v_loaded_secret TEXT;
@@ -65,15 +65,14 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: unique verified-domain index is missing';
   END IF;
 
-  SELECT t.id INTO v_tenant_id
-  FROM public.tenants t
-  WHERE t.status = 'active'
-  ORDER BY t.created_at
-  LIMIT 1;
-
-  IF v_tenant_id IS NULL THEN
-    RAISE EXCEPTION 'TEST_FAILURE: no active tenant available for transactional fixture';
-  END IF;
+  -- Create an isolated source Tenant so the test never depends on pre-seeded tenant rows.
+  INSERT INTO public.tenants (id, name, slug, status)
+  VALUES (
+    v_tenant_id,
+    'Phase 1.1 Source Tenant',
+    'p11-source-' || replace(gen_random_uuid()::text, '-', ''),
+    'active'
+  );
 
   SELECT count(*) INTO v_role_count
   FROM public.roles
