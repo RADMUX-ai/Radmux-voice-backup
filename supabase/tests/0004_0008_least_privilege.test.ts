@@ -190,8 +190,12 @@ test('15. Phase 1.1 security migration encrypts webhook secrets, restricts verif
   assert.match(sql, /secret_rotation_required/i);
   assert.match(sql, /tenants_verified_primary_domain_unique_idx/i);
   assert.match(sql, /radmux_get_tenant_usage/i);
+  assert.ok(sql.includes('radmux_create_tenant_with_owner'));
+  assert.ok(sql.includes('CREATE OR REPLACE FUNCTION public.bootstrap_new_tenant_defaults'));
   assert.match(sql, /REVOKE ALL ON FUNCTION public\\.radmux_get_tenant_usage/i);
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_get_tenant_usage[\\s\\S]*TO service_role/i);
   assert.match(sql, /sales_manager/);
+  assert.match(sql, /tenant.settings.manage/);
+  assert.match(sql, /knowledge.manage/);
   assert.match(sql, /operations_manager/);
 });
