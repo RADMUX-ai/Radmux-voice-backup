@@ -4940,6 +4940,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TenantSummaryDto> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    if (caller.roleName !== 'tenant_owner') {
+      throw new V1AuthError(403, 'TENANT_OWNER_REQUIRED', 'فقط مالک مستأجر می‌تواند فضای کاری جدید ایجاد کند.');
+    }
     const cleanName = (input.name ?? '').trim();
     const cleanSlug = (input.slug ?? '')
       .trim()
@@ -9795,6 +9798,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TenantSummaryDto> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    if (caller.roleName !== 'tenant_owner') {
+      throw new V1AuthError(403, 'TENANT_OWNER_REQUIRED', 'فقط مالک مستأجر می‌تواند فضای کاری جدید ایجاد کند.');
+    }
+    if (!isUuidString(caller.appUserId)) {
+      throw new V1AuthError(403, 'PERSISTENT_OWNER_IDENTITY_REQUIRED', 'برای ایجاد مستأجر جدید، هویت مالک باید در PostgreSQL ثبت شده باشد.');
+    }
+
     const cleanName = (input.name ?? '').trim();
     const cleanSlug = (input.slug ?? '')
       .trim()
@@ -9802,142 +9812,52 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       .replace(/[^a-z0-9-]/g, '-')
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '');
-    if (!cleanName || cleanSlug.length < 3) {
-      throw new V1AuthError(400, 'INVALID_TENANT_INPUT', 'نام مستأجر و شناسه یکتا الزامی است.');
+    if (!cleanName || cleanSlug.length < 3 || cleanSlug.length > 100 ||
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleanSlug)) {
+      throw new V1AuthError(400, 'INVALID_TENANT_INPUT', 'نام مستأجر و شناسه یکتای معتبر الزامی است.');
     }
 
-    const newTenantId = randomUUID();
-    const nowIso = new Date().toISOString();
-    const primaryDomain = input.primaryDomain?.trim().toLowerCase() || `${cleanSlug}.radmux.ir`;
     const planCode = input.planCode ?? 'growth';
-    const cat = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
+    if (!PLAN_CATALOG[planCode]) {
+      throw new V1AuthError(400, 'INVALID_TENANT_PLAN', 'پلن انتخاب‌شده معتبر نیست.');
+    }
+    const primaryDomain = input.primaryDomain?.trim().toLowerCase() || `${cleanSlug}.radmux.ir`;
 
-    // 1. Insert tenant (DB trigger `trg_tenants_bootstrap_defaults` seeds tenant_settings, 9 system roles & tenant_subscriptions)
-    await this.restRequest<any[]>('tenants', {
+    // All database writes, trigger execution, owner membership and audit logging
+    // happen within one PostgreSQL transaction inside this service-role-only RPC.
+    const provisioned = await this.restRequest<any>('rpc/provision_tenant_with_owner', {
       method: 'POST',
       preferServiceRole: true,
       body: JSON.stringify({
-        id: newTenantId,
-        name: cleanName,
-        slug: cleanSlug,
-        status: 'active',
-        primary_domain: primaryDomain,
+        p_source_tenant_id: caller.tenantId,
+        p_actor_app_user_id: caller.appUserId,
+        p_name: cleanName,
+        p_slug: cleanSlug,
+        p_primary_domain: primaryDomain,
+        p_support_phone: input.supportPhone?.trim() || '',
+        p_support_email: input.supportEmail?.trim().toLowerCase() || '',
+        p_working_hours_fa: input.workingHoursFa?.trim() || '',
+        p_plan_code: planCode,
       }),
     });
-
-    // 2. Patch triggered tenant_settings (upsert fallback if running against mocked PostgREST without trigger)
-    const brandSettingsJson = {
-      displayNameFa: cleanName,
-      legalNameFa: cleanName,
-      supportPhone: input.supportPhone?.trim() || '',
-      supportEmail: input.supportEmail?.trim() || '',
-      workingHoursFa: input.workingHoursFa?.trim() || '',
-      primaryDomain,
-    };
-    const patchedSettings = await this.restRequest<any[]>(
-      `tenant_settings?tenant_id=eq.${newTenantId}`,
-      {
-        method: 'PATCH',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'return=representation' },
-        body: JSON.stringify({
-          settings_json: brandSettingsJson,
-          updated_at: nowIso,
-        }),
-      },
-    );
-    if (!patchedSettings[0]) {
-      await this.restRequest<any[]>('tenant_settings', {
-        method: 'POST',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({
-          tenant_id: newTenantId,
-          locale: 'fa-IR',
-          timezone: 'Asia/Tehran',
-          settings_json: brandSettingsJson,
-        }),
-      });
+    const row = Array.isArray(provisioned) ? provisioned[0] : provisioned;
+    if (!row?.id || !row?.slug) {
+      throw new V1AuthError(502, 'TENANT_PROVISIONING_FAILED', 'پاسخ تراکنش ایجاد مستأجر معتبر نیست.');
     }
-
-    // 3. Upsert subscription tier for the chosen plan
-    await this.restRequest<any[]>('tenant_subscriptions?on_conflict=tenant_id', {
-      method: 'POST',
-      preferServiceRole: true,
-      extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-      body: JSON.stringify({
-        tenant_id: newTenantId,
-        plan_code: planCode,
-        billing_cycle: 'monthly',
-        status: 'active',
-        ai_runs_limit: cat.monthlyMessagesQuota,
-        voice_minutes_limit: cat.voiceMinutesQuota,
-        knowledge_docs_limit: cat.knowledgeDocsQuota,
-        seats_limit: cat.seatsQuota,
-        updated_at: nowIso,
-      }),
-    });
-
-    // 4. Resolve trigger-bootstrapped tenant_owner role (or create only if missing in mock)
-    const existingRoles = await this.restRequest<any[]>(
-      `roles?tenant_id=eq.${newTenantId}&name=eq.tenant_owner&select=id&limit=1`,
-      { preferServiceRole: true },
-    );
-    let ownerRoleId = existingRoles[0]?.id as string | undefined;
-    if (!ownerRoleId) {
-      ownerRoleId = randomUUID();
-      await this.restRequest<any[]>('roles', {
-        method: 'POST',
-        preferServiceRole: true,
-        body: JSON.stringify({
-          id: ownerRoleId,
-          tenant_id: newTenantId,
-          name: 'tenant_owner',
-          description: 'مالک مستأجر',
-          is_system: true,
-        }),
-      });
-    }
-
-    if (isUuidString(caller.appUserId)) {
-      await this.restRequest<any[]>('memberships?on_conflict=tenant_id,app_user_id', {
-        method: 'POST',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({
-          id: randomUUID(),
-          tenant_id: newTenantId,
-          app_user_id: caller.appUserId,
-          role_id: ownerRoleId,
-          status: 'active',
-        }),
-      });
-    }
-
-    await this.recordAuditLog({
-      tenantId: newTenantId,
-      actorType: 'user',
-      actorAppUserId: caller.appUserId,
-      action: 'tenant.provisioned',
-      resourceType: 'tenants',
-      resourceId: newTenantId,
-      metadata: { slug: cleanSlug, planCode },
-    });
-
     return {
-      id: newTenantId,
-      name: cleanName,
-      slug: cleanSlug,
-      status: 'active',
-      planId: planCode,
-      primaryDomain,
-      domainVerifiedAt: null,
-      displayNameFa: cleanName,
-      supportPhone: input.supportPhone?.trim() || '',
-      supportEmail: input.supportEmail?.trim() || '',
-      workingHoursFa: input.workingHoursFa?.trim() || '',
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      id: String(row.id),
+      name: String(row.name ?? cleanName),
+      slug: String(row.slug),
+      status: row.status,
+      planId: row.planId ?? planCode,
+      primaryDomain: row.primaryDomain ?? primaryDomain,
+      domainVerifiedAt: row.domainVerifiedAt ?? null,
+      displayNameFa: row.displayNameFa ?? cleanName,
+      supportPhone: row.supportPhone ?? input.supportPhone?.trim() ?? '',
+      supportEmail: row.supportEmail ?? input.supportEmail?.trim().toLowerCase() ?? '',
+      workingHoursFa: row.workingHoursFa ?? input.workingHoursFa?.trim() ?? '',
+      createdAt: row.createdAt ?? new Date().toISOString(),
+      updatedAt: row.updatedAt ?? new Date().toISOString(),
     };
   }
 
