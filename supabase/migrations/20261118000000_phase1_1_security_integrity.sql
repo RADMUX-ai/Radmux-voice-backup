@@ -101,6 +101,89 @@ GRANT EXECUTE ON FUNCTION public.store_webhook_endpoint_secret(UUID, UUID, TEXT)
 GRANT EXECUTE ON FUNCTION public.get_webhook_endpoint_secret(UUID, UUID) TO service_role;
 
 -- ----------------------------------------------------------------------------
+-- 2. Enforce Invitation Role Hierarchy at the Database Boundary
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.enforce_team_invitation_role_assignment()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+  v_inviter_role_name TEXT;
+  v_role_allowed BOOLEAN := false;
+BEGIN
+  -- Status/acceptance bookkeeping must not re-evaluate the original issuer.
+  IF TG_OP = 'UPDATE'
+     AND NEW.tenant_id IS NOT DISTINCT FROM OLD.tenant_id
+     AND NEW.role_name IS NOT DISTINCT FROM OLD.role_name
+     AND NEW.invited_by_user_id IS NOT DISTINCT FROM OLD.invited_by_user_id THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.role_name NOT IN (
+    'tenant_owner', 'tenant_admin', 'sales_manager', 'operations_manager',
+    'support_agent', 'sales_agent', 'ai_supervisor', 'marketer', 'viewer'
+  ) THEN
+    RAISE EXCEPTION 'TEAM_INVITE_ROLE_INVALID' USING ERRCODE = '22023';
+  END IF;
+
+  IF NEW.invited_by_user_id IS NULL THEN
+    RAISE EXCEPTION 'TEAM_INVITE_ISSUER_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT r.name INTO v_inviter_role_name
+  FROM public.memberships m
+  JOIN public.roles r
+    ON r.id = m.role_id
+   AND r.tenant_id = m.tenant_id
+  JOIN public.app_users u
+    ON u.id = m.app_user_id
+  WHERE m.tenant_id = NEW.tenant_id
+    AND m.app_user_id = NEW.invited_by_user_id
+    AND m.status = 'active'
+    AND u.status = 'active'
+  LIMIT 1;
+
+  v_role_allowed :=
+    v_inviter_role_name = 'tenant_owner'
+    OR (
+      v_inviter_role_name = 'tenant_admin'
+      AND NEW.role_name IN (
+        'sales_manager', 'operations_manager', 'support_agent',
+        'sales_agent', 'ai_supervisor', 'marketer', 'viewer'
+      )
+    )
+    OR (
+      v_inviter_role_name = 'sales_manager'
+      AND NEW.role_name IN ('sales_agent', 'marketer', 'viewer')
+    )
+    OR (
+      v_inviter_role_name = 'operations_manager'
+      AND NEW.role_name IN ('support_agent', 'viewer')
+    );
+
+  IF NOT COALESCE(v_role_allowed, false) THEN
+    RAISE EXCEPTION 'TEAM_INVITE_ROLE_ASSIGNMENT_FORBIDDEN'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$function$;
+
+ALTER FUNCTION public.enforce_team_invitation_role_assignment() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.enforce_team_invitation_role_assignment()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trg_team_invitation_role_assignment ON public.team_invitations;
+CREATE TRIGGER trg_team_invitation_role_assignment
+  BEFORE INSERT OR UPDATE OF tenant_id, role_name, invited_by_user_id
+  ON public.team_invitations
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_team_invitation_role_assignment();
+
+-- ----------------------------------------------------------------------------
 -- 2. Unique Verified Primary Domains
 -- ----------------------------------------------------------------------------
 DO $function$
@@ -457,6 +540,8 @@ DECLARE
   v_name TEXT;
   v_tenant_slug TEXT;
   v_permissions JSONB;
+  v_inviter_role_name TEXT;
+  v_invite_role_allowed BOOLEAN := false;
 BEGIN
   IF p_token_hash IS NULL OR btrim(p_token_hash) = ''
      OR v_uid = '' OR v_email = '' OR position('@' in v_email) < 2 THEN
@@ -485,6 +570,42 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'TEAM_INVITE_ROLE_NOT_FOUND' USING ERRCODE = '23514';
+  END IF;
+
+  SELECT r.name INTO v_inviter_role_name
+  FROM public.memberships m
+  JOIN public.roles r
+    ON r.id = m.role_id
+   AND r.tenant_id = m.tenant_id
+  JOIN public.app_users u
+    ON u.id = m.app_user_id
+  WHERE m.tenant_id = v_inv.tenant_id
+    AND m.app_user_id = v_inv.invited_by_user_id
+    AND m.status = 'active'
+    AND u.status = 'active'
+  LIMIT 1;
+
+  v_invite_role_allowed :=
+    v_inviter_role_name = 'tenant_owner'
+    OR (
+      v_inviter_role_name = 'tenant_admin'
+      AND v_inv.role_name IN (
+        'sales_manager', 'operations_manager', 'support_agent',
+        'sales_agent', 'ai_supervisor', 'marketer', 'viewer'
+      )
+    )
+    OR (
+      v_inviter_role_name = 'sales_manager'
+      AND v_inv.role_name IN ('sales_agent', 'marketer', 'viewer')
+    )
+    OR (
+      v_inviter_role_name = 'operations_manager'
+      AND v_inv.role_name IN ('support_agent', 'viewer')
+    );
+
+  IF NOT COALESCE(v_invite_role_allowed, false) THEN
+    RAISE EXCEPTION 'TEAM_INVITE_ROLE_ASSIGNMENT_FORBIDDEN'
+      USING ERRCODE = '42501';
   END IF;
 
   v_name := COALESCE(NULLIF(btrim(p_full_name), ''), NULLIF(btrim(v_inv.full_name), ''), 'همکار جدید');
