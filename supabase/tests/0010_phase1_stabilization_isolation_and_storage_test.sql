@@ -164,12 +164,13 @@ BEGIN
     v_tenant_a, v_notif_a1, 'in_app', 'a1@customer.test', 'sent'
   );
 
+  -- Voice channel is derived from the linked conversation; voice_sessions has no channel column.
   INSERT INTO public.voice_sessions (
-    tenant_id, customer_id, portal_account_id, firebase_uid, customer_name, channel, status, connection_mode, implementation_status
+    tenant_id, customer_id, portal_account_id, firebase_uid, customer_name, status, connection_mode, implementation_status
   )
   VALUES
-    (v_tenant_a, v_cust_a1, v_portal_a1, 'fb_p1_cust_a1', 'Customer A1 Secret', 'voice_live', 'active', 'live_webrtc', 'PARTIAL'),
-    (v_tenant_a, v_cust_a2, v_portal_a2, 'fb_p1_cust_a2', 'Customer A2 Secret', 'voice_live', 'active', 'live_webrtc', 'PARTIAL');
+    (v_tenant_a, v_cust_a1, v_portal_a1, 'fb_p1_cust_a1', 'Customer A1 Secret', 'active', 'live_webrtc', 'PARTIAL'),
+    (v_tenant_a, v_cust_a2, v_portal_a2, 'fb_p1_cust_a2', 'Customer A2 Secret', 'active', 'live_webrtc', 'PARTIAL');
 
   INSERT INTO public.customer_claim_invitations (
     tenant_id, customer_id, claim_token_hash, invited_email, expires_at, created_by_user_id
