@@ -322,28 +322,48 @@ async function resolveRequestedPortalTenantId(
     parsedUrl.searchParams.get('tenantSlug')?.trim() ||
     undefined;
   const tenantIdQuery = parsedUrl.searchParams.get('tenantId')?.trim() || undefined;
+  const requestedTenantId = requestedTenantHeader || tenantIdQuery;
+  const requestedSlug = requestedSlugHeader || slugQuery;
 
-  if (requestedTenantHeader || requestedSlugHeader || slugQuery || tenantIdQuery) {
+  if (requestedTenantId && requestedSlug) {
+    const [byId, bySlug] = await Promise.all([
+      repo.resolvePublicTenantBranding({ tenantId: requestedTenantId }),
+      repo.resolvePublicTenantBranding({ slug: requestedSlug }),
+    ]);
+    if (byId.tenantId !== bySlug.tenantId) {
+      throw new V1AuthError(
+        403,
+        'TENANT_CONTEXT_MISMATCH',
+        'شناسه و شناسه متنی مستأجر به دو فضای کاری متفاوت اشاره می‌کنند.',
+      );
+    }
+    return byId.tenantId;
+  }
+
+  if (requestedTenantId || requestedSlug) {
     const branding = await repo.resolvePublicTenantBranding({
-      tenantId: requestedTenantHeader || tenantIdQuery,
-      slug: requestedSlugHeader || slugQuery,
+      tenantId: requestedTenantId,
+      slug: requestedSlug,
     });
     return branding.tenantId;
   }
+
   if (repo instanceof SupabaseV1DomainRepository) {
     const hostHeader = readHeader(req.headers, 'x-forwarded-host') ?? readHeader(req.headers, 'host');
     const cleanHost = hostHeader ? normalizeOriginHostname(hostHeader) : '';
     if (cleanHost && cleanHost !== 'localhost' && cleanHost !== '127.0.0.1') {
-      try {
-        const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
-        return domainBranding.tenantId;
-      } catch {
-        // Fallback to first active tenant in PostgreSQL
-      }
+      // Production tenant resolution is permitted only through an explicitly verified domain.
+      const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
+      return domainBranding.tenantId;
     }
-    const branding = await repo.resolvePublicTenantBranding({});
-    return branding.tenantId;
+    throw new V1AuthError(
+      404,
+      'TENANT_RESOLUTION_REQUIRED',
+      'برای ورود به پرتال مشتری، شناسه مستأجر یا دامنه تأییدشده لازم است.',
+    );
   }
+
+  // The in-memory adapter is available only through the explicitly enabled non-production sandbox.
   return DEFAULT_SANDBOX_TENANT_ID;
 }
 
@@ -908,8 +928,17 @@ export async function evaluateV1ApiRequest(
           const verifyFn = deps.verifyToken ?? verifyFirebaseIdToken;
           try {
             const claims = await verifyFn(bearerToken, { env });
+            const verifiedEmail =
+              typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+            if (claims.email_verified !== true || !verifiedEmail) {
+              throw new V1AuthError(
+                403,
+                'EMAIL_NOT_VERIFIED',
+                'برای پذیرش دعوت‌نامه، ایمیل حساب Firebase باید تأیید شده باشد.',
+              );
+            }
             firebaseUid = claims.sub;
-            email = claims.email ?? String(body.email ?? '');
+            email = verifiedEmail;
             fullName = fullName || claims.name || '';
           } catch (err) {
             if (err instanceof FirebaseAuthConfigError) {
