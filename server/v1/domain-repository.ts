@@ -10761,13 +10761,42 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         target_url: targetUrl.toString(),
         events: [...input.subscribedEvents],
         signing_secret_hash: computeSha256Hex(signingSecret),
-        signing_secret_ciphertext: signingSecretCiphertext,
         secret_preview: preview,
         is_active: true,
         created_at: nowIso,
         updated_at: nowIso,
       }),
     });
+    try {
+      // The encrypted secret lives in a separate service-role-only table and is never exposed
+      // through the ordinary webhook endpoint SELECT projection.
+      await this.restRequest<any[]>('webhook_endpoint_secrets', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          webhook_endpoint_id: id,
+          tenant_id: caller.tenantId,
+          secret_ciphertext: signingSecretCiphertext,
+          created_at: nowIso,
+          updated_at: nowIso,
+        }),
+      });
+    } catch {
+      // Compensate by disabling the endpoint if its secret could not be durably stored.
+      await this.restRequest<any[]>(
+        `webhook_endpoints?id=eq.${encodeURIComponent(id)}&tenant_id=eq.${caller.tenantId}`,
+        {
+          method: 'PATCH',
+          preferServiceRole: true,
+          body: JSON.stringify({ is_active: false, updated_at: new Date().toISOString() }),
+        },
+      ).catch(() => undefined);
+      throw new V1AuthError(
+        503,
+        'WEBHOOK_SECRET_PERSISTENCE_FAILED',
+        'Secret رمزنگاری‌شده Webhook ذخیره نشد؛ Endpoint غیرفعال شد.',
+      );
+    }
     return {
       endpoint: {
         id,
@@ -10862,7 +10891,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const requestId = `req-${Date.now().toString(36)}`;
     const deliveredAt = new Date().toISOString();
     const payload = JSON.stringify({ id: requestId, eventType, tenantId: caller.tenantId, deliveredAt });
-    const webhookSecret = decryptWebhookSecret(ep.signing_secret_ciphertext, this.env);
+    const secretRows = await this.restRequest<any[]>(
+      `webhook_endpoint_secrets?webhook_endpoint_id=eq.${encodeURIComponent(ep.id)}&tenant_id=eq.${caller.tenantId}&select=secret_ciphertext&limit=1`,
+      { preferServiceRole: true },
+    );
+    const webhookSecret = decryptWebhookSecret(secretRows[0]?.secret_ciphertext, this.env);
     const sig = createHmac('sha256', webhookSecret).update(payload).digest('hex');
     const signatureHeader = `t=${Math.floor(Date.now() / 1000)},v1=${sig}`;
 
