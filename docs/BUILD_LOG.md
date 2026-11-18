@@ -404,3 +404,17 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
 - **Verification & CI Alignment:**
   - Added `supabase/tests/0010_phase1_stabilization_isolation_and_storage_test.sql`, expanded `supabase/tests/0004_0008_least_privilege.test.ts` (14 migrations) and `server/v1/supabase-repository.test.ts`, updated `.github/workflows/u0-2-remediation.yml` to run `0010` SQL tests and all 23 TypeScript test suites, and added `docs/PHASE_0_1_PERSISTENCE_AUDIT.md`.
   - Local environment remains without `.git` metadata, local Docker/PG17/Supabase CLI, and live cloud credentials; SQL PG17 replay & live cloud verification remain `BLOCKED` locally and execute in GitHub Actions / owner-provisioned environments.
+
+---
+
+## Entry 023 — Live V1 Supabase Deployment, RBAC Closure & Readiness Evidence Gate (2026-11-19)
+
+- **Repository:** `RADMUX-ai/Radmux-voice-backup`, branch `main`.
+- **Live database:** `radmux-platform` / `elsnfkftiyxutdcsswee` / PostgreSQL 17.11.0.018. Nine repository V1 migrations were applied sequentially after a full transaction/rollback preflight. Exact local-to-remote migration history timestamp mismatch is documented in `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`; no raw SQL was used to modify Supabase's migration history table.
+- **Live schema evidence:** 41/41 public tables with RLS enabled; private `knowledge-documents` and `portal-attachments` buckets; pgvector 0.8.2; one tenant subscription; zero users, memberships, customers, conversations and tickets. No application seed/PII fixtures were left behind.
+- **Live SQL regression:** `0010_phase1_stabilization_isolation_and_storage_test.sql`, `0011_phase1_1_security_hardening.sql`, `0012_atomic_team_invitation_acceptance.sql`, and `0013_customer_deletion_outbox.sql` executed on the live project and completed without PostgreSQL exceptions; each test is transaction/rollback scoped.
+- **Advisor scan:** Security 0; Health 0. Performance reports INFO unindexed-FK and unused-index observations; prioritize after real workload/query plans.
+- **Backend commits:** `9fad08cb54aab38ffd73b15eb6c855e934f1e47e` enforces the role-assignment ceiling in legacy membership create/update APIs; `d4b7d9ea5bce01a9ee5f48fc74cc9c88eee86955` adds regression coverage. `e489e4a0bd246f849e5607887d559e1d6911c155` makes Product Health require explicit trusted live evidence; `2f70a7b255b42ad1a9c18d0e4c65331d08711400` adds tests; `7ecf0eb3bd2311a5774fc09a5df223102e81ceb8` adds the tests to CI.
+- **Verification status:** the SQL suites have live DB evidence. The latest GitHub Actions status/test result could not be retrieved through the available workflow-status connector; newly added Bun/TypeScript tests are NOT yet claimed as passing.
+- **Still blocked:** privacy deletion worker (outbox only), concurrency-safe quota reservations, live Firebase/service-account bootstrap + first owner, real Gemini Live bidirectional transport, real operational channel delivery, and Preview/Production deployment. Do not report the system as production-ready.
+- **Deployment/safety:** no Vercel deploy or unpause; no Firebase secrets accessed; no changes to package.json/bun.lock; ADR-0002 preserved.
