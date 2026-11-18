@@ -26,6 +26,7 @@ const EXPECTED_MIGRATIONS = [
   '20261116000000_v1_voice_ownership_and_customer_claim_security.sql',
   '20261117000000_v1_multitenancy_invitations_channels_billing_privacy.sql',
   '20261117010000_v1_phase1_stabilization_and_rls_hardening.sql',
+  '20261118000000_phase1_1_security_integrity.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -183,3 +184,29 @@ test('14. Phase 1 isolation and storage SQL regression test suite is transaction
   assert.match(sql, /storage\.objects|pg_policies/);
 });
 
+
+test('15. Phase 1.1 migration isolates encrypted webhook secrets, verifies domains, and reconciles canonical RBAC', () => {
+  const sql = fs.readFileSync(
+    path.join(MIGRATION_DIR, '20261118000000_phase1_1_security_integrity.sql'),
+    'utf8',
+  );
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\\.webhook_endpoint_secrets/i);
+  assert.match(sql, /ENABLE ROW LEVEL SECURITY/i);
+  assert.match(sql, /FORCE ROW LEVEL SECURITY/i);
+  assert.match(sql, /REVOKE ALL ON TABLE public\\.webhook_endpoint_secrets FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.store_webhook_endpoint_secret/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.get_webhook_endpoint_secret/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.get_webhook_endpoint_secret\\(UUID, UUID\\) TO service_role/i);
+  assert.match(sql, /uq_tenants_active_verified_primary_domain/i);
+  assert.match(sql, /private\\.reconcile_tenant_system_role_permissions/i);
+  assert.match(sql, /trg_tenants_role_permissions_reconcile/i);
+
+  const sqlTest = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/tests/0011_phase1_1_webhook_secret_domain_and_rbac_test.sql'),
+    'utf8',
+  );
+  assert.match(sqlTest.trim(), /ROLLBACK;\\s*$/i);
+  assert.match(sqlTest, /has_table_privilege/);
+  assert.match(sqlTest, /has_function_privilege/);
+  assert.match(sqlTest, /permission matrix differ/i);
+});
