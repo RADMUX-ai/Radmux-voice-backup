@@ -336,9 +336,13 @@ async function resolveRequestedPortalTenantId(
     const hostHeader = readHeader(req.headers, 'x-forwarded-host') ?? readHeader(req.headers, 'host');
     const cleanHost = hostHeader ? normalizeOriginHostname(hostHeader.split(',')[0].trim()) : '';
     if (cleanHost && cleanHost !== 'localhost' && cleanHost !== '127.0.0.1') {
-      // A failed or unverified domain must fail closed. Never select an arbitrary tenant.
-      const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
-      return domainBranding.tenantId;
+      try {
+        const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
+        return domainBranding.tenantId;
+      } catch (err) {
+        if ((err as { errorCode?: string })?.errorCode !== 'TENANT_NOT_FOUND') throw err;
+        // Continue only to a deliberately configured RADMUX_DEFAULT_TENANT_ID below.
+      }
     }
 
     const configuredDefaultTenantId = (env.RADMUX_DEFAULT_TENANT_ID ?? '').trim();
