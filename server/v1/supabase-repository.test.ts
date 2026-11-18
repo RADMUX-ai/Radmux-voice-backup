@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createCipheriv } from 'node:crypto';
 import { SupabaseV1DomainRepository } from './domain-repository';
 import { ROLE_PERMISSION_MATRIX } from './domain-repository';
 import type { V1CallerContext } from './types';
@@ -183,6 +184,7 @@ test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable
       SUPABASE_URL: 'https://mock-project.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
       SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+      RADMUX_WEBHOOK_ENCRYPTION_KEY: webhookEncryptionKey.toString('base64url'),
     },
     fetchImpl: mockFetch,
     modelAdapter: {
@@ -240,6 +242,20 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   const reqId = '00000000-0000-4000-8000-000000000501';
   const epId = '00000000-0000-4000-8000-000000000601';
   const invId = '00000000-0000-4000-8000-000000000701';
+  const webhookEncryptionKey = Buffer.alloc(32, 0x42);
+  const webhookSecret = 'whsec_test_original_secret_material';
+  const webhookIv = Buffer.alloc(12, 0x24);
+  const webhookCipher = createCipheriv('aes-256-gcm', webhookEncryptionKey, webhookIv);
+  const webhookCiphertext = Buffer.concat([
+    webhookCipher.update(webhookSecret, 'utf8'),
+    webhookCipher.final(),
+  ]);
+  const encryptedWebhookSecret = [
+    'v1',
+    webhookIv.toString('base64url'),
+    webhookCipher.getAuthTag().toString('base64url'),
+    webhookCiphertext.toString('base64url'),
+  ].join('.');
   let inviteClaimed = false;
 
   const mockFetch: typeof fetch = async (input, init) => {
@@ -255,6 +271,9 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
     }
     calls.push({ url, method, body: parsedBody });
 
+    if (url.endsWith('/rest/v1/rpc/get_webhook_endpoint_secret') && method === 'POST') {
+      return new Response(JSON.stringify(encryptedWebhookSecret), { status: 200 });
+    }
     if (url === 'https://webhook.example.test/hook') {
       return new Response('accepted', { status: 202 });
     }
@@ -391,7 +410,7 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
             knowledge_docs_limit: 25,
             seats_limit: 5,
             current_period_start: nowIso,
-            current_period_end: nowIso,
+            current_period_end: '2099-01-01T00:00:00.000Z',
             updated_at: nowIso,
           },
         ]),
@@ -459,6 +478,9 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
 
   const delivery = await repo.testDispatchWebhook(caller, epId);
   assert.equal(delivery.statusCode, 202);
+  const secretRpc = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/rpc/get_webhook_endpoint_secret'));
+  assert.equal(secretRpc?.body?.p_webhook_endpoint_id, epId);
+  assert.equal(delivery.success, true);
   const logPost = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/webhook_delivery_logs'));
   assert.equal(logPost?.body?.webhook_endpoint_id, epId);
   assert.equal(logPost?.body?.http_status, 202);
