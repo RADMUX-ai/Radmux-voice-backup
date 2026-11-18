@@ -5766,6 +5766,129 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
   }
 
+  private async recordAuditLog(params: {
+    readonly tenantId: string;
+    readonly actorType: 'user' | 'system' | 'service' | 'ai_agent';
+    readonly actorAppUserId?: string | null;
+    readonly action: string;
+    readonly resourceType: string;
+    readonly resourceId?: string | null;
+    readonly metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    await this.restRequest<any[]>('audit_logs', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id: randomUUID(),
+        tenant_id: params.tenantId,
+        actor_type: params.actorType,
+        actor_id: params.actorAppUserId && isUuidString(params.actorAppUserId) ? params.actorAppUserId : null,
+        action: params.action,
+        resource_type: params.resourceType,
+        resource_id: params.resourceId ?? null,
+        metadata_redacted: params.metadata ?? {},
+      }),
+    });
+  }
+
+  private async recordNotification(params: {
+    readonly tenantId: string;
+    readonly recipientScope: 'operator' | 'customer';
+    readonly recipientAppUserId?: string | null;
+    readonly recipientCustomerId?: string | null;
+    readonly category:
+      | 'handoff'
+      | 'human_reply'
+      | 'conversation_reply'
+      | 'ticket_update'
+      | 'knowledge_review'
+      | 'security'
+      | 'system';
+    readonly severity: 'info' | 'warning' | 'urgent' | 'success';
+    readonly title: string;
+    readonly body: string;
+    readonly referenceType?: string | null;
+    readonly referenceId?: string | null;
+  }): Promise<void> {
+    await this.restRequest<any[]>('notifications', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        id: randomUUID(),
+        tenant_id: params.tenantId,
+        recipient_scope: params.recipientScope,
+        recipient_app_user_id:
+          params.recipientAppUserId && isUuidString(params.recipientAppUserId)
+            ? params.recipientAppUserId
+            : null,
+        recipient_customer_id:
+          params.recipientCustomerId && isUuidString(params.recipientCustomerId)
+            ? params.recipientCustomerId
+            : null,
+        category: params.category,
+        severity: params.severity,
+        title: params.title,
+        body: params.body,
+        reference_type: params.referenceType ?? null,
+        reference_id: params.referenceId ?? null,
+        is_read: false,
+      }),
+    });
+  }
+
+  private async enforceQuotaIfConfigured(
+    caller: V1CallerContext,
+    metric: 'messages' | 'knowledge_docs' | 'seats',
+  ): Promise<void> {
+    const subRows = await this.restRequest<any[]>(
+      `tenant_subscriptions?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
+      { preferServiceRole: true },
+    );
+    const sub = subRows[0];
+    if (!sub) return;
+
+    if (metric === 'messages') {
+      const limit = Number(sub.ai_runs_limit ?? PLAN_CATALOG.growth.monthlyMessagesQuota);
+      const msgs = await this.restRequest<any[]>(
+        `messages?tenant_id=eq.${caller.tenantId}&select=id`,
+        { preferServiceRole: true },
+      );
+      if (msgs.length >= limit) {
+        throw new V1AuthError(
+          402,
+          'QUOTA_EXCEEDED',
+          'سقف سهمیه ماهانه پیام/اجرای هوش مصنوعی این مستأجر به پایان رسیده است.',
+        );
+      }
+    } else if (metric === 'knowledge_docs') {
+      const limit = Number(sub.knowledge_docs_limit ?? PLAN_CATALOG.growth.knowledgeDocsQuota);
+      const docs = await this.restRequest<any[]>(
+        `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id`,
+        { preferServiceRole: true },
+      );
+      if (docs.length >= limit) {
+        throw new V1AuthError(
+          402,
+          'QUOTA_EXCEEDED',
+          'سقف تعداد اسناد پایگاه دانش در پلن فعلی تکمیل شده است.',
+        );
+      }
+    } else if (metric === 'seats') {
+      const limit = Number(sub.seats_limit ?? PLAN_CATALOG.growth.seatsQuota);
+      const members = await this.restRequest<any[]>(
+        `memberships?tenant_id=eq.${caller.tenantId}&status=eq.active&select=id`,
+        { preferServiceRole: true },
+      );
+      if (members.length >= limit) {
+        throw new V1AuthError(
+          402,
+          'QUOTA_EXCEEDED',
+          'سقف تعداد صندلی‌های فعال تیم در پلن فعلی تکمیل شده است.',
+        );
+      }
+    }
+  }
+
   private mapCustomerRow(row: any): V1CustomerRecord {
     return {
       id: row.id,
@@ -6256,6 +6379,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(400, 'INVALID_CONVERSATION_INPUT', 'نام مشتری و موضوع گفتگو الزامی است.');
     }
 
+    await this.enforceQuotaIfConfigured(caller, 'messages');
+
     const nowIso = new Date().toISOString();
     const convId = randomUUID();
     const initialBody = (input.initialMessage ?? subject).trim();
@@ -6343,6 +6468,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(400, 'EMPTY_MESSAGE_BODY', 'متن پیام نمی‌تواند خالی باشد.');
     }
 
+    if (input.senderType === 'customer' && !input.isInternalNote) {
+      await this.enforceQuotaIfConfigured(caller, 'messages');
+    }
+
     const nowIso = new Date().toISOString();
     const isInternalNote = Boolean(input.isInternalNote || input.senderType === 'system_note');
     const insertedMsgs = await this.restRequest<any[]>('messages', {
@@ -6407,6 +6536,20 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     );
 
     const addedMessage = this.mapMessageRow(insertedMsgs[0]);
+
+    if (input.senderType === 'human_agent' && !isInternalNote && existing.customerId) {
+      await this.recordNotification({
+        tenantId: caller.tenantId,
+        recipientScope: 'customer',
+        recipientCustomerId: existing.customerId,
+        category: 'human_reply',
+        severity: 'info',
+        title: `پاسخ کارشناس: ${existing.subject}`,
+        body: cleanBody.slice(0, 140),
+        referenceType: 'conversation',
+        referenceId: conversationId,
+      });
+    }
 
     if (input.senderType === 'customer' && input.triggerAiReply !== false && !isInternalNote) {
       const aiTurn = await this.runAiAssistantQuery(caller, {
@@ -6655,6 +6798,23 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       });
     }
 
+    if (
+      existing.customer_id &&
+      (patch.commentVisibility === 'public' || (patch.status && patch.status !== existing.status))
+    ) {
+      await this.recordNotification({
+        tenantId: caller.tenantId,
+        recipientScope: 'customer',
+        recipientCustomerId: existing.customer_id,
+        category: 'ticket_update',
+        severity: 'info',
+        title: `به‌روزرسانی تیکت ${existing.ticket_code}`,
+        body: patch.commentBody?.trim() || `وضعیت تیکت به ${patch.status ?? existing.status} تغییر یافت.`,
+        referenceType: 'ticket',
+        referenceId: ticketId,
+      });
+    }
+
     const updatedRows = await this.restRequest<any[]>(
       `tickets?id=eq.${encodeURIComponent(ticketId)}&tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
       { caller },
@@ -6695,6 +6855,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     input: Omit<DocumentIngestionInput, 'tenantId'>,
   ): Promise<DocumentIngestionResult> {
     assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+
+    await this.enforceQuotaIfConfigured(caller, 'knowledge_docs');
 
     const existingDocs = await this.listKnowledgeDocuments(caller);
     const existingChunkRows = await this.restRequest<any[]>(
@@ -7067,10 +7229,32 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   public async listAiRuns(caller: V1CallerContext): Promise<V1AiRunRecord[]> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
-    const rows = await this.restRequest<any[]>(
-      `ai_runs?tenant_id=eq.${caller.tenantId}&select=*&order=created_at.desc&limit=50`,
-      { caller },
-    );
+    const [rows, evidenceRows] = await Promise.all([
+      this.restRequest<any[]>(
+        `ai_runs?tenant_id=eq.${caller.tenantId}&select=*&order=created_at.desc&limit=50`,
+        { caller },
+      ),
+      this.restRequest<any[]>(
+        `ai_response_evidence?tenant_id=eq.${caller.tenantId}&select=ai_run_id,document_id,chunk_id,source_code,source_title,excerpt,similarity_score`,
+        { caller },
+      ),
+    ]);
+    const evidenceByRun = new Map<string, V1CitationItem[]>();
+    for (const ev of evidenceRows) {
+      const list = evidenceByRun.get(ev.ai_run_id) ?? [];
+      list.push({
+        sourceCode: ev.source_code,
+        sourceTitle: ev.source_title,
+        excerpt: ev.excerpt,
+        documentId: ev.document_id ?? undefined,
+        chunkId: ev.chunk_id ?? undefined,
+        similarityScore:
+          ev.similarity_score === null || ev.similarity_score === undefined
+            ? undefined
+            : Number(ev.similarity_score),
+      });
+      evidenceByRun.set(ev.ai_run_id, list);
+    }
     return rows.map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,
@@ -7086,7 +7270,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       handoffReason: r.handoff_reason ?? null,
       promptInjectionDetected: Boolean(r.prompt_injection_detected),
       responseText: r.response_text,
-      citations: [],
+      citations: evidenceByRun.get(r.id) ?? [],
       createdTicketId: null,
       latencyMs: Number(r.latency_ms ?? 0),
       inputTokens: Number(r.input_tokens ?? 0),
@@ -7104,6 +7288,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<OrchestrateAiTurnOutput> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
+    await this.enforceQuotaIfConfigured(caller, 'messages');
     const preferServiceRole = caller.appUserId === 'widget-public-gateway';
 
     const [config, docRows, chunkRows] = await Promise.all([
@@ -7263,6 +7448,16 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           urgency: 'high',
           status: 'pending',
         }),
+      });
+      await this.recordNotification({
+        tenantId: caller.tenantId,
+        recipientScope: 'operator',
+        category: 'handoff',
+        severity: 'urgent',
+        title: `ارجاع فوری گفتگو به کارشناس (${input.customerName ?? 'مشتری'})`,
+        body: result.handoffReason ?? 'هوش مصنوعی گفتگو را به کارشناس انسانی ارجاع داد.',
+        referenceType: 'conversation',
+        referenceId: input.conversationId,
       });
     }
 
@@ -9274,26 +9469,50 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   public async listTenantsForCaller(caller: V1CallerContext): Promise<V1TenantSummaryDto[]> {
     assertCallerPermission(caller, 'tenant.read', caller.tenantId);
-    const rows = await this.restRequest<any[]>(
-      `tenants?id=eq.${encodeURIComponent(caller.tenantId)}&select=*&limit=20`,
-      { caller },
-    );
-    const ws = await this.getWorkspaceSettings(caller).catch(() => null);
-    return rows.map((t) => ({
-      id: t.id,
-      name: t.name,
-      slug: t.slug,
-      status: t.status,
-      planId: t.plan_id ?? null,
-      primaryDomain: t.primary_domain ?? ws?.primaryDomain ?? 'localhost',
-      domainVerifiedAt: t.domain_verified_at ?? null,
-      displayNameFa: ws?.displayNameFa ?? t.name,
-      supportPhone: ws?.supportPhone ?? '',
-      supportEmail: ws?.supportEmail ?? '',
-      workingHoursFa: ws?.workingHoursFa ?? '',
-      createdAt: t.created_at,
-      updatedAt: t.updated_at,
-    }));
+    const tenantIds = new Set<string>([caller.tenantId]);
+    if (isUuidString(caller.appUserId)) {
+      const memRows = await this.restRequest<any[]>(
+        `memberships?app_user_id=eq.${encodeURIComponent(caller.appUserId)}&status=eq.active&select=tenant_id`,
+        { caller, preferServiceRole: true },
+      );
+      for (const m of memRows) {
+        if (m.tenant_id) tenantIds.add(String(m.tenant_id));
+      }
+    }
+    const idList = Array.from(tenantIds);
+    const inClause = `in.(${idList.map((id) => encodeURIComponent(id)).join(',')})`;
+    const [rows, settingsRows] = await Promise.all([
+      this.restRequest<any[]>(
+        `tenants?id=${inClause}&select=*&order=created_at.asc&limit=20`,
+        { caller, preferServiceRole: true },
+      ),
+      this.restRequest<any[]>(
+        `tenant_settings?tenant_id=${inClause}&select=tenant_id,settings_json`,
+        { caller, preferServiceRole: true },
+      ),
+    ]);
+    const settingsMap = new Map<string, any>();
+    for (const sr of settingsRows) {
+      settingsMap.set(String(sr.tenant_id), sr.settings_json ?? {});
+    }
+    return rows.map((t) => {
+      const s = settingsMap.get(String(t.id)) ?? {};
+      return {
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        status: t.status,
+        planId: t.plan_id ?? null,
+        primaryDomain: t.primary_domain ?? s.primaryDomain ?? 'localhost',
+        domainVerifiedAt: t.domain_verified_at ?? null,
+        displayNameFa: s.displayNameFa ?? t.name,
+        supportPhone: s.supportPhone ?? '',
+        supportEmail: s.supportEmail ?? '',
+        workingHoursFa: s.workingHoursFa ?? '',
+        createdAt: t.created_at,
+        updatedAt: t.updated_at,
+      };
+    });
   }
 
   public async createTenantProvisioning(
@@ -9323,6 +9542,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const newTenantId = randomUUID();
     const nowIso = new Date().toISOString();
     const primaryDomain = input.primaryDomain?.trim().toLowerCase() || `${cleanSlug}.radmux.ir`;
+    const planCode = input.planCode ?? 'growth';
+    const cat = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
+
+    // 1. Insert tenant (DB trigger `trg_tenants_bootstrap_defaults` seeds tenant_settings, 9 system roles & tenant_subscriptions)
     await this.restRequest<any[]>('tenants', {
       method: 'POST',
       preferServiceRole: true,
@@ -9335,56 +9558,111 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       }),
     });
 
-    await this.restRequest<any[]>('tenant_settings', {
+    // 2. Patch triggered tenant_settings (upsert fallback if running against mocked PostgREST without trigger)
+    const brandSettingsJson = {
+      displayNameFa: cleanName,
+      legalNameFa: cleanName,
+      supportPhone: input.supportPhone?.trim() || '',
+      supportEmail: input.supportEmail?.trim() || '',
+      workingHoursFa: input.workingHoursFa?.trim() || '',
+      primaryDomain,
+    };
+    const patchedSettings = await this.restRequest<any[]>(
+      `tenant_settings?tenant_id=eq.${newTenantId}`,
+      {
+        method: 'PATCH',
+        preferServiceRole: true,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          settings_json: brandSettingsJson,
+          updated_at: nowIso,
+        }),
+      },
+    );
+    if (!patchedSettings[0]) {
+      await this.restRequest<any[]>('tenant_settings', {
+        method: 'POST',
+        preferServiceRole: true,
+        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: JSON.stringify({
+          tenant_id: newTenantId,
+          locale: 'fa-IR',
+          timezone: 'Asia/Tehran',
+          settings_json: brandSettingsJson,
+        }),
+      });
+    }
+
+    // 3. Upsert subscription tier for the chosen plan
+    await this.restRequest<any[]>('tenant_subscriptions?on_conflict=tenant_id', {
       method: 'POST',
       preferServiceRole: true,
+      extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
       body: JSON.stringify({
         tenant_id: newTenantId,
-        locale: 'fa-IR',
-        timezone: 'Asia/Tehran',
-        settings_json: {
-          displayNameFa: cleanName,
-          legalNameFa: cleanName,
-          supportPhone: input.supportPhone?.trim() || '',
-          supportEmail: input.supportEmail?.trim() || '',
-          workingHoursFa: input.workingHoursFa?.trim() || '',
-          primaryDomain,
-        },
+        plan_code: planCode,
+        billing_cycle: 'monthly',
+        status: 'active',
+        ai_runs_limit: cat.monthlyMessagesQuota,
+        voice_minutes_limit: cat.voiceMinutesQuota,
+        knowledge_docs_limit: cat.knowledgeDocsQuota,
+        seats_limit: cat.seatsQuota,
+        updated_at: nowIso,
       }),
     });
 
-    const roleId = randomUUID();
-    await this.restRequest<any[]>('roles', {
-      method: 'POST',
-      preferServiceRole: true,
-      body: JSON.stringify({
-        id: roleId,
-        tenant_id: newTenantId,
-        name: 'tenant_owner',
-        description: 'مالک مستأجر',
-        is_system: true,
-      }),
-    });
-    if (isUuidString(caller.appUserId)) {
-      await this.restRequest<any[]>('memberships', {
+    // 4. Resolve trigger-bootstrapped tenant_owner role (or create only if missing in mock)
+    const existingRoles = await this.restRequest<any[]>(
+      `roles?tenant_id=eq.${newTenantId}&name=eq.tenant_owner&select=id&limit=1`,
+      { preferServiceRole: true },
+    );
+    let ownerRoleId = existingRoles[0]?.id as string | undefined;
+    if (!ownerRoleId) {
+      ownerRoleId = randomUUID();
+      await this.restRequest<any[]>('roles', {
         method: 'POST',
         preferServiceRole: true,
+        body: JSON.stringify({
+          id: ownerRoleId,
+          tenant_id: newTenantId,
+          name: 'tenant_owner',
+          description: 'مالک مستأجر',
+          is_system: true,
+        }),
+      });
+    }
+
+    if (isUuidString(caller.appUserId)) {
+      await this.restRequest<any[]>('memberships?on_conflict=tenant_id,app_user_id', {
+        method: 'POST',
+        preferServiceRole: true,
+        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
         body: JSON.stringify({
           id: randomUUID(),
           tenant_id: newTenantId,
           app_user_id: caller.appUserId,
-          role_id: roleId,
+          role_id: ownerRoleId,
           status: 'active',
         }),
       });
     }
+
+    await this.recordAuditLog({
+      tenantId: newTenantId,
+      actorType: 'user',
+      actorAppUserId: caller.appUserId,
+      action: 'tenant.provisioned',
+      resourceType: 'tenants',
+      resourceId: newTenantId,
+      metadata: { slug: cleanSlug, planCode },
+    });
 
     return {
       id: newTenantId,
       name: cleanName,
       slug: cleanSlug,
       status: 'active',
-      planId: input.planCode ?? 'growth',
+      planId: planCode,
       primaryDomain,
       domainVerifiedAt: null,
       displayNameFa: cleanName,
@@ -9532,6 +9810,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<{ readonly invitation: V1TeamInvitationRecord; readonly rawInviteToken: string }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    await this.enforceQuotaIfConfigured(caller, 'seats');
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanName) {
@@ -9593,7 +9872,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         method: 'PATCH',
         caller,
         extraHeaders: { Prefer: 'return=representation' },
-        body: JSON.stringify({ status: 'revoked' }),
+        body: JSON.stringify({ status: 'revoked', updated_at: new Date().toISOString() }),
       },
     );
     const r = rows[0];
@@ -9626,14 +9905,18 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly member: V1TeamMemberRecord;
     readonly tenantSlug: string;
   }> {
+    const cleanUid = (input.firebaseUid ?? '').trim();
+    if (!cleanUid) {
+      throw new V1AuthError(401, 'UNAUTHENTICATED', 'شناسه Firebase معتبر برای پذیرش دعوت الزامی است.');
+    }
     const tokenHash = computeSha256Hex((input.token ?? '').trim());
     const invRows = await this.restRequest<any[]>(
-      `team_invitations?token_hash=eq.${encodeURIComponent(tokenHash)}&status=eq.pending&select=*&limit=1`,
+      `team_invitations?token_hash=eq.${encodeURIComponent(tokenHash)}&select=*&limit=1`,
       { preferServiceRole: true },
     );
     const inv = invRows[0];
-    if (!inv || new Date(inv.expires_at).getTime() <= Date.now()) {
-      throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر یا منقضی است.');
+    if (!inv || inv.status !== 'pending' || new Date(inv.expires_at).getTime() <= Date.now()) {
+      throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر، مصرف‌شده یا منقضی است.');
     }
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     if (cleanEmail && inv.email && cleanEmail !== inv.email.toLowerCase()) {
@@ -9641,32 +9924,114 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
 
     const nowIso = new Date().toISOString();
-    await this.restRequest<any[]>(
-      `team_invitations?id=eq.${encodeURIComponent(inv.id)}`,
+    // Atomic single-use claim on `status=eq.pending`
+    const claimedRows = await this.restRequest<any[]>(
+      `team_invitations?id=eq.${encodeURIComponent(inv.id)}&status=eq.pending`,
       {
         method: 'PATCH',
         preferServiceRole: true,
-        body: JSON.stringify({ status: 'accepted', accepted_at: nowIso }),
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({ status: 'accepted', accepted_at: nowIso, updated_at: nowIso }),
+      },
+    );
+    if (!claimedRows[0]) {
+      throw new V1AuthError(403, 'TEAM_INVITE_ALREADY_USED', 'این دعوت‌نامه قبلاً استفاده یا لغو شده است.');
+    }
+
+    const roleRows = await this.restRequest<any[]>(
+      `roles?tenant_id=eq.${inv.tenant_id}&name=eq.${encodeURIComponent(inv.role_name)}&select=id,name,description&limit=1`,
+      { preferServiceRole: true },
+    );
+    const targetRole = roleRows[0];
+    if (!targetRole) {
+      throw new V1AuthError(400, 'ROLE_NOT_FOUND_IN_TENANT', `نقش «${inv.role_name}» در مستأجر یافت نشد.`);
+    }
+
+    const resolvedDisplayName = input.fullName?.trim() || inv.full_name || 'همکار جدید';
+    const existingByUid = await this.restRequest<any[]>(
+      `app_users?firebase_uid=eq.${encodeURIComponent(cleanUid)}&select=id,firebase_uid,email,display_name,status&limit=1`,
+      { preferServiceRole: true },
+    );
+    let appUserId = existingByUid[0]?.id as string | undefined;
+    if (!appUserId) {
+      const existingByEmail = await this.restRequest<any[]>(
+        `app_users?email=eq.${encodeURIComponent(inv.email.toLowerCase())}&select=id,firebase_uid,status&limit=1`,
+        { preferServiceRole: true },
+      );
+      if (existingByEmail[0]) {
+        appUserId = existingByEmail[0].id;
+        await this.restRequest<any[]>(`app_users?id=eq.${encodeURIComponent(appUserId!)}`, {
+          method: 'PATCH',
+          preferServiceRole: true,
+          body: JSON.stringify({
+            firebase_uid: cleanUid,
+            display_name: resolvedDisplayName,
+            status: 'active',
+            last_seen_at: nowIso,
+            updated_at: nowIso,
+          }),
+        });
+      }
+    } else if (existingByUid[0]?.status !== 'active') {
+      await this.restRequest<any[]>(`app_users?id=eq.${encodeURIComponent(appUserId)}`, {
+        method: 'PATCH',
+        preferServiceRole: true,
+        body: JSON.stringify({ status: 'active', last_seen_at: nowIso, updated_at: nowIso }),
+      });
+    }
+
+    if (!appUserId) {
+      appUserId = randomUUID();
+      await this.restRequest<any[]>('app_users', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          id: appUserId,
+          firebase_uid: cleanUid,
+          email: inv.email.toLowerCase(),
+          display_name: resolvedDisplayName,
+          status: 'active',
+          last_seen_at: nowIso,
+        }),
+      });
+    }
+
+    const membershipId = randomUUID();
+    const upsertedMemberships = await this.restRequest<any[]>(
+      'memberships?on_conflict=tenant_id,app_user_id',
+      {
+        method: 'POST',
+        preferServiceRole: true,
+        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: JSON.stringify({
+          id: membershipId,
+          tenant_id: inv.tenant_id,
+          app_user_id: appUserId,
+          role_id: targetRole.id,
+          status: 'active',
+          updated_at: nowIso,
+        }),
       },
     );
 
-    const sysCaller: V1CallerContext = {
-      tenantId: inv.tenant_id,
-      appUserId: 'system-invite-acceptor',
-      firebaseUid: input.firebaseUid,
-      email: inv.email,
-      displayName: input.fullName?.trim() || inv.full_name || 'همکار جدید',
-      roleName: 'tenant_owner',
-      permissions: CANONICAL_PERMISSION_KEYS,
-      isSandboxMode: false,
-    };
-    const member = await this.inviteTeamMember(sysCaller, {
-      fullName: input.fullName?.trim() || inv.full_name || 'همکار جدید',
-      email: inv.email,
-      roleName: inv.role_name,
-      departmentFa: inv.department_fa,
+    await this.restRequest<any[]>(`team_invitations?id=eq.${encodeURIComponent(inv.id)}`, {
+      method: 'PATCH',
+      preferServiceRole: true,
+      body: JSON.stringify({ accepted_by_user_id: appUserId, updated_at: nowIso }),
     });
+
+    await this.recordAuditLog({
+      tenantId: inv.tenant_id,
+      actorType: 'user',
+      actorAppUserId: appUserId,
+      action: 'team.invitation.accepted',
+      resourceType: 'team_invitations',
+      resourceId: inv.id,
+      metadata: { roleName: inv.role_name, email: inv.email },
+    });
+
     const branding = await this.resolvePublicTenantBranding({ tenantId: inv.tenant_id });
+    const roleName = inv.role_name as SystemRoleName;
 
     return {
       invitation: {
@@ -9674,16 +10039,28 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         tenantId: inv.tenant_id,
         email: inv.email,
         fullName: inv.full_name ?? '',
-        roleName: inv.role_name,
+        roleName,
         departmentFa: inv.department_fa ?? '',
         status: 'accepted',
         invitedByName: inv.invited_by_name ?? '',
-        acceptedByUserId: inv.accepted_by_user_id ?? null,
+        acceptedByUserId: appUserId,
         acceptedAt: nowIso,
         expiresAt: inv.expires_at,
         createdAt: inv.created_at,
       },
-      member,
+      member: {
+        id: upsertedMemberships[0]?.id ?? membershipId,
+        tenantId: inv.tenant_id,
+        fullName: resolvedDisplayName,
+        email: inv.email,
+        roleName,
+        roleTitleFa: targetRole.description ?? roleName,
+        departmentFa: inv.department_fa ?? 'پشتیبانی و فروش',
+        status: 'active',
+        permissions: ROLE_PERMISSION_MATRIX[roleName] ?? ROLE_PERMISSION_MATRIX.viewer,
+        activeConversations: 0,
+        lastActiveAt: nowIso,
+      },
       tenantSlug: branding.tenantSlug,
     };
   }
@@ -9721,6 +10098,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   ): Promise<V1DataPrivacyRequestRecord> {
     const id = randomUUID();
     const nowIso = new Date().toISOString();
+    const cleanReason = reason?.trim() || 'درخواست حذف حساب و داده‌های شخصی';
     await this.restRequest<any[]>('data_privacy_requests', {
       method: 'POST',
       preferServiceRole: true,
@@ -9729,9 +10107,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         tenant_id: portalCaller.tenantId,
         customer_id: portalCaller.customerId,
         portal_account_id: portalCaller.portalAccountId,
+        firebase_uid: portalCaller.firebaseUid,
         request_type: 'deletion',
         status: 'pending',
-        reason: reason?.trim() || 'درخواست حذف حساب و داده‌های شخصی',
+        reason: cleanReason,
         requested_at: nowIso,
       }),
     });
@@ -9744,7 +10123,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       portalAccountId: portalCaller.portalAccountId,
       requestType: 'deletion',
       status: 'pending',
-      reason: reason?.trim() || 'درخواست حذف حساب و داده‌های شخصی',
+      reason: cleanReason,
       requestedAt: nowIso,
       reviewedAt: null,
       reviewedByName: null,
@@ -9756,25 +10135,38 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     caller: V1CallerContext,
   ): Promise<V1DataPrivacyRequestRecord[]> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
-    const rows = await this.restRequest<any[]>(
-      `data_privacy_requests?tenant_id=eq.${caller.tenantId}&select=*&order=requested_at.desc`,
-      { caller },
-    );
-    return rows.map((r) => ({
-      id: r.id,
-      tenantId: r.tenant_id,
-      customerId: r.customer_id,
-      customerName: r.customer_name ?? 'مشتری',
-      customerEmail: r.customer_email ?? '',
-      portalAccountId: r.portal_account_id ?? null,
-      requestType: r.request_type,
-      status: r.status,
-      reason: r.reason ?? '',
-      requestedAt: r.requested_at,
-      reviewedAt: r.reviewed_at ?? null,
-      reviewedByName: r.reviewed_by_name ?? null,
-      notes: r.notes ?? null,
-    }));
+    const [rows, customers] = await Promise.all([
+      this.restRequest<any[]>(
+        `data_privacy_requests?tenant_id=eq.${caller.tenantId}&select=*&order=requested_at.desc`,
+        { caller },
+      ),
+      this.restRequest<any[]>(
+        `customers?tenant_id=eq.${caller.tenantId}&select=id,full_name,email`,
+        { caller },
+      ),
+    ]);
+    const customerMap = new Map<string, { fullName: string; email: string }>();
+    for (const c of customers) {
+      customerMap.set(String(c.id), { fullName: c.full_name ?? 'مشتری', email: c.email ?? '' });
+    }
+    return rows.map((r) => {
+      const cust = customerMap.get(String(r.customer_id));
+      return {
+        id: r.id,
+        tenantId: r.tenant_id,
+        customerId: r.customer_id,
+        customerName: cust?.fullName ?? r.customer_name ?? 'مشتری',
+        customerEmail: cust?.email ?? r.customer_email ?? '',
+        portalAccountId: r.portal_account_id ?? null,
+        requestType: r.request_type,
+        status: r.status,
+        reason: r.reason ?? '',
+        requestedAt: r.requested_at,
+        reviewedAt: r.resolved_at ?? r.reviewed_at ?? null,
+        reviewedByName: r.reviewed_by_name ?? null,
+        notes: r.reviewer_note ?? r.notes ?? null,
+      };
+    });
   }
 
   public async reviewDataPrivacyRequest(
@@ -9784,6 +10176,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   ): Promise<V1DataPrivacyRequestRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
     const nowIso = new Date().toISOString();
+    const noteText = decision.notes?.trim() || '';
     const rows = await this.restRequest<any[]>(
       `data_privacy_requests?id=eq.${encodeURIComponent(requestId)}&tenant_id=eq.${caller.tenantId}`,
       {
@@ -9792,9 +10185,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         extraHeaders: { Prefer: 'return=representation' },
         body: JSON.stringify({
           status: decision.status,
-          reviewed_at: nowIso,
-          reviewed_by_name: caller.displayName,
-          notes: decision.notes?.trim() || null,
+          resolved_at: nowIso,
+          reviewer_user_id: isUuidString(caller.appUserId) ? caller.appUserId : null,
+          reviewer_note: noteText,
+          updated_at: nowIso,
         }),
       },
     );
@@ -9802,20 +10196,70 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!r) {
       throw new V1AuthError(404, 'PRIVACY_REQUEST_NOT_FOUND', 'درخواست یافت نشد.');
     }
+
+    if (decision.status === 'completed' && r.request_type === 'deletion') {
+      if (r.customer_id) {
+        await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(r.customer_id)}&tenant_id=eq.${caller.tenantId}`,
+          {
+            method: 'PATCH',
+            preferServiceRole: true,
+            body: JSON.stringify({
+              full_name: 'حساب حذف‌شده (ناشناس)',
+              company_name: '',
+              phone: '00000000000',
+              email: null,
+              city: '',
+              notes_summary: 'داده‌های شخصی مطابق درخواست GDPR حذف شد.',
+              updated_at: nowIso,
+            }),
+          },
+        );
+      }
+      if (r.portal_account_id) {
+        await this.restRequest<any[]>(
+          `customer_portal_accounts?id=eq.${encodeURIComponent(r.portal_account_id)}&tenant_id=eq.${caller.tenantId}`,
+          {
+            method: 'PATCH',
+            preferServiceRole: true,
+            body: JSON.stringify({
+              status: 'suspended',
+              email: null,
+              phone: null,
+              full_name: 'کاربر حذف‌شده',
+              company_name: '',
+              deletion_requested_at: nowIso,
+              updated_at: nowIso,
+            }),
+          },
+        );
+      }
+    }
+
+    await this.recordAuditLog({
+      tenantId: caller.tenantId,
+      actorType: 'user',
+      actorAppUserId: caller.appUserId,
+      action: `privacy.request.${decision.status}`,
+      resourceType: 'data_privacy_requests',
+      resourceId: r.id,
+      metadata: { requestType: r.request_type, customerId: r.customer_id },
+    });
+
     return {
       id: r.id,
       tenantId: r.tenant_id,
       customerId: r.customer_id,
-      customerName: r.customer_name ?? 'مشتری',
+      customerName: r.customer_name ?? (decision.status === 'completed' ? 'حساب حذف‌شده (ناشناس)' : 'مشتری'),
       customerEmail: r.customer_email ?? '',
       portalAccountId: r.portal_account_id ?? null,
       requestType: r.request_type,
       status: r.status,
       reason: r.reason ?? '',
       requestedAt: r.requested_at,
-      reviewedAt: r.reviewed_at ?? nowIso,
-      reviewedByName: r.reviewed_by_name ?? caller.displayName,
-      notes: r.notes ?? null,
+      reviewedAt: r.resolved_at ?? nowIso,
+      reviewedByName: caller.displayName,
+      notes: r.reviewer_note || null,
     };
   }
 
@@ -9832,15 +10276,71 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       this.listAiRuns(caller),
       this.listVoiceSessions(caller),
     ]);
-    const filtered = convs.filter((c) => channelFilter === 'all' || c.channel === channelFilter);
-    const aiHandled = filtered.filter((c) => c.aiHandled).length;
-    const handoffs = filtered.filter((c) => c.status === 'handoff_pending' || Boolean(c.handoffReason)).length;
-    const resolvedConvs = filtered.filter((c) => c.status === 'resolved' || c.status === 'closed').length;
+    const cutoffMs = Date.now() - rangeDays * 86400_000;
+    const convsInRange = convs.filter(
+      (c) =>
+        (channelFilter === 'all' || c.channel === channelFilter) &&
+        Date.parse(c.createdAt) >= cutoffMs,
+    );
+    const aiHandled = convsInRange.filter((c) => c.aiHandled).length;
+    const handoffs = convsInRange.filter(
+      (c) => c.status === 'handoff_pending' || Boolean(c.handoffReason),
+    ).length;
+    const resolvedConvs = convsInRange.filter(
+      (c) => c.status === 'resolved' || c.status === 'closed',
+    ).length;
     const openTickets = tickets.filter((t) => t.status !== 'resolved' && t.status !== 'closed').length;
     const resolvedTickets = tickets.filter((t) => t.status === 'resolved' || t.status === 'closed').length;
     const abstainedRuns = runs.filter((r) => r.abstained).length;
     const citedRuns = runs.filter((r) => r.citations.length > 0).length;
     const avgLatency = runs.length > 0 ? Math.round(runs.reduce((s, r) => s + r.latencyMs, 0) / runs.length) : 0;
+
+    const channelLabels: Record<string, string> = {
+      web_chat: 'چت وب',
+      customer_portal: 'پرتال مشتری',
+      website_widget: 'ویجت وب‌سایت',
+      voice_live: 'صوتی زنده',
+      whatsapp: 'واتساپ',
+      phone_inbound: 'تلفن ورودی',
+    };
+    const chMap = new Map<string, { count: number; aiResolvedCount: number }>();
+    for (const c of convs) {
+      const cur = chMap.get(c.channel) ?? { count: 0, aiResolvedCount: 0 };
+      cur.count += 1;
+      if (c.aiHandled && (c.status === 'resolved' || c.status === 'ai_handling')) {
+        cur.aiResolvedCount += 1;
+      }
+      chMap.set(c.channel, cur);
+    }
+
+    const citationHits = new Map<string, { sourceTitle: string; hits: number }>();
+    for (const r of runs) {
+      for (const cit of r.citations) {
+        const cur = citationHits.get(cit.sourceCode) ?? {
+          sourceTitle: cit.sourceTitle,
+          hits: 0,
+        };
+        cur.hits += 1;
+        citationHits.set(cit.sourceCode, cur);
+      }
+    }
+
+    const dayMap = new Map<
+      string,
+      { conversations: number; aiRuns: number; handoffs: number; tickets: number }
+    >();
+    const bumpDay = (iso: string, key: 'conversations' | 'aiRuns' | 'handoffs' | 'tickets') => {
+      const day = (iso || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
+      const cur = dayMap.get(day) ?? { conversations: 0, aiRuns: 0, handoffs: 0, tickets: 0 };
+      cur[key] += 1;
+      dayMap.set(day, cur);
+    };
+    for (const c of convsInRange) {
+      bumpDay(c.createdAt, 'conversations');
+      if (c.status === 'handoff_pending' || c.handoffReason) bumpDay(c.updatedAt, 'handoffs');
+    }
+    for (const r of runs) bumpDay(r.createdAt, 'aiRuns');
+    for (const t of tickets) bumpDay(t.createdAt, 'tickets');
 
     return {
       tenantId: caller.tenantId,
@@ -9848,7 +10348,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       channelFilter,
       generatedAt: new Date().toISOString(),
       totals: {
-        totalConversations: filtered.length,
+        totalConversations: convsInRange.length,
         aiHandledConversations: aiHandled,
         humanHandoffConversations: handoffs,
         resolvedConversations: resolvedConvs,
@@ -9858,13 +10358,22 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         abstainedAiRuns: abstainedRuns,
         voiceSessionsCount: voices.length,
         averageAiLatencyMs: avgLatency,
-        aiResolutionRatePercent: filtered.length > 0 ? Math.round((aiHandled / filtered.length) * 100) : 0,
+        aiResolutionRatePercent: convsInRange.length > 0 ? Math.round((aiHandled / convsInRange.length) * 100) : 0,
         abstentionRatePercent: runs.length > 0 ? Math.round((abstainedRuns / runs.length) * 100) : 0,
         citationCoveragePercent: runs.length > 0 ? Math.round((citedRuns / runs.length) * 100) : 0,
       },
-      dailySeries: [],
-      channelBreakdown: [],
-      topCitations: [],
+      dailySeries: Array.from(dayMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, stats]) => ({ date, ...stats })),
+      channelBreakdown: Array.from(chMap.entries()).map(([channel, stats]) => ({
+        channel,
+        labelFa: channelLabels[channel] ?? channel,
+        ...stats,
+      })),
+      topCitations: Array.from(citationHits.entries())
+        .sort(([, a], [, b]) => b.hits - a.hits)
+        .slice(0, 8)
+        .map(([sourceCode, info]) => ({ sourceCode, ...info })),
     };
   }
 
@@ -9880,10 +10389,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       id: r.id,
       tenantId: r.tenant_id,
       channelType: r.channel_type,
-      displayNameFa: r.display_name_fa ?? r.channel_type,
-      status: r.status,
+      displayNameFa: r.display_name ?? r.display_name_fa ?? r.channel_type,
+      status: r.status === 'pending' ? 'configured' : r.status,
       endpointUrl: r.endpoint_url ?? '',
-      configSummary: r.config_summary ?? '',
+      configSummary: r.config_json?.summary ?? r.config_summary ?? '',
       lastVerifiedAt: r.last_verified_at ?? null,
       updatedAt: r.updated_at,
     }));
@@ -9901,54 +10410,62 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   ): Promise<V1ChannelIntegrationRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
     const nowIso = new Date().toISOString();
-    const rows = await this.restRequest<any[]>('channel_integrations', {
-      method: 'POST',
-      caller,
-      extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-      body: JSON.stringify({
-        tenant_id: caller.tenantId,
-        channel_type: input.channelType,
-        display_name_fa: input.displayNameFa?.trim() || input.channelType,
-        status: input.status ?? 'configured',
-        endpoint_url: input.endpointUrl?.trim() ?? '',
-        config_summary: input.configSummary?.trim() ?? '',
-        last_verified_at: input.status === 'connected' ? nowIso : null,
-        updated_at: nowIso,
-      }),
-    });
-    const r = rows[0];
+    const displayName = input.displayNameFa?.trim() || input.channelType;
+    const summaryText = input.configSummary?.trim() ?? '';
+    const rows = await this.restRequest<any[]>(
+      'channel_integrations?on_conflict=tenant_id,channel_type',
+      {
+        method: 'POST',
+        caller,
+        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: JSON.stringify({
+          tenant_id: caller.tenantId,
+          channel_type: input.channelType,
+          display_name: displayName,
+          status: input.status ?? 'configured',
+          endpoint_url: input.endpointUrl?.trim() ?? '',
+          config_json: summaryText ? { summary: summaryText } : {},
+          last_verified_at: input.status === 'connected' ? nowIso : null,
+          updated_at: nowIso,
+        }),
+      },
+    );
+    const r = rows[0] ?? {};
     return {
-      id: r.id,
-      tenantId: r.tenant_id,
-      channelType: r.channel_type,
-      displayNameFa: r.display_name_fa ?? r.channel_type,
-      status: r.status,
-      endpointUrl: r.endpoint_url ?? '',
-      configSummary: r.config_summary ?? '',
+      id: r.id ?? randomUUID(),
+      tenantId: r.tenant_id ?? caller.tenantId,
+      channelType: r.channel_type ?? input.channelType,
+      displayNameFa: r.display_name ?? displayName,
+      status: r.status === 'pending' ? 'configured' : (r.status ?? input.status ?? 'configured'),
+      endpointUrl: r.endpoint_url ?? input.endpointUrl?.trim() ?? '',
+      configSummary: r.config_json?.summary ?? summaryText,
       lastVerifiedAt: r.last_verified_at ?? null,
-      updatedAt: r.updated_at,
+      updatedAt: r.updated_at ?? nowIso,
     };
   }
 
   public async listWebhookEndpoints(caller: V1CallerContext): Promise<V1WebhookEndpointRecord[]> {
     assertCallerPermission(caller, 'tenant.read', caller.tenantId);
     const rows = await this.restRequest<any[]>(
-      `webhook_endpoints?tenant_id=eq.${caller.tenantId}&select=id,tenant_id,name,target_url,subscribed_events,signing_secret_preview,is_active,last_delivery_at,last_status_code,created_at,updated_at&order=created_at.desc`,
+      `webhook_endpoints?tenant_id=eq.${caller.tenantId}&select=id,tenant_id,name,target_url,events,secret_preview,is_active,last_delivery_at,last_delivery_status,created_at,updated_at&order=created_at.desc`,
       { caller },
     );
-    return rows.map((r) => ({
-      id: r.id,
-      tenantId: r.tenant_id,
-      name: r.name,
-      targetUrl: r.target_url,
-      subscribedEvents: Array.isArray(r.subscribed_events) ? r.subscribed_events : [],
-      signingSecretPreview: r.signing_secret_preview ?? 'whsec_••••',
-      isActive: Boolean(r.is_active),
-      lastDeliveryAt: r.last_delivery_at ?? null,
-      lastStatusCode: r.last_status_code ?? null,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+    return rows.map((r) => {
+      const parsedStatus = r.last_delivery_status ? Number(r.last_delivery_status) : NaN;
+      return {
+        id: r.id,
+        tenantId: r.tenant_id,
+        name: r.name,
+        targetUrl: r.target_url,
+        subscribedEvents: Array.isArray(r.events) ? r.events : [],
+        signingSecretPreview: r.secret_preview ?? 'whsec_••••',
+        isActive: Boolean(r.is_active),
+        lastDeliveryAt: r.last_delivery_at ?? null,
+        lastStatusCode: Number.isFinite(parsedStatus) ? parsedStatus : null,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      };
+    });
   }
 
   public async createWebhookEndpoint(
@@ -9972,9 +10489,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         tenant_id: caller.tenantId,
         name: input.name.trim(),
         target_url: input.targetUrl.trim(),
-        subscribed_events: input.subscribedEvents,
+        events: [...input.subscribedEvents],
         signing_secret_hash: computeSha256Hex(signingSecret),
-        signing_secret_preview: preview,
+        secret_preview: preview,
         is_active: true,
         created_at: nowIso,
         updated_at: nowIso,
@@ -10018,7 +10535,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         body: JSON.stringify({
           ...(patch.name ? { name: patch.name.trim() } : {}),
           ...(patch.targetUrl ? { target_url: patch.targetUrl.trim() } : {}),
-          ...(patch.subscribedEvents ? { subscribed_events: patch.subscribedEvents } : {}),
+          ...(patch.subscribedEvents ? { events: [...patch.subscribedEvents] } : {}),
           ...(patch.isActive !== undefined ? { is_active: patch.isActive } : {}),
           updated_at: new Date().toISOString(),
         }),
@@ -10026,16 +10543,17 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     );
     const r = rows[0];
     if (!r) throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'وب‌هوک یافت نشد.');
+    const parsedStatus = r.last_delivery_status ? Number(r.last_delivery_status) : NaN;
     return {
       id: r.id,
       tenantId: r.tenant_id,
       name: r.name,
       targetUrl: r.target_url,
-      subscribedEvents: Array.isArray(r.subscribed_events) ? r.subscribed_events : [],
-      signingSecretPreview: r.signing_secret_preview ?? 'whsec_••••',
+      subscribedEvents: Array.isArray(r.events) ? r.events : [],
+      signingSecretPreview: r.secret_preview ?? 'whsec_••••',
       isActive: Boolean(r.is_active),
       lastDeliveryAt: r.last_delivery_at ?? null,
-      lastStatusCode: r.last_status_code ?? null,
+      lastStatusCode: Number.isFinite(parsedStatus) ? parsedStatus : null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -10079,6 +10597,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     let statusCode = 200;
     let success = true;
     let responsePreview = 'OK';
+    const t0 = Date.now();
     try {
       const res = await this.fetchFn(ep.target_url, {
         method: 'POST',
@@ -10093,6 +10612,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       success = false;
       responsePreview = err instanceof Error ? err.message : 'DELIVERY_FAILED';
     }
+    const latencyMs = Math.max(1, Date.now() - t0);
 
     const logId = randomUUID();
     await this.restRequest<any[]>('webhook_delivery_logs', {
@@ -10102,15 +10622,34 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       body: JSON.stringify({
         id: logId,
         tenant_id: caller.tenantId,
-        endpoint_id: ep.id,
+        webhook_endpoint_id: ep.id,
         event_type: eventType,
-        request_id: requestId,
-        status_code: statusCode,
+        payload_summary_json: {
+          requestId,
+          endpointName: ep.name,
+          responsePreview,
+        },
+        http_status: statusCode,
         success,
-        response_preview: responsePreview,
+        latency_ms: latencyMs,
+        error_message: success ? null : responsePreview,
         delivered_at: deliveredAt,
       }),
     });
+
+    await this.restRequest<any[]>(
+      `webhook_endpoints?id=eq.${encodeURIComponent(ep.id)}&tenant_id=eq.${caller.tenantId}`,
+      {
+        method: 'PATCH',
+        caller,
+        preferServiceRole: true,
+        body: JSON.stringify({
+          last_delivery_status: String(statusCode),
+          last_delivery_at: deliveredAt,
+          updated_at: deliveredAt,
+        }),
+      },
+    );
 
     return {
       id: logId,
@@ -10120,7 +10659,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       eventType,
       requestId,
       statusCode,
-      latencyMs: 1,
+      latencyMs,
       success,
       signatureHeader,
       responsePreview,
@@ -10134,52 +10673,74 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   ): Promise<V1WebhookDeliveryLogRecord[]> {
     assertCallerPermission(caller, 'tenant.read', caller.tenantId);
     const filter = endpointId
-      ? `webhook_delivery_logs?tenant_id=eq.${caller.tenantId}&endpoint_id=eq.${encodeURIComponent(endpointId)}&select=*&order=delivered_at.desc&limit=50`
+      ? `webhook_delivery_logs?tenant_id=eq.${caller.tenantId}&webhook_endpoint_id=eq.${encodeURIComponent(endpointId)}&select=*&order=delivered_at.desc&limit=50`
       : `webhook_delivery_logs?tenant_id=eq.${caller.tenantId}&select=*&order=delivered_at.desc&limit=50`;
     const rows = await this.restRequest<any[]>(filter, { caller });
-    return rows.map((r) => ({
-      id: r.id,
-      tenantId: r.tenant_id,
-      endpointId: r.endpoint_id,
-      endpointName: r.endpoint_name ?? r.endpoint_id,
-      eventType: r.event_type,
-      requestId: r.request_id,
-      statusCode: Number(r.status_code ?? 200),
-      latencyMs: Number(r.latency_ms ?? 1),
-      success: Boolean(r.success),
-      signatureHeader: '',
-      responsePreview: r.response_preview ?? '',
-      deliveredAt: r.delivered_at,
-    }));
+    return rows.map((r) => {
+      const summary = r.payload_summary_json ?? {};
+      return {
+        id: r.id,
+        tenantId: r.tenant_id,
+        endpointId: r.webhook_endpoint_id,
+        endpointName: summary.endpointName ?? r.webhook_endpoint_id,
+        eventType: r.event_type,
+        requestId: summary.requestId ?? r.id,
+        statusCode: Number(r.http_status ?? 200),
+        latencyMs: Number(r.latency_ms ?? 1),
+        success: Boolean(r.success),
+        signatureHeader: '',
+        responsePreview: summary.responsePreview ?? r.error_message ?? '',
+        deliveredAt: r.delivered_at,
+      };
+    });
   }
 
   public async getTenantSubscription(
     caller: V1CallerContext,
   ): Promise<V1TenantSubscriptionRecord> {
     assertCallerPermission(caller, 'tenant.read', caller.tenantId);
-    const rows = await this.restRequest<any[]>(
-      `tenant_subscriptions?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
-      { caller },
-    );
-    const r = rows[0];
+    const [subRows, msgRows, voiceRows, docRows, memberRows] = await Promise.all([
+      this.restRequest<any[]>(
+        `tenant_subscriptions?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
+        { caller },
+      ),
+      this.restRequest<any[]>(
+        `messages?tenant_id=eq.${caller.tenantId}&select=id`,
+        { caller },
+      ),
+      this.restRequest<any[]>(
+        `voice_sessions?tenant_id=eq.${caller.tenantId}&select=duration_seconds`,
+        { caller },
+      ),
+      this.restRequest<any[]>(
+        `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id`,
+        { caller },
+      ),
+      this.restRequest<any[]>(
+        `memberships?tenant_id=eq.${caller.tenantId}&status=eq.active&select=id`,
+        { caller },
+      ),
+    ]);
+    const r = subRows[0];
     const planCode = (r?.plan_code ?? 'growth') as 'starter' | 'growth' | 'enterprise';
     const cat = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
     const nowIso = new Date().toISOString();
+    const totalVoiceSecs = voiceRows.reduce((s, v) => s + Number(v.duration_seconds ?? 0), 0);
     return {
       tenantId: caller.tenantId,
       planCode,
       planNameFa: cat.planNameFa,
-      status: r?.status ?? 'active',
-      monthlyMessagesQuota: Number(r?.monthly_messages_quota ?? cat.monthlyMessagesQuota),
-      monthlyMessagesUsed: Number(r?.monthly_messages_used ?? 0),
-      voiceMinutesQuota: Number(r?.voice_minutes_quota ?? cat.voiceMinutesQuota),
-      voiceMinutesUsed: Number(r?.voice_minutes_used ?? 0),
-      knowledgeDocsQuota: Number(r?.knowledge_docs_quota ?? cat.knowledgeDocsQuota),
-      knowledgeDocsUsed: 0,
-      seatsQuota: Number(r?.seats_quota ?? cat.seatsQuota),
-      seatsUsed: 0,
-      billingCycleStart: r?.billing_cycle_start ?? nowIso,
-      billingCycleEnd: r?.billing_cycle_end ?? nowIso,
+      status: r?.status === 'canceled' ? 'past_due' : (r?.status ?? 'active'),
+      monthlyMessagesQuota: Number(r?.ai_runs_limit ?? cat.monthlyMessagesQuota),
+      monthlyMessagesUsed: msgRows.length,
+      voiceMinutesQuota: Number(r?.voice_minutes_limit ?? cat.voiceMinutesQuota),
+      voiceMinutesUsed: Math.round(totalVoiceSecs / 60),
+      knowledgeDocsQuota: Number(r?.knowledge_docs_limit ?? cat.knowledgeDocsQuota),
+      knowledgeDocsUsed: docRows.length,
+      seatsQuota: Number(r?.seats_limit ?? cat.seatsQuota),
+      seatsUsed: memberRows.length,
+      billingCycleStart: r?.current_period_start ?? nowIso,
+      billingCycleEnd: r?.current_period_end ?? nowIso,
       updatedAt: r?.updated_at ?? nowIso,
     };
   }
@@ -10194,7 +10755,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
     const cat = PLAN_CATALOG[patch.planCode] ?? PLAN_CATALOG.growth;
     const nowIso = new Date().toISOString();
-    await this.restRequest<any[]>('tenant_subscriptions', {
+    await this.restRequest<any[]>('tenant_subscriptions?on_conflict=tenant_id', {
       method: 'POST',
       caller,
       extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
@@ -10202,10 +10763,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         tenant_id: caller.tenantId,
         plan_code: patch.planCode,
         status: patch.status ?? 'active',
-        monthly_messages_quota: cat.monthlyMessagesQuota,
-        voice_minutes_quota: cat.voiceMinutesQuota,
-        knowledge_docs_quota: cat.knowledgeDocsQuota,
-        seats_quota: cat.seatsQuota,
+        ai_runs_limit: cat.monthlyMessagesQuota,
+        voice_minutes_limit: cat.voiceMinutesQuota,
+        knowledge_docs_limit: cat.knowledgeDocsQuota,
+        seats_limit: cat.seatsQuota,
         updated_at: nowIso,
       }),
     });

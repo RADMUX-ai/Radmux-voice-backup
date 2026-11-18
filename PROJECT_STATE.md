@@ -478,3 +478,31 @@ No migration or seed data should be added to bypass these gates. The next engine
 - Added root `vercel.json` at commit `a70a396a164d11fb7b60ea0c773dc53274a63246` with `git.deploymentEnabled=false`, disabling automatic Git deployments for all branches. This preserves direct-main Google AI Studio synchronization while requiring deliberate manual deployment actions.
 - Manual Preview deployment is still not authorized until the owner chooses a commercial host/plan and configures Preview-only secrets. Do not unpause or promote the existing deployments.
 - Existing deployment aliases remain mapped; no alias deletion API was available through the connected Vercel tools. Do not claim the aliases were deleted.
+
+---
+
+## 13. PHASE 0 & PHASE 1 STABILIZATION, PERSISTENCE AUDIT & CI RECONCILIATION — 2026-11-17
+
+This section records the Phase 0 & Phase 1 backend stabilization, schema-to-repository reconciliation, and security hardening pass completed on the V1 multi-tenant SaaS architecture while preserving **ADR-0002** and the **CI Hash Lock Guard**.
+
+### 13.1 Governance & Lockfile Integrity
+- `package.json` SHA-256: `554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4` (unmodified).
+- `bun.lock` SHA-256: `509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd` (unmodified).
+- **ADR-0002 Compliance:** Zero `firebase/firestore` imports across `src/`, `server/`, and `api/`. Supabase PostgreSQL remains the sole canonical application persistence store; Firebase is strictly Identity/Auth.
+- Production deployment remains stopped/unmodified (`vercel.json` disables auto-Git deployments; no migrations executed against live Supabase).
+
+### 13.2 Database Migrations & Persistence Reconciliation
+- Canonical ordered migration chain now stands at **14 files** (`20261108222538` through `20261117010000_v1_phase1_stabilization_and_rls_hardening.sql`), covering all 41 canonical `public` tables and 2 private Storage buckets (`knowledge-documents`, `portal-attachments`; voice sessions store transcripts & metadata in `public.voice_sessions`, with no `voice-recordings` bucket).
+- **Stabilization Fixes Applied:**
+  - `bootstrap_new_tenant_defaults()` seeds `tenant_settings`, 9 canonical system roles, and `tenant_subscriptions` automatically; `createTenantProvisioning` patches triggered settings, upserts subscription (`on_conflict=tenant_id`), attaches active `tenant_owner` membership, and logs `audit_logs`.
+  - Portal default tenant resolution in `SupabaseV1DomainRepository` mode resolves a real active tenant UUID instead of passing sandbox slug `'tenant-arasb-001'`.
+  - `acceptTeamInvitation` performs atomic single-use `status=eq.pending` claim, rejects replay (`403`), binds the verified `firebaseUid` (never synthetic `invited:*`), activates membership, and writes `audit_logs`.
+  - `data_privacy_requests` writes `firebase_uid`, `resolved_at`, `reviewer_user_id`, and `reviewer_note`, and anonymizes `customers` & suspends/anonymizes `customer_portal_accounts` upon completed deletion.
+  - `channel_integrations`, `webhook_endpoints`, `webhook_delivery_logs`, `tenant_subscriptions`, `analytics/overview`, `ai_runs` citations, `notifications` persistence, and `402 QUOTA_EXCEEDED` enforcement are aligned 1:1 with PostgreSQL columns and CHECK constraints.
+  - `customer_claim_invitations` replaces `FOR ALL` with explicit `SELECT`/`INSERT`/`UPDATE` policies; `storage.objects` policies enforce strict RFC-4122 UUID regex, `..` traversal rejection, explicit UPDATE `WITH CHECK`, and zero authenticated `DELETE` policies.
+
+### 13.3 Verification Boundaries (Honest Status)
+- **PASS locally:** TypeScript check (`tsc --noEmit`), Vite production build, bundle secret/server-boundary/ADR-0002 scans, SHA-256 lockfile verification, and all 23 deterministic unit/contract TypeScript test suites (`api/`, `server/`, `src/`, `supabase/tests/*.test.ts`).
+- **BLOCKED locally (environment prerequisites absent in container):** Git commit ancestry check (`.git` absent), local Docker/PostgreSQL 17/`supabase db reset` + SQL execution (`0002`, `0004_0008`, `0009`, `0010`), `supabase db lint`, and live cloud credentials (`SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_PRIVATE_KEY`, `GEMINI_API_KEY`). These SQL & CI gates are configured in `.github/workflows/u0-2-remediation.yml` for GitHub Actions execution.
+- Detailed migration, persistence matrix, and security evidence is recorded in `docs/PHASE_0_1_PERSISTENCE_AUDIT.md`.
+

@@ -32,6 +32,7 @@ import {
   isV1SandboxAllowed,
   normalizeOriginHostname,
   ROLE_PERMISSION_MATRIX,
+  SupabaseV1DomainRepository,
   V1AuthError,
   type V1DomainRepository,
 } from './domain-repository';
@@ -327,6 +328,20 @@ async function resolveRequestedPortalTenantId(
       tenantId: requestedTenantHeader || tenantIdQuery,
       slug: requestedSlugHeader || slugQuery,
     });
+    return branding.tenantId;
+  }
+  if (repo instanceof SupabaseV1DomainRepository) {
+    const hostHeader = readHeader(req.headers, 'x-forwarded-host') ?? readHeader(req.headers, 'host');
+    const cleanHost = hostHeader ? normalizeOriginHostname(hostHeader) : '';
+    if (cleanHost && cleanHost !== 'localhost' && cleanHost !== '127.0.0.1') {
+      try {
+        const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
+        return domainBranding.tenantId;
+      } catch {
+        // Fallback to first active tenant in PostgreSQL
+      }
+    }
+    const branding = await repo.resolvePublicTenantBranding({});
     return branding.tenantId;
   }
   return DEFAULT_SANDBOX_TENANT_ID;

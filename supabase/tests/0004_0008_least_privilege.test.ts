@@ -7,6 +7,10 @@ const MIGRATION_DIR = path.resolve(process.cwd(), 'supabase/migrations');
 const CONFIG_PATH = path.resolve(process.cwd(), 'supabase/config.toml');
 const SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0004_0008_least_privilege_test.sql');
 const V1_RLS_SQL_TEST_PATH = path.resolve(process.cwd(), 'supabase/tests/0009_v1_domain_security_and_rls_test.sql');
+const V1_PHASE1_SQL_TEST_PATH = path.resolve(
+  process.cwd(),
+  'supabase/tests/0010_phase1_stabilization_isolation_and_storage_test.sql',
+);
 const EXPECTED_MIGRATIONS = [
   '20261108222538_phase0_foundation_rbac_events.sql',
   '20261108225141_u0_2_identity_security_hardening.sql',
@@ -21,6 +25,7 @@ const EXPECTED_MIGRATIONS = [
   '20261115020000_v1_customer_portal_notifications_and_readiness.sql',
   '20261116000000_v1_voice_ownership_and_customer_claim_security.sql',
   '20261117000000_v1_multitenancy_invitations_channels_billing_privacy.sql',
+  '20261117010000_v1_phase1_stabilization_and_rls_hardening.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -146,3 +151,35 @@ test('12. V1 multi-tenancy, channels, webhooks, privacy, billing, and storage RL
   assert.match(sql, /ALTER COLUMN recording_consent SET DEFAULT false/i);
   assert.match(sql, /portal-attachments/i);
 });
+
+test('13. Phase 1 stabilization migration hardens storage regex, traversal, subscription trigger, and customer claim RLS', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[13]), 'utf8');
+  assert.match(sql, /INSERT INTO public\.tenant_subscriptions/i);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS invited_by_name/i);
+  assert.match(sql, /'conversation_reply'/i);
+  assert.match(sql, /DROP POLICY IF EXISTS customer_claim_invitations_operator_policy ON public\.customer_claim_invitations/i);
+  assert.match(sql, /CREATE POLICY customer_claim_invitations_select_policy/i);
+  assert.match(sql, /CREATE POLICY customer_claim_invitations_insert_policy/i);
+  assert.match(sql, /CREATE POLICY customer_claim_invitations_update_policy/i);
+  assert.match(sql, /\^\[0-9a-fA-F\]\{8\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{12\}\$/);
+  assert.match(sql, /name\s*!~\s*'\(\^\|\/\)\\\.\\\.\(\/\|\$\)'/i);
+  assert.match(sql, /DROP POLICY IF EXISTS radmux_knowledge_docs_delete_policy ON storage\.objects/i);
+  assert.match(sql, /DROP POLICY IF EXISTS radmux_portal_attachments_delete_policy ON storage\.objects/i);
+  assert.doesNotMatch(sql, /voice-recordings/i);
+});
+
+test('14. Phase 1 isolation and storage SQL regression test suite is transaction-bounded and covers all critical guarantees', () => {
+  const sql = fs.readFileSync(V1_PHASE1_SQL_TEST_PATH, 'utf8');
+  assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(sql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(sql, /tenant_subscriptions/);
+  assert.match(sql, /team_invitations/);
+  assert.match(sql, /data_privacy_requests/);
+  assert.match(sql, /channel_integrations/);
+  assert.match(sql, /webhook_endpoints/);
+  assert.match(sql, /webhook_delivery_logs/);
+  assert.match(sql, /notification_deliveries/);
+  assert.match(sql, /customer_claim_invitations/);
+  assert.match(sql, /storage\.objects|pg_policies/);
+});
+

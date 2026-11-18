@@ -53,6 +53,7 @@ jobs:
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0002_u0_2_security_and_rls_test.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0004_0008_least_privilege_test.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0009_v1_domain_security_and_rls_test.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0010_phase1_stabilization_isolation_and_storage_test.sql
       - name: Lint the reconstructed local database
         run: supabase db lint --fail-on error
       - name: Stop local Supabase database
@@ -117,5 +118,11 @@ jobs:
         run: bun test server/v1/rag-and-ai-engine.test.ts server/v1/rag-files-and-ai.test.ts
       - name: V1 sandbox E2E contract tests
         run: bun test server/v1/e2e-v1-workflow.test.ts
+      - name: V1 customer privacy isolation & adversarial multitenancy tests
+        run: bun test server/v1/customer-privacy-isolation.test.ts server/v1/multitenancy-and-privacy-adversarial.test.ts
+      - name: V1 AI evaluation & end-to-end workflows A-H tests
+        run: bun test server/v1/ai-evaluation-suite.test.ts server/v1/workflows-a-to-h.test.ts
+      - name: Frontend routing and workspace domain unit tests
+        run: bun test src/app/routing/useAppRouter.test.ts src/utils/workspace-domain.test.ts
       - name: API liveness test
         run: bun run api/health.test.ts

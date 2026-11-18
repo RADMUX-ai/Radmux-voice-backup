@@ -231,6 +231,257 @@ test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable
   assert.ok(usagePost);
 });
 
+test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy redaction, channels, webhooks, analytics, and quota checks match canonical SQL schema', async () => {
+  const calls: Array<{ url: string; method: string; body: any }> = [];
+  const nowIso = '2026-11-17T12:00:00.000Z';
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const custId = '00000000-0000-4000-8000-000000000301';
+  const portalId = '00000000-0000-4000-8000-000000000401';
+  const reqId = '00000000-0000-4000-8000-000000000501';
+  const epId = '00000000-0000-4000-8000-000000000601';
+  const invId = '00000000-0000-4000-8000-000000000701';
+  let inviteClaimed = false;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = (init?.method ?? 'GET').toUpperCase();
+    let parsedBody: any = null;
+    if (typeof init?.body === 'string') {
+      try {
+        parsedBody = JSON.parse(init.body);
+      } catch {
+        parsedBody = init.body;
+      }
+    }
+    calls.push({ url, method, body: parsedBody });
+
+    if (url === 'https://webhook.example.test/hook') {
+      return new Response('accepted', { status: 202 });
+    }
+
+    // Tenant discovery & provisioning
+    if (url.includes('/rest/v1/memberships?app_user_id=')) {
+      return new Response(
+        JSON.stringify([{ tenant_id: tenantId }, { tenant_id: '00000000-0000-4000-8000-000000000002' }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/tenants?id=in.(')) {
+      return new Response(
+        JSON.stringify([
+          { id: tenantId, name: 'آراسب', slug: 'arasb-diesel', status: 'active', primary_domain: 'arasb.ir', created_at: nowIso, updated_at: nowIso },
+          { id: '00000000-0000-4000-8000-000000000002', name: 'شعبه دوم', slug: 'branch-2', status: 'active', primary_domain: 'b2.ir', created_at: nowIso, updated_at: nowIso },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/tenants') && method === 'POST') {
+      return new Response(JSON.stringify([parsedBody]), { status: 201 });
+    }
+    if (url.includes('/rest/v1/tenant_settings?tenant_id=eq.') && method === 'PATCH') {
+      return new Response(JSON.stringify([{ tenant_id: parsedBody?.tenant_id ?? tenantId }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/roles?tenant_id=eq.')) {
+      return new Response(JSON.stringify([{ id: '00000000-0000-4000-8000-000000000999', name: 'support_agent', description: 'پشتیبانی' }]), { status: 200 });
+    }
+
+    // Team invitations single-use atomic claim
+    if (url.includes('/rest/v1/team_invitations?token_hash=')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: invId,
+            tenant_id: tenantId,
+            email: 'agent@arasbdiesel.com',
+            full_name: 'کارشناس جدید',
+            role_name: 'support_agent',
+            department_fa: 'پشتیبانی',
+            status: inviteClaimed ? 'accepted' : 'pending',
+            expires_at: '2099-01-01T00:00:00.000Z',
+            created_at: nowIso,
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes(`/rest/v1/team_invitations?id=eq.${invId}&status=eq.pending`) && method === 'PATCH') {
+      if (inviteClaimed) return new Response('[]', { status: 200 });
+      inviteClaimed = true;
+      return new Response(JSON.stringify([{ id: invId, status: 'accepted' }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/tenants?id=eq.')) {
+      return new Response(JSON.stringify([{ id: tenantId, name: 'آراسب', slug: 'arasb-diesel', status: 'active' }]), { status: 200 });
+    }
+
+    // Privacy deletion review
+    if (url.includes(`/rest/v1/data_privacy_requests?id=eq.${reqId}`) && method === 'PATCH') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: reqId,
+            tenant_id: tenantId,
+            customer_id: custId,
+            portal_account_id: portalId,
+            request_type: 'deletion',
+            status: 'completed',
+            reason: 'درخواست کاربر',
+            requested_at: nowIso,
+            resolved_at: nowIso,
+            reviewer_note: 'تایید و ناشناس‌سازی شد',
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+
+    // Channels & webhooks
+    if (url.includes('/rest/v1/channel_integrations?on_conflict=') && method === 'POST') {
+      return new Response(JSON.stringify([{ id: 'ch-1', ...parsedBody, updated_at: nowIso }]), { status: 201 });
+    }
+    if (url.includes(`/rest/v1/webhook_endpoints?id=eq.${epId}`) && method === 'GET') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: epId,
+            tenant_id: tenantId,
+            name: 'ERP Sync',
+            target_url: 'https://webhook.example.test/hook',
+            signing_secret_hash: 'secret-hash',
+            events: ['ticket.created'],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+
+    // Analytics & subscription quota
+    if (url.includes('/rest/v1/conversations?tenant_id=')) {
+      return new Response(
+        JSON.stringify([
+          { id: 'c1', tenant_id: tenantId, customer_name: 'مشتری ۱', subject: 'پیگیری', channel: 'web_chat', status: 'ai_handling', priority: 'normal', ai_handled: true, created_at: nowIso, updated_at: nowIso },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/ai_runs?tenant_id=')) {
+      return new Response(
+        JSON.stringify([
+          { id: 'run-1', tenant_id: tenantId, query_text: 'X5000', model_used: 'gemini-2.5-flash', abstained: false, latency_ms: 120, response_text: 'پاسخ', created_at: nowIso },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/ai_response_evidence?tenant_id=')) {
+      return new Response(
+        JSON.stringify([
+          { id: 'ev-1', tenant_id: tenantId, ai_run_id: 'run-1', document_id: 'd1', chunk_id: 'k1', source_code: 'DOC-1', source_title: 'کاتالوگ', excerpt: 'متن', similarity_score: 0.9 },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/tenant_subscriptions?tenant_id=eq.')) {
+      return new Response(
+        JSON.stringify([
+          {
+            tenant_id: tenantId,
+            plan_code: 'starter',
+            status: 'active',
+            ai_runs_limit: 1,
+            voice_minutes_limit: 120,
+            knowledge_docs_limit: 25,
+            seats_limit: 5,
+            current_period_start: nowIso,
+            current_period_end: nowIso,
+            updated_at: nowIso,
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/messages?tenant_id=')) {
+      return new Response(JSON.stringify([{ id: 'msg-existing-1' }]), { status: 200 });
+    }
+
+    if (method === 'GET') {
+      return new Response('[]', { status: 200 });
+    }
+    return new Response(JSON.stringify(Array.isArray(parsedBody) ? parsedBody : [{ id: 'ok-1' }]), { status: 200 });
+  };
+
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: mockFetch,
+  });
+  const caller = makeCaller();
+
+  // 1. Multi-tenant listing across memberships
+  const tenants = await repo.listTenantsForCaller(caller);
+  assert.equal(tenants.length, 2);
+
+  // 2. Tenant provisioning respects DB bootstrap trigger (no duplicate POST roles, patches tenant_settings, uses on_conflict=tenant_id)
+  const provisioned = await repo.createTenantProvisioning(caller, { name: 'آریا دیزل', slug: 'arya-diesel' });
+  assert.equal(provisioned.slug, 'arya-diesel');
+  assert.equal(calls.some((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/roles')), false);
+  assert.equal(calls.some((c) => c.method === 'POST' && c.url.includes('tenant_subscriptions?on_conflict=tenant_id')), true);
+
+  // 3. Atomic single-use team invitation acceptance & real firebaseUid
+  const accepted = await repo.acceptTeamInvitation({
+    token: 'tinv_valid_raw_token',
+    firebaseUid: 'fb-real-agent-uid',
+    email: 'agent@arasbdiesel.com',
+  });
+  assert.equal(accepted.member.roleName, 'support_agent');
+  const createdAppUser = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/app_users'));
+  assert.equal(createdAppUser?.body?.firebase_uid, 'fb-real-agent-uid');
+  await assert.rejects(
+    () => repo.acceptTeamInvitation({ token: 'tinv_valid_raw_token', firebaseUid: 'fb-real-agent-uid', email: 'agent@arasbdiesel.com' }),
+    (err: any) => err?.statusCode === 403 && (err?.errorCode === 'INVALID_TEAM_INVITE_TOKEN' || err?.errorCode === 'TEAM_INVITE_ALREADY_USED'),
+  );
+
+  // 4. Privacy deletion writes resolved_at/reviewer_note and anonymizes customer & portal account
+  const reviewed = await repo.reviewDataPrivacyRequest(caller, reqId, { status: 'completed', notes: 'تایید و ناشناس‌سازی شد' });
+  assert.equal(reviewed.status, 'completed');
+  const custAnon = calls.find((c) => c.method === 'PATCH' && c.url.includes(`/rest/v1/customers?id=eq.${custId}`));
+  assert.equal(custAnon?.body?.email, null);
+  const portalAnon = calls.find((c) => c.method === 'PATCH' && c.url.includes(`/rest/v1/customer_portal_accounts?id=eq.${portalId}`));
+  assert.equal(portalAnon?.body?.status, 'suspended');
+
+  // 5. Channel integration & Webhook dispatch write canonical SQL columns
+  const ch = await repo.upsertChannelIntegration(caller, { channelType: 'web_chat', displayNameFa: 'چت وب', configSummary: 'فعال' });
+  assert.equal(ch.displayNameFa, 'چت وب');
+  const chPost = calls.find((c) => c.method === 'POST' && c.url.includes('channel_integrations?on_conflict=tenant_id,channel_type'));
+  assert.equal(chPost?.body?.display_name, 'چت وب');
+  assert.deepEqual(chPost?.body?.config_json, { summary: 'فعال' });
+
+  const delivery = await repo.testDispatchWebhook(caller, epId);
+  assert.equal(delivery.statusCode, 202);
+  const logPost = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/webhook_delivery_logs'));
+  assert.equal(logPost?.body?.webhook_endpoint_id, epId);
+  assert.equal(logPost?.body?.http_status, 202);
+
+  // 6. Analytics overview hydrates topCitations, dailySeries & channelBreakdown
+  const analytics = await repo.getAnalyticsOverview(caller, { rangeDays: 14 });
+  assert.equal(analytics.topCitations[0]?.sourceCode, 'DOC-1');
+  assert.equal(analytics.channelBreakdown[0]?.channel, 'web_chat');
+  assert.ok(analytics.dailySeries.length >= 1);
+
+  // 7. Subscription quota enforcement fails closed with 402 QUOTA_EXCEEDED
+  await assert.rejects(
+    () =>
+      repo.createConversation(caller, {
+        customerName: 'تست سقف',
+        subject: 'استعلام قیمت',
+        channel: 'web_chat',
+        initialMessage: 'سلام',
+      }),
+    (err: any) => err?.statusCode === 402 && err?.errorCode === 'QUOTA_EXCEEDED',
+  );
+});
+
 const hasLiveSupabase = Boolean(
   process.env.SUPABASE_URL?.trim() &&
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() &&

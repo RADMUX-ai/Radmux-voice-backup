@@ -370,8 +370,8 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
 
 - **Scope Executed:** Completed backend, SQL migration/test contracts, AI/RAG engine enhancements, Website Widget updates, Business Workspace (`Application A`), and Customer Portal + Live Voice (`Application B`) across Phases 1–6 while strictly preserving **ADR-0002** (zero Firestore usage; Supabase/PostgreSQL canonical persistence, Firebase strictly for Authentication) and the **CI Hash Lock Guard** (`package.json` and `bun.lock` untouched; zero `bun install` runs).
 - **SQL Migrations & Contracts Added:**
-  - `supabase/migrations/20261115020000_v1_customer_portal_notifications_prompt_versions.sql`
-  - `supabase/migrations/20261117000000_v1_multitenancy_channels_webhooks_privacy_billing_storage.sql` (adding tenant billing/subscriptions, team invitations, 9 canonical RBAC roles, channel integrations, webhook endpoints & delivery logs, privacy/GDPR consents & export/deletion requests, and private knowledge/voice storage bucket RLS).
+  - `supabase/migrations/20261115020000_v1_customer_portal_notifications_and_readiness.sql`
+  - `supabase/migrations/20261117000000_v1_multitenancy_invitations_channels_billing_privacy.sql` (adding tenant billing/subscriptions, team invitations, 9 canonical RBAC roles, channel integrations, webhook endpoints & delivery logs, privacy/GDPR consents & export/deletion requests, and private `knowledge-documents` & `portal-attachments` storage bucket RLS; voice sessions store transcripts & metadata only).
   - Least-privilege static & SQL contract tests (`supabase/tests/0004_0008_least_privilege.test.ts`, `supabase/tests/0009_v1_domain_security_and_rls_test.sql`).
 - **Backend (`server/v1/*`, `api/v1/events/stream.ts`, `vite.config.ts`) Implemented:**
   - Dynamic multi-tenant discovery (`/api/v1/public/tenants`, `/api/v1/tenants`) & strict server-side `x-radmux-role` rejection (role derived solely from verified membership records).
@@ -387,3 +387,20 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
   - **BLOCKED:** Live Firebase Admin custom-claim provisioning & live ID token verification (`FIREBASE_CLIENT_EMAIL` / `FIREBASE_PRIVATE_KEY` absent).
   - **BLOCKED:** Live Gemini API / Gemini Live bidirectional WebSocket audio roundtrip (`GEMINI_API_KEY` absent or placeholder `"MY_GEMINI_API_KEY"`).
   - **BLOCKED:** Live Vercel preview/production deployment (per Entry 020 governance & missing live Vercel tokens).
+
+---
+
+## Entry 022 — Phase 0 & Phase 1 Stabilization, Persistence Reconciliation, Migration Hardening & CI Alignment (`2026-11-17`)
+
+- **Scope & Governance:** Executed Phase 0 & Phase 1 stabilization strictly preserving **ADR-0002** (zero `firebase/firestore`; Supabase PostgreSQL canonical persistence; Firebase strictly for Authentication) and the **CI Hash Lock Guard** (`package.json` = `554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4`, `bun.lock` = `509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd`; zero dependency/lockfile edits).
+- **Additive Stabilization Migration Added (`supabase/migrations/20261117010000_v1_phase1_stabilization_and_rls_hardening.sql`):**
+  - Updated `public.bootstrap_new_tenant_defaults()` to auto-seed `public.tenant_subscriptions` (`ON CONFLICT (tenant_id) DO NOTHING`) and backfilled missing tenant subscription rows.
+  - Reconciled `public.team_invitations.invited_by_name`, `deleted_at` columns across mutable operational tables (`customers`, `conversations`, `tickets`, `knowledge_sources`, `knowledge_documents`), and widened `channel_integrations` and `notifications` CHECK constraints to match TypeScript domain contracts.
+  - Replaced `customer_claim_invitations_operator_policy` (`FOR ALL`) with explicit `FOR SELECT`, `FOR INSERT`, and `FOR UPDATE` policies.
+  - Hardened all 5 `storage.objects` policies (`knowledge-documents`, `portal-attachments`) with strict RFC-4122 UUID regex validation, `..` traversal rejection, explicit UPDATE `WITH CHECK`, and explicit absence of authenticated `DELETE` policies.
+- **Repository & API Reconciliation (`server/v1/domain-repository.ts`, `server/v1/api-router.ts`):**
+  - Eliminated non-UUID sandbox tenant fallback when querying live Supabase via `resolveRequestedPortalTenantId`.
+  - Fixed `createTenantProvisioning` trigger conflicts, multi-tenant `listTenantsForCaller` membership aggregation, atomic `status=eq.pending` team invitation claim + real `firebaseUid` binding (removing synthetic `invited:*` IDs), `data_privacy_requests` columns + GDPR PII redaction on completed deletion, real `analytics` breakdown/citations/daily series, canonical SQL column names across `channel_integrations`, `webhook_endpoints`, `webhook_delivery_logs`, and `tenant_subscriptions`, real `ai_response_evidence` citation hydration in `listAiRuns`, persistent `notifications` + `audit_logs`, and fail-closed `402 QUOTA_EXCEEDED` subscription limits.
+- **Verification & CI Alignment:**
+  - Added `supabase/tests/0010_phase1_stabilization_isolation_and_storage_test.sql`, expanded `supabase/tests/0004_0008_least_privilege.test.ts` (14 migrations) and `server/v1/supabase-repository.test.ts`, updated `.github/workflows/u0-2-remediation.yml` to run `0010` SQL tests and all 23 TypeScript test suites, and added `docs/PHASE_0_1_PERSISTENCE_AUDIT.md`.
+  - Local environment remains without `.git` metadata, local Docker/PG17/Supabase CLI, and live cloud credentials; SQL PG17 replay & live cloud verification remain `BLOCKED` locally and execute in GitHub Actions / owner-provisioned environments.
