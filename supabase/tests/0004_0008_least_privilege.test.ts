@@ -64,7 +64,7 @@ test('5. Migration 0006 removes PUBLIC and API-role EXECUTE on trigger-only func
     assert.match(
       sql,
       new RegExp(
-        'REVOKE\\s+ALL\\s+PRIVILEGES\\s+ON\\s+FUNCTION\\s+public\\.' +
+        'REVOKE\\s+ALL\\s+PRIVILEGES\\s+ON\\s+FUNCTION\\s+public\.' +
           functionName +
           '\\(\\)\\s+FROM\\s+PUBLIC\\s*,\\s*anon\\s*,\\s*authenticated\\s*,\\s*service_role',
         'i'
@@ -146,7 +146,7 @@ test('12. V1 multi-tenancy, channels, webhooks, privacy, billing, and storage RL
     'notification_deliveries',
     'tenant_subscriptions',
   ]) {
-    assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS public\\.${tbl}`, 'i'));
+    assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS public\.${tbl}`, 'i'));
   }
   assert.match(sql, /'live_webrtc'/i);
   assert.match(sql, /ALTER COLUMN recording_consent SET DEFAULT false/i);
@@ -190,22 +190,22 @@ test('15. Phase 1.1 migration isolates encrypted webhook secrets, verifies domai
     path.join(MIGRATION_DIR, '20261118000000_phase1_1_security_integrity.sql'),
     'utf8',
   );
-  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\\.webhook_endpoint_secrets/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.webhook_endpoint_secrets/i);
   assert.match(sql, /ENABLE ROW LEVEL SECURITY/i);
   assert.match(sql, /FORCE ROW LEVEL SECURITY/i);
-  assert.match(sql, /REVOKE ALL ON TABLE public\\.webhook_endpoint_secrets FROM PUBLIC, anon, authenticated/i);
-  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.store_webhook_endpoint_secret/i);
-  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.get_webhook_endpoint_secret/i);
-  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.get_webhook_endpoint_secret\\(UUID, UUID\\) TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.webhook_endpoint_secrets FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.store_webhook_endpoint_secret/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.get_webhook_endpoint_secret/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.get_webhook_endpoint_secret\(UUID, UUID\) TO service_role/i);
   assert.match(sql, /uq_tenants_active_verified_primary_domain/i);
-  assert.match(sql, /private\\.reconcile_tenant_system_role_permissions/i);
+  assert.match(sql, /private\.reconcile_tenant_system_role_permissions/i);
   assert.match(sql, /trg_tenants_role_permissions_reconcile/i);
 
   const sqlTest = fs.readFileSync(
     path.join(process.cwd(), 'supabase/tests/0011_phase1_1_webhook_secret_domain_and_rbac_test.sql'),
     'utf8',
   );
-  assert.match(sqlTest.trim(), /ROLLBACK;\\s*$/i);
+  assert.match(sqlTest.trim(), /ROLLBACK;\s*$/i);
   assert.match(sqlTest, /has_table_privilege/);
   assert.match(sqlTest, /has_function_privilege/);
   assert.match(sqlTest, /permission matrix differ/i);
