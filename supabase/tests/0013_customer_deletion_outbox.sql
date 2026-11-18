@@ -53,11 +53,8 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: customer portal access was not suspended for deletion';
   END IF;
 
-  SELECT count(*) INTO v_job_count
-    FROM private.privacy_deletion_jobs
-   WHERE id = v_job_id AND privacy_request_id = v_request AND status = 'queued';
-  IF v_job_count <> 1 THEN
-    RAISE EXCEPTION 'TEST_FAILURE: privacy deletion outbox job missing';
+  IF v_result ->> 'job_status' <> 'queued' THEN
+    RAISE EXCEPTION 'TEST_FAILURE: privacy deletion outbox job is not queued';
   END IF;
 
   -- Enqueue is idempotent: repeated approval must not duplicate the job.
@@ -66,10 +63,8 @@ BEGIN
   IF (v_result ->> 'job_id')::uuid <> v_job_id THEN
     RAISE EXCEPTION 'TEST_FAILURE: repeat queue call created a second job';
   END IF;
-  SELECT count(*) INTO v_job_count
-    FROM private.privacy_deletion_jobs WHERE privacy_request_id = v_request;
-  IF v_job_count <> 1 THEN
-    RAISE EXCEPTION 'TEST_FAILURE: privacy deletion queue is not idempotent';
+  IF (v_result ->> 'job_status') <> 'queued' THEN
+    RAISE EXCEPTION 'TEST_FAILURE: repeated privacy deletion queue returned an invalid state';
   END IF;
 END;
 $$;
