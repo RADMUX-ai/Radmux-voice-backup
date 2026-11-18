@@ -10770,15 +10770,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     try {
       // The encrypted secret lives in a separate service-role-only table and is never exposed
       // through the ordinary webhook endpoint SELECT projection.
-      await this.restRequest<any[]>('webhook_endpoint_secrets', {
+      await this.restRequest<any[]>('rpc/store_webhook_endpoint_secret', {
         method: 'POST',
         preferServiceRole: true,
         body: JSON.stringify({
-          webhook_endpoint_id: id,
-          tenant_id: caller.tenantId,
-          secret_ciphertext: signingSecretCiphertext,
-          created_at: nowIso,
-          updated_at: nowIso,
+          p_webhook_endpoint_id: id,
+          p_tenant_id: caller.tenantId,
+          p_secret_ciphertext: signingSecretCiphertext,
         }),
       });
     } catch {
@@ -10891,11 +10889,21 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const requestId = `req-${Date.now().toString(36)}`;
     const deliveredAt = new Date().toISOString();
     const payload = JSON.stringify({ id: requestId, eventType, tenantId: caller.tenantId, deliveredAt });
-    const secretRows = await this.restRequest<any[]>(
-      `webhook_endpoint_secrets?webhook_endpoint_id=eq.${encodeURIComponent(ep.id)}&tenant_id=eq.${caller.tenantId}&select=secret_ciphertext&limit=1`,
-      { preferServiceRole: true },
+    const encryptedSecret = await this.restRequest<any>(
+      'rpc/get_webhook_endpoint_secret',
+      {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_webhook_endpoint_id: ep.id,
+          p_tenant_id: caller.tenantId,
+        }),
+      },
     );
-    const webhookSecret = decryptWebhookSecret(secretRows[0]?.secret_ciphertext, this.env);
+    const webhookSecret = decryptWebhookSecret(
+      typeof encryptedSecret === 'string' ? encryptedSecret : null,
+      this.env,
+    );
     const sig = createHmac('sha256', webhookSecret).update(payload).digest('hex');
     const signatureHeader = `t=${Math.floor(Date.now() / 1000)},v1=${sig}`;
 
