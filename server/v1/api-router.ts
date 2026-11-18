@@ -925,6 +925,7 @@ export async function evaluateV1ApiRequest(
             email = claims.email.trim().toLowerCase();
             fullName = fullName || claims.name || '';
           } catch (err) {
+            if (err instanceof V1AuthError) throw err;
             if (err instanceof FirebaseAuthConfigError) {
               throw new V1AuthError(503, err.code, err.message);
             }
