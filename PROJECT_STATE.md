@@ -505,4 +505,28 @@ This section records the Phase 0 & Phase 1 backend stabilization, schema-to-repo
 - **PASS locally:** TypeScript check (`tsc --noEmit`), Vite production build, bundle secret/server-boundary/ADR-0002 scans, SHA-256 lockfile verification, and all 23 deterministic unit/contract TypeScript test suites (`api/`, `server/`, `src/`, `supabase/tests/*.test.ts`).
 - **BLOCKED locally (environment prerequisites absent in container):** Git commit ancestry check (`.git` absent), local Docker/PostgreSQL 17/`supabase db reset` + SQL execution (`0002`, `0004_0008`, `0009`, `0010`), `supabase db lint`, and live cloud credentials (`SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_PRIVATE_KEY`, `GEMINI_API_KEY`). These SQL & CI gates are configured in `.github/workflows/u0-2-remediation.yml` for GitHub Actions execution.
 - Detailed migration, persistence matrix, and security evidence is recorded in `docs/PHASE_0_1_PERSISTENCE_AUDIT.md`.
+---
 
+## 14. PHASE 1.1 SECURITY & TRANSACTIONAL PERSISTENCE CLOSURE — 2026-11-18
+
+This section records the Phase 1.1 implementation proposed in [PR #2](https://github.com/RADMUX-ai/Radmux-voice-backup/pull/2). It is on the dedicated branch `fix/phase-1.1-tenant-invite-webhook-hardening`; it is **not merged into `main`** and must not be treated as a production deployment.
+
+### 14.1 Code and Schema Changes
+- Added migration `20261118000000_phase1_1_security_integrity.sql`, bringing the repository migration chain to 15 files and public-table schema to 42 tables (41 existing + `webhook_endpoint_secrets`).
+- Tenant portal resolution now fails closed rather than choosing the first active tenant. Custom-domain resolution requires an active tenant with a non-null `domain_verified_at`; a partial unique index prevents duplicate active verified primary domains.
+- Production invitation redemption requires verified Firebase email claims and an exact email match with the invitation. Role assignment uses a caller-role allowlist. Tenant provisioning is owner-only.
+- Added service-role-only transactional RPCs `provision_tenant_with_owner` and `accept_team_invitation_atomic` for atomic tenant provisioning and invitation redemption.
+- Added a private-at-rest webhook secret vault with AES-256-GCM ciphertext, server-only RPC access, HMAC signing using the original secret, and pinned public HTTPS dispatch that rejects private/reserved DNS targets, redirects, and oversized payloads/responses.
+- Missing/inactive/expired subscriptions now fail closed in the repository quota check; AI Run counting is scoped to the current period start. Atomic quota reservation and voice-minute metering remain outstanding.
+- Added SQL regression test `0011_phase1_1_webhook_secret_domain_and_rbac_test.sql`, expanded the repository contract test, and wired the new SQL test into PostgreSQL 17 CI.
+
+### 14.2 Governance
+- ADR-0002 remains enforced; no Firestore use was introduced.
+- `package.json` and `bun.lock` are unchanged by this PR branch.
+- No migration was executed against the active Production Supabase project. The live project remains behind the repository's 15-migration chain and must be verified using a separate staging database first.
+- Vercel Production remains paused/unmodified. `RADMUX_WEBHOOK_ENCRYPTION_KEY` is a new server-only environment requirement and must be configured before enabling webhook delivery.
+
+### 14.3 Verification Status
+- PR #2 is open and not merged. GitHub Actions run `44342863150` was observed in progress at isolated PostgreSQL 17 startup; no success conclusion is recorded.
+- Clean replay of all 15 migrations, SQL tests 0002/0004_0008/0009/0010/0011, database lint, TypeScript tests, typecheck, build and lock-hash checks remain merge gates until a completed successful CI run is available.
+- Live Supabase staging, Firebase Admin, Gemini, Webhook key provisioning/rotation, end-to-end channel verification, full privacy deletion pipeline and Vercel Preview remain external/owner-controlled gates.
