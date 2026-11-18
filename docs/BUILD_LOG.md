@@ -404,3 +404,19 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
 - **Verification & CI Alignment:**
   - Added `supabase/tests/0010_phase1_stabilization_isolation_and_storage_test.sql`, expanded `supabase/tests/0004_0008_least_privilege.test.ts` (14 migrations) and `server/v1/supabase-repository.test.ts`, updated `.github/workflows/u0-2-remediation.yml` to run `0010` SQL tests and all 23 TypeScript test suites, and added `docs/PHASE_0_1_PERSISTENCE_AUDIT.md`.
   - Local environment remains without `.git` metadata, local Docker/PG17/Supabase CLI, and live cloud credentials; SQL PG17 replay & live cloud verification remain `BLOCKED` locally and execute in GitHub Actions / owner-provisioned environments.
+
+
+---
+
+## Entry 023 — Phase 1.1 Tenant, Invitation, Webhook & Transactional Persistence Hardening (2026-11-18)
+
+- **Branch / Review:** Implemented on `fix/phase-1.1-tenant-invite-webhook-hardening`; [PR #2](https://github.com/RADMUX-ai/Radmux-voice-backup/pull/2) is open and not merged into `main`.
+- **Tenant Resolution:** Removed arbitrary first-active-tenant fallback in Supabase mode. Portal resolution now requires an explicit active tenant identifier/slug or an active verified domain. Verified active domains have a unique partial index.
+- **Identity & RBAC:** Production invitation redemption requires `email_verified === true` from the verified Firebase ID token and exact email equality. Role assignment is restricted by a caller-role allowlist, and tenant provisioning is Owner-only.
+- **Atomic PostgreSQL Operations:** Added service-role-only RPCs `provision_tenant_with_owner` and `accept_team_invitation_atomic`; both perform their multi-table writes inside one PostgreSQL transaction and write audit events before commit.
+- **Webhook Secret Security:** Added `public.webhook_endpoint_secrets` with RLS + FORCE RLS and service-role-only access. Secret material is encrypted server-side with AES-256-GCM; signing uses the original secret fetched through restricted RPC. Production delivery validates HTTPS, resolves and pins public DNS addresses, does not follow redirects, and bounds payload/response sizes.
+- **Quota Guard:** Missing, inactive or out-of-period subscriptions now block quota-controlled operations; AI run counting is scoped to the current period. Atomic reservation, exact event-based usage and voice-minute metering are not yet complete.
+- **Migration & Tests:** Added `20261118000000_phase1_1_security_integrity.sql` and SQL regression suite `0011_phase1_1_webhook_secret_domain_and_rbac_test.sql`; updated the PostgreSQL 17 CI workflow to execute the suite and to run on this hardening branch.
+- **Configuration:** Documented server-only `RADMUX_WEBHOOK_ENCRYPTION_KEY` in `.env.example`. Existing webhook endpoints created before the vault require secret rotation/reissue before they can send signed test deliveries.
+- **Governance:** ADR-0002 and CI Hash Lock Guard preserved; `package.json` / `bun.lock` unchanged. No live Production Supabase migration or Vercel deployment was performed.
+- **Verification (not yet passed):** GitHub Actions run `44342863150` was observed in progress at PostgreSQL 17 startup. Do not claim Phase 1.1 verified until the complete workflow, including all SQL tests, passes on the final PR head SHA.
