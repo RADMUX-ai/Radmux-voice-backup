@@ -223,6 +223,48 @@ export function isV1SandboxAllowed(env: Record<string, string | undefined> = pro
   return nodeEnv !== 'production' && env.RADMUX_ENABLE_V1_SANDBOX === 'true';
 }
 
+const CANONICAL_SYSTEM_ROLE_NAMES: readonly SystemRoleName[] = [
+  'tenant_owner',
+  'tenant_admin',
+  'sales_manager',
+  'operations_manager',
+  'support_agent',
+  'sales_agent',
+  'ai_supervisor',
+  'marketer',
+  'viewer',
+];
+
+function assertAssignableRole(
+  caller: V1CallerContext,
+  roleName: unknown,
+): asserts roleName is SystemRoleName {
+  if (
+    typeof roleName !== 'string' ||
+    !CANONICAL_SYSTEM_ROLE_NAMES.includes(roleName as SystemRoleName)
+  ) {
+    throw new V1AuthError(400, 'INVALID_ROLE_NAME', 'نقش انتخاب‌شده معتبر نیست.');
+  }
+
+  // Ownership transfer is a separate audited workflow and is never granted by invitations.
+  if (roleName === 'tenant_owner') {
+    throw new V1AuthError(
+      403,
+      'OWNER_ROLE_TRANSFER_REQUIRED',
+      'انتقال مالکیت مستأجر فقط از مسیر اختصاصی انتقال مالکیت مجاز است.',
+    );
+  }
+
+  // Only the tenant owner may appoint a second tenant administrator.
+  if (roleName === 'tenant_admin' && caller.roleName !== 'tenant_owner') {
+    throw new V1AuthError(
+      403,
+      'ROLE_ASSIGNMENT_FORBIDDEN',
+      'فقط مالک مستأجر مجاز به انتصاب مدیر سیستم جدید است.',
+    );
+  }
+}
+
 export function assertTenantBoundary(caller: V1CallerContext, targetTenantId: string): void {
   if (!caller || !caller.tenantId) {
     throw new V1AuthError(401, 'UNAUTHENTICATED', 'نشست کاربری معتبر یافت نشد.');
@@ -3446,6 +3488,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TeamMemberRecord> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertAssignableRole(caller, input.roleName);
     this.ensureTenantSeeded(caller.tenantId);
 
     const fullName = (input.fullName ?? '').trim();
@@ -3518,6 +3561,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       viewer: 'مشاهده‌گر (Viewer)',
     };
 
+    if (patch.roleName) assertAssignableRole(caller, patch.roleName);
     const nextRole = patch.roleName ?? existing.roleName;
     const updated: V1TeamMemberRecord = {
       ...existing,
@@ -4924,6 +4968,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     readonly rawInviteToken: string;
   }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertAssignableRole(caller, input.roleName);
     this.ensureTenantSeeded(caller.tenantId);
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
@@ -5000,12 +5045,18 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     }
 
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
-    if (cleanEmail && entry.record.email && cleanEmail !== entry.record.email) {
+    if (!cleanEmail) {
+      throw new V1AuthError(403, 'INVITE_EMAIL_REQUIRED', 'ایمیل حساب تأییدشده برای پذیرش دعوت‌نامه الزامی است.');
+    }
+    if (!entry.record.email || cleanEmail !== entry.record.email.toLowerCase()) {
       throw new V1AuthError(
         403,
         'INVITE_EMAIL_MISMATCH',
         'ایمیل حساب واردشده با ایمیل ثبت‌شده در دعوت‌نامه تطابق ندارد.',
       );
+    }
+    if (entry.record.roleName === 'tenant_owner') {
+      throw new V1AuthError(403, 'OWNER_ROLE_TRANSFER_REQUIRED', 'نقش مالک از طریق دعوت‌نامه قابل اعطا نیست.');
     }
 
     const nowIso = new Date().toISOString();
@@ -8266,6 +8317,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TeamMemberRecord> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertAssignableRole(caller, input.roleName);
 
     const fullName = (input.fullName ?? '').trim();
     const email = (input.email ?? '').trim().toLowerCase();
@@ -8417,6 +8469,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     patch: Parameters<V1DomainRepository['updateTeamMember']>[2],
   ): Promise<V1TeamMemberRecord> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    if (patch.roleName) assertAssignableRole(caller, patch.roleName);
 
     const rows = await this.restRequest<any[]>(
       `memberships?id=eq.${encodeURIComponent(membershipId)}&select=id,tenant_id,status,role_id&limit=1`,
@@ -9435,13 +9488,21 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly slug?: string;
     readonly domain?: string;
   }): Promise<V1PublicTenantBrandingDto> {
-    let query = 'tenants?status=eq.active&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
+    const select =
+      'select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
+    let query: string;
     if (input.tenantId?.trim()) {
-      query = `tenants?id=eq.${encodeURIComponent(input.tenantId.trim())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+      query = `tenants?id=eq.${encodeURIComponent(input.tenantId.trim())}&status=eq.active&${select}`;
     } else if (input.slug?.trim()) {
-      query = `tenants?slug=eq.${encodeURIComponent(input.slug.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+      query = `tenants?slug=eq.${encodeURIComponent(input.slug.trim().toLowerCase())}&status=eq.active&${select}`;
     } else if (input.domain?.trim()) {
-      query = `tenants?primary_domain=eq.${encodeURIComponent(input.domain.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+      query = `tenants?primary_domain=eq.${encodeURIComponent(input.domain.trim().toLowerCase())}&domain_verified_at=not.is.null&status=eq.active&${select}`;
+    } else {
+      throw new V1AuthError(
+        404,
+        'TENANT_RESOLUTION_REQUIRED',
+        'برای Resolve کردن برند، Tenant ID، Slug یا Domain تأییدشده الزامی است.',
+      );
     }
     const rows = await this.restRequest<any[]>(query, { preferServiceRole: true });
     const t = rows[0];
@@ -9810,6 +9871,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<{ readonly invitation: V1TeamInvitationRecord; readonly rawInviteToken: string }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertAssignableRole(caller, input.roleName);
     await this.enforceQuotaIfConfigured(caller, 'seats');
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
@@ -9919,8 +9981,14 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر، مصرف‌شده یا منقضی است.');
     }
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
-    if (cleanEmail && inv.email && cleanEmail !== inv.email.toLowerCase()) {
+    if (!cleanEmail) {
+      throw new V1AuthError(403, 'INVITE_EMAIL_REQUIRED', 'ایمیل حساب تأییدشده برای پذیرش دعوت‌نامه الزامی است.');
+    }
+    if (!inv.email || cleanEmail !== inv.email.toLowerCase()) {
       throw new V1AuthError(403, 'INVITE_EMAIL_MISMATCH', 'ایمیل واردشده با ایمیل دعوت‌نامه مطابقت ندارد.');
+    }
+    if (inv.role_name === 'tenant_owner') {
+      throw new V1AuthError(403, 'OWNER_ROLE_TRANSFER_REQUIRED', 'نقش مالک از طریق دعوت‌نامه قابل اعطا نیست.');
     }
 
     const nowIso = new Date().toISOString();
