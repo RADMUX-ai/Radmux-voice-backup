@@ -10656,7 +10656,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         extraHeaders: { Prefer: 'return=representation' },
         body: JSON.stringify({
           ...(patch.name ? { name: patch.name.trim() } : {}),
-          ...(patch.targetUrl ? { target_url: patch.targetUrl.trim() } : {}),
+          ...(patch.targetUrl ? { target_url: parseWebhookTargetUrl(patch.targetUrl.trim()).toString() } : {}),
           ...(patch.subscribedEvents ? { events: [...patch.subscribedEvents] } : {}),
           ...(patch.isActive !== undefined ? { is_active: patch.isActive } : {}),
           updated_at: new Date().toISOString(),
