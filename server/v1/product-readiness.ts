@@ -82,6 +82,12 @@ export function buildProductHealthReadinessMatrix(params: {
   readonly widgetInstallation: V1WidgetInstallationRecord | null;
   readonly totalConversationsCount: number;
   readonly totalTicketsCount: number;
+  /**
+   * Capability IDs independently verified by trusted server-side probes.
+   * Never derive this list from request payloads, UI state, environment-variable
+   * presence alone, or static test fixtures.
+   */
+  readonly verifiedCapabilityIds?: readonly string[];
 }): V1ProductHealthReadinessMatrix {
   const {
     tenantId,
@@ -93,6 +99,7 @@ export function buildProductHealthReadinessMatrix(params: {
     totalConversationsCount,
     totalTicketsCount,
   } = params;
+  const verifiedCapabilityIds = new Set(params.verifiedCapabilityIds ?? []);
 
   const hasSupabaseConfig = Boolean(
     env.SUPABASE_URL?.trim() &&
@@ -123,10 +130,10 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'احراز هویت Firebase + جدول عضویت Supabase + سیاست‌های RLS',
       nameEn: 'Firebase Auth + Supabase Memberships + 33-Table RLS',
       application: 'shared_platform',
-      status: 'LIVE',
-      completionPercent: 100,
+      status: hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey ? 'PARTIAL' : 'BLOCKED',
+      completionPercent: 0,
       summaryFa:
-        'تأیید رمزنگاری توکن Firebase، تطبیق عضویت فعال در مستأجر، ماتریس ۹ نقش RBAC و عدم بازگشت خاموش به service_role در نشست‌های کاربری.',
+        'قراردادهای احراز هویت، عضویت و RBAC در کد موجود است؛ LIVE فقط پس از آزمون زنده Firebase JWT، عضویت واقعی، RLS و اثبات عدم fallback ثبت می‌شود.',
       verificationEvidence:
         'server/v1/auth-and-membership.test.ts + supabase/tests/0009_v1_domain_security_and_rls_test.sql (33 canonical RLS tables verified)',
       missingDependency:
@@ -160,8 +167,8 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'ارکستراسیون پاسخ مستند، گاردریل افشای قیمت (SRC-SHA-061) و سپر Prompt Injection',
       nameEn: 'Grounded AI Orchestrator, Price Guardrail & Injection Shield',
       application: 'shared_platform',
-      status: 'LIVE',
-      completionPercent: 96,
+      status: hasLiveGeminiKey ? 'PARTIAL' : 'BLOCKED',
+      completionPercent: 0,
       summaryFa: hasLiveGeminiKey
         ? 'متصل به Gemini API زنده همراه با استخراج شواهد، محاسبه اطمینان و ارجاع خودکار به کارشناس.'
         : 'گاردریل‌های امنیتی، استناد به قطعات منتشرشده و ارجاع خودکار فعال است؛ موتور تولید متن در حالت Deterministic Grounded Policy قرار دارد.',
@@ -192,8 +199,8 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'پرونده مشتریان (CRM 360) و حافظه ساخت‌یافته مشتری',
       nameEn: 'Customer 360 CRM & Structured Customer Memory',
       application: 'business_admin',
-      status: 'LIVE',
-      completionPercent: 100,
+      status: runtimeMode === 'live_supabase' ? 'PARTIAL' : 'DEMO',
+      completionPercent: 0,
       summaryFa:
         'ثبت و ویرایش پرونده مشتریان ناوگانی و نمایشگاهی، تگ‌گذاری، مرحله سرنخ فروش و حافظه ماندگار مشتری.',
       verificationEvidence:
@@ -208,8 +215,8 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'سیستم تیکتینگ، ارجاع خودکار AI و تفکیک کامنت داخلی/عمومی',
       nameEn: 'Ticket Management, Auto-Escalation & Public/Internal Comments',
       application: 'business_admin',
-      status: 'LIVE',
-      completionPercent: 100,
+      status: runtimeMode === 'live_supabase' ? 'PARTIAL' : 'DEMO',
+      completionPercent: 0,
       summaryFa: `مدیریت چرخه حیات ${totalTicketsCount} تیکت با ثبت خودکار از گفتگوهای ارجاعی و تفکیک سخت‌گیرانه کامنت‌های داخلی از پاسخ‌های قابل مشاهده مشتری.`,
       verificationEvidence:
         'GET/POST/PATCH /api/v1/tickets + server/v1/workflows-a-to-h.test.ts (Workflow D)',
@@ -223,8 +230,8 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'مرکز کنترل دستیار، تاریخچه نسخه‌های پرامپت، بازگشت (Rollback) و تست زنده',
       nameEn: 'Assistant Control Center, Prompt Versioning, Rollback & Playground',
       application: 'business_admin',
-      status: 'LIVE',
-      completionPercent: 100,
+      status: runtimeMode === 'live_supabase' ? 'PARTIAL' : 'DEMO',
+      completionPercent: 0,
       summaryFa:
         'امکان ویرایش شخصیت دستیار، حد آستانه اطمینان، ثبت خودکار نسخه جدید در assistant_prompt_versions، بازگشت به نسخه قبلی و تست مستقیم پاسخ مستند.',
       verificationEvidence:
@@ -239,8 +246,8 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'اسکریپت نصب عمومی (/widget/radmux-loader.js)، CORS Preflight و مدیریت نشست',
       nameEn: 'Public Website Widget Loader, Origin Allowlist, CORS & Session Revocation',
       application: 'business_admin',
-      status: widgetInstallation?.isActive !== false ? 'LIVE' : 'PARTIAL',
-      completionPercent: 100,
+      status: widgetInstallation?.isActive === true ? 'PARTIAL' : 'NOT_BUILT',
+      completionPercent: 0,
       summaryFa:
         'اسکریپت مستقل قابل جاسازی در سایت‌های خارجی، بررسی دامنه مجاز (Origin Allowlist)، پاسخ به OPTIONS Preflight، هش توکن نشست (SHA-256) و ابطال فوری نشست.',
       verificationEvidence:
@@ -255,8 +262,8 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'پرتال اختصاصی مشتریان (داشبورد، چت هوشمند، گفتگوها، تیکت‌ها و حریم خصوصی)',
       nameEn: 'Customer Portal (Home, AI Support, My Conversations, My Tickets, Profile)',
       application: 'customer_portal',
-      status: 'LIVE',
-      completionPercent: 100,
+      status: hasFirebaseAdminConfig && hasSupabaseConfig && runtimeMode === 'live_supabase' ? 'PARTIAL' : 'BLOCKED',
+      completionPercent: 0,
       summaryFa:
         'درگاه مستقل مشتری با ایزولاسیون کامل مالکیت (Customer Ownership Isolation)، گفتگو با هوش مصنوعی، ثبت و پیگیری تیکت، حذف خودکار یادداشت‌های داخلی اپراتور و مدیریت رضایت‌نامه‌ها.',
       verificationEvidence:
@@ -289,8 +296,8 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'مهاجرت‌های ده‌گانه PostgreSQL، حداقل دسترسی (Least Privilege) و Fail-Closed Storage',
       nameEn: '10 Sequential SQL Migrations, 33-Table RLS & Fail-Closed Binary Storage',
       application: 'shared_platform',
-      status: runtimeMode === 'live_supabase' && hasSupabaseConfig ? 'LIVE' : 'PARTIAL',
-      completionPercent: 95,
+      status: runtimeMode === 'live_supabase' && hasSupabaseConfig ? 'PARTIAL' : 'BLOCKED',
+      completionPercent: 0,
       summaryFa:
         'پوشش ۳۳ جدول عمومی با RLS اجباری، حذف کامل دسترسی DELETE از authenticated، و خطای صریح ۵۰۲/۵۰۳ در صورت عدم دسترسی به Storage یا هدر کاربری.',
       verificationEvidence:
@@ -303,6 +310,32 @@ export function buildProductHealthReadinessMatrix(params: {
     }),
   ];
 
+  // A sandbox can never emit LIVE. Live claims require explicit evidence IDs
+  // supplied by trusted server-side verification, not by UI or configuration alone.
+  const evidenceGatedCapabilities = capabilities.map((capability) => {
+    const independentlyVerified =
+      runtimeMode === 'live_supabase' && verifiedCapabilityIds.has(capability.id);
+    const terminalStatus =
+      capability.status === 'BLOCKED' ||
+      capability.status === 'NOT_BUILT' ||
+      capability.status === 'DEMO';
+    const status: V1ProductCapabilityStatus = terminalStatus
+      ? capability.status
+      : runtimeMode !== 'live_supabase'
+        ? 'DEMO'
+        : independentlyVerified
+          ? 'LIVE'
+          : 'PARTIAL';
+    return {
+      ...capability,
+      status,
+      completionPercent: status === 'LIVE' ? 100 : 0,
+      verificationEvidence: independentlyVerified
+        ? capability.verificationEvidence
+        : `${capability.verificationEvidence} | LIVE verification: NOT ESTABLISHED by this request.`,
+    };
+  });
+
   const summaryCounts: Record<V1ProductCapabilityStatus, number> = {
     LIVE: 0,
     PARTIAL: 0,
@@ -311,12 +344,12 @@ export function buildProductHealthReadinessMatrix(params: {
     NOT_BUILT: 0,
   };
 
-  for (const item of capabilities) {
+  for (const item of evidenceGatedCapabilities) {
     summaryCounts[item.status] += 1;
   }
 
-  const totalCompletion = capabilities.reduce((sum, c) => sum + c.completionPercent, 0);
-  const overallReadinessPercent = Math.round(totalCompletion / capabilities.length);
+  const totalCompletion = evidenceGatedCapabilities.reduce((sum, c) => sum + c.completionPercent, 0);
+  const overallReadinessPercent = Math.round(totalCompletion / evidenceGatedCapabilities.length);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -329,10 +362,10 @@ export function buildProductHealthReadinessMatrix(params: {
       demo: summaryCounts.DEMO,
       blocked: summaryCounts.BLOCKED,
       notBuilt: summaryCounts.NOT_BUILT,
-      total: capabilities.length,
+      total: evidenceGatedCapabilities.length,
     },
     summaryCounts,
-    capabilities,
-    modules: capabilities,
+    capabilities: evidenceGatedCapabilities,
+    modules: evidenceGatedCapabilities,
   };
 }
