@@ -9501,13 +9501,21 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly slug?: string;
     readonly domain?: string;
   }): Promise<V1PublicTenantBrandingDto> {
-    let query = 'tenants?status=eq.active&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
+    const projection = 'select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
+    let query: string;
     if (input.tenantId?.trim()) {
-      query = `tenants?id=eq.${encodeURIComponent(input.tenantId.trim())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+      query = `tenants?id=eq.${encodeURIComponent(input.tenantId.trim())}&status=eq.active&${projection}`;
     } else if (input.slug?.trim()) {
-      query = `tenants?slug=eq.${encodeURIComponent(input.slug.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+      query = `tenants?slug=eq.${encodeURIComponent(input.slug.trim().toLowerCase())}&status=eq.active&${projection}`;
     } else if (input.domain?.trim()) {
-      query = `tenants?primary_domain=eq.${encodeURIComponent(input.domain.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+      // A domain becomes a public tenant locator only after explicit ownership verification.
+      query = `tenants?primary_domain=eq.${encodeURIComponent(input.domain.trim().toLowerCase())}&status=eq.active&domain_verified_at=not.is.null&${projection}`;
+    } else {
+      throw new V1AuthError(
+        400,
+        'TENANT_CONTEXT_REQUIRED',
+        'برای Resolve کردن برند عمومی، Tenant ID، Slug یا دامنه تأییدشده الزامی است.',
+      );
     }
     const rows = await this.restRequest<any[]>(query, { preferServiceRole: true });
     const t = rows[0];
