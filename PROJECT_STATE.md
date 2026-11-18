@@ -506,3 +506,38 @@ This section records the Phase 0 & Phase 1 backend stabilization, schema-to-repo
 - **BLOCKED locally (environment prerequisites absent in container):** Git commit ancestry check (`.git` absent), local Docker/PostgreSQL 17/`supabase db reset` + SQL execution (`0002`, `0004_0008`, `0009`, `0010`), `supabase db lint`, and live cloud credentials (`SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_PRIVATE_KEY`, `GEMINI_API_KEY`). These SQL & CI gates are configured in `.github/workflows/u0-2-remediation.yml` for GitHub Actions execution.
 - Detailed migration, persistence matrix, and security evidence is recorded in `docs/PHASE_0_1_PERSISTENCE_AUDIT.md`.
 
+---
+
+## 14. Live V1 Database Deployment & Mainline Backend Hardening — 2026-11-19
+
+This section supersedes earlier statements in Sections 9, 12 and 13 that the V1 migrations had not been applied to the live Supabase project. It records the actual state as inspected after applying the repository migrations.
+
+### Live Supabase target and verified schema
+
+- **Project:** `radmux-platform` — ref `elsnfkftiyxutdcsswee`, region `us-east-1`, PostgreSQL `17.11.0.018`, status `ACTIVE_HEALTHY`.
+- **Migration execution:** the nine V1 migrations listed in `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md` were applied sequentially through the Supabase migration API after an all-in-one transaction/rollback syntax preflight.
+- **Observed schema:** 41/41 public base tables have RLS enabled; two Radmux Storage buckets (`knowledge-documents`, `portal-attachments`) exist and are private; pgvector `0.8.2` is installed; the existing tenant has one seeded subscription row.
+- **Observed data counts:** tenants 1; app_users 0; memberships 0; customers 0; conversations 0; tickets 0; subscriptions 1; privacy deletion jobs 0. No synthetic customers or operational conversations/tickets were inserted.
+- **Supabase Advisors:** Security = 0 findings; Health = 0 findings. Performance returns INFO findings (including 51 unindexed foreign keys and unused indexes) on an effectively empty application dataset. Do not create/drop indexes blindly; prioritize with query plans after representative workload exists.
+
+### Migration history reconciliation — required before CLI deploy/replay
+
+The Supabase MCP `apply_migration` endpoint assigned server-generated history timestamps instead of the repository filename timestamps. The SQL has been applied, but the remote history currently contains nine server-generated versions and the repo contains the corresponding nine file versions. This is a **history-only mismatch**, not permission to reapply SQL.
+
+Exact version mapping and the safe Supabase CLI v3 repair procedure are documented in `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`. Verify the mapping with `supabase migration list --remote`, repair only history records with `supabase migration repair`, then re-run the list and a dry-run. Never edit `supabase_migrations.schema_migrations` with raw SQL, never use `db reset`, and never replay the nine migrations.
+
+### Mainline code changes
+
+- Legacy `/api/v1/team/memberships` create/update adapter methods now enforce `INVITABLE_ROLE_MATRIX`; tenant-owner roles cannot be reassigned or suspended through the legacy route. Regression coverage was added.
+- Product Health now treats environment-variable presence and static test references as insufficient for `LIVE`; a trusted server-side `verifiedCapabilityIds` input is required. Sandbox remains `DEMO`; an unconfigured widget is `NOT_BUILT`; unverified completion percentages are zero.
+- GitHub Actions now runs the new RBAC and Product Health evidence-gating tests.
+
+### Verification boundaries and outstanding production gates
+
+- Live SQL suites `0010`, `0011`, `0012`, and `0013` were executed against the migrated project and completed without PostgreSQL exceptions; they use rollback-scoped fixtures.
+- GitHub status for the latest mainline commits was not available through the current connector response; do not mark the newly added TypeScript tests CI-PASS until a real Actions run on the current main SHA is inspected.
+- The privacy deletion outbox and enqueue RPC exist, but there is not yet a trusted worker that performs Firebase Auth deletion, attachment cleanup, full PII erasure, retries and finalization. Requests must remain `in_review` until that worker verifies every required external and database step.
+- Quota checks are period-aware but a concurrency-safe reservation/settlement flow has not yet been established.
+- Firebase service-account integration, positive real-user identity/RLS verification, and first real `tenant_owner` provisioning remain incomplete. Current app_users and memberships are zero.
+- Vercel remains untouched; `vercel.json` keeps Git auto-deployment disabled. No preview or production deployment was performed.
+- `package.json` and `bun.lock` were not modified by this work; ADR-0002 remains in force (zero Firestore).
