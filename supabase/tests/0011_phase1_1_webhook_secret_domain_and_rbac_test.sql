@@ -17,6 +17,7 @@ DECLARE
   v_role_count INTEGER;
   v_permission_mismatch_count INTEGER;
   v_actor_id UUID := gen_random_uuid();
+  v_admin_actor_id UUID := gen_random_uuid();
   v_new_tenant JSONB;
   v_new_tenant_id UUID;
   v_slug TEXT := 'p11-' || replace(gen_random_uuid()::text, '-', '');
@@ -229,6 +230,47 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'TEST_FAILURE: atomic tenant provisioning did not persist all required records';
   END IF;
+
+  -- Prove the database rejects direct PostgREST-style role escalation,
+  -- even when the issuer has memberships.manage as tenant_admin.
+  INSERT INTO public.app_users (
+    id, firebase_uid, email, display_name, status
+  )
+  VALUES (
+    v_admin_actor_id,
+    'p11-admin-' || replace(gen_random_uuid()::text, '-', ''),
+    'p11-admin-' || replace(gen_random_uuid()::text, '-', '') || '@example.test',
+    'Phase 1.1 Test Admin',
+    'active'
+  );
+
+  INSERT INTO public.memberships (tenant_id, app_user_id, role_id, status)
+  SELECT v_new_tenant_id, v_admin_actor_id, r.id, 'active'
+  FROM public.roles r
+  WHERE r.tenant_id = v_new_tenant_id
+    AND r.name = 'tenant_admin';
+
+  BEGIN
+    INSERT INTO public.team_invitations (
+      tenant_id, email, full_name, role_name, department_fa,
+      token_hash, status, invited_by_user_id, invited_by_name, expires_at
+    )
+    VALUES (
+      v_new_tenant_id,
+      'p11-escalation@example.test',
+      'Privilege Escalation Attempt',
+      'tenant_owner',
+      'مدیریت',
+      'p11-escalation-token-hash',
+      'pending',
+      v_admin_actor_id,
+      'Phase 1.1 Test Admin',
+      now() + interval '1 hour'
+    );
+    RAISE EXCEPTION 'TEST_FAILURE: database accepted a tenant_admin invitation granting tenant_owner';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
 
   -- Redeem one team invitation atomically, then prove that replay is denied.
   INSERT INTO public.team_invitations (
