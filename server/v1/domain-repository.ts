@@ -10008,7 +10008,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const tokenHash = computeSha256Hex(rawInviteToken);
     const id = randomUUID();
     const nowIso = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + (input.expiresInHours ?? 72) * 3600_000).toISOString();
+    const requestedExpiry = Number(input.expiresInHours ?? 72);
+    const expiresInHours = Number.isFinite(requestedExpiry)
+      ? Math.max(1, Math.min(336, requestedExpiry))
+      : 72;
+    const expiresAt = new Date(Date.now() + expiresInHours * 3600_000).toISOString();
 
     await this.restRequest<any[]>('team_invitations', {
       method: 'POST',
