@@ -28,6 +28,7 @@ const EXPECTED_MIGRATIONS = [
   '20261117010000_v1_phase1_stabilization_and_rls_hardening.sql',
   '20261119000000_phase1_1_security_persistence_hardening.sql',
   '20261119010000_atomic_team_invitation_acceptance.sql',
+  '20261119020000_customer_deletion_outbox.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -212,4 +213,16 @@ test('16. Atomic team invitation acceptance migration uses a service-only transa
   assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_accept_team_invitation[\\s\\S]*TO service_role/i);
   assert.match(sql, /ON CONFLICT \\(tenant_id, app_user_id\\)/i);
   assert.match(sql, /team\\.invitation\\.accepted/i);
+});
+
+
+test('17. Customer deletion is queued and cannot be marked completed before external cleanup', () => {
+  const file = '20261119020000_customer_deletion_outbox.sql';
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS private\\.privacy_deletion_jobs/i);
+  assert.match(sql, /radmux_queue_customer_deletion/i);
+  assert.match(sql, /SET status = 'in_review'/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_queue_customer_deletion[\\s\\S]*TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\\.radmux_queue_customer_deletion[\\s\\S]*PUBLIC, anon, authenticated/i);
+  assert.doesNotMatch(sql, /SET status = 'completed'/i);
 });

@@ -5296,36 +5296,29 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     assertTenantBoundary(caller, existing.tenantId);
 
     const nowIso = new Date().toISOString();
+    // Sandbox cannot perform Firebase Auth deletion or Storage object removal.
+    // Never claim a customer deletion is complete when those external systems
+    // have not confirmed cleanup.
+    const nextStatus =
+      decision.status === 'completed' && existing.requestType === 'deletion'
+        ? 'in_review'
+        : decision.status;
     const updated: V1DataPrivacyRequestRecord = {
       ...existing,
-      status: decision.status,
+      status: nextStatus,
       reviewedAt: nowIso,
       reviewedByName: caller.displayName,
       notes: decision.notes?.trim() || null,
     };
     this.dataPrivacyRequests.set(requestId, updated);
 
-    if (decision.status === 'completed' && existing.requestType === 'deletion') {
-      const cust = this.customers.get(existing.customerId);
-      if (cust) {
-        this.customers.set(cust.id, {
-          ...cust,
-          fullName: 'حساب حذف‌شده (Anonymized)',
-          email: `deleted-${cust.id.slice(0, 8)}@redacted.radmux.ir`,
-          phone: '00000000000',
-          companyName: 'حذف‌شده',
-          notesSummary: 'داده‌های هویتی بر اساس درخواست حریم خصوصی ناشناس‌سازی شد.',
-          updatedAt: nowIso,
-        });
-      }
-      for (const [k, acc] of this.portalAccounts.entries()) {
-        if (acc.tenantId === caller.tenantId && acc.customerId === existing.customerId) {
-          this.portalAccounts.set(k, {
-            ...acc,
-            status: 'suspended',
-            fullName: 'حساب حذف‌شده',
-            email: `deleted-${acc.id.slice(0, 8)}@redacted.radmux.ir`,
-            phone: '00000000000',
+    if (nextStatus === 'in_review') {
+      for (const [key, account] of this.portalAccounts.entries()) {
+        if (account.tenantId === caller.tenantId && account.customerId === existing.customerId) {
+          this.portalAccounts.set(key, {
+            ...account,
+            status: 'deletion_requested',
+            deletionRequestedAt: account.deletionRequestedAt ?? nowIso,
             updatedAt: nowIso,
           });
         }
@@ -10174,6 +10167,50 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const nowIso = new Date().toISOString();
     const noteText = decision.notes?.trim() || '';
     const rows = await this.restRequest<any[]>(
+      `data_privacy_requests?id=eq.${encodeURIComponent(requestId)}&tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
+      { caller },
+    );
+    const existing = rows[0];
+    if (!existing) {
+      throw new V1AuthError(404, 'PRIVACY_REQUEST_NOT_FOUND', 'درخواست یافت نشد.');
+    }
+
+    if (decision.status === 'completed' && existing.request_type === 'deletion') {
+      // Queue the cross-system deletion. The SQL RPC only marks the request
+      // in_review; completion is reserved for a worker that confirms both
+      // Firebase Auth and Storage cleanup before finalizing database redaction.
+      const queuedRows = await this.restRequest<any[]>('rpc/radmux_queue_customer_deletion', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: caller.tenantId,
+          p_request_id: existing.id,
+          p_reviewer_user_id: isUuidString(caller.appUserId) ? caller.appUserId : null,
+          p_reviewer_note: noteText,
+        }),
+      });
+      const queueResult = queuedRows[0]?.result_json;
+      if (!queueResult?.job_id || queueResult?.request_status !== 'in_review') {
+        throw new V1AuthError(502, 'PRIVACY_DELETION_QUEUE_FAILED', 'صف حذف داده نتیجه معتبر برنگرداند.');
+      }
+      return {
+        id: existing.id,
+        tenantId: existing.tenant_id,
+        customerId: existing.customer_id,
+        customerName: existing.customer_name ?? 'مشتری',
+        customerEmail: existing.customer_email ?? '',
+        portalAccountId: existing.portal_account_id ?? null,
+        requestType: 'deletion',
+        status: 'in_review',
+        reason: existing.reason ?? '',
+        requestedAt: existing.requested_at,
+        reviewedAt: nowIso,
+        reviewedByName: caller.displayName,
+        notes: noteText || null,
+      };
+    }
+
+    const updatedRows = await this.restRequest<any[]>(
       `data_privacy_requests?id=eq.${encodeURIComponent(requestId)}&tenant_id=eq.${caller.tenantId}`,
       {
         method: 'PATCH',
@@ -10188,48 +10225,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         }),
       },
     );
-    const r = rows[0];
+    const r = updatedRows[0];
     if (!r) {
-      throw new V1AuthError(404, 'PRIVACY_REQUEST_NOT_FOUND', 'درخواست یافت نشد.');
-    }
-
-    if (decision.status === 'completed' && r.request_type === 'deletion') {
-      if (r.customer_id) {
-        await this.restRequest<any[]>(
-          `customers?id=eq.${encodeURIComponent(r.customer_id)}&tenant_id=eq.${caller.tenantId}`,
-          {
-            method: 'PATCH',
-            preferServiceRole: true,
-            body: JSON.stringify({
-              full_name: 'حساب حذف‌شده (ناشناس)',
-              company_name: '',
-              phone: '00000000000',
-              email: null,
-              city: '',
-              notes_summary: 'داده‌های شخصی مطابق درخواست GDPR حذف شد.',
-              updated_at: nowIso,
-            }),
-          },
-        );
-      }
-      if (r.portal_account_id) {
-        await this.restRequest<any[]>(
-          `customer_portal_accounts?id=eq.${encodeURIComponent(r.portal_account_id)}&tenant_id=eq.${caller.tenantId}`,
-          {
-            method: 'PATCH',
-            preferServiceRole: true,
-            body: JSON.stringify({
-              status: 'suspended',
-              email: null,
-              phone: null,
-              full_name: 'کاربر حذف‌شده',
-              company_name: '',
-              deletion_requested_at: nowIso,
-              updated_at: nowIso,
-            }),
-          },
-        );
-      }
+      throw new V1AuthError(409, 'PRIVACY_REQUEST_STATE_CONFLICT', 'وضعیت درخواست هم‌زمان تغییر کرده است؛ فهرست را تازه‌سازی کنید.');
     }
 
     await this.recordAuditLog({
@@ -10246,7 +10244,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       id: r.id,
       tenantId: r.tenant_id,
       customerId: r.customer_id,
-      customerName: r.customer_name ?? (decision.status === 'completed' ? 'حساب حذف‌شده (ناشناس)' : 'مشتری'),
+      customerName: r.customer_name ?? 'مشتری',
       customerEmail: r.customer_email ?? '',
       portalAccountId: r.portal_account_id ?? null,
       requestType: r.request_type,
