@@ -333,16 +333,18 @@ async function resolveRequestedPortalTenantId(
   if (repo instanceof SupabaseV1DomainRepository) {
     const hostHeader = readHeader(req.headers, 'x-forwarded-host') ?? readHeader(req.headers, 'host');
     const cleanHost = hostHeader ? normalizeOriginHostname(hostHeader) : '';
-    if (cleanHost && cleanHost !== 'localhost' && cleanHost !== '127.0.0.1') {
-      try {
-        const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
-        return domainBranding.tenantId;
-      } catch {
-        // Fallback to first active tenant in PostgreSQL
-      }
+    if (!cleanHost || cleanHost === 'localhost' || cleanHost === '127.0.0.1') {
+      throw new V1AuthError(
+        400,
+        'TENANT_CONTEXT_REQUIRED',
+        'برای ورود به پرتال مشتری، شناسه عمومی شرکت (Slug) یا دامنه تأییدشده الزامی است.',
+      );
     }
-    const branding = await repo.resolvePublicTenantBranding({});
-    return branding.tenantId;
+
+    // Never select an arbitrary tenant when host/domain resolution fails.
+    // A domain mismatch must fail closed instead of falling back to the first active tenant.
+    const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
+    return domainBranding.tenantId;
   }
   return DEFAULT_SANDBOX_TENANT_ID;
 }
@@ -909,7 +911,18 @@ export async function evaluateV1ApiRequest(
           try {
             const claims = await verifyFn(bearerToken, { env });
             firebaseUid = claims.sub;
-            email = claims.email ?? String(body.email ?? '');
+            const verifiedClaims = claims as typeof claims & {
+              readonly email_verified?: boolean;
+            };
+            if (verifiedClaims.email_verified !== true || !claims.email?.trim()) {
+              throw new V1AuthError(
+                403,
+                'INVITE_EMAIL_NOT_VERIFIED',
+                'برای پذیرش دعوت‌نامه، ابتدا باید ایمیل حساب Firebase را تأیید کنید.',
+              );
+            }
+            // Identity and email must come from the verified Firebase token, never request body data.
+            email = claims.email.trim().toLowerCase();
             fullName = fullName || claims.name || '';
           } catch (err) {
             if (err instanceof FirebaseAuthConfigError) {
