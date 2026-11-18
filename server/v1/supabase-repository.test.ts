@@ -271,6 +271,9 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
     }
     calls.push({ url, method, body: parsedBody });
 
+    if (url.endsWith('/rest/v1/rpc/store_webhook_endpoint_secret') && method === 'POST') {
+      return new Response('null', { status: 200 });
+    }
     if (url.endsWith('/rest/v1/rpc/get_webhook_endpoint_secret') && method === 'POST') {
       return new Response(JSON.stringify(encryptedWebhookSecret), { status: 200 });
     }
@@ -533,7 +536,37 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   const portalAnon = calls.find((c) => c.method === 'PATCH' && c.url.includes(`/rest/v1/customer_portal_accounts?id=eq.${portalId}`));
   assert.equal(portalAnon?.body?.status, 'suspended');
 
-  // 5. Channel integration & Webhook dispatch write canonical SQL columns
+  // 5. Channel integration & Webhook secret vault
+  await assert.rejects(
+    () => repo.createTeamInvitation(
+      makeCaller({ roleName: 'tenant_admin' }),
+      { email: 'owner-escalation@example.test', fullName: 'Escalation', roleName: 'tenant_owner' },
+    ),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'ROLE_ASSIGNMENT_FORBIDDEN',
+  );
+
+  const createdWebhook = await repo.createWebhookEndpoint(caller, {
+    name: 'ERP Sync New',
+    targetUrl: 'https://hooks.example.com/radmux',
+    subscribedEvents: ['ticket.created'],
+  });
+  assert.ok(createdWebhook.signingSecret.startsWith('whsec_'));
+  const endpointPost = calls.find((call) => call.method === 'POST' && call.url.endsWith('/rest/v1/webhook_endpoints'));
+  assert.ok(endpointPost?.body?.signing_secret_hash);
+  assert.equal(Object.hasOwn(endpointPost?.body ?? {}, 'signing_secret_ciphertext'), false);
+  const storeSecretRpc = calls.find((call) => call.method === 'POST' && call.url.endsWith('/rest/v1/rpc/store_webhook_endpoint_secret'));
+  assert.equal(storeSecretRpc?.body?.p_webhook_endpoint_id, createdWebhook.endpoint.id);
+  assert.match(storeSecretRpc?.body?.p_secret_ciphertext ?? '', /^v1\\./);
+
+  await assert.rejects(
+    () => repo.createWebhookEndpoint(caller, {
+      name: 'Internal target',
+      targetUrl: 'https://127.0.0.1/admin',
+      subscribedEvents: ['ticket.created'],
+    }),
+    (err: any) => err?.statusCode === 400 && err?.errorCode === 'WEBHOOK_TARGET_FORBIDDEN',
+  );
+
   const ch = await repo.upsertChannelIntegration(caller, { channelType: 'web_chat', displayNameFa: 'چت وب', configSummary: 'فعال' });
   assert.equal(ch.displayNameFa, 'چت وب');
   const chPost = calls.find((c) => c.method === 'POST' && c.url.includes('channel_integrations?on_conflict=tenant_id,channel_type'));
