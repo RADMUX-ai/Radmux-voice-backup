@@ -9,7 +9,7 @@ DECLARE
   v_invite UUID := '33333333-3333-4333-8333-333333333334';
   v_wrong_invite UUID := '33333333-3333-4333-8333-333333333335';
   v_result JSONB;
-  v_user_id UUID;
+  v_membership_id UUID;
   v_membership_count INTEGER;
 BEGIN
   INSERT INTO public.tenants (id, name, slug, status)
@@ -29,7 +29,7 @@ BEGIN
       repeat('a', 64), 'fb-atomic-invite-user', 'atomic-invite@example.test', 'Atomic Invite User'
     );
 
-  v_user_id := (v_result -> 'member' ->> 'id')::uuid;
+  v_membership_id := (v_result -> 'member' ->> 'id')::uuid;
   IF v_result -> 'invitation' ->> 'status' <> 'accepted'
      OR v_result -> 'member' ->> 'role_name' <> 'support_agent'
      OR v_result ->> 'tenant_slug' <> 'atomic-invite-test' THEN
@@ -46,7 +46,7 @@ BEGIN
   SELECT count(*) INTO v_membership_count
     FROM public.memberships m
     JOIN public.roles r ON r.id = m.role_id AND r.tenant_id = m.tenant_id
-   WHERE m.tenant_id = v_tenant AND m.app_user_id = v_user_id
+   WHERE m.tenant_id = v_tenant AND m.id = v_membership_id
      AND m.status = 'active' AND r.name = 'support_agent';
   IF v_membership_count <> 1 THEN
     RAISE EXCEPTION 'TEST_FAILURE: expected exactly one active membership';

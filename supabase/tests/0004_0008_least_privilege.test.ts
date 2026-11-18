@@ -194,8 +194,8 @@ test('15. Phase 1.1 security migration encrypts webhook secrets, restricts verif
   assert.match(sql, /radmux_get_tenant_usage/i);
   assert.ok(sql.includes('radmux_create_tenant_with_owner'));
   assert.ok(sql.includes('CREATE OR REPLACE FUNCTION public.bootstrap_new_tenant_defaults'));
-  assert.match(sql, /REVOKE ALL ON FUNCTION public\\.radmux_get_tenant_usage/i);
-  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_get_tenant_usage[\\s\\S]*TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.radmux_get_tenant_usage/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.radmux_get_tenant_usage[\s\S]*TO service_role/i);
   assert.match(sql, /sales_manager/);
   assert.match(sql, /tenant.settings.manage/);
   assert.match(sql, /knowledge.manage/);
@@ -206,23 +206,23 @@ test('15. Phase 1.1 security migration encrypts webhook secrets, restricts verif
 test('16. Atomic team invitation acceptance migration uses a service-only transactional RPC', () => {
   const file = '20261119010000_atomic_team_invitation_acceptance.sql';
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
-  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.radmux_accept_team_invitation/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_accept_team_invitation/i);
   assert.match(sql, /FOR UPDATE/i);
   assert.match(sql, /pg_advisory_xact_lock/i);
-  assert.match(sql, /REVOKE ALL ON FUNCTION public\\.radmux_accept_team_invitation/i);
-  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_accept_team_invitation[\\s\\S]*TO service_role/i);
-  assert.match(sql, /ON CONFLICT \\(tenant_id, app_user_id\\)/i);
-  assert.match(sql, /team\\.invitation\\.accepted/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.radmux_accept_team_invitation/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.radmux_accept_team_invitation[\s\S]*TO service_role/i);
+  assert.match(sql, /ON CONFLICT \(tenant_id, app_user_id\)/i);
+  assert.match(sql, /team\.invitation\.accepted/i);
 });
 
 
 test('17. Customer deletion is queued and cannot be marked completed before external cleanup', () => {
   const file = '20261119020000_customer_deletion_outbox.sql';
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
-  assert.match(sql, /CREATE TABLE IF NOT EXISTS private\\.privacy_deletion_jobs/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS private\.privacy_deletion_jobs/i);
   assert.match(sql, /radmux_queue_customer_deletion/i);
   assert.match(sql, /SET status = 'in_review'/i);
-  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_queue_customer_deletion[\\s\\S]*TO service_role/i);
-  assert.match(sql, /REVOKE ALL ON FUNCTION public\\.radmux_queue_customer_deletion[\\s\\S]*PUBLIC, anon, authenticated/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.radmux_queue_customer_deletion[\s\S]*TO service_role/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.radmux_queue_customer_deletion[\s\S]*PUBLIC, anon, authenticated/i);
   assert.doesNotMatch(sql, /SET status = 'completed'/i);
 });
