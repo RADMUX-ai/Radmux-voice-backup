@@ -35,6 +35,7 @@ DECLARE
   v_owner UUID := 'aaaa1020-0000-4000-8000-000000000001';
   v_admin UUID := 'aaaa1020-0000-4000-8000-000000000002';
   v_target UUID := 'aaaa1020-0000-4000-8000-000000000003';
+  v_owner_target UUID := 'aaaa1020-0000-4000-8000-000000000004';
   v_owner_role UUID;
   v_admin_role UUID;
   v_support_role UUID;
@@ -46,7 +47,8 @@ BEGIN
   VALUES
     (v_owner, 'fb_role_guard_owner', 'owner@role-guard.test', 'Role Guard Owner', 'active'),
     (v_admin, 'fb_role_guard_admin', 'admin@role-guard.test', 'Role Guard Admin', 'active'),
-    (v_target, 'fb_role_guard_target', 'target@role-guard.test', 'Role Guard Target', 'active');
+    (v_target, 'fb_role_guard_target', 'target@role-guard.test', 'Role Guard Target', 'active'),
+    (v_owner_target, 'fb_role_guard_owner_target', 'owner-target@role-guard.test', 'Owner Role Target', 'active');
 
   SELECT id INTO v_owner_role FROM public.roles WHERE tenant_id = v_tenant AND name = 'tenant_owner';
   SELECT id INTO v_admin_role FROM public.roles WHERE tenant_id = v_tenant AND name = 'tenant_admin';
@@ -145,19 +147,19 @@ SET LOCAL ROLE authenticated;
 DO $$
 DECLARE
   v_tenant UUID := '11111111-1111-4111-8111-111111111020';
-  v_target UUID := 'aaaa1020-0000-4000-8000-000000000003';
+  v_owner_target UUID := 'aaaa1020-0000-4000-8000-000000000004';
   v_admin_role UUID;
   v_count INT;
 BEGIN
   SELECT id INTO v_admin_role FROM public.roles WHERE tenant_id = v_tenant AND name = 'tenant_admin';
 
   INSERT INTO public.memberships (tenant_id, app_user_id, role_id, status)
-  VALUES (v_tenant, v_target, v_admin_role, 'active');
+  VALUES (v_tenant, v_owner_target, v_admin_role, 'active');
 
   SELECT count(*) INTO v_count
   FROM public.memberships
   WHERE tenant_id = v_tenant
-    AND app_user_id = v_target
+    AND app_user_id = v_owner_target
     AND role_id = v_admin_role
     AND status = 'active';
 
