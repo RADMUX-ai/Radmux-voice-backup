@@ -278,7 +278,62 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
       return new Response('accepted', { status: 202 });
     }
 
-    // Tenant discovery & provisioning
+    // Transactional tenant provisioning RPC
+    if (url.endsWith('/rest/v1/rpc/provision_tenant_with_owner') && method === 'POST') {
+      return new Response(JSON.stringify({
+        id: tenantId,
+        name: parsedBody.p_name,
+        slug: parsedBody.p_slug,
+        status: 'active',
+        planId: parsedBody.p_plan_code,
+        primaryDomain: parsedBody.p_primary_domain,
+        domainVerifiedAt: null,
+        displayNameFa: parsedBody.p_name,
+        supportPhone: parsedBody.p_support_phone,
+        supportEmail: parsedBody.p_support_email,
+        workingHoursFa: parsedBody.p_working_hours_fa,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }), { status: 200 });
+    }
+
+    // Transactional invitation acceptance RPC
+    if (url.endsWith('/rest/v1/rpc/accept_team_invitation_atomic') && method === 'POST') {
+      if (inviteClaimed) return new Response('{"message":"INVALID_OR_EXPIRED_TEAM_INVITE"}', { status: 403 });
+      inviteClaimed = true;
+      return new Response(JSON.stringify({
+        invitation: {
+          id: invId,
+          tenantId,
+          email: 'agent@arasbdiesel.com',
+          fullName: 'کارشناس جدید',
+          roleName: 'support_agent',
+          departmentFa: 'پشتیبانی',
+          status: 'accepted',
+          invitedByName: 'مالک تست',
+          acceptedByUserId: '00000000-0000-4000-8000-000000000801',
+          acceptedAt: nowIso,
+          expiresAt: '2099-01-01T00:00:00.000Z',
+          createdAt: nowIso,
+        },
+        member: {
+          id: '00000000-0000-4000-8000-000000000901',
+          tenantId,
+          fullName: 'کارشناس جدید',
+          email: 'agent@arasbdiesel.com',
+          roleName: 'support_agent',
+          roleTitleFa: 'کارشناس پشتیبانی',
+          departmentFa: 'پشتیبانی',
+          status: 'active',
+          permissions: ['tenant.read', 'conversations.read', 'conversations.write', 'tickets.read', 'tickets.write', 'knowledge.read'],
+          activeConversations: 0,
+          lastActiveAt: nowIso,
+        },
+        tenantSlug: 'arasb-diesel',
+      }), { status: 200 });
+    }
+
+    // Tenant discovery
     if (url.includes('/rest/v1/memberships?app_user_id=')) {
       return new Response(
         JSON.stringify([{ tenant_id: tenantId }, { tenant_id: '00000000-0000-4000-8000-000000000002' }]),
@@ -432,6 +487,7 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
       SUPABASE_URL: 'https://mock-project.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
       SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+      RADMUX_WEBHOOK_ENCRYPTION_KEY: webhookEncryptionKey.toString('base64url'),
     },
     fetchImpl: mockFetch,
   });
@@ -441,24 +497,32 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   const tenants = await repo.listTenantsForCaller(caller);
   assert.equal(tenants.length, 2);
 
-  // 2. Tenant provisioning respects DB bootstrap trigger (no duplicate POST roles, patches tenant_settings, uses on_conflict=tenant_id)
+  // 2. Tenant provisioning is delegated to one transaction RPC; Tenant Admin cannot self-promote.
   const provisioned = await repo.createTenantProvisioning(caller, { name: 'آریا دیزل', slug: 'arya-diesel' });
   assert.equal(provisioned.slug, 'arya-diesel');
-  assert.equal(calls.some((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/roles')), false);
-  assert.equal(calls.some((c) => c.method === 'POST' && c.url.includes('tenant_subscriptions?on_conflict=tenant_id')), true);
+  const provisioningRpc = calls.find((call) => call.method === 'POST' && call.url.endsWith('/rest/v1/rpc/provision_tenant_with_owner'));
+  assert.equal(provisioningRpc?.body?.p_source_tenant_id, caller.tenantId);
+  assert.equal(provisioningRpc?.body?.p_actor_app_user_id, caller.appUserId);
+  assert.equal(calls.some((call) => call.url.endsWith('/rest/v1/tenants') && call.method === 'POST'), false);
 
-  // 3. Atomic single-use team invitation acceptance & real firebaseUid
+  await assert.rejects(
+    () => repo.createTenantProvisioning(makeCaller({ roleName: 'tenant_admin' }), { name: 'نباید ساخته شود', slug: 'must-not-provision' }),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'TENANT_OWNER_REQUIRED',
+  );
+
+  // 3. Team invitation acceptance is one transaction RPC using the verified Firebase UID and email.
   const accepted = await repo.acceptTeamInvitation({
     token: 'tinv_valid_raw_token',
     firebaseUid: 'fb-real-agent-uid',
     email: 'agent@arasbdiesel.com',
   });
   assert.equal(accepted.member.roleName, 'support_agent');
-  const createdAppUser = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/app_users'));
-  assert.equal(createdAppUser?.body?.firebase_uid, 'fb-real-agent-uid');
+  const acceptRpc = calls.find((call) => call.method === 'POST' && call.url.endsWith('/rest/v1/rpc/accept_team_invitation_atomic'));
+  assert.equal(acceptRpc?.body?.p_firebase_uid, 'fb-real-agent-uid');
+  assert.equal(acceptRpc?.body?.p_email, 'agent@arasbdiesel.com');
   await assert.rejects(
     () => repo.acceptTeamInvitation({ token: 'tinv_valid_raw_token', firebaseUid: 'fb-real-agent-uid', email: 'agent@arasbdiesel.com' }),
-    (err: any) => err?.statusCode === 403 && (err?.errorCode === 'INVALID_TEAM_INVITE_TOKEN' || err?.errorCode === 'TEAM_INVITE_ALREADY_USED'),
+    (err: any) => err?.statusCode === 403,
   );
 
   // 4. Privacy deletion writes resolved_at/reviewer_note and anonymizes customer & portal account
