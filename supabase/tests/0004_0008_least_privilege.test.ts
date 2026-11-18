@@ -91,13 +91,16 @@ test('7. Migration 0008 is the recorded idempotent postgres default-table ACL ha
   assert.doesNotMatch(sql, /ALTER\s+DEFAULT\s+PRIVILEGES\s+FOR\s+ROLE\s+supabase_admin/i);
 });
 
-test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 41 tables, and performs no mutations', () => {
+test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 42 tables, and performs no mutations', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
   const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
   assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(sql.trim(), /ROLLBACK;\s*$/i);
-  assert.match(sql, /v_table_count\s*<>\s*41/);
+  assert.match(sql, /v_table_count\s*<>\s*42/);
+  assert.match(sql, /'webhook_endpoint_secrets'/);
+  assert.match(sql, /v_v1_server_only_tables TEXT\[\]/);
+  assert.match(sql, /server-only table % must not grant any DML to authenticated/i);
   assert.doesNotMatch(
     withoutStringLiterals,
     /^\s*(INSERT\s+INTO|UPDATE\b|DELETE\s+FROM|DROP\b|ALTER\b|CREATE\b)/im
