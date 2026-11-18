@@ -314,6 +314,7 @@ async function resolveRequestedPortalTenantId(
   req: V1ApiHttpRequest,
   parsedUrl: URL,
   repo: V1DomainRepository,
+  env: ServerEnvironmentMap,
 ): Promise<string> {
   const requestedTenantHeader = readHeader(req.headers, 'x-radmux-tenant-id')?.trim();
   const requestedSlugHeader = readHeader(req.headers, 'x-radmux-tenant-slug')?.trim();
@@ -330,20 +331,28 @@ async function resolveRequestedPortalTenantId(
     });
     return branding.tenantId;
   }
+
   if (repo instanceof SupabaseV1DomainRepository) {
     const hostHeader = readHeader(req.headers, 'x-forwarded-host') ?? readHeader(req.headers, 'host');
-    const cleanHost = hostHeader ? normalizeOriginHostname(hostHeader) : '';
+    const cleanHost = hostHeader ? normalizeOriginHostname(hostHeader.split(',')[0].trim()) : '';
     if (cleanHost && cleanHost !== 'localhost' && cleanHost !== '127.0.0.1') {
-      try {
-        const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
-        return domainBranding.tenantId;
-      } catch {
-        // Fallback to first active tenant in PostgreSQL
-      }
+      // A failed or unverified domain must fail closed. Never select an arbitrary tenant.
+      const domainBranding = await repo.resolvePublicTenantBranding({ domain: cleanHost });
+      return domainBranding.tenantId;
     }
-    const branding = await repo.resolvePublicTenantBranding({});
-    return branding.tenantId;
+
+    const configuredDefaultTenantId = (env.RADMUX_DEFAULT_TENANT_ID ?? '').trim();
+    if (configuredDefaultTenantId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(configuredDefaultTenantId)) {
+        throw new V1AuthError(503, 'DEFAULT_TENANT_CONFIGURATION_INVALID', 'RADMUX_DEFAULT_TENANT_ID باید یک UUID معتبر باشد.');
+      }
+      const defaultBranding = await repo.resolvePublicTenantBranding({ tenantId: configuredDefaultTenantId });
+      return defaultBranding.tenantId;
+    }
+    throw new V1AuthError(400, 'TENANT_CONTEXT_REQUIRED', 'برای پرتال مشتری باید Tenant Slug یا Domain تأییدشده ارسال شود.');
   }
+
+  // InMemory is only selected in explicitly enabled non-production sandbox mode.
   return DEFAULT_SANDBOX_TENANT_ID;
 }
 
@@ -382,7 +391,7 @@ async function resolveCustomerPortalCallerContext(
       const parts = token
         .replace(/^(test_portal_token_|portal_test_token_)/, '')
         .split('__');
-      const resolvedFallbackTenantId = await resolveRequestedPortalTenantId(req, parsedUrl, repo);
+      const resolvedFallbackTenantId = await resolveRequestedPortalTenantId(req, parsedUrl, repo, env);
       const tenantId = parts[0] || resolvedFallbackTenantId;
       if (targetTenantHeader && targetTenantHeader !== tenantId) {
         throw new V1AuthError(
@@ -447,7 +456,7 @@ async function resolveCustomerPortalCallerContext(
       );
     }
 
-    const tenantId = await resolveRequestedPortalTenantId(req, parsedUrl, repo);
+    const tenantId = await resolveRequestedPortalTenantId(req, parsedUrl, repo, env);
     if (targetTenantHeader && targetTenantHeader !== tenantId) {
       throw new V1AuthError(
         403,
@@ -533,7 +542,7 @@ async function resolveCustomerPortalCallerContext(
         return trimmed;
       }
     };
-    const tenantId = await resolveRequestedPortalTenantId(req, parsedUrl, repo);
+    const tenantId = await resolveRequestedPortalTenantId(req, parsedUrl, repo, env);
     if (targetTenantHeader && targetTenantHeader !== tenantId) {
       throw new V1AuthError(
         403,
@@ -896,6 +905,7 @@ export async function evaluateV1ApiRequest(
 
       let firebaseUid = '';
       let email = '';
+      let emailVerified = false;
       let fullName = typeof body.fullName === 'string' ? body.fullName.trim() : '';
 
       if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
@@ -904,12 +914,14 @@ export async function evaluateV1ApiRequest(
           const parts = bearerToken.replace(/^test_invite_acceptor_/, '').split('__');
           firebaseUid = parts[0] || `fb-invite-${Date.now().toString(36)}`;
           email = parts[1] || String(body.email ?? '');
+          emailVerified = true;
         } else {
           const verifyFn = deps.verifyToken ?? verifyFirebaseIdToken;
           try {
             const claims = await verifyFn(bearerToken, { env });
             firebaseUid = claims.sub;
-            email = claims.email ?? String(body.email ?? '');
+            email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+            emailVerified = (claims as unknown as { readonly email_verified?: boolean }).email_verified === true;
             fullName = fullName || claims.name || '';
           } catch (err) {
             if (err instanceof FirebaseAuthConfigError) {
@@ -925,6 +937,7 @@ export async function evaluateV1ApiRequest(
         email =
           readHeader(req.headers, 'x-radmux-sandbox-email')?.trim() ||
           (typeof body.email === 'string' ? body.email.trim() : '');
+        emailVerified = true;
         if (!firebaseUid) {
           throw new V1AuthError(401, 'UNAUTHENTICATED', 'شناسه کاربر برای پذیرش دعوت‌نامه ارسال نشده است.');
         }
@@ -934,6 +947,10 @@ export async function evaluateV1ApiRequest(
           'UNAUTHENTICATED',
           'برای پذیرش دعوت‌نامه همکار، ورود به حساب کاربری الزامی است.',
         );
+      }
+
+      if (!email || !emailVerified) {
+        throw new V1AuthError(403, 'INVITE_EMAIL_NOT_VERIFIED', 'برای پذیرش دعوت‌نامه، ورود با ایمیل تأییدشده Firebase الزامی است.');
       }
 
       const accepted = await repo.acceptTeamInvitation({
