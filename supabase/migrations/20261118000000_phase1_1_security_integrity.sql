@@ -302,7 +302,10 @@ DECLARE
   v_docs_limit INTEGER;
   v_seats_limit INTEGER;
   v_now TIMESTAMPTZ := now();
-  v_domain TEXT := NULLIF(lower(btrim(p_primary_domain)), '');
+  v_domain TEXT := COALESCE(
+    NULLIF(lower(btrim(p_primary_domain)), ''),
+    NULLIF(lower(btrim(p_slug)), '') || '.radmux.ir'
+  );
 BEGIN
   IF p_actor_app_user_id IS NULL OR p_source_tenant_id IS NULL THEN
     RAISE EXCEPTION 'TENANT_OWNER_IDENTITY_REQUIRED' USING ERRCODE = '42501';
@@ -492,7 +495,7 @@ BEGIN
     IF v_user.email IS NULL OR lower(v_user.email) <> v_email THEN
       RAISE EXCEPTION 'FIREBASE_IDENTITY_EMAIL_MISMATCH' USING ERRCODE = '42501';
     END IF;
-    IF v_user.status <> 'active' THEN
+    IF v_user.status = 'invited' THEN
       UPDATE public.app_users
       SET status = 'active',
           display_name = v_name,
@@ -500,6 +503,8 @@ BEGIN
           updated_at = v_now
       WHERE id = v_user.id
       RETURNING * INTO v_user;
+    ELSIF v_user.status <> 'active' THEN
+      RAISE EXCEPTION 'TEAM_INVITEE_ACCOUNT_SUSPENDED' USING ERRCODE = '42501';
     END IF;
   ELSE
     -- Never rebind an existing Firebase identity to a different UID solely by email.
