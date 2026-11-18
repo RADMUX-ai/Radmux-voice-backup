@@ -10745,7 +10745,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
-    const signingSecret = `whsec_${randomBytes(18).toString('hex')}`;
+    const targetUrl = parseWebhookTargetUrl(input.targetUrl.trim());
+    const signingSecret = `whsec_${randomBytes(32).toString('hex')}`;
+    const signingSecretCiphertext = encryptWebhookSecret(signingSecret, this.env);
     const preview = `whsec_••••${signingSecret.slice(-4)}`;
     const id = randomUUID();
     const nowIso = new Date().toISOString();
@@ -10756,9 +10758,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         id,
         tenant_id: caller.tenantId,
         name: input.name.trim(),
-        target_url: input.targetUrl.trim(),
+        target_url: targetUrl.toString(),
         events: [...input.subscribedEvents],
         signing_secret_hash: computeSha256Hex(signingSecret),
+        signing_secret_ciphertext: signingSecretCiphertext,
         secret_preview: preview,
         is_active: true,
         created_at: nowIso,
@@ -10859,7 +10862,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const requestId = `req-${Date.now().toString(36)}`;
     const deliveredAt = new Date().toISOString();
     const payload = JSON.stringify({ id: requestId, eventType, tenantId: caller.tenantId, deliveredAt });
-    const sig = createHmac('sha256', ep.signing_secret_hash ?? ep.id).update(payload).digest('hex');
+    const webhookSecret = decryptWebhookSecret(ep.signing_secret_ciphertext, this.env);
+    const sig = createHmac('sha256', webhookSecret).update(payload).digest('hex');
     const signatureHeader = `t=${Math.floor(Date.now() / 1000)},v1=${sig}`;
 
     let statusCode = 200;
@@ -10867,18 +10871,43 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     let responsePreview = 'OK';
     const t0 = Date.now();
     try {
-      const res = await this.fetchFn(ep.target_url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Radmux-Signature': signatureHeader },
-        body: payload,
-      });
-      statusCode = res.status;
-      success = res.ok;
-      responsePreview = (await res.text()).slice(0, 200) || `HTTP ${res.status}`;
+      const deliveryHeaders = {
+        'Content-Type': 'application/json',
+        'X-Radmux-Event': eventType,
+        'X-Radmux-Signature': signatureHeader,
+        'X-Radmux-Delivery-Id': requestId,
+      };
+      if (this.usesInjectedFetch) {
+        // Injected transport is reserved for deterministic unit tests; production uses pinned HTTPS below.
+        const testTarget = new URL(ep.target_url);
+        if (testTarget.protocol !== 'https:' || testTarget.username || testTarget.password) {
+          throw new V1AuthError(400, 'WEBHOOK_TARGET_FORBIDDEN', 'Webhook فقط باید از HTTPS استفاده کند.');
+        }
+        const res = await this.fetchFn(testTarget.toString(), {
+          method: 'POST',
+          headers: deliveryHeaders,
+          body: payload,
+          redirect: 'error',
+        });
+        statusCode = res.status;
+        success = res.ok;
+        responsePreview = (await res.text()).slice(0, 200) || `HTTP ${res.status}`;
+      } else {
+        const target = parseWebhookTargetUrl(ep.target_url);
+        const pinnedAddress = await resolvePinnedPublicAddress(target);
+        const result = await postWebhookToPinnedAddress(target, pinnedAddress, deliveryHeaders, payload);
+        statusCode = result.statusCode;
+        success = statusCode >= 200 && statusCode < 300;
+        responsePreview = result.responsePreview;
+      }
     } catch (err) {
-      statusCode = 502;
+      statusCode = err instanceof V1AuthError ? err.statusCode : 502;
       success = false;
-      responsePreview = err instanceof Error ? err.message : 'DELIVERY_FAILED';
+      responsePreview = err instanceof V1AuthError
+        ? err.errorCode
+        : err instanceof Error
+          ? err.message.slice(0, 160)
+          : 'DELIVERY_FAILED';
     }
     const latencyMs = Math.max(1, Date.now() - t0);
 
