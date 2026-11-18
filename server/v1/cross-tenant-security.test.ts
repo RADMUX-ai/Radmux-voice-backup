@@ -183,3 +183,70 @@ test('Cross-Tenant Security Suite: RBAC enforces support_agent vs tenant_owner p
   assert.equal(inviteRes.statusCode, 403);
   assert.equal((inviteRes.body as any).error.code, 'INSUFFICIENT_PERMISSION');
 });
+
+test('RBAC hierarchy: legacy membership endpoints cannot create or promote an administrator beyond the inviter ceiling', async () => {
+  const repo = new InMemoryV1DomainRepository(false);
+  const tenantAdminToken = 'Bearer test_token_tenant-alpha__tenant_admin__user-admin-1';
+  const tenantOwnerToken = 'Bearer test_token_tenant-alpha__tenant_owner__user-owner-1';
+
+  const adminPromotesAdmin = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/team/memberships',
+      headers: { authorization: tenantAdminToken },
+      body: {
+        fullName: 'مدیر غیرمجاز',
+        email: 'admin-escalation@example.test',
+        roleName: 'tenant_admin',
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(adminPromotesAdmin.statusCode, 403);
+  assert.equal((adminPromotesAdmin.body as any).error.code, 'ROLE_ASSIGNMENT_FORBIDDEN');
+
+  const ownerCreatesSecondOwner = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/team/memberships',
+      headers: { authorization: tenantOwnerToken },
+      body: {
+        fullName: 'مالک دوم',
+        email: 'second-owner@example.test',
+        roleName: 'tenant_owner',
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(ownerCreatesSecondOwner.statusCode, 403);
+  assert.equal((ownerCreatesSecondOwner.body as any).error.code, 'ROLE_ASSIGNMENT_FORBIDDEN');
+
+  const validInvite = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/team/memberships',
+      headers: { authorization: tenantAdminToken },
+      body: {
+        fullName: 'کارشناس پشتیبانی',
+        email: 'support-agent@example.test',
+        roleName: 'support_agent',
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(validInvite.statusCode, 201);
+  const member = (validInvite.body as any).member;
+  assert.ok(member?.id);
+
+  const adminPromotesAgent = await evaluateV1ApiRequest(
+    {
+      method: 'PATCH',
+      url: '/api/v1/team/memberships',
+      headers: { authorization: tenantAdminToken },
+      body: { id: member.id, roleName: 'tenant_admin' },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(adminPromotesAgent.statusCode, 403);
+  assert.equal((adminPromotesAgent.body as any).error.code, 'ROLE_ASSIGNMENT_FORBIDDEN');
+});
