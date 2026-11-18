@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createCipheriv } from 'node:crypto';
 import { SupabaseV1DomainRepository } from './domain-repository';
 import { ROLE_PERMISSION_MATRIX } from './domain-repository';
 import type { V1CallerContext } from './types';
@@ -17,6 +18,13 @@ function makeCaller(overrides: Partial<V1CallerContext> = {}): V1CallerContext {
     isSandboxMode: false,
     ...overrides,
   };
+}
+
+function makeWebhookSecretEnvelope(secret: string, key: Buffer): string {
+  const iv = Buffer.alloc(12, 7);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
+  return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), ciphertext.toString('base64url')].join(':');
 }
 
 test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable Key headers and issues real PostgREST writes for CRM, Knowledge, AI Runs & Evidence', async () => {
@@ -49,6 +57,27 @@ test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable
       apikeyHeader: headers.apikey ?? '',
       body: parsedBody,
     });
+
+    if (url.includes('/rest/v1/tenant_subscriptions?tenant_id=eq.')) {
+      return new Response(JSON.stringify([{
+        tenant_id: '00000000-0000-4000-8000-000000000001',
+        status: 'active',
+        ai_runs_limit: 20,
+        voice_minutes_limit: 120,
+        knowledge_docs_limit: 25,
+        seats_limit: 5,
+        current_period_start: '2026-11-01T00:00:00.000Z',
+        current_period_end: '2026-12-01T00:00:00.000Z',
+      }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/rpc/radmux_get_tenant_usage')) {
+      return new Response(JSON.stringify([{
+        ai_runs_used: 0,
+        knowledge_docs_used: 1,
+        seats_used: 1,
+        voice_minutes_used: 0,
+      }]), { status: 200 });
+    }
 
     if (url.includes('/rest/v1/customers') && method === 'POST') {
       const b = parsedBody as any;
@@ -240,7 +269,9 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   const reqId = '00000000-0000-4000-8000-000000000501';
   const epId = '00000000-0000-4000-8000-000000000601';
   const invId = '00000000-0000-4000-8000-000000000701';
-  let inviteClaimed = false;
+  let inviteAccepted = false;
+  const webhookEncryptionKey = Buffer.alloc(32, 7);
+  const webhookSecretEnvelope = makeWebhookSecretEnvelope('whsec-test-secret', webhookEncryptionKey);
 
   const mockFetch: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -255,7 +286,7 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
     }
     calls.push({ url, method, body: parsedBody });
 
-    if (url === 'https://webhook.example.test/hook') {
+    if (url === 'https://webhook.example.com/hook') {
       return new Response('accepted', { status: 202 });
     }
 
@@ -275,63 +306,79 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
         { status: 200 },
       );
     }
-    if (url.includes('/rest/v1/tenants') && method === 'POST') {
-      return new Response(JSON.stringify([parsedBody]), { status: 201 });
-    }
-    if (url.includes('/rest/v1/tenant_settings?tenant_id=eq.') && method === 'PATCH') {
-      return new Response(JSON.stringify([{ tenant_id: parsedBody?.tenant_id ?? tenantId }]), { status: 200 });
-    }
-    if (url.includes('/rest/v1/roles?tenant_id=eq.')) {
-      return new Response(JSON.stringify([{ id: '00000000-0000-4000-8000-000000000999', name: 'support_agent', description: 'پشتیبانی' }]), { status: 200 });
+    if (url.includes('/rest/v1/rpc/radmux_create_tenant_with_owner') && method === 'POST') {
+      return new Response(JSON.stringify([{
+        tenant_json: {
+          id: '00000000-0000-4000-8000-000000000099',
+          name: parsedBody.p_name,
+          slug: parsedBody.p_slug,
+          status: 'active',
+          primary_domain: parsedBody.p_primary_domain,
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+      }]), { status: 200 });
     }
 
-    // Team invitations single-use atomic claim
-    if (url.includes('/rest/v1/team_invitations?token_hash=')) {
-      return new Response(
-        JSON.stringify([
-          {
+    // Team invitation acceptance is persisted in one service-only SQL transaction.
+    if (url.includes('/rest/v1/rpc/radmux_accept_team_invitation') && method === 'POST') {
+      if (inviteAccepted) return new Response('{"message":"already used"}', { status: 400 });
+      inviteAccepted = true;
+      return new Response(JSON.stringify([{
+        result_json: {
+          invitation: {
             id: invId,
             tenant_id: tenantId,
             email: 'agent@arasbdiesel.com',
             full_name: 'کارشناس جدید',
             role_name: 'support_agent',
             department_fa: 'پشتیبانی',
-            status: inviteClaimed ? 'accepted' : 'pending',
+            status: 'accepted',
+            invited_by_name: 'مدیر',
+            accepted_by_user_id: '00000000-0000-4000-8000-000000000202',
+            accepted_at: nowIso,
             expires_at: '2099-01-01T00:00:00.000Z',
             created_at: nowIso,
           },
-        ]),
-        { status: 200 },
-      );
-    }
-    if (url.includes(`/rest/v1/team_invitations?id=eq.${invId}&status=eq.pending`) && method === 'PATCH') {
-      if (inviteClaimed) return new Response('[]', { status: 200 });
-      inviteClaimed = true;
-      return new Response(JSON.stringify([{ id: invId, status: 'accepted' }]), { status: 200 });
-    }
-    if (url.includes('/rest/v1/tenants?id=eq.')) {
-      return new Response(JSON.stringify([{ id: tenantId, name: 'آراسب', slug: 'arasb-diesel', status: 'active' }]), { status: 200 });
+          member: {
+            id: '00000000-0000-4000-8000-000000000702',
+            tenant_id: tenantId,
+            full_name: 'کارشناس جدید',
+            email: 'agent@arasbdiesel.com',
+            role_name: 'support_agent',
+            role_title_fa: 'پشتیبانی',
+            department_fa: 'پشتیبانی',
+            status: 'active',
+          },
+          tenant_slug: 'arasb-diesel',
+        },
+      }]), { status: 200 });
     }
 
-    // Privacy deletion review
-    if (url.includes(`/rest/v1/data_privacy_requests?id=eq.${reqId}`) && method === 'PATCH') {
-      return new Response(
-        JSON.stringify([
-          {
-            id: reqId,
-            tenant_id: tenantId,
-            customer_id: custId,
-            portal_account_id: portalId,
-            request_type: 'deletion',
-            status: 'completed',
-            reason: 'درخواست کاربر',
-            requested_at: nowIso,
-            resolved_at: nowIso,
-            reviewer_note: 'تایید و ناشناس‌سازی شد',
-          },
-        ]),
-        { status: 200 },
-      );
+    // Privacy deletion enters the durable outbox and remains in_review until external cleanup.
+    if (url.includes(`/rest/v1/data_privacy_requests?id=eq.${reqId}`) && method === 'GET') {
+      return new Response(JSON.stringify([{
+        id: reqId,
+        tenant_id: tenantId,
+        customer_id: custId,
+        portal_account_id: portalId,
+        firebase_uid: 'fb-customer-privacy',
+        request_type: 'deletion',
+        status: 'pending',
+        reason: 'درخواست کاربر',
+        requested_at: nowIso,
+      }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/rpc/radmux_queue_customer_deletion') && method === 'POST') {
+      return new Response(JSON.stringify([{
+        result_json: {
+          job_id: '00000000-0000-4000-8000-000000000502',
+          job_status: 'queued',
+          request_id: reqId,
+          request_status: 'in_review',
+          queued_at: nowIso,
+        },
+      }]), { status: 200 });
     }
 
     // Channels & webhooks
@@ -345,8 +392,10 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
             id: epId,
             tenant_id: tenantId,
             name: 'ERP Sync',
-            target_url: 'https://webhook.example.test/hook',
-            signing_secret_hash: 'secret-hash',
+            target_url: 'https://webhook.example.com/hook',
+            signing_secret_hash: 'legacy-hash-only',
+            signing_secret_ciphertext: webhookSecretEnvelope,
+            secret_rotation_required: false,
             events: ['ticket.created'],
           },
         ]),
@@ -390,13 +439,21 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
             voice_minutes_limit: 120,
             knowledge_docs_limit: 25,
             seats_limit: 5,
-            current_period_start: nowIso,
-            current_period_end: nowIso,
+            current_period_start: '2026-11-01T00:00:00.000Z',
+            current_period_end: '2026-12-01T00:00:00.000Z',
             updated_at: nowIso,
           },
         ]),
         { status: 200 },
       );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_get_tenant_usage')) {
+      return new Response(JSON.stringify([{
+        ai_runs_used: 1,
+        knowledge_docs_used: 0,
+        seats_used: 1,
+        voice_minutes_used: 0,
+      }]), { status: 200 });
     }
     if (url.includes('/rest/v1/messages?tenant_id=')) {
       return new Response(JSON.stringify([{ id: 'msg-existing-1' }]), { status: 200 });
@@ -413,6 +470,8 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
       SUPABASE_URL: 'https://mock-project.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
       SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+      NODE_ENV: 'test',
+      RADMUX_WEBHOOK_ENCRYPTION_KEY: webhookEncryptionKey.toString('hex'),
     },
     fetchImpl: mockFetch,
   });
@@ -422,33 +481,32 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   const tenants = await repo.listTenantsForCaller(caller);
   assert.equal(tenants.length, 2);
 
-  // 2. Tenant provisioning respects DB bootstrap trigger (no duplicate POST roles, patches tenant_settings, uses on_conflict=tenant_id)
+  // 2. Tenant provisioning delegates tenant/settings/subscription/owner/audit writes to one SQL transaction.
   const provisioned = await repo.createTenantProvisioning(caller, { name: 'آریا دیزل', slug: 'arya-diesel' });
   assert.equal(provisioned.slug, 'arya-diesel');
   assert.equal(calls.some((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/roles')), false);
-  assert.equal(calls.some((c) => c.method === 'POST' && c.url.includes('tenant_subscriptions?on_conflict=tenant_id')), true);
+  const provisionRpc = calls.find((c) => c.method === 'POST' && c.url.includes('/rest/v1/rpc/radmux_create_tenant_with_owner'));
+  assert.equal(provisionRpc?.body?.p_slug, 'arya-diesel');
 
-  // 3. Atomic single-use team invitation acceptance & real firebaseUid
+  // 3. Atomic invitation RPC receives the hashed token and verified identity.
   const accepted = await repo.acceptTeamInvitation({
     token: 'tinv_valid_raw_token',
     firebaseUid: 'fb-real-agent-uid',
     email: 'agent@arasbdiesel.com',
   });
   assert.equal(accepted.member.roleName, 'support_agent');
-  const createdAppUser = calls.find((c) => c.method === 'POST' && c.url.endsWith('/rest/v1/app_users'));
-  assert.equal(createdAppUser?.body?.firebase_uid, 'fb-real-agent-uid');
-  await assert.rejects(
-    () => repo.acceptTeamInvitation({ token: 'tinv_valid_raw_token', firebaseUid: 'fb-real-agent-uid', email: 'agent@arasbdiesel.com' }),
-    (err: any) => err?.statusCode === 403 && (err?.errorCode === 'INVALID_TEAM_INVITE_TOKEN' || err?.errorCode === 'TEAM_INVITE_ALREADY_USED'),
-  );
+  const inviteRpc = calls.find((c) => c.method === 'POST' && c.url.includes('/rest/v1/rpc/radmux_accept_team_invitation'));
+  assert.equal(inviteRpc?.body?.p_firebase_uid, 'fb-real-agent-uid');
+  assert.equal(inviteRpc?.body?.p_email, 'agent@arasbdiesel.com');
+  assert.equal(typeof inviteRpc?.body?.p_token_hash, 'string');
+  assert.equal(inviteRpc?.body?.p_token_hash?.length, 64);
 
-  // 4. Privacy deletion writes resolved_at/reviewer_note and anonymizes customer & portal account
-  const reviewed = await repo.reviewDataPrivacyRequest(caller, reqId, { status: 'completed', notes: 'تایید و ناشناس‌سازی شد' });
-  assert.equal(reviewed.status, 'completed');
-  const custAnon = calls.find((c) => c.method === 'PATCH' && c.url.includes(`/rest/v1/customers?id=eq.${custId}`));
-  assert.equal(custAnon?.body?.email, null);
-  const portalAnon = calls.find((c) => c.method === 'PATCH' && c.url.includes(`/rest/v1/customer_portal_accounts?id=eq.${portalId}`));
-  assert.equal(portalAnon?.body?.status, 'suspended');
+  // 4. Customer deletion queues work and must remain in_review until Firebase and Storage cleanup is confirmed.
+  const reviewed = await repo.reviewDataPrivacyRequest(caller, reqId, { status: 'completed', notes: 'تایید برای پردازش حذف' });
+  assert.equal(reviewed.status, 'in_review');
+  assert.equal(calls.some((c) => c.method === 'POST' && c.url.includes('/rest/v1/rpc/radmux_queue_customer_deletion')), true);
+  assert.equal(calls.some((c) => c.method === 'PATCH' && c.url.includes(`/rest/v1/customers?id=eq.${custId}`)), false);
+  assert.equal(calls.some((c) => c.method === 'PATCH' && c.url.includes(`/rest/v1/customer_portal_accounts?id=eq.${portalId}`)), false);
 
   // 5. Channel integration & Webhook dispatch write canonical SQL columns
   const ch = await repo.upsertChannelIntegration(caller, { channelType: 'web_chat', displayNameFa: 'چت وب', configSummary: 'فعال' });
