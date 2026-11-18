@@ -284,7 +284,7 @@ async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap):
   } catch {
     throw new V1AuthError(400, 'INVALID_WEBHOOK_URL', 'نشانی Webhook معتبر نیست.');
   }
-  const hostname = url.hostname.toLowerCase().replace(/\\.$/, '');
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
   if (
     url.protocol !== 'https:' ||
     url.username ||
@@ -306,12 +306,12 @@ async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap):
   if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') {
     const allowlist = (env.RADMUX_WEBHOOK_ALLOWED_HOSTS ?? '')
       .split(',')
-      .map((item) => item.trim().toLowerCase().replace(/^\\.|\\.$/g, ''))
+      .map((item) => item.trim().toLowerCase().replace(/^\.|\.$/g, ''))
       .filter(Boolean);
     if (allowlist.length === 0) {
       throw new V1AuthError(503, 'WEBHOOK_EGRESS_ALLOWLIST_REQUIRED', 'برای ارسال Webhook در Production باید RADMUX_WEBHOOK_ALLOWED_HOSTS تنظیم شود.');
     }
-    if (!allowlist.some((allowed) => hostname === allowed || hostname.endsWith('.' + allowed))) {
+    if (!allowlist.some((allowed) => allowed.startsWith('*.') ? hostname.endsWith(allowed.slice(1)) && hostname !== allowed.slice(2) : hostname === allowed)) {
       throw new V1AuthError(403, 'WEBHOOK_HOST_NOT_ALLOWED', 'دامنه مقصد Webhook در فهرست مجاز سرور نیست.');
     }
     let resolved: Array<{ address: string; family: number }>;
@@ -8174,6 +8174,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1VoiceSessionRecord> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    await this.enforceQuotaIfConfigured(caller, 'voice_minutes');
 
     const id = randomUUID();
     const nowIso = new Date().toISOString();
@@ -9704,38 +9705,19 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TenantSummaryDto> {
     assertTenantOwner(caller);
+    if (!isUuidString(caller.appUserId)) {
+      throw new V1AuthError(403, 'OWNER_IDENTITY_NOT_PROVISIONED', 'حساب مالک باید ابتدا در پایگاه داده ثبت و به Firebase متصل شده باشد.');
+    }
     const cleanName = (input.name ?? '').trim();
-    const cleanSlug = (input.slug ?? '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
+    const cleanSlug = (input.slug ?? '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
     if (!cleanName || cleanSlug.length < 3) {
       throw new V1AuthError(400, 'INVALID_TENANT_INPUT', 'نام مستأجر و شناسه یکتا الزامی است.');
     }
-
     const newTenantId = randomUUID();
-    const nowIso = new Date().toISOString();
     const primaryDomain = input.primaryDomain?.trim().toLowerCase() || `${cleanSlug}.radmux.ir`;
     const planCode = input.planCode ?? 'growth';
-    const cat = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
-
-    // 1. Insert tenant (DB trigger `trg_tenants_bootstrap_defaults` seeds tenant_settings, 9 system roles & tenant_subscriptions)
-    await this.restRequest<any[]>('tenants', {
-      method: 'POST',
-      preferServiceRole: true,
-      body: JSON.stringify({
-        id: newTenantId,
-        name: cleanName,
-        slug: cleanSlug,
-        status: 'active',
-        primary_domain: primaryDomain,
-      }),
-    });
-
-    // 2. Patch triggered tenant_settings (upsert fallback if running against mocked PostgREST without trigger)
-    const brandSettingsJson = {
+    const plan = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
+    const settingsJson = {
       displayNameFa: cleanName,
       legalNameFa: cleanName,
       supportPhone: input.supportPhone?.trim() || '',
@@ -9743,112 +9725,48 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       workingHoursFa: input.workingHoursFa?.trim() || '',
       primaryDomain,
     };
-    const patchedSettings = await this.restRequest<any[]>(
-      `tenant_settings?tenant_id=eq.${newTenantId}`,
+
+    const rows = await this.restRequest<any[]>(
+      'rpc/radmux_create_tenant_with_owner',
       {
-        method: 'PATCH',
+        method: 'POST',
         preferServiceRole: true,
-        extraHeaders: { Prefer: 'return=representation' },
         body: JSON.stringify({
-          settings_json: brandSettingsJson,
-          updated_at: nowIso,
+          p_tenant_id: newTenantId,
+          p_name: cleanName,
+          p_slug: cleanSlug,
+          p_primary_domain: primaryDomain,
+          p_app_user_id: caller.appUserId,
+          p_plan_code: planCode,
+          p_ai_runs_limit: plan.monthlyMessagesQuota,
+          p_voice_minutes_limit: plan.voiceMinutesQuota,
+          p_knowledge_docs_limit: plan.knowledgeDocsQuota,
+          p_seats_limit: plan.seatsQuota,
+          p_settings_json: settingsJson,
         }),
       },
     );
-    if (!patchedSettings[0]) {
-      await this.restRequest<any[]>('tenant_settings', {
-        method: 'POST',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({
-          tenant_id: newTenantId,
-          locale: 'fa-IR',
-          timezone: 'Asia/Tehran',
-          settings_json: brandSettingsJson,
-        }),
-      });
+    const tenant = rows[0]?.tenant_json;
+    if (!tenant?.id) {
+      throw new V1AuthError(502, 'TENANT_PROVISIONING_FAILED', 'عملیات اتمیک ایجاد مستأجر نتیجه معتبری برنگرداند.');
     }
-
-    // 3. Upsert subscription tier for the chosen plan
-    await this.restRequest<any[]>('tenant_subscriptions?on_conflict=tenant_id', {
-      method: 'POST',
-      preferServiceRole: true,
-      extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-      body: JSON.stringify({
-        tenant_id: newTenantId,
-        plan_code: planCode,
-        billing_cycle: 'monthly',
-        status: 'active',
-        ai_runs_limit: cat.monthlyMessagesQuota,
-        voice_minutes_limit: cat.voiceMinutesQuota,
-        knowledge_docs_limit: cat.knowledgeDocsQuota,
-        seats_limit: cat.seatsQuota,
-        updated_at: nowIso,
-      }),
-    });
-
-    // 4. Resolve trigger-bootstrapped tenant_owner role (or create only if missing in mock)
-    const existingRoles = await this.restRequest<any[]>(
-      `roles?tenant_id=eq.${newTenantId}&name=eq.tenant_owner&select=id&limit=1`,
-      { preferServiceRole: true },
-    );
-    let ownerRoleId = existingRoles[0]?.id as string | undefined;
-    if (!ownerRoleId) {
-      ownerRoleId = randomUUID();
-      await this.restRequest<any[]>('roles', {
-        method: 'POST',
-        preferServiceRole: true,
-        body: JSON.stringify({
-          id: ownerRoleId,
-          tenant_id: newTenantId,
-          name: 'tenant_owner',
-          description: 'مالک مستأجر',
-          is_system: true,
-        }),
-      });
-    }
-
-    if (isUuidString(caller.appUserId)) {
-      await this.restRequest<any[]>('memberships?on_conflict=tenant_id,app_user_id', {
-        method: 'POST',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'resolution=merge-duplicates,return=representation' },
-        body: JSON.stringify({
-          id: randomUUID(),
-          tenant_id: newTenantId,
-          app_user_id: caller.appUserId,
-          role_id: ownerRoleId,
-          status: 'active',
-        }),
-      });
-    }
-
-    await this.recordAuditLog({
-      tenantId: newTenantId,
-      actorType: 'user',
-      actorAppUserId: caller.appUserId,
-      action: 'tenant.provisioned',
-      resourceType: 'tenants',
-      resourceId: newTenantId,
-      metadata: { slug: cleanSlug, planCode },
-    });
-
     return {
-      id: newTenantId,
-      name: cleanName,
-      slug: cleanSlug,
-      status: 'active',
+      id: tenant.id,
+      name: tenant.name,
+      slug: tenant.slug,
+      status: tenant.status,
       planId: planCode,
-      primaryDomain,
+      primaryDomain: tenant.primary_domain ?? primaryDomain,
       domainVerifiedAt: null,
       displayNameFa: cleanName,
-      supportPhone: input.supportPhone?.trim() || '',
-      supportEmail: input.supportEmail?.trim() || '',
-      workingHoursFa: input.workingHoursFa?.trim() || '',
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      supportPhone: settingsJson.supportPhone,
+      supportEmail: settingsJson.supportEmail,
+      workingHoursFa: settingsJson.workingHoursFa,
+      createdAt: tenant.created_at ?? new Date().toISOString(),
+      updatedAt: tenant.updated_at ?? new Date().toISOString(),
     };
   }
+
 
   public async bulkUpdateConversations(
     caller: V1CallerContext,
@@ -10889,51 +10807,52 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     caller: V1CallerContext,
   ): Promise<V1TenantSubscriptionRecord> {
     assertCallerPermission(caller, 'tenant.read', caller.tenantId);
-    const [subRows, msgRows, voiceRows, docRows, memberRows] = await Promise.all([
-      this.restRequest<any[]>(
-        `tenant_subscriptions?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
-        { caller },
-      ),
-      this.restRequest<any[]>(
-        `messages?tenant_id=eq.${caller.tenantId}&select=id`,
-        { caller },
-      ),
-      this.restRequest<any[]>(
-        `voice_sessions?tenant_id=eq.${caller.tenantId}&select=duration_seconds`,
-        { caller },
-      ),
-      this.restRequest<any[]>(
-        `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id`,
-        { caller },
-      ),
-      this.restRequest<any[]>(
-        `memberships?tenant_id=eq.${caller.tenantId}&status=eq.active&select=id`,
-        { caller },
-      ),
-    ]);
+    const subRows = await this.restRequest<any[]>(
+      `tenant_subscriptions?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&select=*&limit=1`,
+      { caller },
+    );
     const r = subRows[0];
-    const planCode = (r?.plan_code ?? 'growth') as 'starter' | 'growth' | 'enterprise';
-    const cat = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
-    const nowIso = new Date().toISOString();
-    const totalVoiceSecs = voiceRows.reduce((s, v) => s + Number(v.duration_seconds ?? 0), 0);
+    if (!r) throw new V1AuthError(402, 'SUBSCRIPTION_REQUIRED', 'اشتراک این مستأجر هنوز ایجاد نشده است.');
+    const periodStart = new Date(r.current_period_start);
+    const periodEnd = new Date(r.current_period_end);
+    if (!Number.isFinite(periodStart.getTime()) || !Number.isFinite(periodEnd.getTime()) || periodEnd <= periodStart) {
+      throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر معتبر نیست.');
+    }
+    const usageRows = await this.restRequest<any[]>(
+      'rpc/radmux_get_tenant_usage',
+      {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: caller.tenantId,
+          p_period_start: periodStart.toISOString(),
+          p_period_end: periodEnd.toISOString(),
+        }),
+      },
+    );
+    const usage = usageRows[0];
+    if (!usage) throw new V1AuthError(503, 'SUBSCRIPTION_USAGE_UNAVAILABLE', 'امکان محاسبه مصرف اشتراک وجود ندارد.');
+    const planCode = (r.plan_code ?? 'growth') as 'starter' | 'growth' | 'enterprise';
+    const catalog = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
     return {
       tenantId: caller.tenantId,
       planCode,
-      planNameFa: cat.planNameFa,
-      status: r?.status === 'canceled' ? 'past_due' : (r?.status ?? 'active'),
-      monthlyMessagesQuota: Number(r?.ai_runs_limit ?? cat.monthlyMessagesQuota),
-      monthlyMessagesUsed: msgRows.length,
-      voiceMinutesQuota: Number(r?.voice_minutes_limit ?? cat.voiceMinutesQuota),
-      voiceMinutesUsed: Math.round(totalVoiceSecs / 60),
-      knowledgeDocsQuota: Number(r?.knowledge_docs_limit ?? cat.knowledgeDocsQuota),
-      knowledgeDocsUsed: docRows.length,
-      seatsQuota: Number(r?.seats_limit ?? cat.seatsQuota),
-      seatsUsed: memberRows.length,
-      billingCycleStart: r?.current_period_start ?? nowIso,
-      billingCycleEnd: r?.current_period_end ?? nowIso,
-      updatedAt: r?.updated_at ?? nowIso,
+      planNameFa: catalog.planNameFa,
+      status: r.status === 'canceled' ? 'past_due' : r.status,
+      monthlyMessagesQuota: Number(r.ai_runs_limit),
+      monthlyMessagesUsed: Number(usage.ai_runs_used ?? 0),
+      voiceMinutesQuota: Number(r.voice_minutes_limit),
+      voiceMinutesUsed: Math.round(Number(usage.voice_minutes_used ?? 0)),
+      knowledgeDocsQuota: Number(r.knowledge_docs_limit),
+      knowledgeDocsUsed: Number(usage.knowledge_docs_used ?? 0),
+      seatsQuota: Number(r.seats_limit),
+      seatsUsed: Number(usage.seats_used ?? 0),
+      billingCycleStart: r.current_period_start,
+      billingCycleEnd: r.current_period_end,
+      updatedAt: r.updated_at,
     };
   }
+
 
   public async updateTenantSubscription(
     caller: V1CallerContext,
