@@ -556,7 +556,7 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   assert.equal(Object.hasOwn(endpointPost?.body ?? {}, 'signing_secret_ciphertext'), false);
   const storeSecretRpc = calls.find((call) => call.method === 'POST' && call.url.endsWith('/rest/v1/rpc/store_webhook_endpoint_secret'));
   assert.equal(storeSecretRpc?.body?.p_webhook_endpoint_id, createdWebhook.endpoint.id);
-  assert.match(storeSecretRpc?.body?.p_secret_ciphertext ?? '', /^v1\\./);
+  assert.match(storeSecretRpc?.body?.p_secret_ciphertext ?? '', /^v1\./);
 
   await assert.rejects(
     () => repo.createWebhookEndpoint(caller, {
