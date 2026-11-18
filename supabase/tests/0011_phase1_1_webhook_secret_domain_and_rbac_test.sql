@@ -4,6 +4,7 @@
 -- ============================================================================
 
 BEGIN;
+SET LOCAL ROLE service_role;
 
 DO $test$
 DECLARE
@@ -170,7 +171,6 @@ BEGIN
   END IF;
 
   -- Round-trip the encrypted value through service-role-only RPCs.
-  SET LOCAL ROLE service_role;
   INSERT INTO public.webhook_endpoints (
     id, tenant_id, name, target_url, signing_secret_hash, secret_preview, events, is_active
   )
