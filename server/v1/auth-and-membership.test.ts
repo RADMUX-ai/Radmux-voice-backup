@@ -211,3 +211,23 @@ test('R1 Auth & Membership: user with zero active memberships receives 403 ACCES
   assert.equal(foreignTenantRes.statusCode, 403);
   assert.equal((foreignTenantRes.body as any).error.code, 'TENANT_ACCESS_DENIED');
 });
+
+
+test('RADMUX Phase 1.1: team invitation redemption rejects Firebase tokens without verified email', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const res = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/team/invitations/accept',
+      headers: { authorization: 'Bearer firebase-unverified-email-token' },
+      body: { token: 'tinv_test_token', email: 'attacker@example.com' },
+    },
+    {
+      repo,
+      env: SANDBOX_DISABLED_ENV,
+      verifyToken: async () => ({ ...makeClaims('fb-unverified', 'verified@example.com'), email_verified: false }),
+    },
+  );
+  assert.equal(res.statusCode, 403);
+  assert.equal((res.body as any).error.code, 'EMAIL_NOT_VERIFIED');
+});
