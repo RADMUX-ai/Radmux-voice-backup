@@ -323,10 +323,28 @@ async function resolveRequestedPortalTenantId(
     undefined;
   const tenantIdQuery = parsedUrl.searchParams.get('tenantId')?.trim() || undefined;
 
-  if (requestedTenantHeader || requestedSlugHeader || slugQuery || tenantIdQuery) {
+  const requestedTenantId = requestedTenantHeader || tenantIdQuery;
+  const requestedSlug = requestedSlugHeader || slugQuery;
+
+  if (requestedTenantId && requestedSlug) {
+    const [byId, bySlug] = await Promise.all([
+      repo.resolvePublicTenantBranding({ tenantId: requestedTenantId }),
+      repo.resolvePublicTenantBranding({ slug: requestedSlug }),
+    ]);
+    if (byId.tenantId !== bySlug.tenantId) {
+      throw new V1AuthError(
+        403,
+        'TENANT_CONTEXT_MISMATCH',
+        'شناسه و شناسه متنی مستأجر به دو فضای کاری متفاوت اشاره می‌کنند.',
+      );
+    }
+    return byId.tenantId;
+  }
+
+  if (requestedTenantId || requestedSlug) {
     const branding = await repo.resolvePublicTenantBranding({
-      tenantId: requestedTenantHeader || tenantIdQuery,
-      slug: requestedSlugHeader || slugQuery,
+      tenantId: requestedTenantId,
+      slug: requestedSlug,
     });
     return branding.tenantId;
   }
