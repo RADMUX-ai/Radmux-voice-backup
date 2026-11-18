@@ -26,6 +26,7 @@ const EXPECTED_MIGRATIONS = [
   '20261116000000_v1_voice_ownership_and_customer_claim_security.sql',
   '20261117000000_v1_multitenancy_invitations_channels_billing_privacy.sql',
   '20261117010000_v1_phase1_stabilization_and_rls_hardening.sql',
+  '20261119000000_phase1_1_security_persistence_hardening.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -183,3 +184,14 @@ test('14. Phase 1 isolation and storage SQL regression test suite is transaction
   assert.match(sql, /storage\.objects|pg_policies/);
 });
 
+test('15. Phase 1.1 security migration encrypts webhook secrets, restricts verified domains, aligns RBAC and adds privileged usage aggregation', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[14]), 'utf8');
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS signing_secret_ciphertext/i);
+  assert.match(sql, /secret_rotation_required/i);
+  assert.match(sql, /tenants_verified_primary_domain_unique_idx/i);
+  assert.match(sql, /radmux_get_tenant_usage/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\\.radmux_get_tenant_usage/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\\.radmux_get_tenant_usage[\\s\\S]*TO service_role/i);
+  assert.match(sql, /sales_manager/);
+  assert.match(sql, /operations_manager/);
+});
