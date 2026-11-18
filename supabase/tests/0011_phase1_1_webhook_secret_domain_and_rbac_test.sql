@@ -16,6 +16,13 @@ DECLARE
   v_rls_forced BOOLEAN;
   v_role_count INTEGER;
   v_permission_mismatch_count INTEGER;
+  v_actor_id UUID := gen_random_uuid();
+  v_new_tenant JSONB;
+  v_new_tenant_id UUID;
+  v_slug TEXT := 'p11-' || replace(gen_random_uuid()::text, '-', '');
+  v_invite_id UUID := gen_random_uuid();
+  v_invite_result JSONB;
+  v_replay_succeeded BOOLEAN := false;
 BEGIN
   IF to_regclass('public.webhook_endpoint_secrets') IS NULL THEN
     RAISE EXCEPTION 'TEST_FAILURE: webhook_endpoint_secrets table is missing';
@@ -168,6 +175,120 @@ BEGIN
 
   IF v_permission_mismatch_count <> 0 THEN
     RAISE EXCEPTION 'TEST_FAILURE: SQL and canonical role permission matrix differ in % rows', v_permission_mismatch_count;
+  END IF;
+
+  -- Exercise tenant provisioning as one atomic PostgreSQL operation.
+  INSERT INTO public.app_users (
+    id, firebase_uid, email, display_name, status
+  )
+  VALUES (
+    v_actor_id,
+    'p11-owner-' || replace(gen_random_uuid()::text, '-', ''),
+    'p11-owner-' || replace(gen_random_uuid()::text, '-', '') || '@example.test',
+    'Phase 1.1 Test Owner',
+    'active'
+  );
+
+  INSERT INTO public.memberships (tenant_id, app_user_id, role_id, status)
+  SELECT v_tenant_id, v_actor_id, r.id, 'active'
+  FROM public.roles r
+  WHERE r.tenant_id = v_tenant_id
+    AND r.name = 'tenant_owner';
+
+  v_new_tenant := public.provision_tenant_with_owner(
+    v_tenant_id,
+    v_actor_id,
+    'Phase 1.1 RPC Tenant',
+    v_slug,
+    NULL,
+    '+989120000000',
+    'owner@example.test',
+    'شنبه تا چهارشنبه ۹ تا ۱۷',
+    'starter'
+  );
+  v_new_tenant_id := (v_new_tenant ->> 'id')::uuid;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.tenant_settings WHERE tenant_id = v_new_tenant_id
+  ) OR NOT EXISTS (
+    SELECT 1 FROM public.tenant_subscriptions
+    WHERE tenant_id = v_new_tenant_id
+      AND plan_code = 'starter'
+      AND ai_runs_limit = 5000
+  ) OR NOT EXISTS (
+    SELECT 1
+    FROM public.memberships m
+    JOIN public.roles r ON r.id = m.role_id
+    WHERE m.tenant_id = v_new_tenant_id
+      AND m.app_user_id = v_actor_id
+      AND m.status = 'active'
+      AND r.name = 'tenant_owner'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM public.audit_logs
+    WHERE tenant_id = v_new_tenant_id
+      AND action = 'tenant.provisioned'
+  ) THEN
+    RAISE EXCEPTION 'TEST_FAILURE: atomic tenant provisioning did not persist all required records';
+  END IF;
+
+  -- Redeem one team invitation atomically, then prove that replay is denied.
+  INSERT INTO public.team_invitations (
+    id, tenant_id, email, full_name, role_name, department_fa,
+    token_hash, status, invited_by_user_id, invited_by_name, expires_at
+  )
+  VALUES (
+    v_invite_id,
+    v_new_tenant_id,
+    'p11-invitee@example.test',
+    'Phase 1.1 Invitee',
+    'support_agent',
+    'پشتیبانی',
+    'p11-test-invite-token-hash',
+    'pending',
+    v_actor_id,
+    'Phase 1.1 Test Owner',
+    now() + interval '1 hour'
+  );
+
+  v_invite_result := public.accept_team_invitation_atomic(
+    'p11-test-invite-token-hash',
+    'p11-firebase-uid-' || replace(gen_random_uuid()::text, '-', ''),
+    'p11-invitee@example.test',
+    'Phase 1.1 Invitee'
+  );
+
+  IF v_invite_result -> 'invitation' ->> 'status' <> 'accepted'
+     OR v_invite_result -> 'member' ->> 'roleName' <> 'support_agent'
+     OR NOT EXISTS (
+       SELECT 1
+       FROM public.memberships m
+       JOIN public.roles r ON r.id = m.role_id
+       WHERE m.tenant_id = v_new_tenant_id
+         AND r.name = 'support_agent'
+         AND m.status = 'active'
+     )
+     OR NOT EXISTS (
+       SELECT 1 FROM public.audit_logs
+       WHERE tenant_id = v_new_tenant_id
+         AND action = 'team.invitation.accepted'
+     ) THEN
+    RAISE EXCEPTION 'TEST_FAILURE: atomic invitation acceptance did not create membership and audit';
+  END IF;
+
+  BEGIN
+    PERFORM public.accept_team_invitation_atomic(
+      'p11-test-invite-token-hash',
+      'p11-replay-uid',
+      'p11-invitee@example.test',
+      'Replay Attempt'
+    );
+    v_replay_succeeded := true;
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  IF v_replay_succeeded THEN
+    RAISE EXCEPTION 'TEST_FAILURE: accepted team invitation was replayable';
   END IF;
 
   -- Round-trip the encrypted value through service-role-only RPCs.
