@@ -53,3 +53,12 @@
 2. **RBAC Authority:** Role and permissions derive strictly from active `memberships` in DB (`x-radmux-role` header spoof attempts fail closed).
 3. **Storage Isolation:** Both private buckets (`knowledge-documents`, `portal-attachments`) enforce RFC-4122 UUID folder prefix regex (`^[0-9a-fA-F]{8}-...-[0-9a-fA-F]{12}$`), reject `..` path traversal, validate UPDATE `WITH CHECK`, and forbid authenticated `DELETE`.
 4. **JSONB Secret Guard:** `public.jsonb_contains_sensitive_keys` blocks secret-like keys across `audit_logs.metadata_redacted`, `channel_integrations.config_json`, `webhook_delivery_logs.payload_summary_json`, and `events.payload_json`.
+
+
+---
+
+## Phase 1.1 — Security Follow-up (2026-11-19)
+
+The follow-up implementation adds an additive migration for encrypted webhook signing-secret envelopes, a verified-domain uniqueness index, a service-role-only exact tenant-usage aggregate, and SQL RBAC reconciliation with the TypeScript role matrix. The server now rejects implicit/first-row tenant selection, requires verified Firebase email for invitation redemption, enforces invitation role ceilings, and fails closed when subscription usage cannot be read. Existing webhook rows have no recoverable plaintext secret; they are deliberately marked for rotation and cannot dispatch until recreated. Production webhook dispatch additionally requires an explicit hostname allowlist and DNS resolution to public addresses, disables redirects, and applies a timeout. DNS preflight alone is not a substitute for network-level egress controls against DNS rebinding.
+
+**Not yet verified:** clean PostgreSQL 17 replay, live migration application, the deployment environment variables for webhook encryption/egress allowlisting, and browser-to-backend integration after these API changes. Do not mark this phase as Production Ready until the CI SQL replay and live staging checks pass.
