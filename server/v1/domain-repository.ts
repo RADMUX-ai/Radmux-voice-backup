@@ -146,6 +146,47 @@ export class V1AuthError extends Error {
   }
 }
 
+const INVITABLE_ROLES_BY_CALLER: Readonly<Record<SystemRoleName, readonly SystemRoleName[]>> = {
+  tenant_owner: [
+    'tenant_owner',
+    'tenant_admin',
+    'sales_manager',
+    'operations_manager',
+    'support_agent',
+    'sales_agent',
+    'ai_supervisor',
+    'marketer',
+    'viewer',
+  ],
+  tenant_admin: [
+    'sales_manager',
+    'operations_manager',
+    'support_agent',
+    'sales_agent',
+    'ai_supervisor',
+    'marketer',
+    'viewer',
+  ],
+  sales_manager: ['sales_agent', 'marketer', 'viewer'],
+  operations_manager: ['support_agent', 'viewer'],
+  support_agent: [],
+  sales_agent: [],
+  ai_supervisor: [],
+  marketer: [],
+  viewer: [],
+};
+
+function assertCanAssignTeamRole(caller: V1CallerContext, targetRole: SystemRoleName): void {
+  const allowedRoles = INVITABLE_ROLES_BY_CALLER[caller.roleName] ?? [];
+  if (!allowedRoles.includes(targetRole)) {
+    throw new V1AuthError(
+      403,
+      'ROLE_ASSIGNMENT_FORBIDDEN',
+      'نقش انتخاب‌شده بالاتر از سطح دسترسی شماست یا اجازه اعطای آن را ندارید.',
+    );
+  }
+}
+
 export const ROLE_PERMISSION_MATRIX: Readonly<Record<SystemRoleName, readonly PermissionKey[]>> = {
   tenant_owner: CANONICAL_PERMISSION_KEYS,
   tenant_admin: [
@@ -3499,6 +3540,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TeamMemberRecord> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    if (patch.roleName) assertCanAssignTeamRole(caller, patch.roleName);
     this.ensureTenantSeeded(caller.tenantId);
 
     const existing = this.teamMembers.get(memberId);
@@ -4924,6 +4966,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     readonly rawInviteToken: string;
   }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertCanAssignTeamRole(caller, input.roleName);
     this.ensureTenantSeeded(caller.tenantId);
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
@@ -5000,11 +5043,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     }
 
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
-    if (cleanEmail && entry.record.email && cleanEmail !== entry.record.email) {
+    if (!cleanEmail || !entry.record.email || cleanEmail !== entry.record.email.toLowerCase()) {
       throw new V1AuthError(
         403,
         'INVITE_EMAIL_MISMATCH',
-        'ایمیل حساب واردشده با ایمیل ثبت‌شده در دعوت‌نامه تطابق ندارد.',
+        'ایمیل تأییدشده حساب باید دقیقاً با ایمیل دعوت‌نامه مطابقت داشته باشد.',
       );
     }
 
@@ -5845,15 +5888,37 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       { preferServiceRole: true },
     );
     const sub = subRows[0];
-    if (!sub) return;
+    if (!sub) {
+      throw new V1AuthError(
+        402,
+        'SUBSCRIPTION_REQUIRED',
+        'اشتراک معتبر برای این مستأجر ثبت نشده است؛ مصرف سرویس تا تعیین اشتراک متوقف شد.',
+      );
+    }
+    const nowMs = Date.now();
+    const periodStart = Date.parse(sub.current_period_start ?? '');
+    const periodEnd = Date.parse(sub.current_period_end ?? '');
+    if (
+      !['active', 'trialing'].includes(String(sub.status ?? '')) ||
+      !Number.isFinite(periodStart) ||
+      !Number.isFinite(periodEnd) ||
+      periodStart > nowMs ||
+      periodEnd <= nowMs
+    ) {
+      throw new V1AuthError(
+        402,
+        'SUBSCRIPTION_INACTIVE',
+        'اشتراک این مستأجر فعال نیست یا دوره صورتحساب آن معتبر نیست.',
+      );
+    }
 
     if (metric === 'messages') {
       const limit = Number(sub.ai_runs_limit ?? PLAN_CATALOG.growth.monthlyMessagesQuota);
-      const msgs = await this.restRequest<any[]>(
-        `messages?tenant_id=eq.${caller.tenantId}&select=id`,
+      const runs = await this.restRequest<any[]>(
+        `ai_runs?tenant_id=eq.${caller.tenantId}&created_at=gte.${encodeURIComponent(new Date(periodStart).toISOString())}&select=id&limit=${Math.max(1, limit + 1)}`,
         { preferServiceRole: true },
       );
-      if (msgs.length >= limit) {
+      if (runs.length >= limit) {
         throw new V1AuthError(
           402,
           'QUOTA_EXCEEDED',
@@ -8417,6 +8482,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     patch: Parameters<V1DomainRepository['updateTeamMember']>[2],
   ): Promise<V1TeamMemberRecord> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    if (patch.roleName) assertCanAssignTeamRole(caller, patch.roleName);
 
     const rows = await this.restRequest<any[]>(
       `memberships?id=eq.${encodeURIComponent(membershipId)}&select=id,tenant_id,status,role_id&limit=1`,
@@ -9810,6 +9876,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<{ readonly invitation: V1TeamInvitationRecord; readonly rawInviteToken: string }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertCanAssignTeamRole(caller, input.roleName);
     await this.enforceQuotaIfConfigured(caller, 'seats');
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
@@ -9919,8 +9986,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر، مصرف‌شده یا منقضی است.');
     }
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
-    if (cleanEmail && inv.email && cleanEmail !== inv.email.toLowerCase()) {
-      throw new V1AuthError(403, 'INVITE_EMAIL_MISMATCH', 'ایمیل واردشده با ایمیل دعوت‌نامه مطابقت ندارد.');
+    if (!cleanEmail || !inv.email || cleanEmail !== inv.email.toLowerCase()) {
+      throw new V1AuthError(403, 'INVITE_EMAIL_MISMATCH', 'ایمیل تأییدشده باید دقیقاً با ایمیل دعوت‌نامه مطابقت داشته باشد.');
     }
 
     const nowIso = new Date().toISOString();
