@@ -418,6 +418,22 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   });
   const caller = makeCaller();
 
+  await assert.rejects(
+    () => repo.createTeamInvitation(caller, {
+      email: 'new-owner@example.com',
+      fullName: 'New Owner',
+      roleName: 'tenant_owner',
+    }),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'OWNER_ROLE_TRANSFER_REQUIRED',
+  );
+  await assert.rejects(
+    () => repo.createTeamInvitation(
+      makeCaller({ roleName: 'tenant_admin', permissions: ROLE_PERMISSION_MATRIX.tenant_admin }),
+      { email: 'new-admin@example.com', fullName: 'New Admin', roleName: 'tenant_admin' },
+    ),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'ROLE_ASSIGNMENT_FORBIDDEN',
+  );
+
   // 1. Multi-tenant listing across memberships
   const tenants = await repo.listTenantsForCaller(caller);
   assert.equal(tenants.length, 2);
@@ -500,3 +516,29 @@ test(
     assert.ok(Array.isArray(docs));
   },
 );
+
+
+test('RADMUX Phase 1.1: Supabase tenant branding refuses implicit first-tenant resolution and requires verified custom domains', async () => {
+  let requestedUrl = '';
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: async (input) => {
+      requestedUrl = typeof input === 'string' ? input : input.toString();
+      return new Response('[]', { status: 200 });
+    },
+  });
+
+  await assert.rejects(
+    () => repo.resolvePublicTenantBranding({}),
+    (err: any) => err?.statusCode === 404 && err?.errorCode === 'TENANT_RESOLUTION_REQUIRED',
+  );
+  await assert.rejects(
+    () => repo.resolvePublicTenantBranding({ domain: 'portal.customer.example' }),
+    (err: any) => err?.statusCode === 404 && err?.errorCode === 'TENANT_NOT_FOUND',
+  );
+  assert.match(requestedUrl, /domain_verified_at=not\.is\.null/);
+});
