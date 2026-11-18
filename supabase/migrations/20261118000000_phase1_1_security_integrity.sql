@@ -273,6 +273,333 @@ CREATE TRIGGER trg_tenants_role_permissions_reconcile
 SELECT private.reconcile_tenant_system_role_permissions(t.id)
 FROM public.tenants t;
 
+
+-- ----------------------------------------------------------------------------
+-- 4. Transactional Tenant Provisioning (Owner-only)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.provision_tenant_with_owner(
+  p_source_tenant_id UUID,
+  p_actor_app_user_id UUID,
+  p_name TEXT,
+  p_slug TEXT,
+  p_primary_domain TEXT,
+  p_support_phone TEXT,
+  p_support_email TEXT,
+  p_working_hours_fa TEXT,
+  p_plan_code TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+  v_tenant_id UUID;
+  v_owner_role_id UUID;
+  v_plan_code TEXT := COALESCE(NULLIF(p_plan_code, ''), 'growth');
+  v_messages_limit INTEGER;
+  v_voice_limit INTEGER;
+  v_docs_limit INTEGER;
+  v_seats_limit INTEGER;
+  v_now TIMESTAMPTZ := now();
+  v_domain TEXT := NULLIF(lower(btrim(p_primary_domain)), '');
+BEGIN
+  IF p_actor_app_user_id IS NULL OR p_source_tenant_id IS NULL THEN
+    RAISE EXCEPTION 'TENANT_OWNER_IDENTITY_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.memberships m
+    JOIN public.roles r
+      ON r.id = m.role_id
+     AND r.tenant_id = m.tenant_id
+    JOIN public.app_users u
+      ON u.id = m.app_user_id
+    WHERE m.tenant_id = p_source_tenant_id
+      AND m.app_user_id = p_actor_app_user_id
+      AND m.status = 'active'
+      AND r.name = 'tenant_owner'
+      AND u.status = 'active'
+  ) THEN
+    RAISE EXCEPTION 'TENANT_PROVISIONING_OWNER_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_name IS NULL OR btrim(p_name) = '' OR char_length(p_name) > 200 THEN
+    RAISE EXCEPTION 'INVALID_TENANT_NAME' USING ERRCODE = '22023';
+  END IF;
+  IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]+(?:-[a-z0-9]+)*
+
+COMMIT;
+ OR char_length(p_slug) > 100 THEN
+    RAISE EXCEPTION 'INVALID_TENANT_SLUG' USING ERRCODE = '22023';
+  END IF;
+
+  CASE v_plan_code
+    WHEN 'starter' THEN
+      v_messages_limit := 5000; v_voice_limit := 120; v_docs_limit := 50; v_seats_limit := 5;
+    WHEN 'growth' THEN
+      v_messages_limit := 25000; v_voice_limit := 600; v_docs_limit := 250; v_seats_limit := 20;
+    WHEN 'enterprise' THEN
+      v_messages_limit := 250000; v_voice_limit := 5000; v_docs_limit := 2000; v_seats_limit := 200;
+    ELSE
+      RAISE EXCEPTION 'INVALID_TENANT_PLAN' USING ERRCODE = '22023';
+  END CASE;
+
+  INSERT INTO public.tenants (name, slug, status, primary_domain)
+  VALUES (btrim(p_name), p_slug, 'active', v_domain)
+  RETURNING id INTO v_tenant_id;
+
+  -- The tenant bootstrap and role-reconciliation triggers seed settings, plans and nine roles.
+  UPDATE public.tenant_settings
+  SET settings_json = jsonb_strip_nulls(jsonb_build_object(
+        'displayNameFa', btrim(p_name),
+        'legalNameFa', btrim(p_name),
+        'supportPhone', NULLIF(btrim(p_support_phone), ''),
+        'supportEmail', NULLIF(lower(btrim(p_support_email)), ''),
+        'workingHoursFa', NULLIF(btrim(p_working_hours_fa), ''),
+        'primaryDomain', v_domain
+      )),
+      updated_at = v_now
+  WHERE tenant_id = v_tenant_id;
+
+  UPDATE public.tenant_subscriptions
+  SET plan_code = v_plan_code,
+      billing_cycle = 'monthly',
+      status = 'active',
+      ai_runs_limit = v_messages_limit,
+      voice_minutes_limit = v_voice_limit,
+      knowledge_docs_limit = v_docs_limit,
+      seats_limit = v_seats_limit,
+      current_period_start = v_now,
+      current_period_end = v_now + interval '30 days',
+      updated_at = v_now
+  WHERE tenant_id = v_tenant_id;
+
+  SELECT id INTO v_owner_role_id
+  FROM public.roles
+  WHERE tenant_id = v_tenant_id
+    AND name = 'tenant_owner'
+    AND is_system = true;
+
+  IF v_owner_role_id IS NULL THEN
+    RAISE EXCEPTION 'TENANT_OWNER_ROLE_BOOTSTRAP_FAILED' USING ERRCODE = '23514';
+  END IF;
+
+  INSERT INTO public.memberships (tenant_id, app_user_id, role_id, status)
+  VALUES (v_tenant_id, p_actor_app_user_id, v_owner_role_id, 'active');
+
+  INSERT INTO public.audit_logs (
+    tenant_id, actor_type, actor_id, action, resource_type, resource_id, metadata_redacted
+  )
+  VALUES (
+    v_tenant_id,
+    'user',
+    p_actor_app_user_id,
+    'tenant.provisioned',
+    'tenants',
+    v_tenant_id::text,
+    jsonb_build_object('slug', p_slug, 'planCode', v_plan_code, 'sourceTenantId', p_source_tenant_id)
+  );
+
+  RETURN jsonb_build_object(
+    'id', v_tenant_id,
+    'name', btrim(p_name),
+    'slug', p_slug,
+    'status', 'active',
+    'planId', v_plan_code,
+    'primaryDomain', COALESCE(v_domain, p_slug || '.radmux.ir'),
+    'domainVerifiedAt', NULL,
+    'displayNameFa', btrim(p_name),
+    'supportPhone', COALESCE(NULLIF(btrim(p_support_phone), ''), ''),
+    'supportEmail', COALESCE(NULLIF(lower(btrim(p_support_email)), ''), ''),
+    'workingHoursFa', COALESCE(NULLIF(btrim(p_working_hours_fa), ''), ''),
+    'createdAt', v_now,
+    'updatedAt', v_now
+  );
+END;
+$function$;
+
+ALTER FUNCTION public.provision_tenant_with_owner(UUID, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.provision_tenant_with_owner(UUID, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.provision_tenant_with_owner(UUID, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT)
+  TO service_role;
+
+-- ----------------------------------------------------------------------------
+-- 5. Transactional Team Invitation Redemption
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.accept_team_invitation_atomic(
+  p_token_hash TEXT,
+  p_firebase_uid TEXT,
+  p_email TEXT,
+  p_full_name TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+  v_inv public.team_invitations%ROWTYPE;
+  v_user public.app_users%ROWTYPE;
+  v_role public.roles%ROWTYPE;
+  v_membership public.memberships%ROWTYPE;
+  v_now TIMESTAMPTZ := now();
+  v_email TEXT := lower(btrim(COALESCE(p_email, '')));
+  v_uid TEXT := btrim(COALESCE(p_firebase_uid, ''));
+  v_name TEXT;
+  v_tenant_slug TEXT;
+  v_permissions JSONB;
+BEGIN
+  IF p_token_hash IS NULL OR btrim(p_token_hash) = ''
+     OR v_uid = '' OR v_email = '' OR position('@' in v_email) < 2 THEN
+    RAISE EXCEPTION 'INVALID_TEAM_INVITE_IDENTITY' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_inv
+  FROM public.team_invitations
+  WHERE token_hash = p_token_hash
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_inv.status <> 'pending' OR v_inv.expires_at <= v_now THEN
+    RAISE EXCEPTION 'INVALID_OR_EXPIRED_TEAM_INVITE' USING ERRCODE = '42501';
+  END IF;
+
+  IF lower(v_inv.email) <> v_email THEN
+    RAISE EXCEPTION 'TEAM_INVITE_EMAIL_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_role
+  FROM public.roles
+  WHERE tenant_id = v_inv.tenant_id
+    AND name = v_inv.role_name
+    AND is_system = true
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TEAM_INVITE_ROLE_NOT_FOUND' USING ERRCODE = '23514';
+  END IF;
+
+  v_name := COALESCE(NULLIF(btrim(p_full_name), ''), NULLIF(btrim(v_inv.full_name), ''), 'همکار جدید');
+
+  SELECT * INTO v_user
+  FROM public.app_users
+  WHERE firebase_uid = v_uid
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF v_user.email IS NULL OR lower(v_user.email) <> v_email THEN
+      RAISE EXCEPTION 'FIREBASE_IDENTITY_EMAIL_MISMATCH' USING ERRCODE = '42501';
+    END IF;
+    IF v_user.status <> 'active' THEN
+      UPDATE public.app_users
+      SET status = 'active',
+          display_name = v_name,
+          last_seen_at = v_now,
+          updated_at = v_now
+      WHERE id = v_user.id
+      RETURNING * INTO v_user;
+    END IF;
+  ELSE
+    -- Never rebind an existing Firebase identity to a different UID solely by email.
+    IF EXISTS (
+      SELECT 1 FROM public.app_users
+      WHERE email IS NOT NULL AND lower(email) = v_email
+    ) THEN
+      RAISE EXCEPTION 'TEAM_INVITE_EMAIL_ALREADY_LINKED' USING ERRCODE = '42501';
+    END IF;
+
+    INSERT INTO public.app_users (
+      firebase_uid, email, display_name, status, last_seen_at
+    )
+    VALUES (v_uid, v_email, v_name, 'active', v_now)
+    RETURNING * INTO v_user;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.memberships
+    WHERE tenant_id = v_inv.tenant_id
+      AND app_user_id = v_user.id
+  ) THEN
+    RAISE EXCEPTION 'TEAM_INVITEE_ALREADY_HAS_MEMBERSHIP' USING ERRCODE = '23505';
+  END IF;
+
+  INSERT INTO public.memberships (tenant_id, app_user_id, role_id, status)
+  VALUES (v_inv.tenant_id, v_user.id, v_role.id, 'active')
+  RETURNING * INTO v_membership;
+
+  UPDATE public.team_invitations
+  SET status = 'accepted',
+      accepted_by_user_id = v_user.id,
+      accepted_at = v_now,
+      updated_at = v_now
+  WHERE id = v_inv.id
+  RETURNING * INTO v_inv;
+
+  SELECT slug INTO v_tenant_slug
+  FROM public.tenants
+  WHERE id = v_inv.tenant_id;
+
+  SELECT COALESCE(jsonb_agg(p.key ORDER BY p.key), '[]'::jsonb)
+  INTO v_permissions
+  FROM public.role_permissions rp
+  JOIN public.permissions p ON p.id = rp.permission_id
+  WHERE rp.role_id = v_role.id;
+
+  INSERT INTO public.audit_logs (
+    tenant_id, actor_type, actor_id, action, resource_type, resource_id, metadata_redacted
+  )
+  VALUES (
+    v_inv.tenant_id,
+    'user',
+    v_user.id,
+    'team.invitation.accepted',
+    'team_invitations',
+    v_inv.id::text,
+    jsonb_build_object('roleName', v_role.name, 'email', v_inv.email)
+  );
+
+  RETURN jsonb_build_object(
+    'invitation', jsonb_build_object(
+      'id', v_inv.id,
+      'tenantId', v_inv.tenant_id,
+      'email', v_inv.email,
+      'fullName', v_inv.full_name,
+      'roleName', v_inv.role_name,
+      'departmentFa', v_inv.department_fa,
+      'status', v_inv.status,
+      'invitedByName', v_inv.invited_by_name,
+      'acceptedByUserId', v_user.id,
+      'acceptedAt', v_inv.accepted_at,
+      'expiresAt', v_inv.expires_at,
+      'createdAt', v_inv.created_at
+    ),
+    'member', jsonb_build_object(
+      'id', v_membership.id,
+      'tenantId', v_inv.tenant_id,
+      'fullName', v_user.display_name,
+      'email', COALESCE(v_user.email, ''),
+      'roleName', v_role.name,
+      'roleTitleFa', COALESCE(v_role.description, v_role.name),
+      'departmentFa', COALESCE(v_inv.department_fa, 'پشتیبانی و فروش'),
+      'status', v_membership.status,
+      'permissions', v_permissions,
+      'activeConversations', 0,
+      'lastActiveAt', v_now
+    ),
+    'tenantSlug', v_tenant_slug
+  );
+END;
+$function$;
+
+ALTER FUNCTION public.accept_team_invitation_atomic(TEXT, TEXT, TEXT, TEXT) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.accept_team_invitation_atomic(TEXT, TEXT, TEXT, TEXT)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.accept_team_invitation_atomic(TEXT, TEXT, TEXT, TEXT)
+  TO service_role;
+
 NOTIFY pgrst, 'reload schema';
 
 COMMIT;
