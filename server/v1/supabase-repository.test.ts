@@ -149,6 +149,27 @@ test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable
       );
     }
 
+    if (url.includes('/rest/v1/tenant_subscriptions?tenant_id=')) {
+      return new Response(
+        JSON.stringify([{
+          tenant_id: '00000000-0000-4000-8000-000000000001',
+          plan_code: 'growth',
+          status: 'active',
+          current_period_start: '2026-11-01T00:00:00.000Z',
+          current_period_end: '2026-12-01T00:00:00.000Z',
+          ai_runs_limit: 5000,
+          voice_minutes_limit: 600,
+          knowledge_docs_limit: 100,
+          seats_limit: 15,
+        }]),
+        { status: 200 },
+      );
+    }
+
+    if (url.includes('/rest/v1/ai_runs?tenant_id=') && method === 'GET') {
+      return new Response('[]', { status: 200 });
+    }
+
     if (url.includes('/rest/v1/knowledge_chunks?tenant_id=')) {
       return new Response(
         JSON.stringify([
