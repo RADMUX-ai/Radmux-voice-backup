@@ -13,6 +13,7 @@
 
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 import { resolveSupabaseAdminConfig } from '../supabase/admin-client';
@@ -261,7 +262,10 @@ function isNonPublicWebhookAddress(address: string): boolean {
       (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 168 || (b === 0 && c === 0) || (b === 0 && c === 2))) ||
+      (a === 192 && (
+        b === 168 || (b === 0 && (c === 0 || c === 2)) ||
+        (b === 52 && c === 193) || (b === 88 && c === 99) || (b === 175 && c === 48)
+      )) ||
       (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
       (a === 203 && b === 0 && c === 113)
     );
@@ -269,22 +273,39 @@ function isNonPublicWebhookAddress(address: string): boolean {
   if (version === 6) {
     const normalized = address.toLowerCase().split('%')[0];
     if (normalized.startsWith('::ffff:')) return isNonPublicWebhookAddress(normalized.slice(7));
-    const firstHextet = Number.parseInt(normalized.split(':')[0] || '0', 16);
-    // Only global-unicast 2000::/3 addresses are accepted. Documentation,
-    // unique-local, link-local, multicast, loopback and unspecified ranges fail.
-    return !(firstHextet >= 0x2000 && firstHextet <= 0x3fff) || normalized.startsWith('2001:db8:');
+    const hextets = normalized.split(':');
+    const firstHextet = Number.parseInt(hextets[0] || '0', 16);
+    const secondHextet = Number.parseInt(hextets[1] || '0', 16);
+    // Only ordinary global-unicast 2000::/3 addresses are accepted. Also
+    // block protocol-assignment, ORCHID/documentation, and 6to4 transition
+    // prefixes that are not suitable webhook destinations.
+    return (
+      !(firstHextet >= 0x2000 && firstHextet <= 0x3fff) ||
+      (firstHextet === 0x2001 && secondHextet <= 0x01ff) ||
+      firstHextet === 0x2002 ||
+      normalized.startsWith('2001:db8:')
+    );
   }
   return true;
 }
 
-async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap): Promise<string> {
+type ResolvedWebhookTarget = {
+  readonly url: URL;
+  readonly hostname: string;
+  readonly addresses: readonly { readonly address: string; readonly family: number }[];
+};
+
+async function resolveValidatedWebhookTargetUrl(
+  raw: string,
+  env: ServerEnvironmentMap,
+): Promise<ResolvedWebhookTarget> {
   let url: URL;
   try {
     url = new URL((raw ?? '').trim());
   } catch {
     throw new V1AuthError(400, 'INVALID_WEBHOOK_URL', 'نشانی Webhook معتبر نیست.');
   }
-  const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+  const hostname = url.hostname.toLowerCase().replace(/\\.$/, '');
   if (
     url.protocol !== 'https:' ||
     url.username ||
@@ -306,7 +327,7 @@ async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap):
   if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') {
     const allowlist = (env.RADMUX_WEBHOOK_ALLOWED_HOSTS ?? '')
       .split(',')
-      .map((item) => item.trim().toLowerCase().replace(/^\.|\.$/g, ''))
+      .map((item) => item.trim().toLowerCase().replace(/^\\.|\\.$/g, ''))
       .filter(Boolean);
     if (allowlist.length === 0) {
       throw new V1AuthError(503, 'WEBHOOK_EGRESS_ALLOWLIST_REQUIRED', 'برای ارسال Webhook در Production باید RADMUX_WEBHOOK_ALLOWED_HOSTS تنظیم شود.');
@@ -314,6 +335,7 @@ async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap):
     if (!allowlist.some((allowed) => allowed.startsWith('*.') ? hostname.endsWith(allowed.slice(1)) && hostname !== allowed.slice(2) : hostname === allowed)) {
       throw new V1AuthError(403, 'WEBHOOK_HOST_NOT_ALLOWED', 'دامنه مقصد Webhook در فهرست مجاز سرور نیست.');
     }
+
     let resolved: Array<{ address: string; family: number }>;
     try {
       resolved = await lookup(hostname, { all: true, verbatim: true });
@@ -323,8 +345,87 @@ async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap):
     if (resolved.length === 0 || resolved.some((record) => isNonPublicWebhookAddress(record.address))) {
       throw new V1AuthError(403, 'WEBHOOK_PRIVATE_ADDRESS_BLOCKED', 'Webhook به IP خصوصی، رزروشده یا غیرعمومی اشاره می‌کند.');
     }
+    return { url, hostname, addresses: resolved };
   }
-  return url.toString();
+
+  return { url, hostname, addresses: [] };
+}
+
+async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap): Promise<string> {
+  const target = await resolveValidatedWebhookTargetUrl(raw, env);
+  return target.url.toString();
+}
+
+async function postWebhookOverPinnedHttps(
+  target: ResolvedWebhookTarget,
+  payload: string,
+  headers: Record<string, string>,
+): Promise<{ readonly status: number; readonly ok: boolean; readonly bodyPreview: string }> {
+  const pinned = target.addresses[0];
+  if (!pinned || isNonPublicWebhookAddress(pinned.address)) {
+    throw new V1AuthError(403, 'WEBHOOK_PRIVATE_ADDRESS_BLOCKED', 'IP عمومی و تأییدشده‌ای برای مقصد Webhook موجود نیست.');
+  }
+
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
+    const request = httpsRequest({
+      protocol: 'https:',
+      hostname: target.hostname,
+      servername: target.hostname,
+      port: 443,
+      path: `${target.url.pathname}${target.url.search}`,
+      method: 'POST',
+      headers: {
+        ...headers,
+        Host: target.url.host,
+        'Content-Length': String(Buffer.byteLength(payload)),
+      },
+      agent: false,
+      rejectUnauthorized: true,
+      timeout: 8000,
+      maxHeaderSize: 16 * 1024,
+      // Pin the connection to the exact public IP returned by the validated
+      // DNS lookup. Node must not perform a second, attacker-controlled lookup.
+      lookup: ((
+        _hostname: string,
+        _options: unknown,
+        callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void,
+      ) => callback(null, pinned.address, pinned.family)) as never,
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      let receivedBytes = 0;
+      response.on('data', (chunk: Buffer | string) => {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        receivedBytes += bytes.length;
+        if (receivedBytes > 64 * 1024) {
+          response.destroy(new Error('WEBHOOK_RESPONSE_TOO_LARGE'));
+          return;
+        }
+        chunks.push(bytes);
+      });
+      response.on('end', () => {
+        if (settled) return;
+        settled = true;
+        const status = response.statusCode ?? 502;
+        resolve({
+          status,
+          ok: status >= 200 && status < 300,
+          bodyPreview: Buffer.concat(chunks).toString('utf8').slice(0, 200) || `HTTP ${status}`,
+        });
+      });
+      response.on('error', fail);
+    });
+
+    request.on('timeout', () => request.destroy(new Error('WEBHOOK_TIMEOUT')));
+    request.on('error', fail);
+    request.end(payload);
+  });
 }
 
 function webhookEncryptionKey(env: ServerEnvironmentMap): Buffer {
@@ -10592,7 +10693,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(409, 'WEBHOOK_SECRET_ROTATION_REQUIRED', 'این Webhook از قالب Secret قدیمی استفاده می‌کند؛ آن را حذف و با Secret جدید ایجاد کنید.');
     }
     const signingSecret = decryptWebhookSecret(ep.signing_secret_ciphertext, this.env);
-    const targetUrl = await validateWebhookTargetUrl(ep.target_url, this.env);
+    const resolvedTarget = await resolveValidatedWebhookTargetUrl(ep.target_url, this.env);
+    const targetUrl = resolvedTarget.url.toString();
     const requestId = `req-${Date.now().toString(36)}`;
     const deliveredAt = new Date().toISOString();
     const payload = JSON.stringify({ id: requestId, eventType, tenantId: caller.tenantId, deliveredAt });
@@ -10604,16 +10706,29 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     let responsePreview = 'OK';
     const t0 = Date.now();
     try {
-      const res = await this.fetchFn(targetUrl, {
-        method: 'POST',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(8000),
-        headers: { 'Content-Type': 'application/json', 'X-Radmux-Signature': signatureHeader },
-        body: payload,
-      });
-      statusCode = res.status;
-      success = res.ok;
-      responsePreview = (await res.text()).slice(0, 200) || `HTTP ${res.status}`;
+      const requestHeaders = {
+        'Content-Type': 'application/json',
+        'X-Radmux-Signature': signatureHeader,
+        'X-Radmux-Event': eventType,
+        'X-Radmux-Delivery-Id': requestId,
+      };
+      if ((this.env.NODE_ENV ?? '').trim().toLowerCase() === 'production') {
+        const result = await postWebhookOverPinnedHttps(resolvedTarget, payload, requestHeaders);
+        statusCode = result.status;
+        success = result.ok;
+        responsePreview = result.bodyPreview;
+      } else {
+        const res = await this.fetchFn(targetUrl, {
+          method: 'POST',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+          headers: requestHeaders,
+          body: payload,
+        });
+        statusCode = res.status;
+        success = res.ok;
+        responsePreview = (await res.text()).slice(0, 200) || `HTTP ${res.status}`;
+      }
     } catch (err) {
       statusCode = 502;
       success = false;
