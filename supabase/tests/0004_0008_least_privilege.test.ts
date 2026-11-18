@@ -203,6 +203,10 @@ test('15. Phase 1.1 migration isolates encrypted webhook secrets, verifies domai
   assert.match(sql, /uq_tenants_active_verified_primary_domain/i);
   assert.match(sql, /private\.reconcile_tenant_system_role_permissions/i);
   assert.match(sql, /trg_tenants_role_permissions_reconcile/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.enforce_team_invitation_role_assignment/i);
+  assert.match(sql, /trg_team_invitation_role_assignment/i);
+  assert.match(sql, /TEAM_INVITE_ROLE_ASSIGNMENT_FORBIDDEN/i);
+
 
   const sqlTest = fs.readFileSync(
     path.join(process.cwd(), 'supabase/tests/0011_phase1_1_webhook_secret_domain_and_rbac_test.sql'),
