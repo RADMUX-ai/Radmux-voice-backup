@@ -184,7 +184,7 @@ test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable
       SUPABASE_URL: 'https://mock-project.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
       SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
-      RADMUX_WEBHOOK_ENCRYPTION_KEY: webhookEncryptionKey.toString('base64url'),
+      RADMUX_WEBHOOK_ENCRYPTION_KEY: Buffer.alloc(32, 0x42).toString('base64url'),
     },
     fetchImpl: mockFetch,
     modelAdapter: {
@@ -277,7 +277,7 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
     if (url.endsWith('/rest/v1/rpc/get_webhook_endpoint_secret') && method === 'POST') {
       return new Response(JSON.stringify(encryptedWebhookSecret), { status: 200 });
     }
-    if (url === 'https://webhook.example.test/hook') {
+    if (url === 'https://webhook.example.com/hook') {
       return new Response('accepted', { status: 202 });
     }
 
@@ -422,7 +422,7 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
             id: epId,
             tenant_id: tenantId,
             name: 'ERP Sync',
-            target_url: 'https://webhook.example.test/hook',
+            target_url: 'https://webhook.example.com/hook',
             signing_secret_hash: 'secret-hash',
             events: ['ticket.created'],
           },
