@@ -11,7 +11,9 @@
  *    `RADMUX_ENABLE_V1_SANDBOX=true` outside production.
  */
 
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 import { resolveSupabaseAdminConfig } from '../supabase/admin-client';
 import { createUserScopedRestHeaders } from '../supabase/user-client';
@@ -217,6 +219,150 @@ export const ROLE_PERMISSION_MATRIX: Readonly<Record<SystemRoleName, readonly Pe
   marketer: ['tenant.read', 'knowledge.read', 'events.read'],
   viewer: ['tenant.read', 'conversations.read', 'tickets.read', 'knowledge.read'],
 };
+
+
+const INVITABLE_ROLE_MATRIX: Readonly<Record<SystemRoleName, readonly SystemRoleName[]>> = {
+  tenant_owner: ['tenant_admin', 'sales_manager', 'operations_manager', 'support_agent', 'sales_agent', 'ai_supervisor', 'marketer', 'viewer'],
+  tenant_admin: ['sales_manager', 'operations_manager', 'support_agent', 'sales_agent', 'ai_supervisor', 'marketer', 'viewer'],
+  sales_manager: [],
+  operations_manager: [],
+  support_agent: [],
+  sales_agent: [],
+  ai_supervisor: [],
+  marketer: [],
+  viewer: [],
+};
+
+function assertCanInviteRole(caller: V1CallerContext, targetRole: SystemRoleName): void {
+  if (!INVITABLE_ROLE_MATRIX[caller.roleName]?.includes(targetRole)) {
+    throw new V1AuthError(
+      403,
+      'ROLE_ASSIGNMENT_FORBIDDEN',
+      'نقش انتخاب‌شده بالاتر از سطح مجاز دعوت‌کننده است یا از طریق دعوت قابل اعطا نیست.',
+    );
+  }
+}
+
+function assertTenantOwner(caller: V1CallerContext): void {
+  assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+  if (caller.roleName !== 'tenant_owner') {
+    throw new V1AuthError(403, 'TENANT_PROVISIONING_FORBIDDEN', 'ایجاد مستأجر جدید فقط برای مالک مستأجر مجاز است.');
+  }
+}
+
+function isNonPublicWebhookAddress(address: string): boolean {
+  const version = isIP(address);
+  if (version === 4) {
+    const octets = address.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+    const [a, b, c] = octets;
+    return (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || (b === 0 && c === 0) || (b === 0 && c === 2))) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)
+    );
+  }
+  if (version === 6) {
+    const normalized = address.toLowerCase().split('%')[0];
+    if (normalized.startsWith('::ffff:')) return isNonPublicWebhookAddress(normalized.slice(7));
+    const firstHextet = Number.parseInt(normalized.split(':')[0] || '0', 16);
+    // Only global-unicast 2000::/3 addresses are accepted. Documentation,
+    // unique-local, link-local, multicast, loopback and unspecified ranges fail.
+    return !(firstHextet >= 0x2000 && firstHextet <= 0x3fff) || normalized.startsWith('2001:db8:');
+  }
+  return true;
+}
+
+async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap): Promise<string> {
+  let url: URL;
+  try {
+    url = new URL((raw ?? '').trim());
+  } catch {
+    throw new V1AuthError(400, 'INVALID_WEBHOOK_URL', 'نشانی Webhook معتبر نیست.');
+  }
+  const hostname = url.hostname.toLowerCase().replace(/\\.$/, '');
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    (url.port && url.port !== '443') ||
+    !hostname ||
+    isIP(hostname) !== 0 ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.test') ||
+    hostname.endsWith('.invalid')
+  ) {
+    throw new V1AuthError(400, 'UNSAFE_WEBHOOK_URL', 'Webhook فقط باید از HTTPS عمومی و بدون IP/دامنه داخلی استفاده کند.');
+  }
+
+  if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') {
+    const allowlist = (env.RADMUX_WEBHOOK_ALLOWED_HOSTS ?? '')
+      .split(',')
+      .map((item) => item.trim().toLowerCase().replace(/^\\.|\\.$/g, ''))
+      .filter(Boolean);
+    if (allowlist.length === 0) {
+      throw new V1AuthError(503, 'WEBHOOK_EGRESS_ALLOWLIST_REQUIRED', 'برای ارسال Webhook در Production باید RADMUX_WEBHOOK_ALLOWED_HOSTS تنظیم شود.');
+    }
+    if (!allowlist.some((allowed) => hostname === allowed || hostname.endsWith('.' + allowed))) {
+      throw new V1AuthError(403, 'WEBHOOK_HOST_NOT_ALLOWED', 'دامنه مقصد Webhook در فهرست مجاز سرور نیست.');
+    }
+    let resolved: Array<{ address: string; family: number }>;
+    try {
+      resolved = await lookup(hostname, { all: true, verbatim: true });
+    } catch {
+      throw new V1AuthError(400, 'WEBHOOK_DNS_RESOLUTION_FAILED', 'دامنه مقصد Webhook قابل Resolve نیست.');
+    }
+    if (resolved.length === 0 || resolved.some((record) => isNonPublicWebhookAddress(record.address))) {
+      throw new V1AuthError(403, 'WEBHOOK_PRIVATE_ADDRESS_BLOCKED', 'Webhook به IP خصوصی، رزروشده یا غیرعمومی اشاره می‌کند.');
+    }
+  }
+  return url.toString();
+}
+
+function webhookEncryptionKey(env: ServerEnvironmentMap): Buffer {
+  const raw = (env.RADMUX_WEBHOOK_ENCRYPTION_KEY ?? '').trim();
+  let key: Buffer;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) key = Buffer.from(raw, 'hex');
+  else {
+    try { key = Buffer.from(raw, 'base64url'); } catch { key = Buffer.alloc(0); }
+  }
+  if (key.length !== 32) {
+    throw new V1AuthError(503, 'WEBHOOK_ENCRYPTION_KEY_UNAVAILABLE', 'کلید ۳۲ بایتی RADMUX_WEBHOOK_ENCRYPTION_KEY در سرور تنظیم نشده است.');
+  }
+  return key;
+}
+
+function encryptWebhookSecret(secret: string, env: ServerEnvironmentMap): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', webhookEncryptionKey(env), iv);
+  const encrypted = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
+  return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join(':');
+}
+
+function decryptWebhookSecret(envelope: string, env: ServerEnvironmentMap): string {
+  const [version, ivPart, tagPart, encryptedPart] = (envelope ?? '').split(':');
+  if (version !== 'v1' || !ivPart || !tagPart || !encryptedPart) {
+    throw new V1AuthError(409, 'WEBHOOK_SECRET_ROTATION_REQUIRED', 'Secret قدیمی Webhook باید با Secret جدید جایگزین شود.');
+  }
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', webhookEncryptionKey(env), Buffer.from(ivPart, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tagPart, 'base64url'));
+    return Buffer.concat([
+      decipher.update(Buffer.from(encryptedPart, 'base64url')),
+      decipher.final(),
+    ]).toString('utf8');
+  } catch {
+    throw new V1AuthError(503, 'WEBHOOK_SECRET_DECRYPTION_FAILED', 'امکان رمزگشایی امن Secret مربوط به Webhook وجود ندارد.');
+  }
+}
 
 export function isV1SandboxAllowed(env: Record<string, string | undefined> = process.env): boolean {
   const nodeEnv = (env.NODE_ENV ?? 'development').trim().toLowerCase();
@@ -4706,7 +4852,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       readonly planCode?: 'starter' | 'growth' | 'enterprise';
     },
   ): Promise<V1TenantSummaryDto> {
-    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    assertTenantOwner(caller);
     const cleanName = (input.name ?? '').trim();
     const cleanSlug = (input.slug ?? '')
       .trim()
@@ -4924,6 +5070,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     readonly rawInviteToken: string;
   }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertCanInviteRole(caller, input.roleName);
     this.ensureTenantSeeded(caller.tenantId);
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
@@ -5000,7 +5147,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     }
 
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
-    if (cleanEmail && entry.record.email && cleanEmail !== entry.record.email) {
+    if (!cleanEmail || !entry.record.email || cleanEmail !== entry.record.email.toLowerCase()) {
       throw new V1AuthError(
         403,
         'INVITE_EMAIL_MISMATCH',
@@ -5838,56 +5985,75 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   private async enforceQuotaIfConfigured(
     caller: V1CallerContext,
-    metric: 'messages' | 'knowledge_docs' | 'seats',
+    metric: 'messages' | 'knowledge_docs' | 'seats' | 'voice_minutes',
   ): Promise<void> {
     const subRows = await this.restRequest<any[]>(
-      `tenant_subscriptions?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
+      `tenant_subscriptions?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&select=*&limit=1`,
       { preferServiceRole: true },
     );
     const sub = subRows[0];
-    if (!sub) return;
+    if (!sub) {
+      throw new V1AuthError(402, 'SUBSCRIPTION_REQUIRED', 'برای مصرف قابلیت‌های عملیاتی، اشتراک معتبر برای این مستأجر لازم است.');
+    }
+    if (!['active', 'trialing', 'past_due'].includes(String(sub.status))) {
+      throw new V1AuthError(402, 'SUBSCRIPTION_INACTIVE', 'وضعیت اشتراک این مستأجر اجازه مصرف سرویس را نمی‌دهد.');
+    }
 
+    const periodStart = new Date(sub.current_period_start);
+    const periodEnd = new Date(sub.current_period_end);
+    const now = Date.now();
+    if (!Number.isFinite(periodStart.getTime()) || !Number.isFinite(periodEnd.getTime()) || periodEnd <= periodStart) {
+      throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر در پایگاه داده معتبر نیست.');
+    }
+    if (now >= periodEnd.getTime()) {
+      throw new V1AuthError(402, 'SUBSCRIPTION_PERIOD_EXPIRED', 'دوره اشتراک به پایان رسیده است و باید تمدید شود.');
+    }
+
+    const usageRows = await this.restRequest<any[]>(
+      'rpc/radmux_get_tenant_usage',
+      {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: caller.tenantId,
+          p_period_start: periodStart.toISOString(),
+          p_period_end: periodEnd.toISOString(),
+        }),
+      },
+    );
+    const usage = usageRows[0];
+    if (!usage) {
+      throw new V1AuthError(503, 'SUBSCRIPTION_USAGE_UNAVAILABLE', 'امکان محاسبه دقیق مصرف مستأجر وجود ندارد.');
+    }
+
+    let used = 0;
+    let limit = 0;
+    let label = '';
     if (metric === 'messages') {
-      const limit = Number(sub.ai_runs_limit ?? PLAN_CATALOG.growth.monthlyMessagesQuota);
-      const msgs = await this.restRequest<any[]>(
-        `messages?tenant_id=eq.${caller.tenantId}&select=id`,
-        { preferServiceRole: true },
-      );
-      if (msgs.length >= limit) {
-        throw new V1AuthError(
-          402,
-          'QUOTA_EXCEEDED',
-          'سقف سهمیه ماهانه پیام/اجرای هوش مصنوعی این مستأجر به پایان رسیده است.',
-        );
-      }
+      used = Number(usage.ai_runs_used ?? 0);
+      limit = Number(sub.ai_runs_limit);
+      label = 'اجرای هوش مصنوعی';
     } else if (metric === 'knowledge_docs') {
-      const limit = Number(sub.knowledge_docs_limit ?? PLAN_CATALOG.growth.knowledgeDocsQuota);
-      const docs = await this.restRequest<any[]>(
-        `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id`,
-        { preferServiceRole: true },
-      );
-      if (docs.length >= limit) {
-        throw new V1AuthError(
-          402,
-          'QUOTA_EXCEEDED',
-          'سقف تعداد اسناد پایگاه دانش در پلن فعلی تکمیل شده است.',
-        );
-      }
+      used = Number(usage.knowledge_docs_used ?? 0);
+      limit = Number(sub.knowledge_docs_limit);
+      label = 'اسناد پایگاه دانش';
     } else if (metric === 'seats') {
-      const limit = Number(sub.seats_limit ?? PLAN_CATALOG.growth.seatsQuota);
-      const members = await this.restRequest<any[]>(
-        `memberships?tenant_id=eq.${caller.tenantId}&status=eq.active&select=id`,
-        { preferServiceRole: true },
-      );
-      if (members.length >= limit) {
-        throw new V1AuthError(
-          402,
-          'QUOTA_EXCEEDED',
-          'سقف تعداد صندلی‌های فعال تیم در پلن فعلی تکمیل شده است.',
-        );
-      }
+      used = Number(usage.seats_used ?? 0);
+      limit = Number(sub.seats_limit);
+      label = 'اعضای فعال و دعوت‌های در انتظار';
+    } else {
+      used = Number(usage.voice_minutes_used ?? 0);
+      limit = Number(sub.voice_minutes_limit);
+      label = 'دقایق مکالمه صوتی';
+    }
+    if (!Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0) {
+      throw new V1AuthError(503, 'SUBSCRIPTION_QUOTA_INVALID', 'محدودیت مصرف اشتراک در پایگاه داده معتبر نیست.');
+    }
+    if (used >= limit) {
+      throw new V1AuthError(402, 'QUOTA_EXCEEDED', `سقف ${label} در دوره صورتحساب جاری به پایان رسیده است.`);
     }
   }
+
 
   private mapCustomerRow(row: any): V1CustomerRecord {
     return {
@@ -9435,18 +9601,27 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly slug?: string;
     readonly domain?: string;
   }): Promise<V1PublicTenantBrandingDto> {
-    let query = 'tenants?status=eq.active&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
-    if (input.tenantId?.trim()) {
-      query = `tenants?id=eq.${encodeURIComponent(input.tenantId.trim())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
-    } else if (input.slug?.trim()) {
-      query = `tenants?slug=eq.${encodeURIComponent(input.slug.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
-    } else if (input.domain?.trim()) {
-      query = `tenants?primary_domain=eq.${encodeURIComponent(input.domain.trim().toLowerCase())}&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1`;
+    const targetId = input.tenantId?.trim();
+    const targetSlug = input.slug?.trim().toLowerCase();
+    const targetDomain = input.domain?.trim().toLowerCase();
+    if (!targetId && !targetSlug && !targetDomain) {
+      throw new V1AuthError(400, 'TENANT_IDENTIFIER_REQUIRED', 'برای Resolve کردن مستأجر، شناسه، Slug یا Domain صریح الزامی است.');
     }
+
+    const filters = ['status=eq.active'];
+    if (targetId) filters.push('id=eq.' + encodeURIComponent(targetId));
+    else if (targetSlug) filters.push('slug=eq.' + encodeURIComponent(targetSlug));
+    else {
+      filters.push('primary_domain=eq.' + encodeURIComponent(targetDomain!));
+      filters.push('domain_verified_at=not.is.null');
+    }
+
+    const query = 'tenants?' + filters.join('&') +
+      '&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
     const rows = await this.restRequest<any[]>(query, { preferServiceRole: true });
     const t = rows[0];
     if (!t) {
-      throw new V1AuthError(404, 'TENANT_NOT_FOUND', 'مستأجر مورد نظر یافت نشد.');
+      throw new V1AuthError(404, 'TENANT_NOT_FOUND', 'مستأجر فعال با شناسه یا دامنه تأییدشده موردنظر یافت نشد.');
     }
     const settingsRows = await this.restRequest<any[]>(
       `tenant_settings?tenant_id=eq.${encodeURIComponent(t.id)}&select=settings_json&limit=1`,
@@ -9463,9 +9638,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       supportPhone: s.supportPhone ?? '',
       supportEmail: s.supportEmail ?? '',
       workingHoursFa: s.workingHoursFa ?? '',
-      isDefaultDemo: t.slug === 'arasb-diesel',
+      isDefaultDemo: false,
     };
   }
+
 
   public async listTenantsForCaller(caller: V1CallerContext): Promise<V1TenantSummaryDto[]> {
     assertCallerPermission(caller, 'tenant.read', caller.tenantId);
@@ -9527,7 +9703,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly planCode?: 'starter' | 'growth' | 'enterprise';
     },
   ): Promise<V1TenantSummaryDto> {
-    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    assertTenantOwner(caller);
     const cleanName = (input.name ?? '').trim();
     const cleanSlug = (input.slug ?? '')
       .trim()
@@ -9810,6 +9986,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<{ readonly invitation: V1TeamInvitationRecord; readonly rawInviteToken: string }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertCanInviteRole(caller, input.roleName);
     await this.enforceQuotaIfConfigured(caller, 'seats');
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
@@ -9919,7 +10096,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(403, 'INVALID_TEAM_INVITE_TOKEN', 'کد دعوت همکار نامعتبر، مصرف‌شده یا منقضی است.');
     }
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
-    if (cleanEmail && inv.email && cleanEmail !== inv.email.toLowerCase()) {
+    if (!cleanEmail || !inv.email || cleanEmail !== inv.email.toLowerCase()) {
       throw new V1AuthError(403, 'INVITE_EMAIL_MISMATCH', 'ایمیل واردشده با ایمیل دعوت‌نامه مطابقت ندارد.');
     }
 
@@ -10477,7 +10654,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
-    const signingSecret = `whsec_${randomBytes(18).toString('hex')}`;
+    const targetUrl = await validateWebhookTargetUrl(input.targetUrl, this.env);
+    const signingSecret = `whsec_${randomBytes(32).toString('hex')}`;
+    const signingSecretCiphertext = encryptWebhookSecret(signingSecret, this.env);
     const preview = `whsec_••••${signingSecret.slice(-4)}`;
     const id = randomUUID();
     const nowIso = new Date().toISOString();
@@ -10488,9 +10667,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         id,
         tenant_id: caller.tenantId,
         name: input.name.trim(),
-        target_url: input.targetUrl.trim(),
+        target_url: targetUrl,
         events: [...input.subscribedEvents],
         signing_secret_hash: computeSha256Hex(signingSecret),
+        signing_secret_ciphertext: signingSecretCiphertext,
+        secret_key_version: 1,
+        secret_rotation_required: false,
         secret_preview: preview,
         is_active: true,
         created_at: nowIso,
@@ -10502,7 +10684,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         id,
         tenantId: caller.tenantId,
         name: input.name.trim(),
-        targetUrl: input.targetUrl.trim(),
+        targetUrl,
         subscribedEvents: input.subscribedEvents,
         signingSecretPreview: preview,
         isActive: true,
@@ -10526,6 +10708,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1WebhookEndpointRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const validatedTargetUrl = patch.targetUrl ? await validateWebhookTargetUrl(patch.targetUrl, this.env) : undefined;
     const rows = await this.restRequest<any[]>(
       `webhook_endpoints?id=eq.${encodeURIComponent(endpointId)}&tenant_id=eq.${caller.tenantId}`,
       {
@@ -10534,7 +10717,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         extraHeaders: { Prefer: 'return=representation' },
         body: JSON.stringify({
           ...(patch.name ? { name: patch.name.trim() } : {}),
-          ...(patch.targetUrl ? { target_url: patch.targetUrl.trim() } : {}),
+          ...(validatedTargetUrl ? { target_url: validatedTargetUrl } : {}),
           ...(patch.subscribedEvents ? { events: [...patch.subscribedEvents] } : {}),
           ...(patch.isActive !== undefined ? { is_active: patch.isActive } : {}),
           updated_at: new Date().toISOString(),
@@ -10588,10 +10771,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const ep = rows[0];
     if (!ep) throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'وب‌هوک یافت نشد.');
 
+    if (!ep.signing_secret_ciphertext || ep.secret_rotation_required) {
+      throw new V1AuthError(409, 'WEBHOOK_SECRET_ROTATION_REQUIRED', 'این Webhook از قالب Secret قدیمی استفاده می‌کند؛ آن را حذف و با Secret جدید ایجاد کنید.');
+    }
+    const signingSecret = decryptWebhookSecret(ep.signing_secret_ciphertext, this.env);
+    const targetUrl = await validateWebhookTargetUrl(ep.target_url, this.env);
     const requestId = `req-${Date.now().toString(36)}`;
     const deliveredAt = new Date().toISOString();
     const payload = JSON.stringify({ id: requestId, eventType, tenantId: caller.tenantId, deliveredAt });
-    const sig = createHmac('sha256', ep.signing_secret_hash ?? ep.id).update(payload).digest('hex');
+    const sig = createHmac('sha256', signingSecret).update(payload).digest('hex');
     const signatureHeader = `t=${Math.floor(Date.now() / 1000)},v1=${sig}`;
 
     let statusCode = 200;
@@ -10599,8 +10787,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     let responsePreview = 'OK';
     const t0 = Date.now();
     try {
-      const res = await this.fetchFn(ep.target_url, {
+      const res = await this.fetchFn(targetUrl, {
         method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json', 'X-Radmux-Signature': signatureHeader },
         body: payload,
       });
