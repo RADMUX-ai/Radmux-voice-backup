@@ -331,10 +331,13 @@ BEGIN
   IF p_name IS NULL OR btrim(p_name) = '' OR char_length(p_name) > 200 THEN
     RAISE EXCEPTION 'INVALID_TENANT_NAME' USING ERRCODE = '22023';
   END IF;
-  IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]+(?:-[a-z0-9]+)*
-
-COMMIT;
- OR char_length(p_slug) > 100 THEN
+  IF p_slug IS NULL
+     OR btrim(p_slug) = ''
+     OR char_length(p_slug) > 100
+     OR p_slug ~ '[^a-z0-9-]'
+     OR p_slug LIKE '-%'
+     OR p_slug LIKE '%-'
+     OR position('--' in p_slug) > 0 THEN
     RAISE EXCEPTION 'INVALID_TENANT_SLUG' USING ERRCODE = '22023';
   END IF;
 
