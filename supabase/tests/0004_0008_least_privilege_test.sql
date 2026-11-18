@@ -44,6 +44,9 @@ DECLARE
     'webhook_endpoints',
     'tenant_subscriptions'
   ];
+  v_v1_server_only_tables TEXT[] := ARRAY[
+    'webhook_endpoint_secrets'
+  ];
   v_v1_append_only_tables TEXT[] := ARRAY[
     'customer_memories',
     'messages',
@@ -70,7 +73,8 @@ DECLARE
     'customer_portal_accounts', 'notifications', 'assistant_prompt_versions',
     'customer_claim_invitations', 'team_invitations', 'data_privacy_requests',
     'channel_integrations', 'webhook_endpoints', 'webhook_delivery_logs',
-    'notification_deliveries', 'tenant_subscriptions'
+    'notification_deliveries', 'tenant_subscriptions',
+    'webhook_endpoint_secrets'
   ];
 BEGIN
   SELECT count(*) INTO v_table_count
@@ -78,8 +82,8 @@ BEGIN
   JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p');
 
-  IF v_table_count <> 41 THEN
-    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 41 canonical public tables (9 U0 foundation + 32 V1 operational), got %', v_table_count;
+  IF v_table_count <> 42 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 42 canonical public tables (9 U0 foundation + 33 V1 operational including one server-only vault), got %', v_table_count;
   END IF;
 
   SELECT COALESCE(array_agg(c.relname ORDER BY c.relname), ARRAY[]::TEXT[])
@@ -176,6 +180,19 @@ BEGIN
       THEN
         RAISE EXCEPTION 'TEST_FAILURE: append-only V1 table % must not grant UPDATE or DELETE to authenticated', v_table.qualified_name;
       END IF;
+    ELSIF v_table.relname = ANY(v_v1_server_only_tables) THEN
+      IF has_table_privilege('authenticated', v_table.qualified_name, 'SELECT')
+         OR has_table_privilege('authenticated', v_table.qualified_name, 'INSERT')
+         OR has_table_privilege('authenticated', v_table.qualified_name, 'UPDATE')
+         OR has_table_privilege('authenticated', v_table.qualified_name, 'DELETE')
+      THEN
+        RAISE EXCEPTION 'TEST_FAILURE: server-only table % must not grant any DML to authenticated', v_table.qualified_name;
+      END IF;
+      IF NOT has_table_privilege('service_role', v_table.qualified_name, 'SELECT')
+         OR NOT has_table_privilege('service_role', v_table.qualified_name, 'INSERT')
+      THEN
+        RAISE EXCEPTION 'TEST_FAILURE: service_role lacks required server-only access to %', v_table.qualified_name;
+      END IF;
     END IF;
   END LOOP;
 
@@ -271,7 +288,7 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: set_updated_at_timestamp must remain attached to exactly four triggers, got %', v_trigger_count;
   END IF;
 
-  RAISE NOTICE 'PASS: All 41 tables (9 U0 foundation + 32 V1 operational) verified for postgres ownership, RLS/FORCE RLS, anon denial, least-privilege grants, postgres defaults, and trigger-only execution restriction.';
+  RAISE NOTICE 'PASS: All 42 tables (9 U0 foundation + 33 V1 operational, including the server-only webhook secret vault) verified for postgres ownership, RLS/FORCE RLS, anon denial, least-privilege grants, postgres defaults, and trigger-only execution restriction.';
 END;
 $least_privilege$;
 
