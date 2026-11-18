@@ -113,6 +113,8 @@ jobs:
         run: bun test server/v1/auth-and-membership.test.ts
       - name: V1 cross-tenant security and RBAC tests
         run: bun test server/v1/cross-tenant-security.test.ts
+      - name: V1 evidence-gated product readiness tests
+        run: bun test server/v1/product-readiness.test.ts
       - name: V1 Supabase persistent repository contract tests
         run: bun test server/v1/supabase-repository.test.ts
       - name: V1 website widget security and session tests
