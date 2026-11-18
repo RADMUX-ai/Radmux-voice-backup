@@ -3693,6 +3693,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TeamMemberRecord> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertCanInviteRole(caller, input.roleName);
     this.ensureTenantSeeded(caller.tenantId);
 
     const fullName = (input.fullName ?? '').trim();
@@ -3764,6 +3765,16 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       marketer: 'کارشناس بازاریابی (Marketer)',
       viewer: 'مشاهده‌گر (Viewer)',
     };
+
+    if (patch.roleName && patch.roleName !== existing.roleName) {
+      if (existing.roleName === 'tenant_owner') {
+        throw new V1AuthError(403, 'OWNER_ROLE_IMMUTABLE', 'نقش مالک اصلی مستأجر قابل تغییر نیست.');
+      }
+      assertCanInviteRole(caller, patch.roleName);
+    }
+    if (existing.roleName === 'tenant_owner' && patch.status && patch.status !== 'active') {
+      throw new V1AuthError(403, 'OWNER_ROLE_IMMUTABLE', 'عضویت مالک اصلی مستأجر قابل تعلیق یا لغو نیست.');
+    }
 
     const nextRole = patch.roleName ?? existing.roleName;
     const updated: V1TeamMemberRecord = {
@@ -8527,6 +8538,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1TeamMemberRecord> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
+    assertCanInviteRole(caller, input.roleName);
 
     const fullName = (input.fullName ?? '').trim();
     const email = (input.email ?? '').trim().toLowerCase();
@@ -8688,6 +8700,24 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(404, 'MEMBERSHIP_NOT_FOUND', 'عضویت همکار مورد نظر یافت نشد.');
     }
     assertTenantBoundary(caller, existing.tenant_id);
+
+    const currentRoleRows = await this.restRequest<any[]>(
+      `roles?id=eq.${encodeURIComponent(existing.role_id)}&tenant_id=eq.${caller.tenantId}&select=name&limit=1`,
+      { caller },
+    );
+    const currentRoleName = currentRoleRows[0]?.name as SystemRoleName | undefined;
+    if (!currentRoleName || !ROLE_PERMISSION_MATRIX[currentRoleName]) {
+      throw new V1AuthError(409, 'CURRENT_MEMBER_ROLE_INVALID', 'نقش فعلی عضو تیم در پایگاه داده معتبر نیست.');
+    }
+    if (currentRoleName === 'tenant_owner' && patch.status && patch.status !== 'active') {
+      throw new V1AuthError(403, 'OWNER_ROLE_IMMUTABLE', 'عضویت مالک اصلی مستأجر قابل تعلیق یا لغو نیست.');
+    }
+    if (patch.roleName && patch.roleName !== currentRoleName) {
+      if (currentRoleName === 'tenant_owner') {
+        throw new V1AuthError(403, 'OWNER_ROLE_IMMUTABLE', 'نقش مالک اصلی مستأجر قابل تغییر نیست.');
+      }
+      assertCanInviteRole(caller, patch.roleName);
+    }
 
     const updatePayload: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
