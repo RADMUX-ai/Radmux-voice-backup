@@ -249,28 +249,29 @@ test('Privacy Consents Default-False, Data Export, Deletion Queue & Redaction/An
   assert.equal(delReqRes.statusCode, 201);
   const privacyReqId = (delReqRes.body as any).request.id;
 
-  // Admin reviews & approves deletion -> customer PII is anonymized
+  // Admin reviews & approves deletion -> deletion is queued (in_review) until durable external cleanup completes
   const approveRes = await evaluateV1ApiRequest(
     {
       method: 'PATCH',
       url: '/api/v1/privacy/requests',
       headers: ARASB_OWNER_HEADERS,
-      body: { id: privacyReqId, status: 'completed', notes: 'تایید و ناشناس‌سازی شد.' },
+      body: { id: privacyReqId, status: 'completed', notes: 'تایید و ارسال به صف پاک‌سازی.' },
     },
     { repo, env: SANDBOX_ENV },
   );
   assert.equal(approveRes.statusCode, 200);
-  assert.equal((approveRes.body as any).request.status, 'completed');
+  assert.equal((approveRes.body as any).request.status, 'in_review');
 
+  // Customer record must NOT be prematurely anonymized before Firebase Auth + Storage cleanup finishes
   const afterCustomersRes = await evaluateV1ApiRequest(
     { method: 'GET', url: '/api/v1/customers', headers: ARASB_OWNER_HEADERS },
     { repo, env: SANDBOX_ENV },
   );
-  const redactedCust = ((afterCustomersRes.body as any).customers as any[]).find(
+  const queuedCust = ((afterCustomersRes.body as any).customers as any[]).find(
     (c) => c.id === (delReqRes.body as any).request.customerId,
   );
-  assert.ok(redactedCust.email.endsWith('@redacted.radmux.ir'));
-  assert.equal(redactedCust.phone, '00000000000');
+  assert.ok(queuedCust);
+  assert.ok(!queuedCust.email.endsWith('@redacted.radmux.ir'));
 });
 
 test('Webhooks HMAC-SHA256 Signing & Secret Redaction + Channel Config + Quota Enforcement (402)', async () => {

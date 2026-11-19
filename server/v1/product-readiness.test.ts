@@ -70,3 +70,30 @@ test('Sandbox capabilities are DEMO and cannot be promoted to LIVE by supplied e
   assert.equal(result.capabilities.find((item) => item.id === 'mod-admin-crm')?.status, 'DEMO');
   assert.ok(result.capabilities.every((capability) => capability.completionPercent === 0));
 });
+
+test('HTTP /api/v1/health/product-readiness ignores client-injected verifiedCapabilityIds in query or headers', async () => {
+  const { evaluateV1ApiRequest } = await import('./api-router');
+  const { InMemoryV1DomainRepository } = await import('./domain-repository');
+  const repo = new InMemoryV1DomainRepository(true);
+
+  const res = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: '/api/v1/health/product-readiness?verifiedCapabilityIds=mod-admin-inbox,mod-auth-tenancy',
+      headers: {
+        authorization: 'Bearer test_token_tenant-arasb-001__tenant_owner__owner-1',
+        'x-radmux-verified-capabilities': 'mod-admin-inbox,mod-auth-tenancy',
+      },
+    },
+    {
+      repo,
+      env: { NODE_ENV: 'test', RADMUX_ENABLE_V1_SANDBOX: 'true' },
+    },
+  );
+
+  assert.equal(res.statusCode, 200);
+  const matrix = (res.body as any).matrix;
+  assert.equal(matrix.counts.live, 0);
+  assert.ok(matrix.modules.every((c: any) => c.status !== 'LIVE'));
+});
+

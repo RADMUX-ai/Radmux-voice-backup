@@ -343,21 +343,21 @@ export function CustomerLoginPage(props: {
       data-testid="customer-login-page"
       className="min-h-screen bg-[#090A0D] text-[#F5F6F8] flex flex-col justify-between p-6"
     >
-      <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
+      <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
         <button
           type="button"
           data-testid="customer-back-to-gateway-btn"
           onClick={() => onNavigate('/')}
-          className="inline-flex items-center gap-2 text-xs text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 text-xs text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer shrink-0"
         >
-          <ArrowRight className="w-4 h-4" />
-          <span>بازگشت به صفحه انتخاب محیط</span>
+          <ArrowRight className="w-4 h-4 shrink-0" />
+          <span>بازگشت به انتخاب محیط</span>
         </button>
 
-        <div className="flex items-center gap-2 text-xs font-mono text-[#737A87]" dir="ltr">
+        <div className="flex items-center gap-2 text-xs font-mono text-[#737A87] shrink-0" dir="ltr">
           <span>RADMUX AI</span>
-          <span>·</span>
-          <span>/portal/{effectiveSlug}/login</span>
+          <span className="hidden sm:inline">·</span>
+          <span className="hidden sm:inline">/portal/{effectiveSlug}/login</span>
         </div>
       </header>
 

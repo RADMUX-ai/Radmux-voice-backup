@@ -264,7 +264,7 @@ test('Scenarios 13–18: Complete Cross-Customer Isolation across Conversations,
   );
   assert.equal(aliceVoiceStartRes.statusCode, 201);
   const aliceVoiceSession = (aliceVoiceStartRes.body as any).session;
-  assert.equal(aliceVoiceSession.implementationStatus, 'LIVE');
+  assert.equal(aliceVoiceSession.implementationStatus, 'PARTIAL');
   assert.ok(aliceVoiceSession.audioOutputBase64Wav);
   const aliceVoiceSessionId = aliceVoiceSession.id;
 

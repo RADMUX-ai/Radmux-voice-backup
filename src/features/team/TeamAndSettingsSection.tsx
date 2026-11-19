@@ -44,6 +44,7 @@ import {
   inviteV1TeamMemberApi,
   reviewV1PrivacyRequestApi,
   revokeV1TeamInvitationApi,
+  rotateV1WebhookSecretApi,
   testV1WebhookEndpointApi,
   updateV1TeamMemberApi,
   updateV1TenantSubscriptionApi,
@@ -1129,6 +1130,30 @@ export function IntegrationsSection(props: { readonly idToken?: string | null })
     }
   };
 
+  const handleRotateWebhookSecret = async (wh: V1WebhookEndpointDto) => {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    setOneTimeSigningSecret(null);
+    setCopiedSecret(false);
+    try {
+      const rotated = await rotateV1WebhookSecretApi(wh.id, idToken);
+      setOneTimeSigningSecret(rotated.signingSecret);
+      await loadIntegrationsData();
+      setFeedback({
+        tone: 'success',
+        message: `کلید امضای وب‌هوک «${wh.name}» با موفقیت چرخش یافت و با AES-256-GCM رمزنگاری شد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در چرخش کلید امضای وب‌هوک',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeleteWebhook = async (id: string) => {
     if (busy) return;
     setBusy(true);
@@ -1354,6 +1379,16 @@ export function IntegrationsSection(props: { readonly idToken?: string | null })
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid={`webhook-rotate-${wh.id}`}
+                      onClick={() => void handleRotateWebhookSecret(wh)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1D2128] hover:bg-[#262B35] border border-white/[0.10] text-[#F5F6F8] cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3 text-amber-400" />
+                      <span>چرخش کلید</span>
+                    </button>
                     <button
                       type="button"
                       disabled={busy}
@@ -1863,19 +1898,23 @@ export function WorkspaceSettingsSection(props: {
                                   ? 'تکمیل‌شده'
                                   : req.status === 'rejected'
                                     ? 'ردشده'
-                                    : 'در انتظار بررسی'
+                                    : req.status === 'in_review'
+                                      ? 'در صف پاک‌سازی (Firebase + Storage)'
+                                      : 'در انتظار بررسی'
                               }
                               tone={
                                 req.status === 'completed'
                                   ? 'success'
                                   : req.status === 'rejected'
                                     ? 'danger'
-                                    : 'warning'
+                                    : req.status === 'in_review'
+                                      ? 'brand'
+                                      : 'warning'
                               }
                             />
                           </td>
                           <td className="py-3 px-5 text-left whitespace-nowrap">
-                            {req.status === 'pending' || req.status === 'in_review' ? (
+                            {req.status === 'pending' ? (
                               <div className="inline-flex items-center gap-2">
                                 <button
                                   type="button"
@@ -1884,7 +1923,7 @@ export function WorkspaceSettingsSection(props: {
                                   onClick={() => void handleReviewPrivacyRequest(req, 'completed')}
                                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
                                 >
-                                  تایید و اجرا
+                                  ارسال به صف پاک‌سازی
                                 </button>
                                 <button
                                   type="button"
@@ -1897,6 +1936,10 @@ export function WorkspaceSettingsSection(props: {
                                   <span>رد</span>
                                 </button>
                               </div>
+                            ) : req.status === 'in_review' ? (
+                              <span className="text-[11px] text-sky-300">
+                                در انتظار تکمیل پاک‌سازی توسط Worker
+                              </span>
                             ) : (
                               <span className="text-[#737A87]">
                                 {req.reviewedByName || 'بررسی‌شده'}

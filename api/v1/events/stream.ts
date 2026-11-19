@@ -13,7 +13,10 @@ import {
   V1AuthError,
 } from '../../../server/v1/api-router';
 import { getDefaultV1DomainRepository } from '../../../server/v1/domain-repository';
-import { subscribeTenantRealtimeEvents } from '../../../server/v1/realtime-bus';
+import {
+  getReplayableTenantRealtimeEvents,
+  subscribeTenantRealtimeEvents,
+} from '../../../server/v1/realtime-bus';
 
 export interface SseResponseLike extends NodeResponseLike {
   write?: (chunk: string) => boolean | void;
@@ -78,9 +81,10 @@ export default async function eventsStreamHandler(
   res.setHeader?.('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const sendEvent = (eventName: string, data: unknown) => {
+  const sendEvent = (eventName: string, data: unknown, eventId?: string) => {
     try {
-      res.write?.(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      const idLine = eventId ? `id: ${eventId}\n` : '';
+      res.write?.(`${idLine}event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
     } catch {
       // Closed stream
     }
@@ -94,12 +98,26 @@ export default async function eventsStreamHandler(
     connectedAt: new Date().toISOString(),
   });
 
+  const rawLastEventId = req.headers?.['last-event-id'] ?? req.headers?.['Last-Event-ID'];
+  const lastEventId = Array.isArray(rawLastEventId) ? rawLastEventId[0] : rawLastEventId;
+  if (typeof lastEventId === 'string' && lastEventId.trim()) {
+    const missed = getReplayableTenantRealtimeEvents({
+      tenantId: streamCaller.tenantId,
+      scope: streamCaller.scope,
+      customerId: streamCaller.customerId ?? null,
+      lastEventId: lastEventId.trim(),
+    });
+    for (const evt of missed) {
+      sendEvent(evt.type, evt, evt.id);
+    }
+  }
+
   const unsubscribe = subscribeTenantRealtimeEvents({
     tenantId: streamCaller.tenantId,
     scope: streamCaller.scope,
     customerId: streamCaller.customerId ?? null,
     onEvent: (evt) => {
-      sendEvent(evt.type, evt);
+      sendEvent(evt.type, evt, evt.id);
     },
   });
 

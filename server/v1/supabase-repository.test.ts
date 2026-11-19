@@ -540,6 +540,151 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
   );
 });
 
+test('R4 SupabaseV1DomainRepository: enforces RBAC role-escalation ceiling, owner immutability, honest voice status, and isolated SSE replay', async () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const ownerMembershipId = '00000000-0000-4000-8000-000000000911';
+  const agentMembershipId = '00000000-0000-4000-8000-000000000912';
+  const nowIso = '2026-11-19T12:00:00.000Z';
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes(`memberships?id=eq.${ownerMembershipId}`)) {
+      return new Response(JSON.stringify([{ id: ownerMembershipId, tenant_id: tenantId, status: 'active', role_id: 'role-owner' }]), { status: 200 });
+    }
+    if (url.includes(`memberships?id=eq.${agentMembershipId}`)) {
+      return new Response(JSON.stringify([{ id: agentMembershipId, tenant_id: tenantId, status: 'active', role_id: 'role-agent' }]), { status: 200 });
+    }
+    if (url.includes('roles?id=eq.role-owner')) {
+      return new Response(JSON.stringify([{ name: 'tenant_owner' }]), { status: 200 });
+    }
+    if (url.includes('roles?id=eq.role-agent')) {
+      return new Response(JSON.stringify([{ name: 'support_agent' }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/voice_sessions')) {
+      return new Response(
+        JSON.stringify([{
+          id: 'vs-1',
+          tenant_id: tenantId,
+          customer_name: 'مشتری صوتی',
+          customer_phone: '09120000000',
+          direction: 'web_rtc',
+          status: 'active',
+          model_used: 'gemini-3.8-live',
+          connection_mode: 'live_webrtc',
+          implementation_status: 'PARTIAL',
+          turn_count: 0,
+          duration_seconds: 0,
+          transcript: [],
+          detected_entities: [],
+          grounded_citations: [],
+          started_at: nowIso,
+        }]),
+        { status: 201 },
+      );
+    }
+    if (url.includes('/rest/v1/tenant_subscriptions')) {
+      return new Response(
+        JSON.stringify([{
+          tenant_id: tenantId,
+          status: 'active',
+          ai_runs_limit: 50,
+          voice_minutes_limit: 60,
+          knowledge_docs_limit: 20,
+          seats_limit: 10,
+          current_period_start: '2026-11-01T00:00:00.000Z',
+          current_period_end: '2026-12-01T00:00:00.000Z',
+        }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_get_tenant_usage')) {
+      return new Response(JSON.stringify([{ ai_runs_used: 0, knowledge_docs_used: 0, seats_used: 1, voice_minutes_used: 0 }]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: mockFetch,
+  });
+
+  const adminCaller = makeCaller({
+    roleName: 'tenant_admin',
+    permissions: ROLE_PERMISSION_MATRIX.tenant_admin,
+  });
+
+  // 1. tenant_admin cannot invite tenant_owner or tenant_admin via Supabase adapter
+  await assert.rejects(
+    () =>
+      repo.inviteTeamMember(adminCaller, {
+        fullName: 'Escalate Owner',
+        email: 'escalate@arasbdiesel.com',
+        roleName: 'tenant_owner',
+      }),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'ROLE_ASSIGNMENT_FORBIDDEN',
+  );
+  await assert.rejects(
+    () =>
+      repo.inviteTeamMember(adminCaller, {
+        fullName: 'Escalate Admin',
+        email: 'escalate2@arasbdiesel.com',
+        roleName: 'tenant_admin',
+      }),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'ROLE_ASSIGNMENT_FORBIDDEN',
+  );
+
+  // 2. tenant_admin cannot promote agent to tenant_owner or suspend tenant_owner
+  await assert.rejects(
+    () => repo.updateTeamMember(adminCaller, agentMembershipId, { roleName: 'tenant_owner' }),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'ROLE_ASSIGNMENT_FORBIDDEN',
+  );
+  await assert.rejects(
+    () => repo.updateTeamMember(adminCaller, ownerMembershipId, { status: 'suspended' }),
+    (err: any) => err?.statusCode === 403 && err?.errorCode === 'OWNER_ROLE_IMMUTABLE',
+  );
+
+  // 3. Voice session truthfully reports PARTIAL (never LIVE)
+  const session = await repo.startVoiceSession(makeCaller(), {
+    customerName: 'مشتری صوتی',
+    connectionMode: 'live_webrtc',
+  });
+  assert.equal(session.implementationStatus, 'PARTIAL');
+
+  // 4. Realtime bus replay strictly isolates customer & operatorOnly events
+  const { publishTenantRealtimeEvent, getReplayableTenantRealtimeEvents } = await import('./realtime-bus');
+  const first = publishTenantRealtimeEvent({
+    type: 'conversation.updated',
+    tenantId,
+    customerId: 'cust-A',
+    resourceId: 'conv-1',
+  });
+  publishTenantRealtimeEvent({
+    type: 'conversation.updated',
+    tenantId,
+    customerId: 'cust-A',
+    resourceId: 'conv-1',
+    operatorOnly: true,
+    summaryFa: 'یادداشت داخلی محرمانه',
+  });
+  publishTenantRealtimeEvent({
+    type: 'conversation.updated',
+    tenantId,
+    customerId: 'cust-B',
+    resourceId: 'conv-2',
+  });
+  const custAReplay = getReplayableTenantRealtimeEvents({
+    tenantId,
+    scope: 'customer_portal',
+    customerId: 'cust-A',
+    lastEventId: first.id,
+  });
+  assert.equal(custAReplay.length, 0, 'Customer A must not receive operatorOnly or Customer B events on replay');
+});
+
 const hasLiveSupabase = Boolean(
   process.env.SUPABASE_URL?.trim() &&
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() &&

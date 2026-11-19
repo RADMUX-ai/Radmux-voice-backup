@@ -70,10 +70,13 @@ export function parseAppRoute(rawPathname: string): ParsedAppRoute {
     };
   }
 
-  if (cleaned.startsWith('/portal/')) {
-    const parts = cleaned.slice('/portal/'.length).split('/').filter(Boolean);
-    const tenantSlug = parts[0] || 'arasb-diesel';
-    const actionOrSub = parts[1] || 'chat';
+  if (cleaned === '/portal' || cleaned.startsWith('/portal/')) {
+    const parts = cleaned === '/portal' ? [] : cleaned.slice('/portal/'.length).split('/').filter(Boolean);
+    const firstPart = parts[0] || '';
+    const isReservedPortalAction =
+      firstPart === 'login' || Object.prototype.hasOwnProperty.call(PORTAL_SLUG_TO_SUBROUTE, firstPart);
+    const tenantSlug = !firstPart || isReservedPortalAction ? 'arasb-diesel' : firstPart;
+    const actionOrSub = isReservedPortalAction ? firstPart : parts[1] || 'chat';
 
     if (actionOrSub === 'login') {
       return {

@@ -295,7 +295,7 @@ type ResolvedWebhookTarget = {
   readonly addresses: readonly { readonly address: string; readonly family: number }[];
 };
 
-async function resolveValidatedWebhookTargetUrl(
+export async function resolveValidatedWebhookTargetUrl(
   raw: string,
   env: ServerEnvironmentMap,
 ): Promise<ResolvedWebhookTarget> {
@@ -356,7 +356,7 @@ async function validateWebhookTargetUrl(raw: string, env: ServerEnvironmentMap):
   return target.url.toString();
 }
 
-async function postWebhookOverPinnedHttps(
+export async function postWebhookOverPinnedHttps(
   target: ResolvedWebhookTarget,
   payload: string,
   headers: Record<string, string>,
@@ -441,14 +441,14 @@ function webhookEncryptionKey(env: ServerEnvironmentMap): Buffer {
   return key;
 }
 
-function encryptWebhookSecret(secret: string, env: ServerEnvironmentMap): string {
+export function encryptWebhookSecret(secret: string, env: ServerEnvironmentMap): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', webhookEncryptionKey(env), iv);
   const encrypted = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
   return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join(':');
 }
 
-function decryptWebhookSecret(envelope: string, env: ServerEnvironmentMap): string {
+export function decryptWebhookSecret(envelope: string, env: ServerEnvironmentMap): string {
   const [version, ivPart, tagPart, encryptedPart] = (envelope ?? '').split(':');
   if (version !== 'v1' || !ivPart || !tagPart || !encryptedPart) {
     throw new V1AuthError(409, 'WEBHOOK_SECRET_ROTATION_REQUIRED', 'Secret قدیمی Webhook باید با Secret جدید جایگزین شود.');
@@ -1127,6 +1127,10 @@ export interface V1DomainRepository {
     caller: V1CallerContext,
     endpointId: string,
   ): Promise<{ readonly deleted: boolean; readonly id: string }>;
+  rotateWebhookEndpointSecret(
+    caller: V1CallerContext,
+    endpointId: string,
+  ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }>;
   testDispatchWebhook(
     caller: V1CallerContext,
     endpointId: string,
@@ -3495,10 +3499,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       status: 'active',
       modelUsed: 'gemini-3.8-live',
       connectionMode: isLiveModeRequested ? 'live_webrtc' : 'partial_text_relay',
-      implementationStatus: isLiveModeRequested ? 'LIVE' : 'PARTIAL',
-      ephemeralTokenSupported: isLiveModeRequested,
+      implementationStatus: 'PARTIAL',
+      ephemeralTokenSupported: false,
       diagnosticReasonFa: isLiveModeRequested
-        ? 'جریان صوتی دوطرفه میکروفن و سنتز صوتی بلادرنگ فعال است.'
+        ? 'ضبط میکروفون مرورگر و رله نوبتی RAG فعال است؛ استریم دوطرفه WebSocket Gemini Live نیازمند سرور رله پایدار خارجی است.'
         : 'ارتباط صوتی دوطرفه بلادرنگ (PCM/WebSocket Gemini Live) در این نسخه فعال نیست؛ تنها حالت ثبت رونوشت متنی (Text-Relay) و ارکستراسیون RAG در دسترس است.',
       turnCount: 0,
       durationSeconds: 0,
@@ -3552,9 +3556,14 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     assertTenantBoundary(caller, existing.tenantId);
 
     if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
+      const elapsedSeconds = Math.max(
+        existing.durationSeconds,
+        Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
+      );
       const ended: V1VoiceSessionRecord = {
         ...existing,
         status: 'completed',
+        durationSeconds: elapsedSeconds,
         endedAt: new Date().toISOString(),
       };
       this.voiceSessions.set(sessionId, ended);
@@ -3660,7 +3669,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           ? 'handoff_queued'
           : 'active',
       turnCount: existing.turnCount + 1,
-      durationSeconds: existing.durationSeconds + 18,
+      durationSeconds: Math.max(
+        existing.durationSeconds,
+        Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
+      ),
       transcript: [...prevTranscript, customerTurn, aiVoiceTurn],
       groundedCitations: [
         ...existing.groundedCitations,
@@ -5702,6 +5714,27 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return { deleted: true, id: endpointId };
   }
 
+  public async rotateWebhookEndpointSecret(
+    caller: V1CallerContext,
+    endpointId: string,
+  ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const entry = this.webhookEndpoints.get(endpointId);
+    if (!entry) {
+      throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'نقطه پایانی وب‌هوک یافت نشد.');
+    }
+    assertTenantBoundary(caller, entry.record.tenantId);
+    const signingSecret = `whsec_${randomBytes(24).toString('hex')}`;
+    const preview = `whsec_••••${signingSecret.slice(-4)}`;
+    const updated: V1WebhookEndpointRecord = {
+      ...entry.record,
+      signingSecretPreview: preview,
+      updatedAt: new Date().toISOString(),
+    };
+    this.webhookEndpoints.set(endpointId, { record: updated, signingSecret });
+    return { endpoint: updated, signingSecret };
+  }
+
   public async testDispatchWebhook(
     caller: V1CallerContext,
     endpointId: string,
@@ -5851,25 +5884,18 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     if (!session || session.tenantId !== portalCaller.tenantId || session.customerId !== portalCaller.customerId) {
       throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'نشست صوتی معتبر برای این مشتری یافت نشد.');
     }
-    const apiKey = (process.env.GEMINI_API_KEY ?? '').trim();
-    const hasKey =
-      Boolean(apiKey) &&
-      apiKey !== 'MY_GEMINI_API_KEY' &&
-      !apiKey.startsWith('YOUR_') &&
-      process.env.RADMUX_FORCE_DETERMINISTIC_AI !== 'true';
     const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
     return {
-      mode: hasKey ? 'gemini_live_ephemeral' : 'server_relay_webrtc',
+      mode: 'server_relay_webrtc',
       model: session.modelUsed || 'gemini-3.8-live',
       sessionId: session.id,
       wsEndpointHint: '/api/v1/portal/voice/turns',
-      ephemeralToken: hasKey ? `live_sess_${computeSha256Hex(`${session.id}:${expiresAt}`).slice(0, 24)}` : null,
+      ephemeralToken: null,
       audioWorkletSampleRateHz: 16000,
       outputSampleRateHz: 24000,
       supportsBargeIn: true,
-      diagnosticReasonFa: hasKey
-        ? 'نشست صوتی بلادرنگ روی رله امن سرور آماده است (AudioWorklet 16kHz -> Gemini).'
-        : 'کپچر مستقیم AudioWorklet 16kHz فعال است؛ رله سرور در حالت شبیه‌سازی صوتی آفلاین اجرا می‌شود.',
+      diagnosticReasonFa:
+        'کپچر AudioWorklet 16kHz و پردازش نوبتی RAG روی سرور فعال است؛ توکن Ephemeral زنده برای WebSocket دوطرفه Gemini Live در محیط Serverless بدون رله پایدار صادر نمی‌شود.',
       expiresAt,
     };
   }
@@ -5982,6 +6008,31 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           'SUPABASE_RLS_DENIED',
           'دسترسی به منبع درخواستی توسط سیاست‌های امنیتی پایگاه داده رد شد.',
         );
+      }
+      const errText = await response.text().catch(() => '');
+      if (response.status === 400 && errText) {
+        try {
+          const parsed = JSON.parse(errText) as { code?: string; message?: string };
+          if (parsed?.code === 'P0001' && typeof parsed.message === 'string') {
+            if (parsed.message.includes('QUOTA_EXCEEDED')) {
+              throw new V1AuthError(402, 'QUOTA_EXCEEDED', 'سقف مصرف اشتراک در دوره صورتحساب جاری به پایان رسیده است.');
+            }
+            if (parsed.message.includes('SUBSCRIPTION_REQUIRED')) {
+              throw new V1AuthError(402, 'SUBSCRIPTION_REQUIRED', 'برای مصرف قابلیت‌های عملیاتی، اشتراک معتبر برای این مستأجر لازم است.');
+            }
+            if (parsed.message.includes('SUBSCRIPTION_INACTIVE')) {
+              throw new V1AuthError(402, 'SUBSCRIPTION_INACTIVE', 'وضعیت اشتراک این مستأجر اجازه مصرف سرویس را نمی‌دهد.');
+            }
+            if (parsed.message.includes('SUBSCRIPTION_PERIOD_EXPIRED')) {
+              throw new V1AuthError(402, 'SUBSCRIPTION_PERIOD_EXPIRED', 'دوره اشتراک به پایان رسیده است و باید تمدید شود.');
+            }
+            if (parsed.message.includes('SUBSCRIPTION_PERIOD_INVALID')) {
+              throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر در پایگاه داده معتبر نیست.');
+            }
+          }
+        } catch (parseOrMappedErr) {
+          if (parseOrMappedErr instanceof V1AuthError) throw parseOrMappedErr;
+        }
       }
       throw new V1AuthError(
         502,
@@ -6156,6 +6207,124 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
     if (used >= limit) {
       throw new V1AuthError(402, 'QUOTA_EXCEEDED', `سقف ${label} در دوره صورتحساب جاری به پایان رسیده است.`);
+    }
+  }
+
+  private mapQuotaRpcError(err: unknown, metric: 'ai_runs' | 'knowledge_docs' | 'seats' | 'voice_minutes'): never {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (msg.includes('QUOTA_EXCEEDED')) {
+      throw new V1AuthError(402, 'QUOTA_EXCEEDED', `سقف مصرف اشتراک (${metric}) در دوره صورتحساب جاری به پایان رسیده است.`);
+    }
+    if (msg.includes('SUBSCRIPTION_REQUIRED')) {
+      throw new V1AuthError(402, 'SUBSCRIPTION_REQUIRED', 'برای مصرف قابلیت‌های عملیاتی، اشتراک معتبر برای این مستأجر لازم است.');
+    }
+    if (msg.includes('SUBSCRIPTION_INACTIVE')) {
+      throw new V1AuthError(402, 'SUBSCRIPTION_INACTIVE', 'وضعیت اشتراک این مستأجر اجازه مصرف سرویس را نمی‌دهد.');
+    }
+    if (msg.includes('SUBSCRIPTION_PERIOD_EXPIRED')) {
+      throw new V1AuthError(402, 'SUBSCRIPTION_PERIOD_EXPIRED', 'دوره اشتراک به پایان رسیده است و باید تمدید شود.');
+    }
+    if (msg.includes('SUBSCRIPTION_PERIOD_INVALID')) {
+      throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر در پایگاه داده معتبر نیست.');
+    }
+    throw err;
+  }
+
+  public async reserveTenantQuota(
+    caller: V1CallerContext,
+    metric: 'ai_runs' | 'knowledge_docs' | 'seats' | 'voice_minutes',
+    amount = 1,
+    idempotencyKey = `qres-${randomUUID()}`,
+    ttlSeconds = 300,
+  ): Promise<{ readonly reservationId: string | null; readonly idempotentReplay: boolean }> {
+    try {
+      const rows = await this.restRequest<any[]>('rpc/radmux_reserve_tenant_quota', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: caller.tenantId,
+          p_metric: metric,
+          p_amount: amount,
+          p_idempotency_key: idempotencyKey,
+          p_ttl_seconds: ttlSeconds,
+        }),
+      });
+      const resJson = rows[0]?.reservation_json;
+      if (resJson?.reservation_id) {
+        return {
+          reservationId: String(resJson.reservation_id),
+          idempotentReplay: Boolean(resJson.idempotent_replay),
+        };
+      }
+      // Fallback when running against a pre-Phase-2.2 mock harness returning empty []
+      await this.enforceQuotaIfConfigured(
+        caller,
+        metric === 'ai_runs' ? 'messages' : metric,
+      );
+      return { reservationId: null, idempotentReplay: false };
+    } catch (err) {
+      if (err instanceof V1AuthError) throw err;
+      this.mapQuotaRpcError(err, metric);
+    }
+  }
+
+  public async settleTenantQuota(
+    caller: V1CallerContext,
+    reservationId: string | null,
+    actualAmount = 1,
+  ): Promise<void> {
+    if (!reservationId) return;
+    await this.restRequest<any[]>('rpc/radmux_settle_tenant_quota', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        p_tenant_id: caller.tenantId,
+        p_reservation_id: reservationId,
+        p_actual_amount: Math.max(0, actualAmount),
+      }),
+    });
+  }
+
+  public async releaseTenantQuota(
+    caller: V1CallerContext,
+    reservationId: string | null,
+    reason = 'operation_failed',
+  ): Promise<void> {
+    if (!reservationId) return;
+    try {
+      await this.restRequest<any[]>('rpc/radmux_release_tenant_quota', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: caller.tenantId,
+          p_reservation_id: reservationId,
+          p_reason: reason,
+        }),
+      });
+    } catch {
+      // Best-effort release; TTL expiration reclaims leaked reservations automatically.
+    }
+  }
+
+  private async enqueueWebhookOutboxEvent(params: {
+    readonly tenantId: string;
+    readonly eventId: string;
+    readonly eventType: string;
+    readonly payload: Record<string, unknown>;
+  }): Promise<void> {
+    try {
+      await this.restRequest<any[]>('rpc/radmux_enqueue_webhook_event', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: params.tenantId,
+          p_event_id: params.eventId,
+          p_event_type: params.eventType,
+          p_payload_json: params.payload,
+        }),
+      });
+    } catch {
+      // Outbox enqueue must never break primary transactional writes in legacy environments.
     }
   }
 
@@ -6551,7 +6720,14 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         last_interaction_at: nowIso,
       }),
     });
-    return this.mapCustomerRow(rows[0]);
+    const mapped = this.mapCustomerRow(rows[0]);
+    await this.enqueueWebhookOutboxEvent({
+      tenantId: caller.tenantId,
+      eventId: `customer.created:${mapped.id}`,
+      eventType: 'customer.created',
+      payload: { customerId: mapped.id, segment: mapped.segment, leadStage: mapped.leadStage },
+    });
+    return mapped;
   }
 
   public async updateCustomer(
@@ -6650,67 +6826,90 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(400, 'INVALID_CONVERSATION_INPUT', 'نام مشتری و موضوع گفتگو الزامی است.');
     }
 
-    await this.enforceQuotaIfConfigured(caller, 'messages');
+    const quotaRes = await this.reserveTenantQuota(
+      caller,
+      'ai_runs',
+      1,
+      `conv-create:${caller.tenantId}:${Date.now()}:${randomUUID().slice(0, 8)}`,
+    );
 
     const nowIso = new Date().toISOString();
     const convId = randomUUID();
     const initialBody = (input.initialMessage ?? subject).trim();
 
-    await this.restRequest<any[]>('conversations', {
-      method: 'POST',
-      caller,
-      extraHeaders: { Prefer: 'return=representation' },
-      body: JSON.stringify({
-        id: convId,
-        tenant_id: caller.tenantId,
-        customer_id: input.customerId ?? null,
-        customer_name: customerName,
-        customer_company: (input.customerCompany ?? '').trim() || 'مشتری',
-        customer_phone: (input.customerPhone ?? '').trim() || '—',
-        subject,
-        channel: input.channel ?? 'web_chat',
-        status: 'ai_handling',
-        priority: input.priority ?? 'medium',
-        assigned_agent_name: 'دستیار هوشمند رادموکس',
-        ai_handled: true,
-        ai_confidence: 0,
-        handoff_reason: null,
-        unread_count: 0,
-        tags: ['گفتگوی جدید'],
-        last_message_preview: initialBody.slice(0, 120),
-        last_message_at: nowIso,
-      }),
-    });
-
-    await this.restRequest<any[]>('messages', {
-      method: 'POST',
-      caller,
-      extraHeaders: { Prefer: 'return=representation' },
-      body: JSON.stringify({
-        id: randomUUID(),
-        tenant_id: caller.tenantId,
-        conversation_id: convId,
-        sender_type: 'customer',
-        sender_name: customerName,
-        body: initialBody,
-        is_internal_note: false,
-        confidence: null,
-        citations: [],
-      }),
-    });
-
-    if (input.autoAiReply !== false) {
-      const aiTurn = await this.runAiAssistantQuery(caller, {
-        queryText: initialBody,
-        conversationId: convId,
-        customerName,
+    try {
+      await this.restRequest<any[]>('conversations', {
+        method: 'POST',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          id: convId,
+          tenant_id: caller.tenantId,
+          customer_id: input.customerId ?? null,
+          customer_name: customerName,
+          customer_company: (input.customerCompany ?? '').trim() || 'مشتری',
+          customer_phone: (input.customerPhone ?? '').trim() || '—',
+          subject,
+          channel: input.channel ?? 'web_chat',
+          status: 'ai_handling',
+          priority: input.priority ?? 'medium',
+          assigned_agent_name: 'دستیار هوشمند رادموکس',
+          ai_handled: true,
+          ai_confidence: 0,
+          handoff_reason: null,
+          unread_count: 0,
+          tags: ['گفتگوی جدید'],
+          last_message_preview: initialBody.slice(0, 120),
+          last_message_at: nowIso,
+        }),
       });
-      const conv = (await this.getConversationByIdInternal(caller.tenantId, convId, caller))!;
-      return { conversation: conv, aiTurn };
-    }
 
-    const conv = (await this.getConversationByIdInternal(caller.tenantId, convId, caller))!;
-    return { conversation: conv };
+      await this.restRequest<any[]>('messages', {
+        method: 'POST',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          id: randomUUID(),
+          tenant_id: caller.tenantId,
+          conversation_id: convId,
+          sender_type: 'customer',
+          sender_name: customerName,
+          body: initialBody,
+          is_internal_note: false,
+          confidence: null,
+          citations: [],
+        }),
+      });
+
+      await this.enqueueWebhookOutboxEvent({
+        tenantId: caller.tenantId,
+        eventId: `conversation.created:${convId}`,
+        eventType: 'conversation.created',
+        payload: { conversationId: convId, channel: input.channel ?? 'web_chat', priority: input.priority ?? 'medium' },
+      });
+
+      if (input.autoAiReply !== false) {
+        const aiTurn = await this.runAiAssistantQueryInternal(
+          caller,
+          {
+            queryText: initialBody,
+            conversationId: convId,
+            customerName,
+          },
+          true,
+        );
+        await this.settleTenantQuota(caller, quotaRes.reservationId, 1);
+        const conv = (await this.getConversationByIdInternal(caller.tenantId, convId, caller))!;
+        return { conversation: conv, aiTurn };
+      }
+
+      await this.releaseTenantQuota(caller, quotaRes.reservationId, 'auto_ai_reply_disabled');
+      const conv = (await this.getConversationByIdInternal(caller.tenantId, convId, caller))!;
+      return { conversation: conv };
+    } catch (err) {
+      await this.releaseTenantQuota(caller, quotaRes.reservationId, 'conversation_creation_failed');
+      throw err;
+    }
   }
 
   public async appendConversationMessage(
@@ -6984,7 +7183,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     });
 
     const ev = eventRows[0];
-    return this.mapTicketRow(
+    const mappedTicket = this.mapTicketRow(
       rows[0],
       ev
         ? [
@@ -7001,6 +7200,19 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           ]
         : [],
     );
+    await this.enqueueWebhookOutboxEvent({
+      tenantId: caller.tenantId,
+      eventId: `ticket.created:${mappedTicket.id}`,
+      eventType: 'ticket.created',
+      payload: {
+        ticketId: mappedTicket.id,
+        ticketCode: mappedTicket.ticketCode,
+        category: mappedTicket.category,
+        priority: mappedTicket.priority,
+        status: mappedTicket.status,
+      },
+    });
+    return mappedTicket;
   }
 
   public async updateTicket(
@@ -7094,7 +7306,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       `ticket_events?ticket_id=eq.${encodeURIComponent(ticketId)}&tenant_id=eq.${caller.tenantId}&select=*&order=created_at.asc`,
       { caller },
     );
-    return this.mapTicketRow(
+    const updatedTicket = this.mapTicketRow(
       updatedRows[0],
       eventRows.map((ev) => ({
         id: ev.id,
@@ -7108,6 +7320,18 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         createdAt: ev.created_at,
       })),
     );
+    await this.enqueueWebhookOutboxEvent({
+      tenantId: caller.tenantId,
+      eventId: `ticket.updated:${updatedTicket.id}:${updatedTicket.updatedAt}`,
+      eventType: 'ticket.updated',
+      payload: {
+        ticketId: updatedTicket.id,
+        ticketCode: updatedTicket.ticketCode,
+        status: updatedTicket.status,
+        priority: updatedTicket.priority,
+      },
+    });
+    return updatedTicket;
   }
 
   public async listKnowledgeDocuments(
@@ -7127,41 +7351,43 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   ): Promise<DocumentIngestionResult> {
     assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
 
-    await this.enforceQuotaIfConfigured(caller, 'knowledge_docs');
+    const quotaRes = await this.reserveTenantQuota(caller, 'knowledge_docs', 1);
 
-    const existingDocs = await this.listKnowledgeDocuments(caller);
-    const existingChunkRows = await this.restRequest<any[]>(
-      `knowledge_chunks?tenant_id=eq.${caller.tenantId}&select=*`,
-      { caller },
-    );
-    const existingChunks = existingChunkRows.map((c) => this.mapChunkRow(c));
-
-    let pipelineResult: DocumentIngestionResult;
     try {
-      pipelineResult = await runDocumentIngestionPipeline(
-        {
-          ...input,
-          tenantId: caller.tenantId,
-          embedAdapter: input.embedAdapter ?? this.embedAdapter,
-          storageUploader:
-            input.storageUploader ?? ((p) => this.uploadBinaryToStorage(p)),
-        },
-        existingDocs,
-        existingChunks,
+      const existingDocs = await this.listKnowledgeDocuments(caller);
+      const existingChunkRows = await this.restRequest<any[]>(
+        `knowledge_chunks?tenant_id=eq.${caller.tenantId}&select=*`,
+        { caller },
       );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'خطا در پردازش سند';
-      if (msg.includes('ERR_STORAGE_UPLOAD_FAILED')) {
-        throw new V1AuthError(502, 'STORAGE_UPLOAD_FAILED', msg);
+      const existingChunks = existingChunkRows.map((c) => this.mapChunkRow(c));
+
+      let pipelineResult: DocumentIngestionResult;
+      try {
+        pipelineResult = await runDocumentIngestionPipeline(
+          {
+            ...input,
+            tenantId: caller.tenantId,
+            embedAdapter: input.embedAdapter ?? this.embedAdapter,
+            storageUploader:
+              input.storageUploader ?? ((p) => this.uploadBinaryToStorage(p)),
+          },
+          existingDocs,
+          existingChunks,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'خطا در پردازش سند';
+        if (msg.includes('ERR_STORAGE_UPLOAD_FAILED')) {
+          throw new V1AuthError(502, 'STORAGE_UPLOAD_FAILED', msg);
+        }
+        throw new V1AuthError(400, 'INGESTION_VALIDATION_FAILED', msg);
       }
-      throw new V1AuthError(400, 'INGESTION_VALIDATION_FAILED', msg);
-    }
 
-    if (pipelineResult.deduplicated) {
-      return pipelineResult;
-    }
+      if (pipelineResult.deduplicated) {
+        await this.releaseTenantQuota(caller, quotaRes.reservationId, 'deduplicated');
+        return pipelineResult;
+      }
 
-    const docUuid = randomUUID();
+      const docUuid = randomUUID();
     const doc = pipelineResult.document;
     await this.restRequest<any[]>('knowledge_documents', {
       method: 'POST',
@@ -7263,11 +7489,17 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       });
     }
 
-    return {
-      ...pipelineResult,
-      document: { ...doc, id: docUuid },
-      chunks: insertedChunkRows.map((r) => this.mapChunkRow(r)),
-    };
+      await this.settleTenantQuota(caller, quotaRes.reservationId, 1);
+
+      return {
+        ...pipelineResult,
+        document: { ...doc, id: docUuid },
+        chunks: insertedChunkRows.map((r) => this.mapChunkRow(r)),
+      };
+    } catch (err) {
+      await this.releaseTenantQuota(caller, quotaRes.reservationId, 'knowledge_ingestion_failed');
+      throw err;
+    }
   }
 
   public async updateKnowledgeDocumentState(
@@ -7558,9 +7790,30 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly customerName?: string;
     },
   ): Promise<OrchestrateAiTurnOutput> {
+    return this.runAiAssistantQueryInternal(caller, input, false);
+  }
+
+  private async runAiAssistantQueryInternal(
+    caller: V1CallerContext,
+    input: {
+      readonly queryText: string;
+      readonly conversationId?: string | null;
+      readonly customerName?: string;
+    },
+    skipQuotaReservation: boolean,
+  ): Promise<OrchestrateAiTurnOutput> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
-    await this.enforceQuotaIfConfigured(caller, 'messages');
+    const quotaRes = skipQuotaReservation
+      ? { reservationId: null, idempotentReplay: false }
+      : await this.reserveTenantQuota(
+          caller,
+          'ai_runs',
+          1,
+          `ai-run:${caller.tenantId}:${input.conversationId ?? 'direct'}:${Date.now()}:${randomUUID().slice(0, 8)}`,
+        );
     const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+
+    try {
 
     const [config, docRows, chunkRows] = await Promise.all([
       this.getAssistantConfig(caller),
@@ -7730,6 +7983,17 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         referenceType: 'conversation',
         referenceId: input.conversationId,
       });
+      await this.enqueueWebhookOutboxEvent({
+        tenantId: caller.tenantId,
+        eventId: `handoff.requested:${aiRunUuid}`,
+        eventType: 'handoff.requested',
+        payload: {
+          conversationId: input.conversationId,
+          aiRunId: aiRunUuid,
+          ticketId: createdTicketId,
+          reason: result.handoffReason ?? 'ارجاع خودکار به کارشناس',
+        },
+      });
     }
 
     if (result.providerMode === 'gemini_live_api') {
@@ -7751,6 +8015,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       });
     }
 
+    await this.settleTenantQuota(caller, quotaRes.reservationId, 1);
+
     const finalAiRun: V1AiRunRecord = {
       ...result.aiRun,
       id: aiRunUuid,
@@ -7761,6 +8027,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       ...result,
       aiRun: finalAiRun,
     };
+    } catch (err) {
+      await this.releaseTenantQuota(caller, quotaRes.reservationId, 'ai_run_failed');
+      throw err;
+    }
   }
 
   public async getWidgetInstallation(caller: V1CallerContext): Promise<V1WidgetInstallationRecord> {
@@ -8279,67 +8549,73 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1VoiceSessionRecord> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
-    await this.enforceQuotaIfConfigured(caller, 'voice_minutes');
+    const quotaRes = await this.reserveTenantQuota(caller, 'voice_minutes', 1);
 
-    const id = randomUUID();
-    const nowIso = new Date().toISOString();
-    const isLiveMode = input.connectionMode === 'live_webrtc';
-    const welcomeText = isLiveMode
-      ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
-      : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. جریان صوتی بلادرنگ WebSocket Gemini Live هنوز فعال نشده است.';
-    const welcomeSpeech = isLiveMode
-      ? await synthesizePersianSpeechWavBase64(welcomeText, this.env as Record<string, string | undefined>)
-      : null;
+    try {
+      const id = randomUUID();
+      const nowIso = new Date().toISOString();
+      const isLiveMode = input.connectionMode === 'live_webrtc';
+      const welcomeText = isLiveMode
+        ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
+        : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. جریان صوتی بلادرنگ WebSocket Gemini Live هنوز فعال نشده است.';
+      const welcomeSpeech = isLiveMode
+        ? await synthesizePersianSpeechWavBase64(welcomeText, this.env as Record<string, string | undefined>)
+        : null;
 
-    const initialTranscript: V1VoiceTurnEntry[] = [
-      {
-        id: `vt-${Date.now().toString(36)}-init`,
-        speaker: 'ai_voice',
-        speakerLabel: isLiveMode
-          ? 'دستیار صوتی رادموکس'
-          : 'دستیار صوتی رادموکس (Text-Relay Fallback)',
-        text: welcomeText,
-        timestamp: new Date().toLocaleTimeString('fa-IR', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
+      const initialTranscript: V1VoiceTurnEntry[] = [
+        {
+          id: `vt-${Date.now().toString(36)}-init`,
+          speaker: 'ai_voice',
+          speakerLabel: isLiveMode
+            ? 'دستیار صوتی رادموکس'
+            : 'دستیار صوتی رادموکس (Text-Relay Fallback)',
+          text: welcomeText,
+          timestamp: new Date().toLocaleTimeString('fa-IR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }),
+          audioBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+        },
+      ];
+
+      const rows = await this.restRequest<any[]>('voice_sessions', {
+        method: 'POST',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          id,
+          tenant_id: caller.tenantId,
+          conversation_id: input.conversationId ?? null,
+          customer_id: input.customerId ?? null,
+          portal_account_id: input.portalAccountId ?? null,
+          firebase_uid: input.firebaseUid ?? null,
+          customer_name: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
+          customer_phone: (input.customerPhone ?? '').trim() || '09120000000',
+          direction: input.direction ?? 'web_rtc',
+          status: 'active',
+          model_used: 'gemini-3.8-live',
+          connection_mode: isLiveMode ? 'live_webrtc' : 'partial_text_relay',
+          implementation_status: 'PARTIAL',
+          turn_count: 0,
+          duration_seconds: 0,
+          transcript: initialTranscript,
+          detected_entities: [],
+          grounded_citations: [],
+          started_at: nowIso,
         }),
-        audioBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
-      },
-    ];
-
-    const rows = await this.restRequest<any[]>('voice_sessions', {
-      method: 'POST',
-      caller,
-      extraHeaders: { Prefer: 'return=representation' },
-      body: JSON.stringify({
-        id,
-        tenant_id: caller.tenantId,
-        conversation_id: input.conversationId ?? null,
-        customer_id: input.customerId ?? null,
-        portal_account_id: input.portalAccountId ?? null,
-        firebase_uid: input.firebaseUid ?? null,
-        customer_name: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
-        customer_phone: (input.customerPhone ?? '').trim() || '09120000000',
-        direction: input.direction ?? 'web_rtc',
-        status: 'active',
-        model_used: 'gemini-3.8-live',
-        connection_mode: isLiveMode ? 'live_webrtc' : 'partial_text_relay',
-        implementation_status: isLiveMode ? 'LIVE' : 'PARTIAL',
-        turn_count: 0,
-        duration_seconds: 0,
-        transcript: initialTranscript,
-        detected_entities: [],
-        grounded_citations: [],
-        started_at: nowIso,
-      }),
-    });
-    const mapped = this.mapVoiceSessionRow(rows[0]);
-    return {
-      ...mapped,
-      audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
-      audioMimeType: welcomeSpeech?.audioMimeType ?? null,
-    };
+      });
+      await this.settleTenantQuota(caller, quotaRes.reservationId, 1);
+      const mapped = this.mapVoiceSessionRow(rows[0]);
+      return {
+        ...mapped,
+        audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+        audioMimeType: welcomeSpeech?.audioMimeType ?? null,
+      };
+    } catch (err) {
+      await this.releaseTenantQuota(caller, quotaRes.reservationId, 'voice_start_failed');
+      throw err;
+    }
   }
 
   public async processVoiceTurn(
@@ -8369,13 +8645,21 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const existing = this.mapVoiceSessionRow(existingRow);
 
     if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
+      const elapsedSeconds = Math.max(
+        existing.durationSeconds,
+        Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
+      );
       const updatedRows = await this.restRequest<any[]>(
         `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
         {
           method: 'PATCH',
           caller,
           extraHeaders: { Prefer: 'return=representation' },
-          body: JSON.stringify({ status: 'completed', ended_at: new Date().toISOString() }),
+          body: JSON.stringify({
+            status: 'completed',
+            duration_seconds: elapsedSeconds,
+            ended_at: new Date().toISOString(),
+          }),
         },
       );
       return { session: this.mapVoiceSessionRow(updatedRows[0]) };
@@ -8471,7 +8755,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
               ? 'handoff_queued'
               : 'active',
           turn_count: existing.turnCount + 1,
-          duration_seconds: existing.durationSeconds + 18,
+          duration_seconds: Math.max(
+            existing.durationSeconds,
+            Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
+          ),
           transcript: newTranscript,
           grounded_citations: mergedCitations,
           ended_at: input.endSession ? new Date().toISOString() : existing.endedAt,
@@ -10029,37 +10316,43 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   ): Promise<{ readonly invitation: V1TeamInvitationRecord; readonly rawInviteToken: string }> {
     assertCallerPermission(caller, 'memberships.manage', caller.tenantId);
     assertCanInviteRole(caller, input.roleName);
-    await this.enforceQuotaIfConfigured(caller, 'seats');
     const cleanEmail = (input.email ?? '').trim().toLowerCase();
     const cleanName = (input.fullName ?? '').trim();
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanName) {
       throw new V1AuthError(400, 'INVALID_INVITE_INPUT', 'نام و ایمیل معتبر برای دعوت الزامی است.');
     }
+    const quotaRes = await this.reserveTenantQuota(caller, 'seats', 1);
     const rawInviteToken = `tinv_${randomBytes(18).toString('hex')}`;
     const tokenHash = computeSha256Hex(rawInviteToken);
     const id = randomUUID();
     const nowIso = new Date().toISOString();
     const expiresAt = new Date(Date.now() + (input.expiresInHours ?? 72) * 3600_000).toISOString();
 
-    await this.restRequest<any[]>('team_invitations', {
-      method: 'POST',
-      caller,
-      preferServiceRole: true,
-      body: JSON.stringify({
-        id,
-        tenant_id: caller.tenantId,
-        email: cleanEmail,
-        full_name: cleanName,
-        role_name: input.roleName,
-        department_fa: (input.departmentFa ?? '').trim() || 'پشتیبانی و فروش',
-        token_hash: tokenHash,
-        status: 'pending',
-        invited_by_user_id: isUuidString(caller.appUserId) ? caller.appUserId : null,
-        invited_by_name: caller.displayName,
-        expires_at: expiresAt,
-        created_at: nowIso,
-      }),
-    });
+    try {
+      await this.restRequest<any[]>('team_invitations', {
+        method: 'POST',
+        caller,
+        preferServiceRole: true,
+        body: JSON.stringify({
+          id,
+          tenant_id: caller.tenantId,
+          email: cleanEmail,
+          full_name: cleanName,
+          role_name: input.roleName,
+          department_fa: (input.departmentFa ?? '').trim() || 'پشتیبانی و فروش',
+          token_hash: tokenHash,
+          status: 'pending',
+          invited_by_user_id: isUuidString(caller.appUserId) ? caller.appUserId : null,
+          invited_by_name: caller.displayName,
+          expires_at: expiresAt,
+          created_at: nowIso,
+        }),
+      });
+      await this.settleTenantQuota(caller, quotaRes.reservationId, 1);
+    } catch (err) {
+      await this.releaseTenantQuota(caller, quotaRes.reservationId, 'team_invite_failed');
+      throw err;
+    }
 
     return {
       invitation: {
@@ -10706,6 +10999,53 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return { deleted: true, id: endpointId };
   }
 
+  public async rotateWebhookEndpointSecret(
+    caller: V1CallerContext,
+    endpointId: string,
+  ): Promise<{ readonly endpoint: V1WebhookEndpointRecord; readonly signingSecret: string }> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const signingSecret = `whsec_${randomBytes(32).toString('hex')}`;
+    const signingSecretCiphertext = encryptWebhookSecret(signingSecret, this.env);
+    const preview = `whsec_••••${signingSecret.slice(-4)}`;
+    const nowIso = new Date().toISOString();
+
+    const rows = await this.restRequest<any[]>(
+      `webhook_endpoints?id=eq.${encodeURIComponent(endpointId)}&tenant_id=eq.${caller.tenantId}`,
+      {
+        method: 'PATCH',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          signing_secret_hash: computeSha256Hex(signingSecret),
+          signing_secret_ciphertext: signingSecretCiphertext,
+          secret_key_version: 1,
+          secret_rotation_required: false,
+          secret_preview: preview,
+          updated_at: nowIso,
+        }),
+      },
+    );
+    const r = rows[0];
+    if (!r) throw new V1AuthError(404, 'WEBHOOK_NOT_FOUND', 'وب‌هوک یافت نشد.');
+    const parsedStatus = r.last_delivery_status ? Number(r.last_delivery_status) : NaN;
+    return {
+      endpoint: {
+        id: r.id,
+        tenantId: r.tenant_id,
+        name: r.name,
+        targetUrl: r.target_url,
+        subscribedEvents: Array.isArray(r.events) ? r.events : [],
+        signingSecretPreview: r.secret_preview ?? preview,
+        isActive: Boolean(r.is_active),
+        lastDeliveryAt: r.last_delivery_at ?? null,
+        lastStatusCode: Number.isFinite(parsedStatus) ? parsedStatus : null,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      },
+      signingSecret,
+    };
+  }
+
   public async testDispatchWebhook(
     caller: V1CallerContext,
     endpointId: string,
@@ -10940,21 +11280,18 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!session) {
       throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی یافت نشد.');
     }
-    const apiKey = (this.env.GEMINI_API_KEY ?? '').trim();
-    const hasKey = Boolean(apiKey) && apiKey !== 'MY_GEMINI_API_KEY' && !apiKey.startsWith('YOUR_');
     const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
     return {
-      mode: hasKey ? 'gemini_live_ephemeral' : 'server_relay_webrtc',
+      mode: 'server_relay_webrtc',
       model: session.modelUsed || 'gemini-3.8-live',
       sessionId: session.id,
       wsEndpointHint: '/api/v1/portal/voice/turns',
-      ephemeralToken: hasKey ? `live_sess_${computeSha256Hex(`${session.id}:${expiresAt}`).slice(0, 24)}` : null,
+      ephemeralToken: null,
       audioWorkletSampleRateHz: 16000,
       outputSampleRateHz: 24000,
       supportsBargeIn: true,
-      diagnosticReasonFa: hasKey
-        ? 'نشست صوتی بلادرنگ روی رله امن سرور آماده است.'
-        : 'کپچر مستقیم AudioWorklet 16kHz فعال است؛ رله سرور در حالت شبیه‌سازی صوتی آفلاین اجرا می‌شود.',
+      diagnosticReasonFa:
+        'کپچر AudioWorklet 16kHz و پردازش نوبتی RAG روی سرور فعال است؛ استریم دوطرفه WebSocket Gemini Live نیازمند رله پایدار خارجی است و توکن Ephemeral جعلی صادر نمی‌شود.',
       expiresAt,
     };
   }

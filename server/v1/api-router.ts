@@ -11,7 +11,7 @@
  *  - Awaits all persistent `V1DomainRepository` operations
  */
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   resolveTenantContext,
   TenantAuthorizationError,
@@ -41,6 +41,20 @@ import type {
   V1CallerContext,
   V1CustomerPortalCallerContext,
 } from './types';
+import {
+  GoogleFirebaseUserDeleter,
+  runPrivacyDeletionWorkerBatch,
+  SupabasePortalStorageCleaner,
+  SupabasePrivacyDeletionQueueAdapter,
+  type FirebaseUserDeleterPort,
+  type PortalStorageCleanerPort,
+  type PrivacyDeletionQueuePort,
+} from './privacy-deletion-worker';
+import {
+  runWebhookDispatcherBatch,
+  SupabaseWebhookOutboxAdapter,
+  type WebhookOutboxPort,
+} from './webhook-dispatcher';
 
 export { V1AuthError };
 
@@ -62,6 +76,41 @@ export interface V1ApiRouterDeps {
   readonly foundationRepo?: FoundationRepositoryPort;
   readonly verifyToken?: typeof verifyFirebaseIdToken;
   readonly env?: ServerEnvironmentMap;
+  readonly privacyWorkerDeps?: {
+    readonly queue?: PrivacyDeletionQueuePort;
+    readonly firebaseDeleter?: FirebaseUserDeleterPort;
+    readonly storageCleaner?: PortalStorageCleanerPort;
+  };
+  readonly webhookWorkerDeps?: {
+    readonly outbox?: WebhookOutboxPort;
+    readonly fetchImpl?: typeof fetch;
+  };
+}
+
+function assertInternalWorkerAuthorized(
+  req: V1ApiHttpRequest,
+  env: ServerEnvironmentMap,
+): void {
+  const configured = (env.RADMUX_WORKER_SECRET ?? env.CRON_SECRET ?? '').trim();
+  if (!configured || configured.length < 16) {
+    throw new V1AuthError(
+      503,
+      'WORKER_SECRET_UNCONFIGURED',
+      'کلید امنیتی اجرای کارگر پس‌زمینه (RADMUX_WORKER_SECRET) در سرور تنظیم نشده است.',
+    );
+  }
+  const auth = readHeader(req.headers, 'authorization') ?? '';
+  const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  const headerSecret = readHeader(req.headers, 'x-radmux-worker-secret')?.trim() ?? '';
+  const candidate = bearer || headerSecret;
+  if (!candidate) {
+    throw new V1AuthError(401, 'WORKER_UNAUTHORIZED', 'توکن احراز هویت کارگر پس‌زمینه ارسال نشده است.');
+  }
+  const a = Buffer.from(configured, 'utf8');
+  const b = Buffer.from(candidate, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    throw new V1AuthError(401, 'WORKER_UNAUTHORIZED', 'توکن احراز هویت کارگر پس‌زمینه نامعتبر است.');
+  }
 }
 
 const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = {
@@ -672,6 +721,45 @@ export async function evaluateV1ApiRequest(
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,
         body: { ok: true, diagnostics: report },
+      };
+    }
+
+    // ------------------------------------------------------------------------
+    // 0.5 Secured Internal Bounded Batch Workers (Cron / Scheduler Only)
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/v1/internal/workers/privacy-deletions' && method === 'POST') {
+      assertInternalWorkerAuthorized(req, env);
+      const body = req.body ? parseJsonBody(req.body) : {};
+      const batch = await runPrivacyDeletionWorkerBatch({
+        queue: deps.privacyWorkerDeps?.queue ?? new SupabasePrivacyDeletionQueueAdapter({ overrideEnv: env }),
+        firebaseDeleter: deps.privacyWorkerDeps?.firebaseDeleter ?? new GoogleFirebaseUserDeleter({ overrideEnv: env }),
+        storageCleaner: deps.privacyWorkerDeps?.storageCleaner ?? new SupabasePortalStorageCleaner({ overrideEnv: env }),
+        workerId: typeof body.workerId === 'string' ? body.workerId : undefined,
+        maxJobs: typeof body.maxJobs === 'number' ? body.maxJobs : undefined,
+        leaseSeconds: typeof body.leaseSeconds === 'number' ? body.leaseSeconds : undefined,
+      });
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, batch },
+      };
+    }
+
+    if (pathname === '/api/v1/internal/workers/webhooks' && method === 'POST') {
+      assertInternalWorkerAuthorized(req, env);
+      const body = req.body ? parseJsonBody(req.body) : {};
+      const batch = await runWebhookDispatcherBatch({
+        outbox: deps.webhookWorkerDeps?.outbox ?? new SupabaseWebhookOutboxAdapter({ overrideEnv: env }),
+        overrideEnv: env,
+        fetchImpl: deps.webhookWorkerDeps?.fetchImpl,
+        workerId: typeof body.workerId === 'string' ? body.workerId : undefined,
+        maxDeliveries: typeof body.maxDeliveries === 'number' ? body.maxDeliveries : undefined,
+        leaseSeconds: typeof body.leaseSeconds === 'number' ? body.leaseSeconds : undefined,
+      });
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, batch },
       };
     }
 
@@ -2046,6 +2134,19 @@ export async function evaluateV1ApiRequest(
           body: { ok: true, ...deleted },
         };
       }
+    }
+
+    if (pathname === '/api/v1/integrations/webhooks/rotate-secret' && method === 'POST') {
+      const body = parseJsonBody(req.body);
+      const rotated = await repo.rotateWebhookEndpointSecret(
+        caller,
+        String(body.endpointId ?? body.id ?? ''),
+      );
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, ...rotated },
+      };
     }
 
     if (pathname === '/api/v1/integrations/webhooks/test' && method === 'POST') {

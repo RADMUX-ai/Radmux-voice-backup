@@ -419,6 +419,7 @@ export interface V1ProductHealthCapabilityItemDto {
   readonly nameEn: string;
   readonly status: V1ProductCapabilityStatus;
   readonly completionPercent: number;
+  readonly summaryFa?: string;
   readonly verificationEvidence: string;
   readonly missingDependencies: readonly string[];
   readonly nextActionFa: string;
@@ -426,6 +427,7 @@ export interface V1ProductHealthCapabilityItemDto {
 
 export interface V1ProductHealthReadinessMatrixDto {
   readonly generatedAt: string;
+  readonly runtimeMode?: 'live_supabase' | 'sandbox_memory';
   readonly overallReadinessPercent: number;
   readonly counts: {
     readonly live: number;
@@ -2327,6 +2329,25 @@ export async function testV1WebhookEndpointApi(
     throw new Error(data.error?.message || 'خطا در ارسال تست وب‌هوک');
   }
   return data.deliveryLog as V1WebhookDeliveryLogDto;
+}
+
+export async function rotateV1WebhookSecretApi(
+  endpointId: string,
+  idToken?: string | null,
+): Promise<{ readonly endpoint: V1WebhookEndpointDto; readonly signingSecret: string }> {
+  const res = await fetch('/api/v1/integrations/webhooks/rotate-secret', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ endpointId }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در چرخش کلید امضای وب‌هوک');
+  }
+  return {
+    endpoint: data.endpoint as V1WebhookEndpointDto,
+    signingSecret: String(data.signingSecret ?? ''),
+  };
 }
 
 export async function fetchV1WebhookLogs(

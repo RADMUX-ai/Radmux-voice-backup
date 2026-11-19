@@ -418,3 +418,27 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
 - **Verification status:** the SQL suites have live DB evidence. The latest GitHub Actions status/test result could not be retrieved through the available workflow-status connector; newly added Bun/TypeScript tests are NOT yet claimed as passing.
 - **Still blocked:** privacy deletion worker (outbox only), concurrency-safe quota reservations, live Firebase/service-account bootstrap + first owner, real Gemini Live bidirectional transport, real operational channel delivery, and Preview/Production deployment. Do not report the system as production-ready.
 - **Deployment/safety:** no Vercel deploy or unpause; no Firebase secrets accessed; no changes to package.json/bun.lock; ADR-0002 preserved.
+
+---
+
+## Entry 024 — Mainline Backend Closure, Dual-Portal UI Parity & Playwright Verification (`2026-11-19`)
+
+- **Scope & Governance:** Executed Phase 2 backend closure and dual-portal UI hardening on `main` while preserving **ADR-0002** (zero `firebase/firestore`), **CI Hash Lock Guard** (`package.json` = `554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4`, `bun.lock` = `509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd`), the **41-public-table invariant**, and Vercel production freeze.
+- **Additive Local SQL Migrations (`private` schema + `service_role`-only `SECURITY DEFINER` RPCs) & Rollback-Scoped SQL Tests:**
+  - `supabase/migrations/20261119030000_privacy_deletion_worker_rpcs.sql` + `supabase/tests/0014_privacy_deletion_worker_and_redaction.sql`
+  - `supabase/migrations/20261119040000_atomic_subscription_quota_reservations.sql` + `supabase/tests/0015_atomic_quota_reservation.sql`
+  - `supabase/migrations/20261119050000_webhook_event_outbox_dispatcher.sql` + `supabase/tests/0016_webhook_event_outbox.sql`
+  - Expanded `supabase/tests/0004_0008_least_privilege.test.ts` to 20 ordered migrations and updated `.github/workflows/u0-2-remediation.yml` to run SQL tests `0014`–`0016` and TS tests `privacy-deletion-worker.test.ts`, `quota-reservation.test.ts`, and `webhook-dispatcher.test.ts`.
+- **Backend Modules Added/Updated:**
+  - `server/v1/privacy-deletion-worker.ts` (`GoogleFirebaseUserDeleter`, `SupabasePortalStorageCleaner`, `SupabasePrivacyDeletionQueueAdapter`, `runPrivacyDeletionWorkerBatch`) + `POST /api/v1/internal/workers/privacy-deletions`.
+  - `server/v1/webhook-dispatcher.ts` (`SupabaseWebhookOutboxAdapter`, timestamped HMAC-SHA256 signing, exponential backoff, DNS-pinned SSRF-safe HTTPS delivery) + `POST /api/v1/internal/workers/webhooks` + `POST /api/v1/integrations/webhooks/rotate-secret`.
+  - `server/v1/domain-repository.ts`: atomic quota reservation/settlement/release across all 4 metrics (`ai_runs`, `knowledge_docs`, `voice_minutes`, `seats`) with `P0001 -> HTTP 402` mapping; durable webhook outbox enqueue on CRM/conversation/ticket/handoff mutations; wall-clock elapsed voice session duration; honest `PARTIAL` / `server_relay_webrtc` / `ephemeralToken: null` voice contract.
+  - `server/v1/realtime-bus.ts` + `api/v1/events/stream.ts`: bounded per-tenant `Last-Event-ID` SSE replay strictly isolating tenants, customers, and `operatorOnly` notes.
+  - `server/v1/product-readiness.ts`: updated stale `33-Table RLS` / `10 Migrations` labels to `41-Table RLS` / `20 Sequential SQL Migrations`.
+- **Frontend UI Parity & Browser-Caught Fixes:**
+  - Re-skinned `src/features/health/ProductHealthCenterSection.tsx` to dark-first workspace styling with dynamic capability count, `runtimeMode` badge, `summaryFa`, RTL-safe dependency chips, and honest `0 LIVE` evidence gating.
+  - Added `rotateV1WebhookSecretApi` in `src/lib/api/v1-client.ts`, wired the **"چرخش کلید"** secret rotation button in `src/features/team/TeamAndSettingsSection.tsx`, and distinguished queued `in_review` privacy deletion requests from unreviewed `pending` requests.
+  - Fixed `/portal/login` & `/portal/chat` shorthand route parsing in `src/app/routing/useAppRouter.ts` (eliminating `slug=login` 404 caught in Playwright Round 1) and improved mobile (`390x844`) header spacing in `src/features/auth/CustomerLoginPage.tsx`.
+- **Verification & Remaining Blockers:**
+  - Verified locally: `compile_applet` + `lint_applet`, full deterministic test suite (`99 pass, 1 skip, 0 fail` across 26 files + `api/health.test.ts`), hash locks, secret/boundary/zero-Firestore scans, and 2 rounds of headless Chromium Playwright verification (desktop `1440x900` + mobile `390x844`, 0 console errors after Round 1 fixes).
+  - Still `BLOCKED` locally (no live credentials / Supabase CLI / Docker / `.git`): remote migration history repair & pushing migrations `20261119030000`–`20261119050000`, live PG17 execution of `0014`–`0016`, live GitHub Actions verification, live Firebase Admin (`firebaseauth.users.delete`) + Supabase Third-Party Auth + first real `tenant_owner`, real Gemini Live WebSocket audio, real external channel delivery, and Vercel deployment.

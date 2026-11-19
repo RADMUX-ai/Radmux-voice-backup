@@ -128,14 +128,14 @@ export function buildProductHealthReadinessMatrix(params: {
       domain: 'auth_tenancy',
       domainLabelFa: 'احراز هویت، مستأجر و RBAC',
       nameFa: 'احراز هویت Firebase + جدول عضویت Supabase + سیاست‌های RLS',
-      nameEn: 'Firebase Auth + Supabase Memberships + 33-Table RLS',
+      nameEn: 'Firebase Auth + Supabase Memberships + 41-Table RLS',
       application: 'shared_platform',
       status: hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey ? 'PARTIAL' : 'BLOCKED',
       completionPercent: 0,
       summaryFa:
         'قراردادهای احراز هویت، عضویت و RBAC در کد موجود است؛ LIVE فقط پس از آزمون زنده Firebase JWT، عضویت واقعی، RLS و اثبات عدم fallback ثبت می‌شود.',
       verificationEvidence:
-        'server/v1/auth-and-membership.test.ts + supabase/tests/0009_v1_domain_security_and_rls_test.sql (33 canonical RLS tables verified)',
+        'server/v1/auth-and-membership.test.ts + supabase/tests/0004_0008_least_privilege_test.sql (41 canonical public RLS tables)',
       missingDependency:
         hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey
           ? null
@@ -293,8 +293,8 @@ export function buildProductHealthReadinessMatrix(params: {
       id: 'mod-db-security',
       domain: 'database_ops',
       domainLabelFa: 'پایگاه داده و عملیات',
-      nameFa: 'مهاجرت‌های ده‌گانه PostgreSQL، حداقل دسترسی (Least Privilege) و Fail-Closed Storage',
-      nameEn: '10 Sequential SQL Migrations, 33-Table RLS & Fail-Closed Binary Storage',
+      nameFa: 'مهاجرت‌های ۲۰گانه PostgreSQL، حداقل دسترسی (Least Privilege) و Fail-Closed Storage',
+      nameEn: '20 Sequential SQL Migrations, 41-Table RLS & Fail-Closed Binary Storage',
       application: 'shared_platform',
       status: runtimeMode === 'live_supabase' && hasSupabaseConfig ? 'PARTIAL' : 'BLOCKED',
       completionPercent: 0,

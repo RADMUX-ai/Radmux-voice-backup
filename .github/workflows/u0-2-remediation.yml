@@ -57,6 +57,9 @@ jobs:
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0011_phase1_1_security_hardening.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0012_atomic_team_invitation_acceptance.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0013_customer_deletion_outbox.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0014_privacy_deletion_worker_and_redaction.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0015_atomic_quota_reservation.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0016_webhook_event_outbox.sql
       - name: Lint the reconstructed local database
         run: supabase db lint --fail-on error
       - name: Stop local Supabase database
@@ -117,6 +120,8 @@ jobs:
         run: bun test server/v1/product-readiness.test.ts
       - name: V1 Supabase persistent repository contract tests
         run: bun test server/v1/supabase-repository.test.ts
+      - name: V1 privacy deletion worker, atomic quota reservation, and webhook outbox dispatcher tests
+        run: bun test server/v1/privacy-deletion-worker.test.ts server/v1/quota-reservation.test.ts server/v1/webhook-dispatcher.test.ts
       - name: V1 website widget security and session tests
         run: bun test server/v1/widget-security.test.ts
       - name: V1 RAG binary parsing, AI orchestration, and voice honesty tests

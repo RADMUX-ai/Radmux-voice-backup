@@ -46,7 +46,8 @@ test('Workflow A: Admin Auth, Tenant Boundary, RBAC Membership Update & Product 
   assert.ok(matrix.modules.length >= 10);
   const voiceMod = matrix.modules.find((m: any) => m.id === 'mod-voice');
   assert.ok(voiceMod);
-  assert.equal(voiceMod.status, 'PARTIAL');
+  assert.equal(voiceMod.status, 'DEMO');
+  assert.equal(matrix.counts.live, 0);
 
   // 2. Team RBAC membership update (role & status)
   const teamRes = await evaluateV1ApiRequest(
@@ -124,8 +125,19 @@ test('Workflow B: Knowledge Ingestion, SHA-256 Deduplication & Fail-Closed Binar
   assert.equal((duplicateIngest.body as any).deduplicated, true);
 
   // Fail-closed binary storage upload test on SupabaseV1DomainRepository when storage fails
+  let quotaReleased = false;
   const failingStorageFetch: typeof fetch = async (input) => {
     const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/rpc/radmux_reserve_tenant_quota')) {
+      return new Response(
+        JSON.stringify([{ reservation_json: { reservation_id: 'qres-storage-test', idempotent_replay: false } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rpc/radmux_release_tenant_quota')) {
+      quotaReleased = true;
+      return new Response(JSON.stringify([{ released: true }]), { status: 200 });
+    }
     if (url.includes('/storage/v1/object/knowledge-documents/')) {
       return new Response('Storage Service Down', { status: 503 });
     }
@@ -161,6 +173,7 @@ test('Workflow B: Knowledge Ingestion, SHA-256 Deduplication & Fail-Closed Binar
   );
   assert.equal(storageFailRes.statusCode, 502);
   assert.equal((storageFailRes.body as any).code, 'STORAGE_UPLOAD_FAILED');
+  assert.equal(quotaReleased, true);
 });
 
 test('Workflow C: Customer Portal AI Conversation -> Handoff -> Admin Internal Note & Public Reply -> Sanitized Customer Portal View', async () => {

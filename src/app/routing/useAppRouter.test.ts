@@ -75,6 +75,17 @@ test('parseAppRoute parses customer portal login and conversation-first subroute
     tenantSlug: 'arasb-diesel',
     subRoute: 'voice',
   });
+  assert.deepEqual(parseAppRoute('/portal/login'), {
+    kind: 'portal_login',
+    pathname: '/portal/arasb-diesel/login',
+    tenantSlug: 'arasb-diesel',
+  });
+  assert.deepEqual(parseAppRoute('/portal/chat'), {
+    kind: 'portal_app',
+    pathname: '/portal/arasb-diesel/chat',
+    tenantSlug: 'arasb-diesel',
+    subRoute: 'chat',
+  });
 });
 
 test('getAdminPathForNav and getPortalPathForNav format paths accurately', () => {

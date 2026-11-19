@@ -62,3 +62,23 @@
 The follow-up implementation adds an additive migration for encrypted webhook signing-secret envelopes, a verified-domain uniqueness index, a service-role-only exact tenant-usage aggregate, and SQL RBAC reconciliation with the TypeScript role matrix. The server now rejects implicit/first-row tenant selection, requires verified Firebase email for invitation redemption, enforces invitation role ceilings, and fails closed when subscription usage cannot be read. Existing webhook rows have no recoverable plaintext secret; they are deliberately marked for rotation and cannot dispatch until recreated. Production webhook dispatch additionally requires an explicit hostname allowlist and DNS resolution to public addresses, disables redirects, and applies a timeout. DNS preflight alone is not a substitute for network-level egress controls against DNS rebinding.
 
 **Not yet verified:** clean PostgreSQL 17 replay, live migration application, the deployment environment variables for webhook encryption/egress allowlisting, and browser-to-backend integration after these API changes. Do not mark this phase as Production Ready until the CI SQL replay and live staging checks pass.
+
+---
+
+## Phase 2 — Mainline Backend Closure Addendum (2026-11-19)
+
+The migration chain now contains **20 ordered files** (`20261108222538` through `20261119050000`) while strictly preserving the **41-public-table invariant** (all internal queue, reservation, and outbox tables live in the non-exposed `private` schema with `REVOKE ALL` from `PUBLIC`, `anon`, `authenticated`, and `service_role`, accessed exclusively via `service_role`-only `SECURITY DEFINER` RPCs using pure PG17 `pg_catalog` built-ins):
+
+| # | Migration File | Purpose & Scope | Replay / Verification Status |
+|---|---|---|---|
+| 15 | `20261119000000_v1_phase1_1_security_hardening.sql` | Encrypted webhook secret envelopes, verified domain uniqueness, privileged tenant usage RPC, RBAC alignment. | Executed on live Supabase (server-assigned version); rollback SQL test `0011` passed live. |
+| 16 | `20261119010000_atomic_team_invitation_acceptance.sql` | Service-only atomic `accept_team_invitation` transactional RPC. | Executed on live Supabase (server-assigned version); rollback SQL test `0012` passed live. |
+| 17 | `20261119020000_customer_deletion_outbox.sql` | `private.privacy_deletion_jobs` table and `enqueue_customer_privacy_deletion` RPC. | Executed on live Supabase (server-assigned version); rollback SQL test `0013` passed live. |
+| 18 | `20261119030000_privacy_deletion_worker_rpcs.sql` | Worker lease claiming (`FOR UPDATE SKIP LOCKED`), stage checkpoints (`firebase_deleted_at`, `storage_cleaned_at`), legal-hold guard, atomic multi-table PII redaction & finalization, exponential backoff retry/alerting. | Static contract (`0004_0008` Test 18) + TS worker tests PASS locally; SQL test `0014` wired in CI (**NOT YET APPLIED** to live Supabase). |
+| 19 | `20261119040000_atomic_subscription_quota_reservations.sql` | `private.quota_reservations` + `FOR UPDATE` serialized reservation, idempotency, TTL expiration, settlement, and release RPCs across `ai_runs`, `knowledge_docs`, `seats`, `voice_minutes`. | Static contract (`0004_0008` Test 19) + TS quota tests PASS locally; SQL test `0015` wired in CI (**NOT YET APPLIED** to live Supabase). |
+| 20 | `20261119050000_webhook_event_outbox_dispatcher.sql` | `private.webhook_outbox_deliveries` + fan-out enqueue (active non-legacy encrypted endpoints only), `FOR UPDATE SKIP LOCKED` claim, backoff retries, dead-letter operator notification, and delivery log recording. | Static contract (`0004_0008` Test 20) + TS dispatcher tests PASS locally; SQL test `0016` wired in CI (**NOT YET APPLIED** to live Supabase). |
+
+### Internal Worker & Rotation Endpoints Added
+- `POST /api/v1/internal/workers/privacy-deletions` — Authorized via constant-time `RADMUX_WORKER_SECRET` / `CRON_SECRET`; runs bounded 3-stage privacy deletion batches (Firebase Identity Toolkit `accounts:delete` -> Supabase `portal-attachments` recursive cleanup -> PostgreSQL atomic PII redaction & finalization).
+- `POST /api/v1/internal/workers/webhooks` — Authorized via constant-time `RADMUX_WORKER_SECRET` / `CRON_SECRET`; decrypts AES-256-GCM secrets, signs timestamped HMAC-SHA256 (`t=...,v1=...`), delivers over DNS-pinned SSRF-safe HTTPS, and records delivery logs/retries.
+- `POST /api/v1/integrations/webhooks/rotate-secret` — Operator-authenticated (`integrations.manage`) endpoint rotating signing secret with fresh AES-256-GCM encryption and returning the new secret once.
