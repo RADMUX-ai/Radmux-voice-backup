@@ -230,14 +230,22 @@ test('17. Customer deletion is queued and cannot be marked completed before exte
   assert.doesNotMatch(sql, /SET status = 'completed'/i);
 });
 
-test('18. Privacy deletion worker RPC migration uses private schema, lease locking, stage gating, and service_role-only execution', () => {
+test('18. Privacy deletion worker RPC migration uses private schema, lease locking, cross-tenant Firebase guard, full PII redaction, and service_role-only execution', () => {
   const file = '20261119030000_privacy_deletion_worker_rpcs.sql';
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
   assert.match(sql, /radmux_claim_privacy_deletion_job/i);
   assert.match(sql, /FOR UPDATE SKIP LOCKED/i);
+  assert.match(sql, /firebase_delete_allowed/i);
+  assert.match(sql, /firebase_shared_reason/i);
   assert.match(sql, /radmux_record_privacy_deletion_stage/i);
   assert.match(sql, /radmux_complete_privacy_deletion_job/i);
   assert.match(sql, /firebase_deleted_at IS NULL OR v_job\.storage_cleaned_at IS NULL/i);
+  assert.match(sql, /UPDATE public\.customer_portal_accounts/i);
+  assert.match(sql, /UPDATE public\.conversation_notes/i);
+  assert.match(sql, /UPDATE public\.widget_sessions/i);
+  assert.match(sql, /UPDATE public\.ticket_events/i);
+  assert.match(sql, /UPDATE public\.notifications/i);
+  assert.match(sql, /UPDATE public\.data_privacy_requests/i);
   assert.match(sql, /radmux_fail_privacy_deletion_job/i);
   assert.doesNotMatch(sql, /CREATE TABLE IF NOT EXISTS public\./i);
   const testSql = fs.readFileSync(
@@ -246,16 +254,27 @@ test('18. Privacy deletion worker RPC migration uses private schema, lease locki
   );
   assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(testSql, /firebase_delete_allowed/i);
+  assert.match(testSql, /widget_sessions/i);
+  assert.match(testSql, /conversation_notes/i);
 });
 
-test('19. Atomic subscription quota reservation migration keeps state in private schema and serializes with FOR UPDATE', () => {
+test('19. Atomic subscription quota reservation migration enforces private schema, FOR UPDATE serialization, voice extension, and strict idempotency conflicts', () => {
   const file = '20261119040000_atomic_subscription_quota_reservations.sql';
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
   assert.match(sql, /CREATE TABLE IF NOT EXISTS private\.quota_reservations/i);
   assert.match(sql, /REVOKE ALL ON TABLE private\.quota_reservations FROM PUBLIC, anon, authenticated, service_role/i);
+  assert.match(sql, /request_hash/i);
+  assert.match(sql, /resource_id/i);
+  assert.match(sql, /extension_keys/i);
   assert.match(sql, /radmux_reserve_tenant_quota/i);
+  assert.match(sql, /radmux_extend_tenant_quota/i);
+  assert.match(sql, /radmux_find_active_quota_reservation/i);
   assert.match(sql, /radmux_settle_tenant_quota/i);
   assert.match(sql, /radmux_release_tenant_quota/i);
+  assert.match(sql, /IDEMPOTENCY_CONFLICT/i);
+  assert.match(sql, /RESERVATION_EXPIRED/i);
+  assert.match(sql, /RESERVATION_INACTIVE/i);
   assert.match(sql, /FOR UPDATE/i);
   assert.doesNotMatch(sql, /CREATE TABLE IF NOT EXISTS public\./i);
   const testSql = fs.readFileSync(
@@ -264,13 +283,24 @@ test('19. Atomic subscription quota reservation migration keeps state in private
   );
   assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(testSql, /radmux_extend_tenant_quota/i);
+  assert.match(testSql, /IDEMPOTENCY_CONFLICT/i);
 });
 
-test('20. Durable webhook event outbox migration keeps queue in private schema and requires encrypted non-legacy endpoints', () => {
+test('20. Durable webhook event outbox migration enforces private queue, transactional triggers, internal-note suppression, and encrypted endpoints', () => {
   const file = '20261119050000_webhook_event_outbox_dispatcher.sql';
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
   assert.match(sql, /CREATE TABLE IF NOT EXISTS private\.webhook_outbox_deliveries/i);
   assert.match(sql, /REVOKE ALL ON TABLE private\.webhook_outbox_deliveries FROM PUBLIC, anon, authenticated, service_role/i);
+  assert.match(sql, /private\.enqueue_webhook_outbox_internal/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION private\.enqueue_webhook_outbox_internal[\s\S]*FROM PUBLIC, anon, authenticated, service_role/i);
+  assert.match(sql, /radmux_trg_webhook_outbox_customers/i);
+  assert.match(sql, /radmux_trg_webhook_outbox_conversations/i);
+  assert.match(sql, /radmux_trg_webhook_outbox_messages/i);
+  assert.match(sql, /radmux_trg_webhook_outbox_tickets/i);
+  assert.match(sql, /radmux_trg_webhook_outbox_privacy_requests/i);
+  assert.match(sql, /is_internal_note/i);
+  assert.match(sql, /privacy\.deletion_requested/i);
   assert.match(sql, /radmux_enqueue_webhook_event/i);
   assert.match(sql, /radmux_claim_webhook_delivery/i);
   assert.match(sql, /radmux_complete_webhook_delivery/i);
@@ -282,5 +312,7 @@ test('20. Durable webhook event outbox migration keeps queue in private schema a
   );
   assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(testSql, /is_internal_note/i);
+  assert.match(testSql, /privacy\.deletion_requested/i);
 });
 

@@ -37,6 +37,10 @@ DECLARE
   v_lease_sec INTEGER := GREATEST(30, LEAST(COALESCE(p_lease_seconds, 120), 900));
   v_lease_token TEXT := replace(gen_random_uuid()::text, '-', '');
   v_job private.privacy_deletion_jobs%ROWTYPE;
+  v_has_other_portal BOOLEAN := false;
+  v_has_operator_membership BOOLEAN := false;
+  v_firebase_delete_allowed BOOLEAN := true;
+  v_firebase_shared_reason TEXT := NULL;
 BEGIN
   v_role := COALESCE(
     NULLIF(current_setting('request.jwt.claim.role', true), ''),
@@ -66,6 +70,34 @@ BEGIN
     RETURN;
   END IF;
 
+  -- Cross-tenant Firebase identity safety guard:
+  -- Never delete the global Firebase Auth user if the same firebase_uid is still
+  -- bound to another active tenant portal account or an active operator membership.
+  SELECT EXISTS (
+    SELECT 1
+      FROM public.customer_portal_accounts cpa
+     WHERE cpa.firebase_uid = v_job.firebase_uid
+       AND cpa.status <> 'suspended'
+       AND NOT (cpa.tenant_id = v_job.tenant_id AND cpa.customer_id = v_job.customer_id)
+  ) INTO v_has_other_portal;
+
+  SELECT EXISTS (
+    SELECT 1
+      FROM public.app_users au
+      JOIN public.memberships m ON m.user_id = au.id
+     WHERE au.firebase_uid = v_job.firebase_uid
+       AND m.status = 'active'
+  ) INTO v_has_operator_membership;
+
+  v_firebase_delete_allowed := NOT (v_has_other_portal OR v_has_operator_membership);
+  IF v_has_other_portal AND v_has_operator_membership THEN
+    v_firebase_shared_reason := 'shared_portal_and_operator_identity';
+  ELSIF v_has_other_portal THEN
+    v_firebase_shared_reason := 'shared_across_other_tenant_portal';
+  ELSIF v_has_operator_membership THEN
+    v_firebase_shared_reason := 'shared_with_active_operator_membership';
+  END IF;
+
   UPDATE private.privacy_deletion_jobs
      SET status = 'processing',
          attempts = attempts + 1,
@@ -74,7 +106,9 @@ BEGIN
          started_at = COALESCE(started_at, now()),
          stage_checkpoints_json = stage_checkpoints_json || jsonb_build_object(
            'lastClaimedBy', v_worker,
-           'lastClaimedAt', now()
+           'lastClaimedAt', now(),
+           'firebaseDeleteAllowed', v_firebase_delete_allowed,
+           'firebaseSharedReason', v_firebase_shared_reason
          ),
          updated_at = now()
    WHERE id = v_job.id
@@ -87,6 +121,8 @@ BEGIN
     'customer_id', v_job.customer_id,
     'portal_account_id', v_job.portal_account_id,
     'firebase_uid', v_job.firebase_uid,
+    'firebase_delete_allowed', v_firebase_delete_allowed,
+    'firebase_shared_reason', v_firebase_shared_reason,
     'status', v_job.status,
     'attempts', v_job.attempts,
     'max_attempts', v_job.max_attempts,
@@ -192,10 +228,16 @@ DECLARE
   v_role TEXT;
   v_job private.privacy_deletion_jobs%ROWTYPE;
   v_redacted_label TEXT := 'مشتری حذف‌شده';
+  v_redacted_operator_label TEXT := 'کاربر داخلی (پاک‌سازی حریم خصوصی)';
+  v_redacted_subject TEXT := '[موضوع گفتگو پاک‌سازی شد]';
+  v_redacted_ticket_title TEXT := '[عنوان تیکت پاک‌سازی شد]';
+  v_redacted_notification_title TEXT := '[اعلان مرتبط با مشتری حذف‌شده پاک‌سازی شد]';
   v_redacted_body TEXT := '[محتوا بنا بر درخواست حذف حریم خصوصی پاک‌سازی شد]';
   v_redacted_uid TEXT;
   v_conv_ids UUID[];
   v_ticket_ids UUID[];
+  v_conv_id_texts TEXT[];
+  v_ticket_id_texts TEXT[];
 BEGIN
   v_role := COALESCE(
     NULLIF(current_setting('request.jwt.claim.role', true), ''),
@@ -251,7 +293,13 @@ BEGIN
    WHERE t.tenant_id = v_job.tenant_id
      AND t.customer_id = v_job.customer_id;
 
-  -- 1. Redact customer CRM profile
+  SELECT COALESCE(array_agg(x::text), ARRAY[]::TEXT[]) INTO v_conv_id_texts
+    FROM unnest(v_conv_ids) AS x;
+
+  SELECT COALESCE(array_agg(x::text), ARRAY[]::TEXT[]) INTO v_ticket_id_texts
+    FROM unnest(v_ticket_ids) AS x;
+
+  -- 1. Redact customer CRM profile (strictly scoped to tenant_id + customer_id)
   UPDATE public.customers
      SET full_name = v_redacted_label,
          company_name = NULL,
@@ -259,26 +307,33 @@ BEGIN
          email = NULL,
          city = NULL,
          external_ref = NULL,
+         interested_product = NULL,
          notes_summary = '',
          tags = ARRAY['privacy_deleted']::TEXT[],
          metadata = jsonb_build_object('privacyDeletedAt', now(), 'jobId', v_job.id),
+         deleted_at = COALESCE(deleted_at, now()),
          updated_at = now()
    WHERE id = v_job.customer_id
      AND tenant_id = v_job.tenant_id;
 
-  -- 2. Delete customer memories
+  -- 2. Delete structured customer memories
   DELETE FROM public.customer_memories
    WHERE tenant_id = v_job.tenant_id
      AND customer_id = v_job.customer_id;
 
-  -- 3. Redact portal accounts and revoke claim invitations
+  -- 3. Redact portal accounts (including full_name, company_name, consents) & revoke invitations
   UPDATE public.customer_portal_accounts
      SET firebase_uid = v_redacted_uid,
+         full_name = v_redacted_label,
+         company_name = NULL,
          email = NULL,
          phone = NULL,
+         email_verified = false,
          status = 'suspended',
          recording_consent = false,
          privacy_consent = false,
+         consent_preferences_json = '{"aiConversationStorage":false,"voiceTranscriptStorage":false,"marketingFollowup":false}'::jsonb,
+         consent_revoked_at = COALESCE(consent_revoked_at, now()),
          updated_at = now()
    WHERE tenant_id = v_job.tenant_id
      AND customer_id = v_job.customer_id;
@@ -290,45 +345,66 @@ BEGIN
    WHERE tenant_id = v_job.tenant_id
      AND customer_id = v_job.customer_id;
 
-  -- 4. Anonymize conversations, customer messages & voice sessions
+  -- 4. Redact conversations, messages, internal conversation_notes & linked widget_sessions
   IF array_length(v_conv_ids, 1) IS NOT NULL THEN
     UPDATE public.conversations
        SET customer_name = v_redacted_label,
            customer_company = NULL,
            customer_phone = NULL,
            customer_email = NULL,
+           subject = v_redacted_subject,
+           handoff_reason = NULL,
            last_message_preview = v_redacted_body,
            status = 'closed',
+           deleted_at = COALESCE(deleted_at, now()),
            updated_at = now()
      WHERE tenant_id = v_job.tenant_id
        AND id = ANY(v_conv_ids);
 
     UPDATE public.messages
        SET sender_name = CASE WHEN sender_type = 'customer' THEN v_redacted_label ELSE sender_name END,
-           body = CASE WHEN sender_type = 'customer' THEN v_redacted_body ELSE body END,
+           body = v_redacted_body,
            metadata = '{}'::jsonb
+     WHERE tenant_id = v_job.tenant_id
+       AND conversation_id = ANY(v_conv_ids);
+
+    UPDATE public.conversation_notes
+       SET author_name = v_redacted_operator_label,
+           body = v_redacted_body
+     WHERE tenant_id = v_job.tenant_id
+       AND conversation_id = ANY(v_conv_ids);
+
+    UPDATE public.widget_sessions
+       SET visitor_name = NULL,
+           visitor_phone = NULL,
+           visitor_email = NULL,
+           expires_at = LEAST(expires_at, now())
      WHERE tenant_id = v_job.tenant_id
        AND conversation_id = ANY(v_conv_ids);
   END IF;
 
-  -- 5. Anonymize tickets and public ticket comments
+  -- 5. Redact tickets and all ticket_events comments/metadata referencing customer PII
   IF array_length(v_ticket_ids, 1) IS NOT NULL THEN
     UPDATE public.tickets
        SET customer_name = v_redacted_label,
+           title = v_redacted_ticket_title,
            description = v_redacted_body,
+           resolution_summary = NULL,
            status = 'closed',
+           deleted_at = COALESCE(deleted_at, now()),
            updated_at = now()
      WHERE tenant_id = v_job.tenant_id
        AND id = ANY(v_ticket_ids);
 
     UPDATE public.ticket_events
        SET actor_name = CASE WHEN actor_user_id IS NULL THEN v_redacted_label ELSE actor_name END,
-           comment_body = CASE WHEN event_type = 'public_reply' AND actor_user_id IS NULL THEN v_redacted_body ELSE comment_body END
+           comment_body = CASE WHEN comment_body IS NOT NULL THEN v_redacted_body ELSE NULL END,
+           metadata = '{}'::jsonb
      WHERE tenant_id = v_job.tenant_id
        AND ticket_id = ANY(v_ticket_ids);
   END IF;
 
-  -- 6. Redact customer-owned voice sessions & customer notifications
+  -- 6. Redact customer-owned voice sessions
   UPDATE public.voice_sessions
      SET customer_name = v_redacted_label,
          customer_phone = NULL,
@@ -338,14 +414,32 @@ BEGIN
          status = 'completed',
          ended_at = COALESCE(ended_at, now())
    WHERE tenant_id = v_job.tenant_id
-     AND (customer_id = v_job.customer_id OR firebase_uid = v_job.firebase_uid);
+     AND (
+       customer_id = v_job.customer_id
+       OR firebase_uid = v_job.firebase_uid
+       OR (array_length(v_conv_ids, 1) IS NOT NULL AND conversation_id = ANY(v_conv_ids))
+     );
 
+  -- 7. Delete customer-scoped notifications & redact operator-facing notifications referencing the customer
   DELETE FROM public.notifications
    WHERE tenant_id = v_job.tenant_id
      AND recipient_scope = 'customer'
      AND recipient_customer_id = v_job.customer_id;
 
-  -- 7. Complete job and privacy request atomically
+  UPDATE public.notifications
+     SET title = v_redacted_notification_title,
+         body = v_redacted_body
+   WHERE tenant_id = v_job.tenant_id
+     AND recipient_scope = 'operator'
+     AND (
+       recipient_customer_id = v_job.customer_id
+       OR reference_id = v_job.customer_id::text
+       OR reference_id = v_job.privacy_request_id::text
+       OR (array_length(v_conv_id_texts, 1) IS NOT NULL AND reference_id = ANY(v_conv_id_texts))
+       OR (array_length(v_ticket_id_texts, 1) IS NOT NULL AND reference_id = ANY(v_ticket_id_texts))
+     );
+
+  -- 8. Complete job and privacy request atomically (scrubbing raw firebase_uid & reason PII)
   UPDATE private.privacy_deletion_jobs
      SET status = 'completed',
          db_redacted_at = now(),
@@ -358,12 +452,15 @@ BEGIN
    RETURNING * INTO v_job;
 
   UPDATE public.data_privacy_requests
-     SET status = 'completed',
+     SET firebase_uid = v_redacted_uid,
+         reason = v_redacted_body,
+         status = 'completed',
          resolved_at = now(),
          updated_at = now()
    WHERE id = v_job.privacy_request_id
      AND tenant_id = v_job.tenant_id;
 
+  -- 9. Append-only redacted audit trail (zero PII)
   INSERT INTO public.audit_logs (
     tenant_id, actor_type, actor_id, action, resource_type, resource_id, metadata_redacted
   )
@@ -377,6 +474,7 @@ BEGIN
     jsonb_build_object(
       'jobId', v_job.id,
       'firebaseDeletedAt', v_job.firebase_deleted_at,
+      'firebaseAction', COALESCE(v_job.stage_checkpoints_json -> 'firebase_deleted' -> 'meta' ->> 'action', 'recorded'),
       'storageCleanedAt', v_job.storage_cleaned_at,
       'dbRedactedAt', v_job.db_redacted_at
     )

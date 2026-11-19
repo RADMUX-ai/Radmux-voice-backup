@@ -1562,6 +1562,10 @@ export async function evaluateV1ApiRequest(
             body: { ok: true, ...result },
           };
         }
+        const reqIdemKey =
+          readHeader(req.headers, 'idempotency-key') ??
+          readHeader(req.headers, 'x-idempotency-key') ??
+          (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined);
         const created = await repo.createConversation(caller, {
           customerId: body.customerId ? String(body.customerId) : null,
           customerName: String(body.customerName ?? ''),
@@ -1572,6 +1576,7 @@ export async function evaluateV1ApiRequest(
           priority: body.priority as any,
           initialMessage: body.initialMessage ? String(body.initialMessage) : undefined,
           autoAiReply: body.autoAiReply !== false,
+          idempotencyKey: reqIdemKey,
         });
         return {
           statusCode: 201,
@@ -1861,10 +1866,15 @@ export async function evaluateV1ApiRequest(
 
     if (pathname === '/api/v1/assistant/respond' && method === 'POST') {
       const body = parseJsonBody(req.body);
+      const reqIdemKey =
+        readHeader(req.headers, 'idempotency-key') ??
+        readHeader(req.headers, 'x-idempotency-key') ??
+        (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined);
       const result = await repo.runAiAssistantQuery(caller, {
         queryText: String(body.queryText ?? ''),
         conversationId: body.conversationId ? String(body.conversationId) : null,
         customerName: body.customerName ? String(body.customerName) : undefined,
+        idempotencyKey: reqIdemKey,
       });
       return {
         statusCode: 200,
@@ -1910,6 +1920,10 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'POST') {
         const body = parseJsonBody(req.body);
+        const reqIdemKey =
+          readHeader(req.headers, 'idempotency-key') ??
+          readHeader(req.headers, 'x-idempotency-key') ??
+          (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined);
         const session = await repo.startVoiceSession(caller, {
           customerName: String(body.customerName ?? 'مشتری تماس صوتی'),
           customerPhone: body.customerPhone ? String(body.customerPhone) : undefined,
@@ -1920,6 +1934,7 @@ export async function evaluateV1ApiRequest(
           direction: body.direction as any,
           connectionMode:
             body.connectionMode === 'live_webrtc' ? 'live_webrtc' : 'partial_text_relay',
+          idempotencyKey: reqIdemKey,
         });
         return {
           statusCode: 201,
@@ -1932,12 +1947,17 @@ export async function evaluateV1ApiRequest(
     if (pathname === '/api/v1/voice/turns' && method === 'POST') {
       const body = parseJsonBody(req.body);
       const sessionId = String(body.sessionId ?? '');
+      const reqIdemKey =
+        readHeader(req.headers, 'idempotency-key') ??
+        readHeader(req.headers, 'x-idempotency-key') ??
+        (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined);
       const turnResult = await repo.processVoiceTurn(caller, sessionId, {
         spokenText: String(body.spokenText ?? ''),
         audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : undefined,
         audioMimeType: typeof body.audioMimeType === 'string' ? body.audioMimeType : undefined,
         interrupted: Boolean(body.interrupted),
         endSession: Boolean(body.endSession),
+        idempotencyKey: reqIdemKey,
       });
       return {
         statusCode: 200,

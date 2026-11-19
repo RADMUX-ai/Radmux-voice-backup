@@ -29,6 +29,9 @@ export type PrivacyDeletionErrorCode =
   | 'FIREBASE_DELETE_IAM_MISSING'
   | 'FIREBASE_DELETE_FAILED'
   | 'STORAGE_CLEANUP_UNCONFIGURED'
+  | 'STORAGE_CLEANUP_INVALID_SCOPE'
+  | 'STORAGE_CLEANUP_LIMIT_EXCEEDED'
+  | 'STORAGE_CLEANUP_INCOMPLETE'
   | 'STORAGE_CLEANUP_FAILED'
   | 'QUEUE_RPC_FAILED';
 
@@ -51,6 +54,8 @@ export interface ClaimedPrivacyDeletionJob {
   readonly customerId: string;
   readonly portalAccountId: string | null;
   readonly firebaseUid: string;
+  readonly firebaseDeleteAllowed?: boolean;
+  readonly firebaseSharedReason?: string | null;
   readonly status: string;
   readonly attempts: number;
   readonly maxAttempts: number;
@@ -69,7 +74,7 @@ export interface PortalStorageCleanerPort {
   deleteCustomerAttachments(
     tenantId: string,
     customerId: string,
-  ): Promise<{ readonly deletedCount: number; readonly prefix: string }>;
+  ): Promise<{ readonly deletedCount: number; readonly prefix: string; readonly verifiedEmpty?: boolean }>;
 }
 
 export interface PrivacyDeletionQueuePort {
@@ -300,26 +305,62 @@ export class GoogleFirebaseUserDeleter implements FirebaseUserDeleterPort {
   }
 }
 
+const DEFAULT_STORAGE_PAGE_SIZE = 100;
+const DEFAULT_STORAGE_MAX_DEPTH = 12;
+const DEFAULT_STORAGE_MAX_OBJECTS = 5000;
+const SAFE_SCOPE_SEGMENT_REGEX = /^[A-Za-z0-9._-]+$/;
+
+function assertSafeScopeSegment(label: string, value: string): string {
+  const trimmed = (value ?? '').trim();
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    !SAFE_SCOPE_SEGMENT_REGEX.test(trimmed)
+  ) {
+    throw new PrivacyDeletionWorkerError(
+      'STORAGE_CLEANUP_INVALID_SCOPE',
+      `Invalid ${label} scope segment for storage cleanup.`,
+      false,
+    );
+  }
+  return trimmed;
+}
+
 /**
  * Recursively enumerates and deletes customer-owned objects inside `portal-attachments`
- * under `${tenantId}/${customerId}/`. Fails closed on any storage error.
+ * under `${tenantId}/${customerId}/` with full pagination, explicit depth/object safety
+ * caps, and mandatory post-deletion verification. Fails closed on any partial traversal
+ * or storage error so `storage_cleaned` is never recorded while objects remain.
  */
 export class SupabasePortalStorageCleaner implements PortalStorageCleanerPort {
   private readonly env: ServerEnvironmentMap;
   private readonly fetchFn: typeof fetch;
+  private readonly pageSize: number;
+  private readonly maxDepth: number;
+  private readonly maxObjects: number;
 
   constructor(options?: {
     readonly overrideEnv?: ServerEnvironmentMap;
     readonly fetchImpl?: typeof fetch;
+    readonly pageSize?: number;
+    readonly maxDepth?: number;
+    readonly maxObjects?: number;
   }) {
     this.env = getServerEnv(options?.overrideEnv);
     this.fetchFn = options?.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.pageSize = Math.max(1, Math.min(options?.pageSize ?? DEFAULT_STORAGE_PAGE_SIZE, 1000));
+    this.maxDepth = Math.max(1, Math.min(options?.maxDepth ?? DEFAULT_STORAGE_MAX_DEPTH, 64));
+    this.maxObjects = Math.max(1, Math.min(options?.maxObjects ?? DEFAULT_STORAGE_MAX_OBJECTS, 50_000));
   }
 
   public async deleteCustomerAttachments(
     tenantId: string,
     customerId: string,
-  ): Promise<{ readonly deletedCount: number; readonly prefix: string }> {
+  ): Promise<{ readonly deletedCount: number; readonly prefix: string; readonly verifiedEmpty: boolean }> {
     const baseUrl = (this.env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
     const serviceRoleKey = (this.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
     if (!baseUrl || !serviceRoleKey) {
@@ -330,14 +371,17 @@ export class SupabasePortalStorageCleaner implements PortalStorageCleanerPort {
       );
     }
 
-    const rootPrefix = `${tenantId}/${customerId}`;
-    const objectPaths = await this.listPrefixRecursive(baseUrl, serviceRoleKey, rootPrefix, 0);
+    const safeTenantId = assertSafeScopeSegment('tenantId', tenantId);
+    const safeCustomerId = assertSafeScopeSegment('customerId', customerId);
+    const rootPrefix = `${safeTenantId}/${safeCustomerId}`;
+
+    const objectPaths = await this.collectCustomerObjects(baseUrl, serviceRoleKey, rootPrefix);
 
     if (objectPaths.length === 0) {
-      return { deletedCount: 0, prefix: rootPrefix };
+      return { deletedCount: 0, prefix: rootPrefix, verifiedEmpty: true };
     }
 
-    // Delete in bounded chunks of 100 paths
+    // Delete in bounded chunks of 100 paths (idempotent if objects were already removed).
     let deletedCount = 0;
     for (let i = 0; i < objectPaths.length; i += 100) {
       const batch = objectPaths.slice(i, i + 100);
@@ -357,66 +401,173 @@ export class SupabasePortalStorageCleaner implements PortalStorageCleanerPort {
       if (!res.ok) {
         throw new PrivacyDeletionWorkerError(
           'STORAGE_CLEANUP_FAILED',
-          `Supabase Storage delete failed for ${rootPrefix} (HTTP ${res.status}).`,
+          `Supabase Storage delete failed for ${rootPrefix} batch ${Math.floor(i / 100) + 1} (HTTP ${res.status}).`,
           res.status >= 500 || res.status === 429,
         );
       }
       deletedCount += batch.length;
     }
 
-    return { deletedCount, prefix: rootPrefix };
+    // Verify complete absence of remaining customer objects before reporting storage_cleaned.
+    const remainingObjects = await this.collectCustomerObjects(baseUrl, serviceRoleKey, rootPrefix);
+    if (remainingObjects.length > 0) {
+      throw new PrivacyDeletionWorkerError(
+        'STORAGE_CLEANUP_INCOMPLETE',
+        `Storage cleanup verification failed for ${rootPrefix}: ${remainingObjects.length} customer object(s) still remain.`,
+        true,
+      );
+    }
+
+    return { deletedCount, prefix: rootPrefix, verifiedEmpty: true };
+  }
+
+  private async collectCustomerObjects(
+    baseUrl: string,
+    serviceRoleKey: string,
+    rootPrefix: string,
+  ): Promise<string[]> {
+    const collected: string[] = [];
+    const seenPaths = new Set<string>();
+    await this.listPrefixRecursive(
+      baseUrl,
+      serviceRoleKey,
+      rootPrefix,
+      rootPrefix,
+      0,
+      collected,
+      seenPaths,
+    );
+    return collected;
   }
 
   private async listPrefixRecursive(
     baseUrl: string,
     serviceRoleKey: string,
+    rootPrefix: string,
     prefix: string,
     depth: number,
-  ): Promise<string[]> {
-    if (depth > 4) return [];
-
-    const res = await this.fetchFn(
-      `${baseUrl}/storage/v1/object/list/${PORTAL_ATTACHMENTS_BUCKET}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${serviceRoleKey}`,
-          apikey: serviceRoleKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          prefix,
-          limit: 100,
-          offset: 0,
-        }),
-        signal: AbortSignal.timeout(10_000),
-      },
-    );
-
-    if (!res.ok) {
+    collected: string[],
+    seenPaths: Set<string>,
+  ): Promise<void> {
+    if (depth > this.maxDepth) {
       throw new PrivacyDeletionWorkerError(
-        'STORAGE_CLEANUP_FAILED',
-        `Supabase Storage list failed for ${prefix} (HTTP ${res.status}).`,
-        res.status >= 500 || res.status === 429,
+        'STORAGE_CLEANUP_LIMIT_EXCEEDED',
+        `Storage traversal depth limit (${this.maxDepth}) exceeded under ${prefix}; requires operator review.`,
+        false,
       );
     }
 
-    const entries = (await res.json()) as Array<{ name?: string; id?: string | null }>;
-    if (!Array.isArray(entries) || entries.length === 0) return [];
+    let offset = 0;
+    const seenEntryNamesInPrefix = new Set<string>();
 
-    const paths: string[] = [];
-    for (const entry of entries) {
-      const name = (entry?.name ?? '').trim();
-      if (!name || name === '.emptyFolderPlaceholder') continue;
-      const fullPath = `${prefix}/${name}`;
-      if (entry.id === null) {
-        const nested = await this.listPrefixRecursive(baseUrl, serviceRoleKey, fullPath, depth + 1);
-        paths.push(...nested);
-      } else {
-        paths.push(fullPath);
+    while (true) {
+      const res = await this.fetchFn(
+        `${baseUrl}/storage/v1/object/list/${PORTAL_ATTACHMENTS_BUCKET}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${serviceRoleKey}`,
+            apikey: serviceRoleKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            prefix,
+            limit: this.pageSize,
+            offset,
+            sortBy: { column: 'name', order: 'asc' },
+          }),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+
+      if (!res.ok) {
+        throw new PrivacyDeletionWorkerError(
+          'STORAGE_CLEANUP_FAILED',
+          `Supabase Storage list failed for ${prefix} at offset ${offset} (HTTP ${res.status}).`,
+          res.status >= 500 || res.status === 429,
+        );
       }
+
+      const entries = (await res.json()) as Array<{ name?: string; id?: string | null }>;
+      if (!Array.isArray(entries)) {
+        throw new PrivacyDeletionWorkerError(
+          'STORAGE_CLEANUP_FAILED',
+          `Supabase Storage list returned malformed response for ${prefix} at offset ${offset}.`,
+          true,
+        );
+      }
+
+      if (entries.length === 0) {
+        break;
+      }
+
+      let newEntriesInPage = 0;
+      for (const entry of entries) {
+        const name = (entry?.name ?? '').trim();
+        if (!name || name === '.emptyFolderPlaceholder') continue;
+        if (name.includes('..') || name.startsWith('/') || name.includes('\\')) {
+          throw new PrivacyDeletionWorkerError(
+            'STORAGE_CLEANUP_INVALID_SCOPE',
+            `Unsafe storage object name encountered under ${prefix}.`,
+            false,
+          );
+        }
+
+        const entryKey = `${entry.id === null ? 'dir' : 'obj'}:${name}`;
+        if (seenEntryNamesInPrefix.has(entryKey)) {
+          continue;
+        }
+        seenEntryNamesInPrefix.add(entryKey);
+        newEntriesInPage += 1;
+
+        const fullPath = `${prefix}/${name}`;
+        if (!fullPath.startsWith(`${rootPrefix}/`)) {
+          throw new PrivacyDeletionWorkerError(
+            'STORAGE_CLEANUP_INVALID_SCOPE',
+            `Storage object path escaped customer prefix ${rootPrefix}.`,
+            false,
+          );
+        }
+
+        if (entry.id === null) {
+          await this.listPrefixRecursive(
+            baseUrl,
+            serviceRoleKey,
+            rootPrefix,
+            fullPath,
+            depth + 1,
+            collected,
+            seenPaths,
+          );
+        } else {
+          if (!seenPaths.has(fullPath)) {
+            if (collected.length + 1 > this.maxObjects) {
+              throw new PrivacyDeletionWorkerError(
+                'STORAGE_CLEANUP_LIMIT_EXCEEDED',
+                `Storage traversal object limit (${this.maxObjects}) exceeded under ${rootPrefix}; requires operator review.`,
+                false,
+              );
+            }
+            seenPaths.add(fullPath);
+            collected.push(fullPath);
+          }
+        }
+      }
+
+      if (entries.length < this.pageSize) {
+        break;
+      }
+
+      if (newEntriesInPage === 0) {
+        throw new PrivacyDeletionWorkerError(
+          'STORAGE_CLEANUP_FAILED',
+          `Storage pagination stalled for ${prefix} at offset ${offset} (duplicate page returned).`,
+          true,
+        );
+      }
+
+      offset += entries.length;
     }
-    return paths;
   }
 }
 
@@ -482,6 +633,9 @@ export class SupabasePrivacyDeletionQueueAdapter implements PrivacyDeletionQueue
       customerId: String(j.customer_id),
       portalAccountId: j.portal_account_id ? String(j.portal_account_id) : null,
       firebaseUid: String(j.firebase_uid),
+      firebaseDeleteAllowed:
+        typeof j.firebase_delete_allowed === 'boolean' ? j.firebase_delete_allowed : true,
+      firebaseSharedReason: j.firebase_shared_reason ? String(j.firebase_shared_reason) : null,
       status: String(j.status),
       attempts: Number(j.attempts ?? 1),
       maxAttempts: Number(j.max_attempts ?? 5),
@@ -585,16 +739,27 @@ export async function runPrivacyDeletionWorkerBatch(params: {
     if (!job) break;
 
     try {
-      // Stage 1: Firebase Authentication user deletion
+      // Stage 1: Firebase Authentication user deletion (only if UID is NOT shared across
+      // another active tenant portal account or operator membership; otherwise detach tenant-only).
       if (!job.firebaseDeletedAt) {
-        const fbRes = await params.firebaseDeleter.deleteUser(job.firebaseUid);
-        await params.queue.recordStage(job.id, job.leaseToken, 'firebase_deleted', {
-          provider: 'identitytoolkit',
-          alreadyAbsent: fbRes.alreadyAbsent,
-        });
+        if (job.firebaseDeleteAllowed === false) {
+          await params.queue.recordStage(job.id, job.leaseToken, 'firebase_deleted', {
+            provider: 'identitytoolkit',
+            action: 'detached_tenant_only',
+            sharedIdentityPreserved: true,
+            reason: job.firebaseSharedReason ?? 'shared_across_other_tenant_or_operator',
+          });
+        } else {
+          const fbRes = await params.firebaseDeleter.deleteUser(job.firebaseUid);
+          await params.queue.recordStage(job.id, job.leaseToken, 'firebase_deleted', {
+            provider: 'identitytoolkit',
+            action: 'deleted_global_user',
+            alreadyAbsent: fbRes.alreadyAbsent,
+          });
+        }
       }
 
-      // Stage 2: Supabase Storage customer attachments deletion
+      // Stage 2: Supabase Storage customer attachments deletion (verified empty)
       if (!job.storageCleanedAt) {
         const storageRes = await params.storageCleaner.deleteCustomerAttachments(
           job.tenantId,
@@ -604,6 +769,7 @@ export async function runPrivacyDeletionWorkerBatch(params: {
           bucket: PORTAL_ATTACHMENTS_BUCKET,
           prefix: storageRes.prefix,
           deletedCount: storageRes.deletedCount,
+          verifiedEmpty: storageRes.verifiedEmpty ?? true,
         });
       }
 

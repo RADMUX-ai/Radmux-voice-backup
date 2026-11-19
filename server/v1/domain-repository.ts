@@ -623,6 +623,7 @@ export interface V1DomainRepository {
       readonly priority?: V1Priority;
       readonly initialMessage?: string;
       readonly autoAiReply?: boolean;
+      readonly idempotencyKey?: string;
     },
   ): Promise<{
     readonly conversation: V1ConversationRecord;
@@ -721,6 +722,7 @@ export interface V1DomainRepository {
       readonly queryText: string;
       readonly conversationId?: string | null;
       readonly customerName?: string;
+      readonly idempotencyKey?: string;
     },
   ): Promise<OrchestrateAiTurnOutput>;
 
@@ -799,6 +801,7 @@ export interface V1DomainRepository {
       readonly portalAccountId?: string | null;
       readonly firebaseUid?: string | null;
       readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+      readonly idempotencyKey?: string;
     },
   ): Promise<V1VoiceSessionRecord>;
   processVoiceTurn(
@@ -810,6 +813,7 @@ export interface V1DomainRepository {
       readonly audioMimeType?: string;
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
+      readonly idempotencyKey?: string;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -6029,6 +6033,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             if (parsed.message.includes('SUBSCRIPTION_PERIOD_INVALID')) {
               throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر در پایگاه داده معتبر نیست.');
             }
+            if (parsed.message.includes('IDEMPOTENCY_CONFLICT')) {
+              throw new V1AuthError(409, 'IDEMPOTENCY_CONFLICT', 'کلید یکتایی (Idempotency-Key) قبلاً با مقدار یا محتوای متفاوتی ثبت شده است.');
+            }
+            if (parsed.message.includes('RESERVATION_EXPIRED')) {
+              throw new V1AuthError(409, 'RESERVATION_EXPIRED', 'رزرو سهمیه مرتبط با این کلید یکتایی منقضی شده است و قابل استفاده مجدد نیست.');
+            }
+            if (parsed.message.includes('RESERVATION_INACTIVE')) {
+              throw new V1AuthError(409, 'RESERVATION_INACTIVE', 'رزرو سهمیه مرتبط با این کلید یکتایی آزاد یا غیرفعال شده است.');
+            }
           }
         } catch (parseOrMappedErr) {
           if (parseOrMappedErr instanceof V1AuthError) throw parseOrMappedErr;
@@ -6227,33 +6240,107 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (msg.includes('SUBSCRIPTION_PERIOD_INVALID')) {
       throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر در پایگاه داده معتبر نیست.');
     }
+    if (msg.includes('IDEMPOTENCY_CONFLICT')) {
+      throw new V1AuthError(409, 'IDEMPOTENCY_CONFLICT', 'کلید یکتایی (Idempotency-Key) قبلاً با مقدار یا محتوای متفاوتی ثبت شده است.');
+    }
+    if (msg.includes('RESERVATION_EXPIRED')) {
+      throw new V1AuthError(409, 'RESERVATION_EXPIRED', 'رزرو سهمیه مرتبط با این کلید یکتایی منقضی شده است و قابل استفاده مجدد نیست.');
+    }
+    if (msg.includes('RESERVATION_INACTIVE')) {
+      throw new V1AuthError(409, 'RESERVATION_INACTIVE', 'رزرو سهمیه مرتبط با این کلید یکتایی آزاد یا غیرفعال شده است.');
+    }
     throw err;
+  }
+
+  private normalizeQuotaIdempotencyKey(
+    providedKey: string | undefined | null,
+    fallbackPrefix: string,
+  ): string {
+    const cleaned = (providedKey ?? '').trim();
+    if (!cleaned) {
+      return `${fallbackPrefix}:${randomUUID()}`;
+    }
+    if (cleaned.length > 200 || !/^[A-Za-z0-9._:@/-]+$/.test(cleaned)) {
+      throw new V1AuthError(
+        400,
+        'INVALID_IDEMPOTENCY_KEY',
+        'کلید Idempotency-Key باید بین ۱ تا ۲۰۰ کاراکتر مجاز (حروف، اعداد و . _ : @ / -) باشد.',
+      );
+    }
+    return cleaned;
+  }
+
+  private computeQuotaRequestHash(
+    metric: 'ai_runs' | 'knowledge_docs' | 'seats' | 'voice_minutes',
+    amount: number,
+    fingerprint: Record<string, unknown>,
+  ): string {
+    const sortedKeys = Object.keys(fingerprint).sort();
+    const normalized: Record<string, unknown> = {};
+    for (const k of sortedKeys) {
+      normalized[k] = fingerprint[k];
+    }
+    return computeSha256Hex(JSON.stringify({ metric, amount, fingerprint: normalized }));
   }
 
   public async reserveTenantQuota(
     caller: V1CallerContext,
     metric: 'ai_runs' | 'knowledge_docs' | 'seats' | 'voice_minutes',
     amount = 1,
-    idempotencyKey = `qres-${randomUUID()}`,
+    idempotencyKey?: string,
     ttlSeconds = 300,
-  ): Promise<{ readonly reservationId: string | null; readonly idempotentReplay: boolean }> {
+    options?: {
+      readonly requestHash?: string | null;
+      readonly resourceId?: string | null;
+    },
+  ): Promise<{
+    readonly reservationId: string | null;
+    readonly idempotentReplay: boolean;
+    readonly reservedAmount: number;
+    readonly status: string;
+  }> {
+    const validatedKey = this.normalizeQuotaIdempotencyKey(idempotencyKey, `qres:${metric}`);
+    const payload: Record<string, unknown> = {
+      p_tenant_id: caller.tenantId,
+      p_metric: metric,
+      p_amount: amount,
+      p_idempotency_key: validatedKey,
+      p_ttl_seconds: ttlSeconds,
+    };
+    if (options?.requestHash !== undefined) {
+      payload.p_request_hash = options.requestHash;
+    }
+    if (options?.resourceId !== undefined) {
+      payload.p_resource_id = options.resourceId;
+    }
     try {
       const rows = await this.restRequest<any[]>('rpc/radmux_reserve_tenant_quota', {
         method: 'POST',
         preferServiceRole: true,
-        body: JSON.stringify({
-          p_tenant_id: caller.tenantId,
-          p_metric: metric,
-          p_amount: amount,
-          p_idempotency_key: idempotencyKey,
-          p_ttl_seconds: ttlSeconds,
-        }),
+        body: JSON.stringify(payload),
       });
       const resJson = rows[0]?.reservation_json;
       if (resJson?.reservation_id) {
+        const status = String(resJson.status ?? 'reserved');
+        if (status === 'expired') {
+          throw new V1AuthError(
+            409,
+            'RESERVATION_EXPIRED',
+            'رزرو سهمیه مرتبط با این کلید یکتایی منقضی شده است و قابل استفاده مجدد نیست.',
+          );
+        }
+        if (status === 'released') {
+          throw new V1AuthError(
+            409,
+            'RESERVATION_INACTIVE',
+            'رزرو سهمیه مرتبط با این کلید یکتایی آزاد شده است.',
+          );
+        }
         return {
           reservationId: String(resJson.reservation_id),
           idempotentReplay: Boolean(resJson.idempotent_replay),
+          reservedAmount: Number(resJson.reserved_amount ?? amount),
+          status,
         };
       }
       // Fallback when running against a pre-Phase-2.2 mock harness returning empty []
@@ -6261,7 +6348,70 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         caller,
         metric === 'ai_runs' ? 'messages' : metric,
       );
-      return { reservationId: null, idempotentReplay: false };
+      return { reservationId: null, idempotentReplay: false, reservedAmount: amount, status: 'reserved' };
+    } catch (err) {
+      if (err instanceof V1AuthError) throw err;
+      this.mapQuotaRpcError(err, metric);
+    }
+  }
+
+  public async findActiveQuotaReservation(
+    caller: V1CallerContext,
+    metric: 'ai_runs' | 'knowledge_docs' | 'seats' | 'voice_minutes',
+    resourceId: string,
+  ): Promise<{
+    readonly reservationId: string;
+    readonly reservedAmount: number;
+    readonly expiresAt: string;
+  } | null> {
+    const rows = await this.restRequest<any[]>('rpc/radmux_find_active_quota_reservation', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        p_tenant_id: caller.tenantId,
+        p_metric: metric,
+        p_resource_id: resourceId,
+      }),
+    });
+    const resJson = rows[0]?.reservation_json;
+    if (!resJson?.reservation_id) return null;
+    return {
+      reservationId: String(resJson.reservation_id),
+      reservedAmount: Number(resJson.reserved_amount ?? 0),
+      expiresAt: String(resJson.expires_at ?? ''),
+    };
+  }
+
+  public async extendTenantQuota(
+    caller: V1CallerContext,
+    metric: 'ai_runs' | 'knowledge_docs' | 'seats' | 'voice_minutes',
+    reservationId: string,
+    additionalAmount: number,
+    ttlSeconds = 180,
+    extendIdempotencyKey?: string,
+  ): Promise<{
+    readonly reservationId: string;
+    readonly reservedAmount: number;
+    readonly idempotentReplay: boolean;
+  }> {
+    try {
+      const rows = await this.restRequest<any[]>('rpc/radmux_extend_tenant_quota', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: caller.tenantId,
+          p_reservation_id: reservationId,
+          p_additional_amount: Math.max(0, additionalAmount),
+          p_ttl_seconds: ttlSeconds,
+          p_extend_idempotency_key: extendIdempotencyKey ?? null,
+        }),
+      });
+      const resJson = rows[0]?.reservation_json;
+      return {
+        reservationId: String(resJson?.reservation_id ?? reservationId),
+        reservedAmount: Number(resJson?.reserved_amount ?? additionalAmount),
+        idempotentReplay: Boolean(resJson?.idempotent_replay),
+      };
     } catch (err) {
       if (err instanceof V1AuthError) throw err;
       this.mapQuotaRpcError(err, metric);
@@ -6274,15 +6424,20 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     actualAmount = 1,
   ): Promise<void> {
     if (!reservationId) return;
-    await this.restRequest<any[]>('rpc/radmux_settle_tenant_quota', {
-      method: 'POST',
-      preferServiceRole: true,
-      body: JSON.stringify({
-        p_tenant_id: caller.tenantId,
-        p_reservation_id: reservationId,
-        p_actual_amount: Math.max(0, actualAmount),
-      }),
-    });
+    try {
+      await this.restRequest<any[]>('rpc/radmux_settle_tenant_quota', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: caller.tenantId,
+          p_reservation_id: reservationId,
+          p_actual_amount: Math.max(0, actualAmount),
+        }),
+      });
+    } catch (err) {
+      if (err instanceof V1AuthError) throw err;
+      this.mapQuotaRpcError(err, 'voice_minutes');
+    }
   }
 
   public async releaseTenantQuota(
@@ -6302,7 +6457,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         }),
       });
     } catch {
-      // Best-effort release; TTL expiration reclaims leaked reservations automatically.
+      // Best-effort release on rollback path; TTL expiration reclaims leaked reservations automatically.
     }
   }
 
@@ -6311,9 +6466,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly eventId: string;
     readonly eventType: string;
     readonly payload: Record<string, unknown>;
-  }): Promise<void> {
+  }): Promise<{ readonly status: 'enqueued'; readonly enqueuedCount: number }> {
     try {
-      await this.restRequest<any[]>('rpc/radmux_enqueue_webhook_event', {
+      const rows = await this.restRequest<any[]>('rpc/radmux_enqueue_webhook_event', {
         method: 'POST',
         preferServiceRole: true,
         body: JSON.stringify({
@@ -6323,8 +6478,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           p_payload_json: params.payload,
         }),
       });
-    } catch {
-      // Outbox enqueue must never break primary transactional writes in legacy environments.
+      const count = Number(rows[0]?.result_json?.enqueued_count ?? 0);
+      return { status: 'enqueued', enqueuedCount: count };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'WEBHOOK_OUTBOX_RPC_FAILED';
+      throw new V1AuthError(
+        503,
+        'WEBHOOK_OUTBOX_UNAVAILABLE',
+        `ثبت پایدار رویداد وب‌هوک (${params.eventType}) در صف outbox ناموفق بود: ${detail}`,
+      );
     }
   }
 
@@ -6826,11 +6988,20 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(400, 'INVALID_CONVERSATION_INPUT', 'نام مشتری و موضوع گفتگو الزامی است.');
     }
 
+    const convRequestHash = this.computeQuotaRequestHash('ai_runs', 1, {
+      op: 'createConversation',
+      customerName,
+      subject,
+      channel: input.channel ?? 'web_chat',
+      initialMessage: (input.initialMessage ?? subject).trim(),
+    });
     const quotaRes = await this.reserveTenantQuota(
       caller,
       'ai_runs',
       1,
-      `conv-create:${caller.tenantId}:${Date.now()}:${randomUUID().slice(0, 8)}`,
+      input.idempotencyKey,
+      300,
+      { requestHash: convRequestHash },
     );
 
     const nowIso = new Date().toISOString();
@@ -7788,6 +7959,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly queryText: string;
       readonly conversationId?: string | null;
       readonly customerName?: string;
+      readonly idempotencyKey?: string;
     },
   ): Promise<OrchestrateAiTurnOutput> {
     return this.runAiAssistantQueryInternal(caller, input, false);
@@ -7799,17 +7971,25 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly queryText: string;
       readonly conversationId?: string | null;
       readonly customerName?: string;
+      readonly idempotencyKey?: string;
     },
     skipQuotaReservation: boolean,
   ): Promise<OrchestrateAiTurnOutput> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
+    const aiRequestHash = this.computeQuotaRequestHash('ai_runs', 1, {
+      op: 'runAiAssistantQuery',
+      conversationId: input.conversationId ?? null,
+      queryText: (input.queryText ?? '').trim(),
+    });
     const quotaRes = skipQuotaReservation
-      ? { reservationId: null, idempotentReplay: false }
+      ? { reservationId: null, idempotentReplay: false, reservedAmount: 0, status: 'reserved' }
       : await this.reserveTenantQuota(
           caller,
           'ai_runs',
           1,
-          `ai-run:${caller.tenantId}:${input.conversationId ?? 'direct'}:${Date.now()}:${randomUUID().slice(0, 8)}`,
+          input.idempotencyKey,
+          300,
+          { requestHash: aiRequestHash },
         );
     const preferServiceRole = caller.appUserId === 'widget-public-gateway';
 
@@ -7982,6 +8162,17 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         body: result.handoffReason ?? 'هوش مصنوعی گفتگو را به کارشناس انسانی ارجاع داد.',
         referenceType: 'conversation',
         referenceId: input.conversationId,
+      });
+      await this.enqueueWebhookOutboxEvent({
+        tenantId: caller.tenantId,
+        eventId: `conversation.handoff:${aiRunUuid}`,
+        eventType: 'conversation.handoff',
+        payload: {
+          conversationId: input.conversationId,
+          aiRunId: aiRunUuid,
+          ticketId: createdTicketId,
+          reason: result.handoffReason ?? 'ارجاع خودکار به کارشناس',
+        },
       });
       await this.enqueueWebhookOutboxEvent({
         tenantId: caller.tenantId,
@@ -8546,13 +8737,31 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly portalAccountId?: string | null;
       readonly firebaseUid?: string | null;
       readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+      readonly idempotencyKey?: string;
     },
   ): Promise<V1VoiceSessionRecord> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
-    const quotaRes = await this.reserveTenantQuota(caller, 'voice_minutes', 1);
+    const id = randomUUID();
+    const voiceRequestHash = this.computeQuotaRequestHash('voice_minutes', 1, {
+      op: 'startVoiceSession',
+      customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
+      conversationId: input.conversationId ?? null,
+      customerId: input.customerId ?? null,
+      connectionMode: input.connectionMode ?? 'partial_text_relay',
+    });
+    // Reserve initial 1-minute voice capacity bound to this voice session ID.
+    // Do NOT settle on start: reservation stays active across turns, extends atomically
+    // as wall-clock duration grows, and settles actual elapsed minutes when the session ends.
+    const quotaRes = await this.reserveTenantQuota(
+      caller,
+      'voice_minutes',
+      1,
+      input.idempotencyKey ?? `voice-start:${id}`,
+      180,
+      { requestHash: voiceRequestHash, resourceId: id },
+    );
 
     try {
-      const id = randomUUID();
       const nowIso = new Date().toISOString();
       const isLiveMode = input.connectionMode === 'live_webrtc';
       const welcomeText = isLiveMode
@@ -8605,7 +8814,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           started_at: nowIso,
         }),
       });
-      await this.settleTenantQuota(caller, quotaRes.reservationId, 1);
       const mapped = this.mapVoiceSessionRow(rows[0]);
       return {
         ...mapped,
@@ -8627,6 +8835,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly audioMimeType?: string;
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
+      readonly idempotencyKey?: string;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -8644,11 +8853,20 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     assertTenantBoundary(caller, existingRow.tenant_id);
     const existing = this.mapVoiceSessionRow(existingRow);
 
-    if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
-      const elapsedSeconds = Math.max(
+    const computeElapsedSeconds = (): number =>
+      Math.max(
         existing.durationSeconds,
         Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
       );
+
+    // Look up the active reservation bound to this voice session so multi-minute sessions
+    // extend atomically before consuming additional minutes and settle exact elapsed duration on end.
+    let activeRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
+    const elapsedSecondsBeforeTurn = computeElapsedSeconds();
+    const requiredMinutesBeforeTurn = Math.max(1, Math.ceil(elapsedSecondsBeforeTurn / 60));
+
+    if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
+      const actualMinutes = Number((elapsedSecondsBeforeTurn / 60).toFixed(3));
       const updatedRows = await this.restRequest<any[]>(
         `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
         {
@@ -8657,12 +8875,60 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           extraHeaders: { Prefer: 'return=representation' },
           body: JSON.stringify({
             status: 'completed',
-            duration_seconds: elapsedSeconds,
+            duration_seconds: elapsedSecondsBeforeTurn,
             ended_at: new Date().toISOString(),
           }),
         },
       );
+      if (activeRes) {
+        await this.settleTenantQuota(caller, activeRes.reservationId, actualMinutes);
+      }
       return { session: this.mapVoiceSessionRow(updatedRows[0]) };
+    }
+
+    // Ensure voice-minute budget covers current elapsed wall-clock duration BEFORE executing AI/speech.
+    if (activeRes) {
+      const additionalMinutes = Math.max(0, requiredMinutesBeforeTurn - activeRes.reservedAmount);
+      const extKey =
+        input.idempotencyKey ??
+        `voice-ext:${sessionId}:m${requiredMinutesBeforeTurn}:t${existing.turnCount + 1}`;
+      const extended = await this.extendTenantQuota(
+        caller,
+        'voice_minutes',
+        activeRes.reservationId,
+        additionalMinutes,
+        180,
+        extKey,
+      );
+      activeRes = {
+        reservationId: extended.reservationId,
+        reservedAmount: extended.reservedAmount,
+        expiresAt: new Date(Date.now() + 180_000).toISOString(),
+      };
+    } else if (existing.status !== 'completed') {
+      // No active reservation (e.g. legacy session or expired lease): reserve incremental budget or block with 402.
+      const fallbackReserve = await this.reserveTenantQuota(
+        caller,
+        'voice_minutes',
+        Math.max(1, requiredMinutesBeforeTurn),
+        input.idempotencyKey ?? `voice-resume:${sessionId}:t${existing.turnCount + 1}`,
+        180,
+        {
+          requestHash: this.computeQuotaRequestHash('voice_minutes', Math.max(1, requiredMinutesBeforeTurn), {
+            op: 'processVoiceTurnResume',
+            sessionId,
+            turn: existing.turnCount + 1,
+          }),
+          resourceId: sessionId,
+        },
+      );
+      if (fallbackReserve.reservationId) {
+        activeRes = {
+          reservationId: fallbackReserve.reservationId,
+          reservedAmount: fallbackReserve.reservedAmount,
+          expiresAt: new Date(Date.now() + 180_000).toISOString(),
+        };
+      }
     }
 
     let spokenText = (input.spokenText ?? '').trim();
@@ -8690,6 +8956,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       queryText: spokenText,
       conversationId: existing.conversationId,
       customerName: existing.customerName,
+      idempotencyKey: input.idempotencyKey ? `${input.idempotencyKey}:ai` : undefined,
     });
 
     const speechOut = await synthesizePersianSpeechWavBase64(
@@ -8742,6 +9009,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       ),
     ];
 
+    const finalElapsedSeconds = computeElapsedSeconds();
+
     const updatedRows = await this.restRequest<any[]>(
       `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
       {
@@ -8755,10 +9024,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
               ? 'handoff_queued'
               : 'active',
           turn_count: existing.turnCount + 1,
-          duration_seconds: Math.max(
-            existing.durationSeconds,
-            Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
-          ),
+          duration_seconds: finalElapsedSeconds,
           transcript: newTranscript,
           grounded_citations: mergedCitations,
           ended_at: input.endSession ? new Date().toISOString() : existing.endedAt,
@@ -8778,6 +9044,14 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         reference_id: sessionId,
       }),
     });
+
+    if (input.endSession && activeRes) {
+      await this.settleTenantQuota(
+        caller,
+        activeRes.reservationId,
+        Number((finalElapsedSeconds / 60).toFixed(3)),
+      );
+    }
 
     const mapped = this.mapVoiceSessionRow(updatedRows[0]);
     return {

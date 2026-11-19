@@ -120,8 +120,8 @@ jobs:
         run: bun test server/v1/product-readiness.test.ts
       - name: V1 Supabase persistent repository contract tests
         run: bun test server/v1/supabase-repository.test.ts
-      - name: V1 privacy deletion worker, atomic quota reservation, and webhook outbox dispatcher tests
-        run: bun test server/v1/privacy-deletion-worker.test.ts server/v1/quota-reservation.test.ts server/v1/webhook-dispatcher.test.ts
+      - name: V1 privacy deletion worker, atomic quota reservation, webhook outbox, and distributed realtime tests
+        run: bun test server/v1/privacy-deletion-worker.test.ts server/v1/quota-reservation.test.ts server/v1/webhook-dispatcher.test.ts server/v1/realtime-distributed.test.ts
       - name: V1 website widget security and session tests
         run: bun test server/v1/widget-security.test.ts
       - name: V1 RAG binary parsing, AI orchestration, and voice honesty tests

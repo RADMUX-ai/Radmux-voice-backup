@@ -308,6 +308,28 @@ export function buildProductHealthReadinessMatrix(params: {
           : 'متغیرهای عملیاتی SUPABASE_URL و SUPABASE_SERVICE_ROLE_KEY در محیط اجرایی',
       nextActionFa: 'اجرای خودکار تست‌های pgTAP روی پایگاه داده Staging در خط لوله CI',
     }),
+    makeCapabilityItem({
+      id: 'mod-realtime-transport',
+      domain: 'database_ops',
+      domainLabelFa: 'پایگاه داده و عملیات',
+      nameFa: 'حمل‌ونقل رویدادهای زنده چندنمونه‌ای (Distributed Realtime & SSE Replay)',
+      nameEn: 'Multi-Instance Distributed Realtime Transport & Scoped SSE Replay',
+      application: 'shared_platform',
+      status: 'PARTIAL',
+      completionPercent: 0,
+      summaryFa:
+        env.RADMUX_REALTIME_TRANSPORT === 'supabase_broadcast' && hasSupabaseConfig
+          ? 'آداپتور توزیع‌شده Supabase Realtime Broadcast با کانال‌های ایزوله به ازای هر مستأجر فعال است؛ تا تأیید زنده بین دو نمونه مستقل در Staging وضعیت PARTIAL باقی می‌ماند.'
+          : 'پخش رویداد در حالت پیش‌فرض تک‌فرآیندی (in_process_single_instance) است و به‌عنوان همگام‌سازی چندنمونه‌ای گزارش نمی‌شود؛ برای محیط چندنمونه‌ای فعال‌سازی RADMUX_REALTIME_TRANSPORT=supabase_broadcast یا کارگزار مشترک الزامی است.',
+      verificationEvidence:
+        'server/v1/realtime-bus.ts + server/v1/realtime-distributed.test.ts (cross-instance fan-out, Last-Event-ID replay & internal-note isolation)',
+      missingDependency:
+        env.RADMUX_REALTIME_TRANSPORT === 'supabase_broadcast' && hasSupabaseConfig
+          ? 'آزمون زنده چندنمونه‌ای (Cross-Instance Staging Verification) روی Supabase Realtime Broadcast'
+          : 'پیکربندی RADMUX_REALTIME_TRANSPORT=supabase_broadcast و کارگزار اشتراک پایدار در محیط چندنمونه‌ای',
+      nextActionFa:
+        'تأیید زنده تحویل رویداد بین دو نمونه مستقل روی Supabase Realtime Broadcast در محیط Staging',
+    }),
   ];
 
   // A sandbox can never emit LIVE. Live claims require explicit evidence IDs

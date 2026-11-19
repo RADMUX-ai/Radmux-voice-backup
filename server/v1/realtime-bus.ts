@@ -1,10 +1,22 @@
 /**
- * RADMUX V1 Multi-Tenant Real-Time Event Bus (SSE Fan-Out + Scoped Replay)
+ * RADMUX V1 Multi-Tenant Real-Time Event Bus & Distributed Transport Adapter
  *
- * Strictly isolates listeners and replay buffers by tenantId and, for Customer
- * Portal subscribers, by customerId so one tenant or customer never observes
- * another's events or operator-only internal notes.
+ * Replaces single-process-only assumption with a pluggable distributed transport
+ * (`V1DistributedRealtimeTransport`) supporting Supabase Realtime Broadcast
+ * (`/realtime/v1/api/broadcast`, tenant-isolated topics `radmux:tenant:<tenantId>`)
+ * or any shared pub/sub broker across serverless / multi-instance deployments.
+ *
+ * Strictly isolates listeners and replay buffers by `tenantId` and, for Customer
+ * Portal subscribers, by `customerId`, ensuring zero cross-tenant leakage and
+ * zero internal-note (`operatorOnly`) exposure to customers.
+ *
+ * When no distributed transport is configured, falls back transparently to
+ * `in_process_single_instance` and reports `multiInstanceReady: false` so
+ * readiness checks never misrepresent local EventBus as multi-instance realtime.
  */
+
+import { randomUUID } from 'node:crypto';
+import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 
 export type V1RealtimeEventType =
   | 'connected'
@@ -24,16 +36,42 @@ export interface V1RealtimeEventPayload {
   readonly resourceId?: string | null;
   readonly summaryFa?: string;
   readonly operatorOnly?: boolean;
+  readonly originInstanceId?: string;
   readonly timestamp: string;
+}
+
+export type V1RealtimeTransportMode =
+  | 'supabase_realtime_broadcast'
+  | 'distributed_broker'
+  | 'in_process_single_instance';
+
+export interface V1RealtimeTransportStatus {
+  readonly mode: V1RealtimeTransportMode;
+  readonly multiInstanceReady: boolean;
+  readonly implementationStatus: 'PARTIAL' | 'LIVE';
+  readonly detail: string;
+}
+
+export interface V1DistributedRealtimeTransport {
+  readonly mode: V1RealtimeTransportMode;
+  readonly multiInstanceReady: boolean;
+  publish(event: V1RealtimeEventPayload): Promise<void> | void;
+  subscribe(
+    tenantId: string,
+    onRemoteEvent: (event: V1RealtimeEventPayload) => void,
+  ): () => void;
+  listReplayEvents?(tenantId: string, lastEventId: string): Promise<V1RealtimeEventPayload[]> | V1RealtimeEventPayload[];
 }
 
 type Listener = (event: V1RealtimeEventPayload) => void;
 
-const MAX_REPLAY_PER_TENANT = 50;
-const listenersByTenant = new Map<string, Set<Listener>>();
-const replayBufferByTenant = new Map<string, V1RealtimeEventPayload[]>();
+const MAX_REPLAY_PER_TENANT = 100;
 
-function isEventVisibleToSubscriber(
+export function formatTenantRealtimeTopic(tenantId: string): string {
+  return `radmux:tenant:${tenantId}`;
+}
+
+export function isEventVisibleToSubscriber(
   evt: V1RealtimeEventPayload,
   params: {
     readonly tenantId: string;
@@ -51,37 +89,169 @@ function isEventVisibleToSubscriber(
   return true;
 }
 
-export function publishTenantRealtimeEvent(input: {
-  readonly type: V1RealtimeEventType;
-  readonly tenantId: string;
-  readonly customerId?: string | null;
-  readonly resourceId?: string | null;
-  readonly summaryFa?: string;
-  readonly operatorOnly?: boolean;
-}): V1RealtimeEventPayload {
-  const payload: V1RealtimeEventPayload = {
-    id: `evt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    type: input.type,
-    tenantId: input.tenantId,
-    customerId: input.customerId ?? null,
-    resourceId: input.resourceId ?? null,
-    summaryFa: input.summaryFa,
-    operatorOnly: input.operatorOnly ?? false,
-    timestamp: new Date().toISOString(),
+/**
+ * Supabase Realtime Broadcast REST publisher + pluggable channel subscription bridge.
+ * Publishes tenant-isolated payloads to `${SUPABASE_URL}/realtime/v1/api/broadcast`
+ * on topic `radmux:tenant:${tenantId}` using service_role authorization.
+ *
+ * Note: Vercel Serverless Functions cannot hold persistent inbound WebSocket
+ * connections across invocations, so full cross-instance SSE fan-out requires
+ * a persistent subscriber bridge or Supabase Realtime client channel subscription
+ * on long-lived workers; status is therefore honestly reported as PARTIAL until
+ * verified end-to-end across live instances.
+ */
+export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtimeTransport {
+  public readonly mode: V1RealtimeTransportMode = 'supabase_realtime_broadcast';
+  public readonly multiInstanceReady = true;
+
+  private readonly supabaseUrl: string;
+  private readonly serviceRoleKey: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly channelBridge?: {
+    subscribeTopic(topic: string, handler: (event: V1RealtimeEventPayload) => void): () => void;
   };
+  private readonly onPublishError?: (err: unknown, event: V1RealtimeEventPayload) => void;
 
-  let history = replayBufferByTenant.get(input.tenantId);
-  if (!history) {
-    history = [];
-    replayBufferByTenant.set(input.tenantId, history);
-  }
-  history.push(payload);
-  if (history.length > MAX_REPLAY_PER_TENANT) {
-    history.splice(0, history.length - MAX_REPLAY_PER_TENANT);
+  constructor(options: {
+    readonly supabaseUrl: string;
+    readonly serviceRoleKey: string;
+    readonly fetchImpl?: typeof fetch;
+    readonly channelBridge?: {
+      subscribeTopic(topic: string, handler: (event: V1RealtimeEventPayload) => void): () => void;
+    };
+    readonly onPublishError?: (err: unknown, event: V1RealtimeEventPayload) => void;
+  }) {
+    this.supabaseUrl = options.supabaseUrl.trim().replace(/\/+$/, '');
+    this.serviceRoleKey = options.serviceRoleKey.trim();
+    this.fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.channelBridge = options.channelBridge;
+    this.onPublishError = options.onPublishError;
   }
 
-  const set = listenersByTenant.get(input.tenantId);
-  if (set && set.size > 0) {
+  public async publish(event: V1RealtimeEventPayload): Promise<void> {
+    const topic = formatTenantRealtimeTopic(event.tenantId);
+    try {
+      const res = await this.fetchFn(`${this.supabaseUrl}/realtime/v1/api/broadcast`, {
+        method: 'POST',
+        headers: {
+          apikey: this.serviceRoleKey,
+          Authorization: `Bearer ${this.serviceRoleKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: [
+            {
+              topic,
+              event: event.type,
+              payload: event,
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) {
+        const err = new Error(`Supabase Realtime Broadcast failed (HTTP ${res.status})`);
+        this.onPublishError?.(err, event);
+      }
+    } catch (err) {
+      this.onPublishError?.(err, event);
+    }
+  }
+
+  public subscribe(
+    tenantId: string,
+    onRemoteEvent: (event: V1RealtimeEventPayload) => void,
+  ): () => void {
+    if (!this.channelBridge) {
+      return () => {};
+    }
+    const topic = formatTenantRealtimeTopic(tenantId);
+    return this.channelBridge.subscribeTopic(topic, (evt) => {
+      if (evt.tenantId !== tenantId) return;
+      onRemoteEvent(evt);
+    });
+  }
+}
+
+export class V1RealtimeBus {
+  public readonly instanceId: string;
+  private readonly listenersByTenant = new Map<string, Set<Listener>>();
+  private readonly replayBufferByTenant = new Map<string, V1RealtimeEventPayload[]>();
+  private readonly remoteUnsubsByTenant = new Map<string, () => void>();
+  private readonly seenEventIds = new Set<string>();
+  private transport: V1DistributedRealtimeTransport | null;
+  private seq = 0;
+
+  constructor(options?: {
+    readonly instanceId?: string;
+    readonly transport?: V1DistributedRealtimeTransport | null;
+  }) {
+    this.instanceId = options?.instanceId ?? `inst-${randomUUID().slice(0, 8)}`;
+    this.transport = options?.transport ?? null;
+  }
+
+  public setTransport(transport: V1DistributedRealtimeTransport | null): void {
+    for (const unsub of this.remoteUnsubsByTenant.values()) {
+      try {
+        unsub();
+      } catch {
+        // Ignore cleanup errors during transport switch
+      }
+    }
+    this.remoteUnsubsByTenant.clear();
+    this.transport = transport;
+
+    if (this.transport) {
+      for (const tenantId of this.listenersByTenant.keys()) {
+        this.ensureRemoteSubscription(tenantId);
+      }
+    }
+  }
+
+  public getTransportStatus(): V1RealtimeTransportStatus {
+    if (!this.transport) {
+      return {
+        mode: 'in_process_single_instance',
+        multiInstanceReady: false,
+        implementationStatus: 'PARTIAL',
+        detail:
+          'Single-process in-memory EventBus active; cross-instance fan-out requires Supabase Realtime Broadcast or shared broker.',
+      };
+    }
+    return {
+      mode: this.transport.mode,
+      multiInstanceReady: this.transport.multiInstanceReady,
+      implementationStatus: 'PARTIAL',
+      detail:
+        this.transport.mode === 'supabase_realtime_broadcast'
+          ? 'Supabase Realtime Broadcast adapter active (tenant-isolated topics); full multi-instance verification requires live staging broker.'
+          : 'Distributed realtime pub/sub transport attached.',
+    };
+  }
+
+  private recordInReplayBuffer(payload: V1RealtimeEventPayload): void {
+    if (this.seenEventIds.has(payload.id)) return;
+    this.seenEventIds.add(payload.id);
+    if (this.seenEventIds.size > 5000) {
+      const first = this.seenEventIds.values().next().value;
+      if (first) this.seenEventIds.delete(first);
+    }
+
+    let history = this.replayBufferByTenant.get(payload.tenantId);
+    if (!history) {
+      history = [];
+      this.replayBufferByTenant.set(payload.tenantId, history);
+    }
+    history.push(payload);
+    if (history.length > MAX_REPLAY_PER_TENANT) {
+      history.splice(0, history.length - MAX_REPLAY_PER_TENANT);
+    }
+  }
+
+  private dispatchLocally(payload: V1RealtimeEventPayload): void {
+    this.recordInReplayBuffer(payload);
+    const set = this.listenersByTenant.get(payload.tenantId);
+    if (!set || set.size === 0) return;
     for (const listener of Array.from(set)) {
       try {
         listener(payload);
@@ -90,7 +260,163 @@ export function publishTenantRealtimeEvent(input: {
       }
     }
   }
-  return payload;
+
+  private ensureRemoteSubscription(tenantId: string): void {
+    if (!this.transport || this.remoteUnsubsByTenant.has(tenantId)) return;
+    const unsub = this.transport.subscribe(tenantId, (remoteEvt) => {
+      if (remoteEvt.tenantId !== tenantId) return;
+      if (remoteEvt.originInstanceId === this.instanceId) return;
+      if (this.seenEventIds.has(remoteEvt.id)) return;
+      this.dispatchLocally(remoteEvt);
+    });
+    this.remoteUnsubsByTenant.set(tenantId, unsub);
+  }
+
+  public publish(input: {
+    readonly type: V1RealtimeEventType;
+    readonly tenantId: string;
+    readonly customerId?: string | null;
+    readonly resourceId?: string | null;
+    readonly summaryFa?: string;
+    readonly operatorOnly?: boolean;
+  }): V1RealtimeEventPayload {
+    this.seq += 1;
+    const payload: V1RealtimeEventPayload = {
+      id: `evt-${Date.now().toString(36)}-${this.instanceId}-${this.seq}`,
+      type: input.type,
+      tenantId: input.tenantId,
+      customerId: input.customerId ?? null,
+      resourceId: input.resourceId ?? null,
+      summaryFa: input.summaryFa,
+      operatorOnly: input.operatorOnly ?? false,
+      originInstanceId: this.instanceId,
+      timestamp: new Date().toISOString(),
+    };
+
+    this.dispatchLocally(payload);
+
+    if (this.transport) {
+      try {
+        const maybePromise = this.transport.publish(payload);
+        if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+          (maybePromise as Promise<void>).catch(() => {
+            // Transport adapter handles its own error hooks; never break primary writes.
+          });
+        }
+      } catch {
+        // Never break primary writes on transient transport failure.
+      }
+    }
+
+    return payload;
+  }
+
+  public getReplayableEvents(params: {
+    readonly tenantId: string;
+    readonly scope: 'operator' | 'customer_portal';
+    readonly customerId?: string | null;
+    readonly lastEventId?: string | null;
+  }): V1RealtimeEventPayload[] {
+    const lastId = (params.lastEventId ?? '').trim();
+    if (!lastId) return [];
+
+    // First check distributed replay log if transport supports synchronous replay
+    if (this.transport?.listReplayEvents) {
+      const maybeRemote = this.transport.listReplayEvents(params.tenantId, lastId);
+      if (Array.isArray(maybeRemote) && maybeRemote.length > 0) {
+        return maybeRemote.filter((evt) => isEventVisibleToSubscriber(evt, params));
+      }
+    }
+
+    const history = this.replayBufferByTenant.get(params.tenantId);
+    if (!history || history.length === 0) return [];
+    const idx = history.findIndex((evt) => evt.id === lastId);
+    if (idx === -1 || idx >= history.length - 1) return [];
+    return history
+      .slice(idx + 1)
+      .filter((evt) => isEventVisibleToSubscriber(evt, params));
+  }
+
+  public subscribe(params: {
+    readonly tenantId: string;
+    readonly scope: 'operator' | 'customer_portal';
+    readonly customerId?: string | null;
+    readonly onEvent: Listener;
+  }): () => void {
+    const wrapped: Listener = (evt) => {
+      if (!isEventVisibleToSubscriber(evt, params)) return;
+      params.onEvent(evt);
+    };
+
+    let set = this.listenersByTenant.get(params.tenantId);
+    if (!set) {
+      set = new Set<Listener>();
+      this.listenersByTenant.set(params.tenantId, set);
+    }
+    set.add(wrapped);
+    this.ensureRemoteSubscription(params.tenantId);
+
+    return () => {
+      const current = this.listenersByTenant.get(params.tenantId);
+      if (!current) return;
+      current.delete(wrapped);
+      if (current.size === 0) {
+        this.listenersByTenant.delete(params.tenantId);
+        const remoteUnsub = this.remoteUnsubsByTenant.get(params.tenantId);
+        if (remoteUnsub) {
+          remoteUnsub();
+          this.remoteUnsubsByTenant.delete(params.tenantId);
+        }
+      }
+    };
+  }
+}
+
+const defaultRealtimeBus = new V1RealtimeBus({ instanceId: 'radmux-default' });
+
+export function configureDefaultRealtimeTransportFromEnv(
+  env: ServerEnvironmentMap = process.env as ServerEnvironmentMap,
+): V1RealtimeTransportStatus {
+  const supabaseUrl = (env.SUPABASE_URL ?? '').trim();
+  const serviceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+  const enableBroadcast =
+    (env.RADMUX_REALTIME_TRANSPORT ?? '').trim().toLowerCase() === 'supabase_broadcast';
+
+  if (
+    enableBroadcast &&
+    supabaseUrl &&
+    serviceRoleKey &&
+    !supabaseUrl.startsWith('YOUR_')
+  ) {
+    defaultRealtimeBus.setTransport(
+      new SupabaseRealtimeBroadcastTransport({
+        supabaseUrl,
+        serviceRoleKey,
+      }),
+    );
+  }
+  return defaultRealtimeBus.getTransportStatus();
+}
+
+export function setDefaultRealtimeTransport(
+  transport: V1DistributedRealtimeTransport | null,
+): void {
+  defaultRealtimeBus.setTransport(transport);
+}
+
+export function getDefaultRealtimeTransportStatus(): V1RealtimeTransportStatus {
+  return defaultRealtimeBus.getTransportStatus();
+}
+
+export function publishTenantRealtimeEvent(input: {
+  readonly type: V1RealtimeEventType;
+  readonly tenantId: string;
+  readonly customerId?: string | null;
+  readonly resourceId?: string | null;
+  readonly summaryFa?: string;
+  readonly operatorOnly?: boolean;
+}): V1RealtimeEventPayload {
+  return defaultRealtimeBus.publish(input);
 }
 
 export function getReplayableTenantRealtimeEvents(params: {
@@ -99,15 +425,7 @@ export function getReplayableTenantRealtimeEvents(params: {
   readonly customerId?: string | null;
   readonly lastEventId?: string | null;
 }): V1RealtimeEventPayload[] {
-  const lastId = (params.lastEventId ?? '').trim();
-  if (!lastId) return [];
-  const history = replayBufferByTenant.get(params.tenantId);
-  if (!history || history.length === 0) return [];
-  const idx = history.findIndex((evt) => evt.id === lastId);
-  if (idx === -1 || idx >= history.length - 1) return [];
-  return history
-    .slice(idx + 1)
-    .filter((evt) => isEventVisibleToSubscriber(evt, params));
+  return defaultRealtimeBus.getReplayableEvents(params);
 }
 
 export function subscribeTenantRealtimeEvents(params: {
@@ -116,24 +434,5 @@ export function subscribeTenantRealtimeEvents(params: {
   readonly customerId?: string | null;
   readonly onEvent: Listener;
 }): () => void {
-  const wrapped: Listener = (evt) => {
-    if (!isEventVisibleToSubscriber(evt, params)) return;
-    params.onEvent(evt);
-  };
-
-  let set = listenersByTenant.get(params.tenantId);
-  if (!set) {
-    set = new Set<Listener>();
-    listenersByTenant.set(params.tenantId, set);
-  }
-  set.add(wrapped);
-
-  return () => {
-    const current = listenersByTenant.get(params.tenantId);
-    if (!current) return;
-    current.delete(wrapped);
-    if (current.size === 0) {
-      listenersByTenant.delete(params.tenantId);
-    }
-  };
+  return defaultRealtimeBus.subscribe(params);
 }

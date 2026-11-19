@@ -1,8 +1,17 @@
 -- ============================================================================
--- RADMUX AI Phase 2.3 — Durable Webhook Event Outbox & Dispatcher RPCs
+-- RADMUX AI Phase 2.3 + 2.5 — Transactional Webhook Event Outbox & Dispatcher
+--
 -- Additive only. Keeps delivery queue in private schema (preserving 41 public
--- tables), fans out tenant domain events only to active endpoints with valid
--- encrypted secrets, claims with FOR UPDATE SKIP LOCKED, and logs results.
+-- tables). Persists webhook outbox rows TRANSACTIONALLY inside the same
+-- PostgreSQL transaction as business writes via AFTER INSERT/UPDATE triggers on
+-- customers, conversations, messages, tickets, and data_privacy_requests.
+--
+-- Supported canonical webhook event catalog:
+--   - customer.created, customer.updated
+--   - conversation.created, conversation.updated, conversation.handoff, handoff.requested
+--   - message.created, operator.reply (never emitted for internal notes)
+--   - ticket.created, ticket.updated, ticket.assigned, ticket.resolved
+--   - privacy.deletion_requested
 -- ============================================================================
 BEGIN;
 
@@ -36,30 +45,24 @@ CREATE INDEX IF NOT EXISTS webhook_outbox_claimable_idx
   ON private.webhook_outbox_deliveries (status, next_retry_at, created_at)
   WHERE status IN ('queued', 'processing');
 
-CREATE OR REPLACE FUNCTION public.radmux_enqueue_webhook_event(
+-- Internal helper invoked by transactional DB triggers and service_role RPC.
+-- Never directly executable by PUBLIC, anon, authenticated, or service_role.
+CREATE OR REPLACE FUNCTION private.enqueue_webhook_outbox_internal(
   p_tenant_id UUID,
   p_event_id TEXT,
   p_event_type TEXT,
   p_payload_json JSONB DEFAULT '{}'::jsonb
 )
-RETURNS TABLE (result_json JSONB)
+RETURNS UUID[]
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, private
 AS $$
 DECLARE
-  v_role TEXT;
   v_event_id TEXT := left(btrim(COALESCE(p_event_id, '')), 160);
   v_event_type TEXT := left(btrim(COALESCE(p_event_type, '')), 120);
   v_inserted_ids UUID[];
 BEGIN
-  v_role := COALESCE(
-    NULLIF(current_setting('request.jwt.claim.role', true), ''),
-    NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role'
-  );
-  IF v_role IS DISTINCT FROM 'service_role' THEN
-    RAISE EXCEPTION 'service_role is required to enqueue webhook events' USING ERRCODE = '42501';
-  END IF;
   IF p_tenant_id IS NULL OR v_event_id = '' OR v_event_type = ''
      OR jsonb_typeof(COALESCE(p_payload_json, '{}'::jsonb)) <> 'object' THEN
     RAISE EXCEPTION 'invalid webhook outbox event input' USING ERRCODE = '22023';
@@ -86,6 +89,322 @@ BEGIN
     RETURNING id
   )
   SELECT COALESCE(array_agg(id), ARRAY[]::UUID[]) INTO v_inserted_ids FROM inserted;
+
+  RETURN v_inserted_ids;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.enqueue_webhook_outbox_internal(UUID, TEXT, TEXT, JSONB)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+-- ----------------------------------------------------------------------------
+-- Transactional Outbox Triggers (same-transaction durability for domain writes)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION private.trg_webhook_outbox_customers()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'customer.created:' || NEW.id::text,
+      'customer.created',
+      jsonb_build_object(
+        'customerId', NEW.id,
+        'segment', NEW.segment,
+        'leadStage', NEW.lead_stage
+      )
+    );
+  ELSIF TG_OP = 'UPDATE' AND (
+    NEW.segment IS DISTINCT FROM OLD.segment
+    OR NEW.lead_stage IS DISTINCT FROM OLD.lead_stage
+    OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at
+  ) THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'customer.updated:' || NEW.id::text || ':' || floor(extract(epoch from COALESCE(NEW.updated_at, now())) * 1000)::bigint::text,
+      'customer.updated',
+      jsonb_build_object(
+        'customerId', NEW.id,
+        'segment', NEW.segment,
+        'leadStage', NEW.lead_stage
+      )
+    );
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.trg_webhook_outbox_customers()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS radmux_trg_webhook_outbox_customers ON public.customers;
+CREATE TRIGGER radmux_trg_webhook_outbox_customers
+  AFTER INSERT OR UPDATE ON public.customers
+  FOR EACH ROW EXECUTE FUNCTION private.trg_webhook_outbox_customers();
+
+CREATE OR REPLACE FUNCTION private.trg_webhook_outbox_conversations()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $$
+DECLARE
+  v_ts_ms TEXT := floor(extract(epoch from COALESCE(NEW.updated_at, now())) * 1000)::bigint::text;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'conversation.created:' || NEW.id::text,
+      'conversation.created',
+      jsonb_build_object(
+        'conversationId', NEW.id,
+        'channel', NEW.channel,
+        'priority', NEW.priority,
+        'status', NEW.status
+      )
+    );
+  ELSIF TG_OP = 'UPDATE' AND NEW.status IS DISTINCT FROM OLD.status THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'conversation.updated:' || NEW.id::text || ':' || v_ts_ms,
+      'conversation.updated',
+      jsonb_build_object(
+        'conversationId', NEW.id,
+        'previousStatus', OLD.status,
+        'status', NEW.status,
+        'priority', NEW.priority
+      )
+    );
+    IF NEW.status = 'handoff_pending' THEN
+      PERFORM private.enqueue_webhook_outbox_internal(
+        NEW.tenant_id,
+        'conversation.handoff:' || NEW.id::text || ':' || v_ts_ms,
+        'conversation.handoff',
+        jsonb_build_object(
+          'conversationId', NEW.id,
+          'status', NEW.status,
+          'priority', NEW.priority
+        )
+      );
+      PERFORM private.enqueue_webhook_outbox_internal(
+        NEW.tenant_id,
+        'handoff.requested:' || NEW.id::text || ':' || v_ts_ms,
+        'handoff.requested',
+        jsonb_build_object(
+          'conversationId', NEW.id,
+          'status', NEW.status,
+          'priority', NEW.priority
+        )
+      );
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.trg_webhook_outbox_conversations()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS radmux_trg_webhook_outbox_conversations ON public.conversations;
+CREATE TRIGGER radmux_trg_webhook_outbox_conversations
+  AFTER INSERT OR UPDATE ON public.conversations
+  FOR EACH ROW EXECUTE FUNCTION private.trg_webhook_outbox_conversations();
+
+CREATE OR REPLACE FUNCTION private.trg_webhook_outbox_messages()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $$
+BEGIN
+  -- Internal notes must NEVER trigger external webhooks.
+  IF NEW.is_internal_note = true OR NEW.sender_type = 'system_note' THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM private.enqueue_webhook_outbox_internal(
+    NEW.tenant_id,
+    'message.created:' || NEW.id::text,
+    'message.created',
+    jsonb_build_object(
+      'messageId', NEW.id,
+      'conversationId', NEW.conversation_id,
+      'senderType', NEW.sender_type
+    )
+  );
+
+  IF NEW.sender_type = 'human_agent' THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'operator.reply:' || NEW.id::text,
+      'operator.reply',
+      jsonb_build_object(
+        'messageId', NEW.id,
+        'conversationId', NEW.conversation_id,
+        'senderType', NEW.sender_type
+      )
+    );
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.trg_webhook_outbox_messages()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS radmux_trg_webhook_outbox_messages ON public.messages;
+CREATE TRIGGER radmux_trg_webhook_outbox_messages
+  AFTER INSERT ON public.messages
+  FOR EACH ROW EXECUTE FUNCTION private.trg_webhook_outbox_messages();
+
+CREATE OR REPLACE FUNCTION private.trg_webhook_outbox_tickets()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $$
+DECLARE
+  v_ts_ms TEXT := floor(extract(epoch from COALESCE(NEW.updated_at, now())) * 1000)::bigint::text;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'ticket.created:' || NEW.id::text,
+      'ticket.created',
+      jsonb_build_object(
+        'ticketId', NEW.id,
+        'ticketCode', NEW.ticket_code,
+        'priority', NEW.priority,
+        'status', NEW.status,
+        'category', NEW.category
+      )
+    );
+  ELSIF TG_OP = 'UPDATE' AND (
+    NEW.status IS DISTINCT FROM OLD.status
+    OR NEW.priority IS DISTINCT FROM OLD.priority
+    OR NEW.assignee_user_id IS DISTINCT FROM OLD.assignee_user_id
+  ) THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'ticket.updated:' || NEW.id::text || ':' || v_ts_ms,
+      'ticket.updated',
+      jsonb_build_object(
+        'ticketId', NEW.id,
+        'ticketCode', NEW.ticket_code,
+        'status', NEW.status,
+        'priority', NEW.priority
+      )
+    );
+
+    IF NEW.assignee_user_id IS DISTINCT FROM OLD.assignee_user_id AND NEW.assignee_user_id IS NOT NULL THEN
+      PERFORM private.enqueue_webhook_outbox_internal(
+        NEW.tenant_id,
+        'ticket.assigned:' || NEW.id::text || ':' || v_ts_ms,
+        'ticket.assigned',
+        jsonb_build_object(
+          'ticketId', NEW.id,
+          'ticketCode', NEW.ticket_code,
+          'assigneeUserId', NEW.assignee_user_id
+        )
+      );
+    END IF;
+
+    IF NEW.status = 'resolved' AND OLD.status IS DISTINCT FROM 'resolved' THEN
+      PERFORM private.enqueue_webhook_outbox_internal(
+        NEW.tenant_id,
+        'ticket.resolved:' || NEW.id::text || ':' || v_ts_ms,
+        'ticket.resolved',
+        jsonb_build_object(
+          'ticketId', NEW.id,
+          'ticketCode', NEW.ticket_code,
+          'status', NEW.status
+        )
+      );
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.trg_webhook_outbox_tickets()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS radmux_trg_webhook_outbox_tickets ON public.tickets;
+CREATE TRIGGER radmux_trg_webhook_outbox_tickets
+  AFTER INSERT OR UPDATE ON public.tickets
+  FOR EACH ROW EXECUTE FUNCTION private.trg_webhook_outbox_tickets();
+
+CREATE OR REPLACE FUNCTION private.trg_webhook_outbox_privacy_requests()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $$
+BEGIN
+  IF NEW.request_type = 'deletion' THEN
+    PERFORM private.enqueue_webhook_outbox_internal(
+      NEW.tenant_id,
+      'privacy.deletion_requested:' || NEW.id::text,
+      'privacy.deletion_requested',
+      jsonb_build_object(
+        'requestId', NEW.id,
+        'requestType', NEW.request_type,
+        'status', NEW.status,
+        'requestedAt', NEW.requested_at
+      )
+    );
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.trg_webhook_outbox_privacy_requests()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS radmux_trg_webhook_outbox_privacy_requests ON public.data_privacy_requests;
+CREATE TRIGGER radmux_trg_webhook_outbox_privacy_requests
+  AFTER INSERT ON public.data_privacy_requests
+  FOR EACH ROW EXECUTE FUNCTION private.trg_webhook_outbox_privacy_requests();
+
+-- ----------------------------------------------------------------------------
+-- Service-Role Outbox Enqueue / Claim / Complete RPCs
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.radmux_enqueue_webhook_event(
+  p_tenant_id UUID,
+  p_event_id TEXT,
+  p_event_type TEXT,
+  p_payload_json JSONB DEFAULT '{}'::jsonb
+)
+RETURNS TABLE (result_json JSONB)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $$
+DECLARE
+  v_role TEXT;
+  v_event_id TEXT := left(btrim(COALESCE(p_event_id, '')), 160);
+  v_event_type TEXT := left(btrim(COALESCE(p_event_type, '')), 120);
+  v_inserted_ids UUID[];
+BEGIN
+  v_role := COALESCE(
+    NULLIF(current_setting('request.jwt.claim.role', true), ''),
+    NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role'
+  );
+  IF v_role IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'service_role is required to enqueue webhook events' USING ERRCODE = '42501';
+  END IF;
+
+  v_inserted_ids := private.enqueue_webhook_outbox_internal(
+    p_tenant_id,
+    v_event_id,
+    v_event_type,
+    COALESCE(p_payload_json, '{}'::jsonb)
+  );
 
   RETURN QUERY SELECT jsonb_build_object(
     'event_id', v_event_id,

@@ -1,0 +1,137 @@
+# RADMUX AI — Production Worker Scheduling & Operations Runbook
+
+## 1. Operational Status (Honest Readiness Statement)
+
+**CURRENT STATUS: NOT YET OPERATIONAL IN PRODUCTION (`PENDING DEPLOYMENT & SCHEDULER CONFIGURATION`).**
+
+Although the worker endpoints, lease-locked PostgreSQL RPCs, retry/backoff state machines, and unit/SQL contract tests are implemented in code, **background workers are NOT running in production** until ALL four prerequisites below are completed and observed live:
+
+1. **Pending database migrations applied:** `20261119030000_privacy_deletion_worker_rpcs.sql`, `20261119040000_atomic_subscription_quota_reservations.sql`, and `20261119050000_webhook_event_outbox_dispatcher.sql` must be applied to Supabase project `elsnfkftiyxutdcsswee` after history repair (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`) and explicit release approval.
+2. **Vercel routing & deployment enabled:** `vercel.json` is currently paused (`"git": { "deploymentEnabled": false }`) and its `/api/v1/:domain(...)/:path*` rewrite pattern does **not** currently include `internal`. Before scheduling against Vercel, an approved release change must either add `internal` to the rewrite allowlist routing to `/api/v1/router` or expose dedicated serverless entrypoints under `api/v1/internal/workers/`.
+3. **Server-only worker secret provisioned:** `RADMUX_WORKER_SECRET` (preferred) or `CRON_SECRET` must be configured in server-only environment variables on both the application host and the external scheduler.
+4. **External scheduler configured & observed:** An external cron/scheduler must invoke both endpoints on schedule and be verified via live `200 OK` responses, database lease progression, and dead-letter alerting tests.
+
+---
+
+## 2. Worker Endpoints & Contracts
+
+Both worker endpoints are handled in `server/v1/api-router.ts` and are **server-to-server internal endpoints only**.
+
+### 2.1 Privacy Deletion Worker
+
+- **Method & Path:** `POST /api/v1/internal/workers/privacy-deletions`
+- **Backing RPCs (`private.privacy_deletion_jobs`):**
+  - `public.radmux_claim_privacy_deletion_job(p_worker_id, p_lease_seconds)` (`FOR UPDATE SKIP LOCKED`)
+  - `public.radmux_record_privacy_deletion_stage(p_job_id, p_stage, p_details)`
+  - `public.radmux_complete_privacy_deletion_job(p_job_id, p_worker_id, p_summary)`
+  - `public.radmux_fail_privacy_deletion_job(p_job_id, p_error_code, p_error_message, p_backoff_seconds)`
+- **Stages enforced before DB redaction & completion:**
+  1. **Firebase Auth stage:** Deletes the Firebase Auth user via Identity Toolkit `accounts:delete` **only** when `firebase_delete_allowed = true` (i.e., the `firebase_uid` is not linked to any active account in another tenant or any active operator membership). If shared across tenants/operators, detaches only the requesting tenant's customer account (`action: 'detached_tenant_only'`) without deleting the global Firebase identity.
+  2. **Storage cleanup stage:** Paginates completely through `portal-attachments` under `<tenantId>/<customerId>/` (and legacy `<tenantId>/customers/<customerId>/`), enforces explicit depth (`maxDepth = 12`) and object count (`maxObjects = 5000`) safety caps, deletes in batches of 100, and verifies zero residual objects before recording `storage_cleaned`. Any limit overflow (`STORAGE_CLEANUP_LIMIT_EXCEEDED`), pagination error, or residual file (`STORAGE_CLEANUP_INCOMPLETE`) fails closed and never marks `storage_cleaned`.
+  3. **Atomic PostgreSQL redaction & completion:** Redacts all customer-linked PII tables (`customers`, `customer_memories`, `customer_portal_accounts`, `customer_claim_invitations`, `conversations`, `messages`, `conversation_notes`, `widget_sessions`, `tickets`, `ticket_events`, `voice_sessions`, customer and operator `notifications`, `data_privacy_requests`) and writes a zero-PII append-only `audit_logs` entry.
+- **Request body (JSON, optional):**
+  ```json
+  {
+    "maxJobs": 10,
+    "workerId": "scheduler-privacy-us-east-1"
+  }
+  ```
+
+### 2.2 Durable Webhook Outbox Dispatcher
+
+- **Method & Path:** `POST /api/v1/internal/workers/webhooks`
+- **Backing RPCs (`private.webhook_outbox_deliveries`):**
+  - Populated transactionally by PostgreSQL `AFTER INSERT OR UPDATE` triggers on `customers`, `conversations`, `messages`, `tickets`, and `data_privacy_requests`, and idempotently via `public.radmux_enqueue_webhook_event(...)`.
+  - `public.radmux_claim_webhook_delivery(p_worker_id, p_lease_seconds)` (`FOR UPDATE SKIP LOCKED`)
+  - `public.radmux_complete_webhook_delivery(p_delivery_id, p_worker_id, p_succeeded, p_response_status, p_response_body_excerpt, p_error_message, p_retry_delay_seconds)`
+- **Security guarantees:**
+  - Rejects legacy unencrypted endpoints (`secret_rotation_required = true`).
+  - Decrypts per-endpoint HMAC signing secret server-side using `RADMUX_WEBHOOK_ENCRYPTION_KEY`, signs payloads with `X-Radmux-Signature-256` (`sha256=<hex>`), `X-Radmux-Timestamp`, `X-Radmux-Event`, and `X-Radmux-Delivery-Id`.
+  - Enforces SSRF egress protection (HTTPS only in production; blocks loopback, RFC1918 private networks, IPv6 unique-local/link-local, and cloud metadata IPs).
+  - Never enqueues or delivers internal operator notes (`is_internal_note = true` or `sender_type = 'system_note'`).
+- **Request body (JSON, optional):**
+  ```json
+  {
+    "maxDeliveries": 25,
+    "workerId": "scheduler-webhooks-us-east-1"
+  }
+  ```
+
+---
+
+## 3. Authentication & Secret Governance
+
+1. **Required server environment variables:**
+   - `RADMUX_WORKER_SECRET` — dedicated high-entropy secret (minimum 32 random bytes, hex or base64url) for internal worker invocations.
+   - `CRON_SECRET` — optional fallback supported by Vercel Cron Jobs (`Authorization: Bearer <CRON_SECRET>`).
+   - Supporting worker secrets already required server-side: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `RADMUX_WEBHOOK_ENCRYPTION_KEY`.
+2. **Accepted authentication headers:**
+   - `x-radmux-worker-secret: <RADMUX_WORKER_SECRET>` (preferred for external schedulers), OR
+   - `Authorization: Bearer <RADMUX_WORKER_SECRET | CRON_SECRET>`
+3. **Failure behavior:**
+   - If neither `RADMUX_WORKER_SECRET` nor `CRON_SECRET` is configured, endpoints fail closed (`503 WORKER_AUTH_UNCONFIGURED`).
+   - Invalid or missing credentials fail closed (`401 WORKER_UNAUTHORIZED`) using constant-time comparison (`crypto.timingSafeEqual`).
+4. **Hard secret rules:**
+   - Never expose `RADMUX_WORKER_SECRET` or `CRON_SECRET` in `VITE_*` variables, browser bundles, logs, or committed `.env*` files.
+   - Rotate secrets quarterly or immediately on suspected exposure via dual-step deployment update.
+
+---
+
+## 4. Production Scheduling Parameters
+
+| Parameter | Privacy Deletion Worker | Webhook Outbox Dispatcher |
+|---|---|---|
+| Endpoint | `POST /api/v1/internal/workers/privacy-deletions` | `POST /api/v1/internal/workers/webhooks` |
+| Schedule interval | Every **2 minutes** (`*/2 * * * *`) — acceptable range 1–5 min | Every **1 minute** (`* * * * *`) |
+| Bounded batch size | `maxJobs: 10` (hard cap: `25`) | `maxDeliveries: 25` (hard cap: `50`) |
+| HTTP caller timeout | `45s` (must stay below Vercel serverless `maxDuration`, e.g. `60s`) | `45s` (per-webhook target fetch timeout `10s`, capped below `60s`) |
+| DB lease duration | `300s` (5 minutes; auto-reclaimed if serverless invocation crashes) | `120s` (2 minutes; auto-reclaimed on crash) |
+| Max attempts | `5` attempts per job | `5` attempts per delivery (endpoint/job configurable) |
+| Retry backoff | Exponential (`60s`, `120s`, `240s`, `480s`, `960s`, capped) | Exponential (`30s`, `60s`, `120s`, `240s`, `480s`, capped) |
+| Terminal failure state | `failed` + operator review required (`data_privacy_requests.status = 'in_review'`) | `dead_letter` + immutable `public.webhook_delivery_logs` entry |
+| Concurrency safety | Safe for overlapping triggers via PostgreSQL `FOR UPDATE SKIP LOCKED` | Safe for overlapping triggers via PostgreSQL `FOR UPDATE SKIP LOCKED` |
+
+### Prohibition on in-memory serverless timers
+
+- **NEVER use `setInterval`, `setTimeout` background loops, or detached promises in Vercel serverless functions.** Serverless containers freeze or terminate immediately after sending an HTTP response, silently dropping work and leaving orphaned leases.
+- All scheduling MUST be driven by an external durable trigger:
+  - **Option A (Recommended on Vercel Pro/Enterprise):** Vercel Cron Jobs with `CRON_SECRET` calling thin cron-compatible handlers or `POST` dispatchers (note: Vercel Cron issues `GET` by default; if using Vercel Cron directly, add a thin authenticated `GET` wrapper delegating to the same worker runner, or use Option B/C with `POST`).
+  - **Option B (Recommended portable):** External managed scheduler (Cloud Scheduler, Upstash QStash, or AWS EventBridge) sending authenticated `POST` requests with `x-radmux-worker-secret` and explicit `45s` timeout.
+  - **Option C (Low-frequency fallback):** Dedicated GitHub Actions scheduled workflow (`schedule: cron`) calling the authenticated `POST` endpoints using repository secrets (note: GitHub cron has 5-minute minimum cadence and jitter; suitable for privacy deletion backup, not sub-minute webhooks).
+
+---
+
+## 5. Failure Handling, Dead-Letter Triage & Alerting
+
+### 5.1 Alerting thresholds (required before declaring workers `LIVE`)
+
+Configure monitoring alerts (e.g., Sentry, Datadog, PagerDuty, or Supabase scheduled SQL checks) on:
+
+1. **Scheduler HTTP health:** Alert if either worker endpoint returns non-`200` (e.g., `401`, `500`, `503`, `504`) for **2 consecutive runs** or stops reporting for **>10 minutes**.
+2. **Privacy deletion dead letters / stuck jobs:**
+   - Alert immediately (P1) if any row in `private.privacy_deletion_jobs` enters `status = 'failed'` (including `STORAGE_CLEANUP_LIMIT_EXCEEDED`, `STORAGE_CLEANUP_INCOMPLETE`, or Firebase deletion errors).
+   - Alert (P2) if any job stays in `queued` or `processing` for **>30 minutes**.
+3. **Webhook dead letters / queue lag:**
+   - Alert (P2) if `private.webhook_outbox_deliveries` has `status = 'dead_letter'` count increasing over a 15-minute window or `queued` lag exceeding **>5 minutes**.
+
+### 5.2 Operator triage & replay procedure
+
+- **Privacy deletion (`failed`):**
+  1. Inspect `last_error_code`, `last_error_message`, `firebase_deleted_at`, and `storage_cleaned_at` on `private.privacy_deletion_jobs` (via privileged SQL / operator tooling).
+  2. If `STORAGE_CLEANUP_LIMIT_EXCEEDED`, inspect `portal-attachments` under `<tenantId>/<customerId>/`, clean oversized archives safely, and requeue only after confirming scope.
+  3. Because both Firebase deletion and Storage cleanup are idempotent and gated by stage timestamps, requeuing a repaired job resumes cleanly from incomplete stages and only redacts PostgreSQL once both stages are verified complete.
+- **Webhook outbox (`dead_letter`):**
+  1. Inspect `public.webhook_delivery_logs` for the failing `endpoint_id`, HTTP status, and error excerpt.
+  2. Confirm whether the customer endpoint is unreachable, returning `4xx/5xx`, or failed SSRF validation.
+  3. If an endpoint's signing secret was rotated (`secret_rotation_required`), rotate via the settings API before re-enabling deliveries.
+
+---
+
+## 6. Verification Checklist Before Marking Workers `LIVE`
+
+- [ ] `20261119030000`, `20261119040000`, and `20261119050000` applied to target Supabase database and verified via `supabase migration list --remote`.
+- [ ] `/api/v1/internal/workers/privacy-deletions` and `/api/v1/internal/workers/webhooks` routed and reachable on deployed environment (and returning `401` when called without `RADMUX_WORKER_SECRET`).
+- [ ] `RADMUX_WORKER_SECRET` configured in server environment and external scheduler only.
+- [ ] External scheduler configured at documented cadence (`*/2 * * * *` privacy deletions, `* * * * *` webhooks) with bounded batch sizes and `45s` timeout.
+- [ ] Live smoke test confirms a synthetic test privacy job transitions `queued -> processing -> completed` and a test webhook event transitions `queued -> delivered` with valid HMAC signature.
+- [ ] Dead-letter and scheduler-failure alerts tested and routed to on-call operators.

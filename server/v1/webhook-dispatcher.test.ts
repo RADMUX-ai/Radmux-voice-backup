@@ -177,3 +177,44 @@ test('P1.1 Webhook secret rotation rotates signing secret and internal worker en
   assert.equal(ok.statusCode, 200);
   assert.equal((ok.body as any).batch.processed, 0);
 });
+
+test('P1.1 Phase 2.5 Webhook outbox durability: repository NEVER silently swallows outbox RPC failures', async () => {
+  const { SupabaseV1DomainRepository } = await import('./domain-repository');
+  const nowIso = '2026-11-19T12:00:00.000Z';
+
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'svc-key',
+      SUPABASE_PUBLISHABLE_KEY: 'pub-key',
+    },
+    fetchImpl: async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/rest/v1/customers') && init?.method === 'POST') {
+        const b = JSON.parse(String(init.body));
+        return new Response(JSON.stringify([{ ...b, created_at: nowIso, updated_at: nowIso }]), { status: 201 });
+      }
+      if (url.includes('/rest/v1/rpc/radmux_enqueue_webhook_event')) {
+        return new Response(JSON.stringify({ code: 'PGRST202', message: 'function not found' }), { status: 404 });
+      }
+      return new Response('[]', { status: 200 });
+    },
+  });
+
+  const caller: V1CallerContext = {
+    tenantId: '00000000-0000-4000-8000-000000000001',
+    appUserId: '00000000-0000-4000-8000-000000000201',
+    firebaseUid: 'fb-wh-test',
+    firebaseIdToken: 'firebase.user.jwt',
+    email: 'owner@arasbdiesel.com',
+    displayName: 'مالک',
+    roleName: 'tenant_owner',
+    permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+    isSandboxMode: false,
+  };
+
+  await assert.rejects(
+    () => repo.createCustomer(caller, { fullName: 'مشتری تست outbox', phone: '09120001234' }),
+    (err: any) => err?.statusCode === 503 && err?.errorCode === 'WEBHOOK_OUTBOX_UNAVAILABLE',
+  );
+});

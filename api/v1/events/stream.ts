@@ -14,6 +14,8 @@ import {
 } from '../../../server/v1/api-router';
 import { getDefaultV1DomainRepository } from '../../../server/v1/domain-repository';
 import {
+  configureDefaultRealtimeTransportFromEnv,
+  getDefaultRealtimeTransportStatus,
   getReplayableTenantRealtimeEvents,
   subscribeTenantRealtimeEvents,
 } from '../../../server/v1/realtime-bus';
@@ -36,6 +38,8 @@ export default async function eventsStreamHandler(
   }
 
   const env = process.env as Record<string, string | undefined>;
+  configureDefaultRealtimeTransportFromEnv(env);
+  const transportStatus = getDefaultRealtimeTransportStatus();
   let repo: ReturnType<typeof getDefaultV1DomainRepository>;
   let streamCaller: Awaited<ReturnType<typeof resolveAnyV1StreamCaller>>;
   try {
@@ -95,6 +99,8 @@ export default async function eventsStreamHandler(
     scope: streamCaller.scope,
     tenantId: streamCaller.tenantId,
     customerId: streamCaller.customerId ?? null,
+    transportMode: transportStatus.mode,
+    multiInstanceReady: transportStatus.multiInstanceReady,
     connectedAt: new Date().toISOString(),
   });
 

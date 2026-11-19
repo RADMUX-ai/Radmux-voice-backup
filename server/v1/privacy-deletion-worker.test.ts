@@ -213,39 +213,271 @@ test('P0.1 Privacy worker fails closed on Storage error and treats already-delet
   assert.equal(batch.results[0]?.outcome, 'failed_terminal');
 });
 
-test('P0.1 Storage cleaner recursively lists and deletes customer attachments under tenantId/customerId', async () => {
-  const deletedPrefixes: string[] = [];
+function createInMemoryStorageFetch(initialObjects: string[], options?: {
+  readonly failListAtOffset?: number;
+  readonly failDeleteBatchIndex?: number;
+  readonly leaveResidualPaths?: readonly string[];
+}): {
+  readonly fetchImpl: typeof fetch;
+  readonly deletedPaths: string[];
+  readonly listCalls: Array<{ prefix: string; limit: number; offset: number }>;
+  readonly remaining: Set<string>;
+} {
+  const remaining = new Set<string>(initialObjects);
+  const deletedPaths: string[] = [];
+  const listCalls: Array<{ prefix: string; limit: number; offset: number }> = [];
+  let deleteCallIndex = 0;
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+
+    if (url.includes('/storage/v1/object/list/portal-attachments')) {
+      const prefix = String(body.prefix ?? '').replace(/\/+$/, '');
+      const limit = Number(body.limit ?? 100);
+      const offset = Number(body.offset ?? 0);
+      listCalls.push({ prefix, limit, offset });
+
+      if (options?.failListAtOffset !== undefined && offset >= options.failListAtOffset) {
+        return new Response('page fetch failed', { status: 503 });
+      }
+
+      const childMap = new Map<string, { name: string; id: string | null }>();
+      const prefixWithSlash = `${prefix}/`;
+      for (const path of remaining) {
+        if (!path.startsWith(prefixWithSlash)) continue;
+        const rel = path.slice(prefixWithSlash.length);
+        const slashIdx = rel.indexOf('/');
+        if (slashIdx === -1) {
+          childMap.set(`obj:${rel}`, { name: rel, id: `id-${path}` });
+        } else {
+          const dirName = rel.slice(0, slashIdx);
+          childMap.set(`dir:${dirName}`, { name: dirName, id: null });
+        }
+      }
+
+      const sorted = Array.from(childMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+      const page = sorted.slice(offset, offset + limit);
+      return new Response(JSON.stringify(page), { status: 200 });
+    }
+
+    if (init?.method === 'DELETE' && url.includes('/storage/v1/object/portal-attachments')) {
+      deleteCallIndex += 1;
+      if (options?.failDeleteBatchIndex === deleteCallIndex) {
+        return new Response('partial batch delete failure', { status: 502 });
+      }
+      const prefixes = Array.isArray(body.prefixes) ? (body.prefixes as string[]) : [];
+      for (const p of prefixes) {
+        deletedPaths.push(p);
+        if (!options?.leaveResidualPaths?.includes(p)) {
+          remaining.delete(p);
+        }
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+
+    return new Response('unexpected', { status: 500 });
+  };
+
+  return { fetchImpl, deletedPaths, listCalls, remaining };
+}
+
+test('P0.1 Storage cleaner recursively lists, deletes, verifies absence, and is idempotent under tenantId/customerId', async () => {
+  const storage = createInMemoryStorageFetch([
+    't1/c1/invoice.pdf',
+    't1/c1/nested/photo.jpg',
+    't1/c2/other-customer-secret.pdf',
+  ]);
   const cleaner = new SupabasePortalStorageCleaner({
     overrideEnv: {
       SUPABASE_URL: 'https://mock.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'svc-role',
     },
-    fetchImpl: async (input, init) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
-      if (url.includes('/storage/v1/object/list/portal-attachments')) {
-        if (body.prefix === 't1/c1') {
-          return new Response(
-            JSON.stringify([
-              { name: 'invoice.pdf', id: 'obj-1' },
-              { name: 'nested', id: null },
-            ]),
-            { status: 200 },
-          );
-        }
-        return new Response(JSON.stringify([{ name: 'photo.jpg', id: 'obj-2' }]), { status: 200 });
-      }
-      if (init?.method === 'DELETE' && url.includes('/storage/v1/object/portal-attachments')) {
-        deletedPrefixes.push(...(body.prefixes ?? []));
-        return new Response(JSON.stringify([]), { status: 200 });
-      }
-      return new Response('unexpected', { status: 500 });
-    },
+    fetchImpl: storage.fetchImpl,
   });
 
   const res = await cleaner.deleteCustomerAttachments('t1', 'c1');
   assert.equal(res.deletedCount, 2);
-  assert.deepEqual(deletedPrefixes, ['t1/c1/invoice.pdf', 't1/c1/nested/photo.jpg']);
+  assert.equal(res.verifiedEmpty, true);
+  assert.deepEqual(storage.deletedPaths.sort(), ['t1/c1/invoice.pdf', 't1/c1/nested/photo.jpg']);
+  assert.equal(storage.remaining.has('t1/c2/other-customer-secret.pdf'), true, 'Other customer objects must remain untouched');
+
+  // Idempotent second run on already-empty prefix succeeds with 0 deletions
+  const second = await cleaner.deleteCustomerAttachments('t1', 'c1');
+  assert.equal(second.deletedCount, 0);
+  assert.equal(second.verifiedEmpty, true);
+});
+
+test('P0.1 Phase 2.5 Storage cleaner paginates >100 objects across multiple pages and nested folders beyond depth 4', async () => {
+  const objects: string[] = [];
+  for (let i = 1; i <= 235; i += 1) {
+    objects.push(`t1/c1/file-${String(i).padStart(3, '0')}.pdf`);
+  }
+  // 6-level nested folder (previously silently truncated at depth > 4!)
+  objects.push('t1/c1/d1/d2/d3/d4/d5/d6/deep-attachment.png');
+  objects.push('t2/c1/other-tenant.pdf');
+
+  const storage = createInMemoryStorageFetch(objects);
+  const cleaner = new SupabasePortalStorageCleaner({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'svc-role',
+    },
+    fetchImpl: storage.fetchImpl,
+    pageSize: 100,
+    maxDepth: 12,
+    maxObjects: 5000,
+  });
+
+  const res = await cleaner.deleteCustomerAttachments('t1', 'c1');
+  assert.equal(res.deletedCount, 236);
+  assert.equal(res.verifiedEmpty, true);
+  assert.equal(storage.remaining.size, 1);
+  assert.equal(storage.remaining.has('t2/c1/other-tenant.pdf'), true);
+  assert.ok(
+    storage.listCalls.some((c) => c.prefix === 't1/c1' && c.offset === 100) &&
+      storage.listCalls.some((c) => c.prefix === 't1/c1' && c.offset === 200),
+    'Storage cleaner must paginate past offset 0',
+  );
+});
+
+test('P0.1 Phase 2.5 Storage cleaner fails closed on depth overflow, object cap, page-2 failure, and residual objects (never records storage_cleaned)', async () => {
+  // 1. Deep nesting beyond maxDepth fails closed with STORAGE_CLEANUP_LIMIT_EXCEEDED
+  const deepStorage = createInMemoryStorageFetch(['t1/c1/a/b/c/d/e/f/g/too-deep.pdf']);
+  const depthLimitedCleaner = new SupabasePortalStorageCleaner({
+    overrideEnv: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc-role' },
+    fetchImpl: deepStorage.fetchImpl,
+    maxDepth: 5,
+  });
+  await assert.rejects(
+    () => depthLimitedCleaner.deleteCustomerAttachments('t1', 'c1'),
+    (err: any) => err instanceof PrivacyDeletionWorkerError && err.code === 'STORAGE_CLEANUP_LIMIT_EXCEEDED',
+  );
+
+  // 2. Object count cap exceeded fails closed
+  const manyObjs = Array.from({ length: 12 }, (_, i) => `t1/c1/obj-${i}.txt`);
+  const capLimitedCleaner = new SupabasePortalStorageCleaner({
+    overrideEnv: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc-role' },
+    fetchImpl: createInMemoryStorageFetch(manyObjs).fetchImpl,
+    pageSize: 5,
+    maxObjects: 10,
+  });
+  await assert.rejects(
+    () => capLimitedCleaner.deleteCustomerAttachments('t1', 'c1'),
+    (err: any) => err instanceof PrivacyDeletionWorkerError && err.code === 'STORAGE_CLEANUP_LIMIT_EXCEEDED',
+  );
+
+  // 3. Page 2+ API failure fails closed and never records storage_cleaned in worker batch
+  const page2Objects = Array.from({ length: 150 }, (_, i) => `t1/c1/item-${String(i).padStart(3, '0')}.pdf`);
+  const page2Failure = createInMemoryStorageFetch(page2Objects, { failListAtOffset: 100 });
+  const page2Cleaner = new SupabasePortalStorageCleaner({
+    overrideEnv: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc-role' },
+    fetchImpl: page2Failure.fetchImpl,
+    pageSize: 100,
+  });
+
+  const recordedStages: string[] = [];
+  let claimed = false;
+  const batchOnPage2Fail = await runPrivacyDeletionWorkerBatch({
+    queue: {
+      async claimNextJob() {
+        if (claimed) return null;
+        claimed = true;
+        return makeJob({ tenantId: 't1', customerId: 'c1', firebaseDeletedAt: new Date().toISOString() });
+      },
+      async recordStage(_id, _lease, stage) {
+        recordedStages.push(stage);
+      },
+      async completeJob() {
+        throw new Error('completeJob must not be called when page 2 fails');
+      },
+      async failJob(p) {
+        assert.equal(p.errorCode, 'STORAGE_CLEANUP_FAILED');
+        return { jobStatus: 'queued', attempts: 1, maxAttempts: 5 };
+      },
+    },
+    firebaseDeleter: { async deleteUser() { return { deleted: true, alreadyAbsent: false }; } },
+    storageCleaner: page2Cleaner,
+  });
+  assert.equal(batchOnPage2Fail.failed, 1);
+  assert.deepEqual(recordedStages, [], 'storage_cleaned must NEVER be recorded on incomplete traversal');
+
+  // 4. Partial batch delete failure (batch 2 fails) followed by retry succeeds cleanly
+  const batchObjects = Array.from({ length: 120 }, (_, i) => `t1/c1/b-${String(i).padStart(3, '0')}.pdf`);
+  const partialStorage = createInMemoryStorageFetch(batchObjects, { failDeleteBatchIndex: 2 });
+  const partialCleaner = new SupabasePortalStorageCleaner({
+    overrideEnv: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc-role' },
+    fetchImpl: partialStorage.fetchImpl,
+  });
+  await assert.rejects(
+    () => partialCleaner.deleteCustomerAttachments('t1', 'c1'),
+    (err: any) => err instanceof PrivacyDeletionWorkerError && err.code === 'STORAGE_CLEANUP_FAILED',
+  );
+  assert.equal(partialStorage.remaining.size, 20, '20 objects from failed batch 2 still remain');
+  // Retry deletes remaining 20 objects and verifies empty
+  const retryRes = await partialCleaner.deleteCustomerAttachments('t1', 'c1');
+  assert.equal(retryRes.deletedCount, 20);
+  assert.equal(retryRes.verifiedEmpty, true);
+  assert.equal(partialStorage.remaining.size, 0);
+
+  // 5. Post-delete residual object check fails closed with STORAGE_CLEANUP_INCOMPLETE
+  const residualStorage = createInMemoryStorageFetch(['t1/c1/stubborn.pdf'], {
+    leaveResidualPaths: ['t1/c1/stubborn.pdf'],
+  });
+  const residualCleaner = new SupabasePortalStorageCleaner({
+    overrideEnv: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc-role' },
+    fetchImpl: residualStorage.fetchImpl,
+  });
+  await assert.rejects(
+    () => residualCleaner.deleteCustomerAttachments('t1', 'c1'),
+    (err: any) => err instanceof PrivacyDeletionWorkerError && err.code === 'STORAGE_CLEANUP_INCOMPLETE',
+  );
+});
+
+test('P0.1 Phase 2.5 Cross-tenant Firebase identity guard preserves shared Firebase user and detaches tenant-only', async () => {
+  let firebaseDeleteCalled = false;
+  const stageMeta: Array<{ stage: string; meta: Record<string, unknown> }> = [];
+  let claimed = false;
+
+  const batch = await runPrivacyDeletionWorkerBatch({
+    queue: {
+      async claimNextJob() {
+        if (claimed) return null;
+        claimed = true;
+        return makeJob({
+          firebaseUid: 'fb-shared-across-two-tenants',
+          firebaseDeleteAllowed: false,
+          firebaseSharedReason: 'shared_across_other_tenant_portal',
+        });
+      },
+      async recordStage(_id, _lease, stage, meta) {
+        stageMeta.push({ stage, meta });
+      },
+      async completeJob() {
+        return { completedAt: new Date().toISOString() };
+      },
+      async failJob() {
+        throw new Error('failJob should not be called');
+      },
+    },
+    firebaseDeleter: {
+      async deleteUser() {
+        firebaseDeleteCalled = true;
+        return { deleted: true, alreadyAbsent: false };
+      },
+    },
+    storageCleaner: {
+      async deleteCustomerAttachments(tenantId, customerId) {
+        return { deletedCount: 0, prefix: `${tenantId}/${customerId}`, verifiedEmpty: true };
+      },
+    },
+  });
+
+  assert.equal(batch.completed, 1);
+  assert.equal(firebaseDeleteCalled, false, 'Global Firebase Auth user must NOT be deleted when shared with another tenant or operator');
+  assert.equal(stageMeta[0]?.stage, 'firebase_deleted');
+  assert.equal(stageMeta[0]?.meta.action, 'detached_tenant_only');
+  assert.equal(stageMeta[0]?.meta.sharedIdentityPreserved, true);
 });
 
 test('P0.1 Internal worker HTTP route fails closed without RADMUX_WORKER_SECRET and executes when authorized', async () => {
@@ -288,7 +520,7 @@ test('P0.1 Internal worker HTTP route fails closed without RADMUX_WORKER_SECRET 
           },
         },
         firebaseDeleter: { async deleteUser() { return { deleted: true, alreadyAbsent: false }; } },
-        storageCleaner: { async deleteCustomerAttachments() { return { deletedCount: 0, prefix: '' }; } },
+        storageCleaner: { async deleteCustomerAttachments() { return { deletedCount: 0, prefix: '', verifiedEmpty: true }; } },
       },
     },
   );
