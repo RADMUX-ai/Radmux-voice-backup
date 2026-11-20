@@ -1016,12 +1016,12 @@ BEGIN
   VALUES (v_req_del_p5, v_tenant_a, v_cust_p5, 'fb-p05-unique-uid', 'deletion', 'pending', 'درخواست حذف کامل P05');
 
   SELECT result_json INTO v_priv_queue
-    FROM public.radmux_queue_customer_deletion(v_tenant_a, v_cust_p5, v_req_del_p5, v_portal_p5, 'fb-p05-unique-uid');
+    FROM public.radmux_queue_customer_deletion(v_tenant_a, v_req_del_p5, NULL, 'P05 privacy deletion test');
   v_priv_job_id := (v_priv_queue ->> 'job_id')::uuid;
 
-  SELECT result_json INTO v_priv_claim
+  SELECT job_json INTO v_priv_claim
     FROM public.radmux_claim_privacy_deletion_job('p05-privacy-worker', 300);
-  IF (v_priv_claim ->> 'job_id')::uuid IS DISTINCT FROM v_priv_job_id THEN
+  IF (v_priv_claim ->> 'id')::uuid IS DISTINCT FROM v_priv_job_id THEN
     RAISE EXCEPTION 'TEST_FAILURE: claimed privacy job mismatch expected=% got=%', v_priv_job_id, v_priv_claim;
   END IF;
   v_priv_job_lease := v_priv_claim ->> 'lease_token';
