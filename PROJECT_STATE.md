@@ -680,11 +680,12 @@ This section records the post-CI green final hardening pass built on verified gr
 
 ### 19.5 Verified GitHub Actions Evidence
 
-- **Exact verified `main` SHA:** `c77f2d8c06978f659cefc10fd2a6bd02985015cc`.
-- **Workflow:** [U0-2 identity and schema remediation — Run 44767526380](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/44767526380) — **SUCCESS, 40/40 steps**.
-- The run cleanly started isolated PostgreSQL 17, replayed all 23 migrations from an empty local database, executed SQL security regression suites `0002`–`0017` (including P0-05), and completed `supabase db lint --fail-on error` with `No schema errors found`.
-- CI also passed the package/lock hash guard, frozen dependency installation, TypeScript contract check, production build, zero-Firestore/server-boundary/browser-secret scans, and all configured application test suites (identity/RBAC, persistence, privacy deletion, quota, voice idempotency, webhook outbox, distributed realtime, widget, RAG/AI, sandbox E2E, adversarial multi-tenancy, product-readiness, frontend routing, and API health).
-- The first CI run for intermediate SHA `452158c` correctly caught malformed dollar-quote delimiters in the newly added wrapper functions. Those delimiters were corrected before the successful run on `c77f2d8`; do not use the intermediate failed run as the final verification result.
+- **Exact verified `main` SHA:** `194af077ca7126c8c004346b15236bd7ab480556`.
+- **Workflow:** [U0-2 identity and schema remediation — Run 44770107254](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/44770107254) — **SUCCESS, 40/40 steps**.
+- The exact head commit cleanly started isolated PostgreSQL 17, replayed all 23 migrations from an empty local database, executed SQL security regression suites `0002`–`0017` (including the P0-05 absolute-lease, privacy-deletion and both voice-start-guard assertions), and completed `supabase db lint --fail-on error` with `No schema errors found`.
+- CI passed the package/lock hash guard, frozen dependency installation, TypeScript contract check, production build, zero-Firestore/server-boundary/browser-secret scans, and all configured application test suites (identity/RBAC, persistence, privacy deletion, quota, voice idempotency, webhook outbox, distributed realtime, widget, RAG/AI, sandbox E2E, adversarial multi-tenancy, product-readiness, frontend routing, and API health).
+- The final API verification also passed the PostgREST error mapping path: queued customer deletion is surfaced as `409 CUSTOMER_DELETION_PENDING`, inactive/unavailable portal identities are mapped to the appropriate authorization/domain errors, and the repository test asserts that a rejected Portal voice start creates no new conversation.
+- Earlier intermediate CI runs correctly caught malformed dollar delimiters and a missing `service_role` grant on the generic guarded voice-start wrapper. Both were corrected; the final run above is the authoritative verification result.
 
 ### 19.6 Remaining Release Gates
 
