@@ -62,9 +62,10 @@ These **6** Phase 2 / Phase 2.5 / Post-CI Hardening migrations exist locally on 
 
 The code and schema in Migration #23 have been verified through a clean local PostgreSQL 17 replay on GitHub Actions:
 
-- Verified code SHA: `c77f2d8c06978f659cefc10fd2a6bd02985015cc`.
-- [GitHub Actions Run 44767526380](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/44767526380): **SUCCESS, 40/40 steps**.
-- CI applied all 23 local migrations from a clean PostgreSQL 17 database, executed SQL regression suites `0002`–`0017`, and completed `supabase db lint --fail-on error` with `No schema errors found`.
+- Verified code SHA: `194af077ca7126c8c004346b15236bd7ab480556`.
+- [GitHub Actions Run 44770107254](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/44770107254): **SUCCESS, 40/40 steps**.
+- CI applied all 23 local migrations from a clean PostgreSQL 17 database, executed SQL regression suites `0002`–`0017` (including absolute lease deadline, generic and Portal voice-start privacy guards, and least-privilege checks), and completed `supabase db lint --fail-on error` with `No schema errors found`.
+- The same run passed TypeScript, Production Build, frozen dependencies, package/lock hash guard, ADR-0002 zero-Firestore and browser/server boundary scans, and all configured application suites.
 
 This is **local clean-replay/CI evidence only**. It does not change the remote inventory above: the six migrations `20261119030000`–`20261120000000` remain pending on the cloud project until an authenticated operator runs the separately approved history-reconciliation and migration procedure below. Do not mark any of those six migrations as applied during history repair.
 
