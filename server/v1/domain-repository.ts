@@ -6922,6 +6922,18 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (msg.includes('SUBSCRIPTION_PERIOD_INVALID')) {
       throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر در پایگاه داده معتبر نیست.');
     }
+    if (msg.includes('CUSTOMER_DELETION_PENDING')) {
+      throw new V1AuthError(409, 'CUSTOMER_DELETION_PENDING', 'برای این حساب درخواست حذف اطلاعات در جریان است و شروع تماس صوتی جدید مجاز نیست.');
+    }
+    if (msg.includes('CUSTOMER_NOT_AVAILABLE_FOR_VOICE')) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_AVAILABLE_FOR_VOICE', 'حساب مشتری برای شروع نشست صوتی در دسترس نیست.');
+    }
+    if (msg.includes('CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE')) {
+      throw new V1AuthError(403, 'CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE', 'حساب پورتال مشتری فعال نیست.');
+    }
+    if (msg.includes('CUSTOMER_PORTAL_IDENTITY_MISMATCH') || msg.includes('CUSTOMER_OWNERSHIP_VIOLATION')) {
+      throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'هویت یا مالکیت حساب مشتری برای این عملیات معتبر نیست.');
+    }
     if (msg.includes('IDEMPOTENCY_CONFLICT')) {
       throw new V1AuthError(409, 'IDEMPOTENCY_CONFLICT', 'کلید یکتایی (Idempotency-Key) قبلاً با مقدار یا محتوای متفاوتی ثبت شده است.');
     }
