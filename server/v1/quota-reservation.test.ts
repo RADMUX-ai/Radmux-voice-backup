@@ -226,7 +226,81 @@ test('P0.2 Phase 2.5 Voice-minute quota lifecycle: atomic start RPC (no prematur
     if (url.includes('/rest/v1/rpc/radmux_begin_voice_turn_idempotency')) {
       rpcCalls.push({ rpc: 'begin_voice_turn', body });
       return new Response(
-        JSON.stringify([{ result_json: { outcome: 'acquired', lease_token: 'turn-lease-1' } }]),
+        JSON.stringify([{ result_json: { outcome: 'acquired', lease_token: 'turn-lease-1', stage: 'validating', irreversible_started: false } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_checkpoint_voice_turn')) {
+      rpcCalls.push({ rpc: 'checkpoint_voice_turn', body });
+      return new Response(
+        JSON.stringify([{ result_json: { status: 'in_progress', stage: body.p_stage, irreversible_started: true } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_renew_voice_turn_lease')) {
+      rpcCalls.push({ rpc: 'renew_voice_turn', body });
+      return new Response(
+        JSON.stringify([{ result_json: { renewed: true, lease_renewals: 1 } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_finalize_voice_turn_atomic')) {
+      rpcCalls.push({ rpc: 'finalize_voice_turn', body });
+      const payload = body.p_payload ?? {};
+      const wasCompleted = sessionStatus === 'completed';
+      if (!wasCompleted) {
+        patchCalls += 1;
+        if (payload.end_session_only || payload.end_session) {
+          sessionStatus = 'completed';
+          settledDurationSeconds = payload.duration_seconds ?? settledDurationSeconds;
+        }
+      }
+      if ((payload.end_session_only || payload.end_session) && payload.voice_reservation_id && !wasCompleted) {
+        rpcCalls.push({
+          rpc: 'settle',
+          body: {
+            p_reservation_id: payload.voice_reservation_id,
+            p_actual_amount: Number((settledDurationSeconds / 60).toFixed(3)),
+          },
+        });
+      }
+      if (payload.ai_reservation_id) {
+        rpcCalls.push({
+          rpc: 'settle',
+          body: { p_reservation_id: payload.ai_reservation_id, p_actual_amount: 1 },
+        });
+      }
+      const sessionRow = {
+        id: voiceSessionId,
+        tenant_id: '00000000-0000-4000-8000-000000000001',
+        customer_name: 'مشتری صوتی',
+        customer_phone: '09120000000',
+        direction: 'web_rtc',
+        status: sessionStatus,
+        model_used: 'gemini-3.8-live',
+        connection_mode: 'partial_text_relay',
+        implementation_status: 'PARTIAL',
+        turn_count: payload.end_session_only ? 1 : 2,
+        duration_seconds: settledDurationSeconds,
+        transcript: payload.end_session_only ? [] : [payload.customer_turn_entry, payload.ai_turn_entry],
+        detected_entities: [],
+        grounded_citations: [],
+        started_at: startedAt,
+        ended_at: sessionStatus === 'completed' ? new Date().toISOString() : null,
+      };
+      return new Response(
+        JSON.stringify([{
+          result_json: {
+            idempotent_replay: false,
+            session: sessionRow,
+            response_json: {
+              session_row: sessionRow,
+              ai_turn: payload.ai_turn_snapshot ?? null,
+              audio_output_base64_wav: payload.audio_output_base64_wav ?? null,
+              audio_mime_type: payload.audio_mime_type ?? 'audio/wav',
+            },
+          },
+        }]),
         { status: 200 },
       );
     }
@@ -475,6 +549,58 @@ test('P0-03 Voice quota lifecycle edge case: expired reservation TTL recovers vi
       rpcCalls.push({ rpc: 'settle', body });
       return new Response(
         JSON.stringify([{ reservation_json: { reservation_id: body.p_reservation_id, status: 'settled' } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_finalize_voice_turn_atomic')) {
+      rpcCalls.push({ rpc: 'finalize_voice_turn', body });
+      const payload = body.p_payload ?? {};
+      if (payload.end_session && payload.voice_reservation_id) {
+        rpcCalls.push({
+          rpc: 'settle',
+          body: {
+            p_reservation_id: payload.voice_reservation_id,
+            p_actual_amount: Number(((payload.duration_seconds ?? 125) / 60).toFixed(3)),
+          },
+        });
+      }
+      if (payload.ai_reservation_id) {
+        rpcCalls.push({
+          rpc: 'settle',
+          body: { p_reservation_id: payload.ai_reservation_id, p_actual_amount: 1 },
+        });
+      }
+      const sessionRow = {
+        id: sessionId,
+        tenant_id: '00000000-0000-4000-8000-000000000001',
+        customer_name: 'مشتری صوتی',
+        customer_phone: '09120000000',
+        direction: 'web_rtc',
+        status: payload.end_session ? 'completed' : 'active',
+        model_used: 'gemini-3.8-live',
+        connection_mode: 'partial_text_relay',
+        implementation_status: 'PARTIAL',
+        turn_count: 2,
+        duration_seconds: payload.duration_seconds ?? 125,
+        transcript: [payload.customer_turn_entry, payload.ai_turn_entry],
+        detected_entities: [],
+        grounded_citations: [],
+        started_at: startedAt,
+        ended_at: payload.end_session ? new Date().toISOString() : null,
+      };
+      return new Response(
+        JSON.stringify([{
+          result_json: {
+            idempotent_replay: false,
+            session: sessionRow,
+            response_json: {
+              session_row: sessionRow,
+              ai_turn: payload.ai_turn_snapshot ?? null,
+              audio_output_base64_wav: payload.audio_output_base64_wav ?? null,
+              audio_mime_type: payload.audio_mime_type ?? 'audio/wav',
+            },
+          },
+        }]),
         { status: 200 },
       );
     }

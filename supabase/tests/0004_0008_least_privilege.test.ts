@@ -34,6 +34,7 @@ const EXPECTED_MIGRATIONS = [
   '20261119050000_webhook_event_outbox_dispatcher.sql',
   '20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql',
   '20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql',
+  '20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -382,5 +383,55 @@ test('22. Phase 2.5 portal voice conversation binding, durable voice-turn idempo
     assert.match(content, /RESET ROLE;/i, `${sqlFile} must RESET ROLE before direct private.* access`);
   }
 });
+
+test('23. Post-CI atomic voice-turn finalization, crash-recovery checkpoints, lease renewal, operation-key uniqueness, and privacy compatibility', () => {
+  const file = '20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql';
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
+
+  // Zero new public tables (preserves 41-public-table invariant)
+  assert.doesNotMatch(sql, /CREATE TABLE IF NOT EXISTS public\./i);
+  assert.doesNotMatch(sql, /CREATE TABLE public\./i);
+
+  // Checkpoint state machine & fail-closed guards
+  assert.match(sql, /needs_reconciliation/i);
+  assert.match(sql, /irreversible_started/i);
+  assert.match(sql, /UNCERTAIN_EXTERNAL_AI_OUTCOME/i);
+  assert.match(sql, /VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS/i);
+  assert.match(sql, /VOICE_TURN_INVALID_STAGE_TRANSITION/i);
+  assert.match(sql, /VOICE_TURN_LEASE_LOST/i);
+
+  // Operation-key partial unique indexes on existing domain tables
+  assert.match(sql, /messages_tenant_operation_key_uniq_idx/i);
+  assert.match(sql, /usage_records_tenant_operation_key_uniq_idx/i);
+  assert.match(sql, /human_handoffs_tenant_operation_key_uniq_idx/i);
+  assert.match(sql, /tickets_tenant_operation_key_uniq_idx/i);
+
+  // New service_role-only SECURITY DEFINER RPCs
+  for (const fn of [
+    'radmux_renew_voice_turn_lease',
+    'radmux_checkpoint_voice_turn',
+    'radmux_finalize_voice_turn_atomic',
+  ]) {
+    assert.match(sql, new RegExp(`CREATE OR REPLACE FUNCTION public\\.${fn}`, 'i'));
+    assert.match(sql, new RegExp(`REVOKE ALL ON FUNCTION public\\.${fn}[\\s\\S]*FROM PUBLIC, anon, authenticated`, 'i'));
+    assert.match(sql, new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${fn}[\\s\\S]*TO service_role`, 'i'));
+  }
+
+  // Privacy deletion redacts ai_runs and purges all voice_turn_idempotency rows
+  assert.match(sql, /UPDATE public\.ai_runs/i);
+  assert.match(sql, /DELETE FROM private\.voice_turn_idempotency/i);
+
+  // 0017 SQL regression test covers all new RPCs and guarantees
+  const test0017 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/tests/0017_phase2_5_closure_privacy_and_voice_idempotency.sql'),
+    'utf8',
+  );
+  assert.match(test0017, /radmux_renew_voice_turn_lease/i);
+  assert.match(test0017, /radmux_checkpoint_voice_turn/i);
+  assert.match(test0017, /radmux_finalize_voice_turn_atomic/i);
+  assert.match(test0017, /VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS/i);
+  assert.match(test0017, /UNCERTAIN_EXTERNAL_AI_OUTCOME/i);
+});
+
 
 

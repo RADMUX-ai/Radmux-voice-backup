@@ -500,5 +500,25 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
   - Updated `server/v1/voice-idempotency.test.ts`, `server/v1/quota-reservation.test.ts`, `supabase/tests/0004_0008_least_privilege.test.ts` (`22` migrations + Test 22), `server/v1/product-readiness.ts`, `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `docs/operations/WORKER_SCHEDULING_RUNBOOK.md`, and `PROJECT_STATE.md` (Section 18).
 - **Honest Verification Boundaries:** Local build/typecheck/tests/hash-locks/security-scans verified `PASS`; local PG17 clean replay, live SQL execution of `0002`–`0017`, and GitHub `main` push / Actions CI remain `BLOCKED` in this container (`.git`, `supabase`, `docker`, `psql`, `gh` unavailable) — operator push to `main` required to confirm green GitHub Actions Run.
 
+---
+
+## Entry 028 — Post-CI Green Final Hardening: Atomic Voice-Turn Finalization, Crash-Recovery Checkpoints, Lease Renewal & Multi-Instance Concurrency (`2026-11-20`)
+
+- **Verified Prior CI Baseline:** Commit `4887a2288285b646b48a374f581c862c7eb63c58`, GitHub Actions Run `44719248648` (`"U0-2 identity and schema remediation"` — **PASSED** all 22 migrations on PG17, SQL suites `0002`–`0017`, `supabase db lint --fail-on error`, lockfiles, build, security scans, and app tests).
+- **Governance Preserved:** ADR-0002 (zero Firestore), CI Hash Lock Guard (`package.json` & `bun.lock` untouched), zero edits to all 22 prior sequential migrations, 41-public-table invariant (0 new `public` tables), and Vercel production pause (`vercel.json` untouched).
+- **Additive Migration #23 (`supabase/migrations/20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`):**
+  - Extended `private.voice_turn_idempotency` with durable checkpoint stages (`validating`, `ai_executing`, `ai_completed`, `tts_completed`, `completed`, `needs_reconciliation`), `irreversible_started`, bounded `lease_renewals` + `max_lease_deadline`, working checkpoint payload columns, and error diagnostics.
+  - Added partial unique `operation_key` indexes on existing `public.messages`, `public.usage_records`, `public.human_handoffs`, and `public.tickets`.
+  - Added `service_role`-only `SECURITY DEFINER` RPCs `public.radmux_renew_voice_turn_lease`, `public.radmux_checkpoint_voice_turn`, and single-transaction `public.radmux_finalize_voice_turn_atomic` (commits all DB-owned voice turn writes, serialized delta append onto locked `voice_sessions`, webhook outbox fan-out, quota settlement, and idempotency completion atomically while keeping external Gemini AI/TTS calls strictly outside DB transactions).
+  - Hardened `radmux_abort_voice_turn_idempotency` (`VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS` after `irreversible_started = true`), `radmux_begin_voice_turn_idempotency` (expired `ai_executing` -> fail-closed `needs_reconciliation` with `UNCERTAIN_EXTERNAL_AI_OUTCOME`), `radmux_complete_voice_turn_idempotency`, and `radmux_complete_privacy_deletion_job` (redacts `public.ai_runs` and purges all `private.voice_turn_idempotency` checkpoints).
+- **Backend, Fault-Injection & Adversarial SQL Coverage:**
+  - `server/v1/domain-repository.ts`: Refactored `SupabaseV1DomainRepository.processVoiceTurn` onto pure read-only `executePureVoiceAiOrchestration` + durable checkpoints + awaited lease renewal + single atomic `radmux_finalize_voice_turn_atomic`; hardened `InMemoryV1DomainRepository.processVoiceTurn` against same-session concurrent turn overwrites.
+  - `server/v1/voice-idempotency.test.ts`: Added stateful transactional PostgreSQL simulator and all 17 fault-injection scenarios (`FI-01`–`FI-17`).
+  - `server/v1/quota-reservation.test.ts`: Updated Supabase voice quota mocks for new atomic finalization/checkpoint RPCs.
+  - `supabase/tests/0017_phase2_5_closure_privacy_and_voice_idempotency.sql`: Added `P0-05` least-privilege and transactional adversarial SQL tests covering all Migration #23 guarantees.
+  - Updated `supabase/tests/0004_0008_least_privilege.test.ts` (`23` migrations + Test 23), `server/v1/product-readiness.ts`, `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md` (`23` local = `17` applied + `6` pending), `docs/operations/WORKER_SCHEDULING_RUNBOOK.md`, and `PROJECT_STATE.md` (Section 19).
+- **Honest Verification Boundaries:** Local verification (`compile_applet`, `lint_applet`, lockfile SHA-256 checks, security/ADR-0002 scans, static SQL audit, and all deterministic TypeScript test suites including all 17 fault-injection tests) verified `PASS`; live PG17 execution of the 23 migrations & `0002`–`0017`, `supabase db lint`, and a new GitHub Actions CI run on the new changes remain `BLOCKED` in this container (`.git`, `supabase`, `docker`, `psql`, `gh` unavailable) until synced/pushed to `main`.
+
+
 
 

@@ -866,39 +866,149 @@ test('P1-04.1 Deterministic server-side computeVoiceTurnRequestHash covers every
   );
 });
 
-test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay, conflict 409, concurrent coalescing, lost-response endSession recovery, pre-commit abort & customer message persistence', async () => {
+/**
+ * High-fidelity stateful PostgreSQL transaction & RPC simulator mirroring Migration #23:
+ *   - private.voice_turn_idempotency (stages, irreversible_started, lease_token, lease_expires_at, checkpoints)
+ *   - public.voice_sessions (row-level lock / delta append / completion check)
+ *   - public.messages, public.conversations, public.ai_runs, public.tickets, public.human_handoffs,
+ *     public.notifications, public.usage_records, private.quota_reservations
+ *   - True all-or-nothing transaction rollback inside radmux_finalize_voice_turn_atomic
+ *   - Injectable faults at every stage for deterministic fault-injection testing
+ */
+function createStatefulVoiceTurnAtomicHarness(options?: {
+  readonly autoCreateTicketOnHandoff?: boolean;
+  readonly conversationId?: string | null;
+}) {
   const sessionId = '00000000-0000-4000-8000-000000009001';
-  const conversationId = '00000000-0000-4000-8000-000000009002';
+  const conversationId =
+    options?.conversationId === undefined
+      ? '00000000-0000-4000-8000-000000009002'
+      : options.conversationId;
   const startedAt = new Date(Date.now() - 25_000).toISOString();
 
-  const turnIdempotencyTable = new Map<
-    string,
-    { request_hash: string; status: 'in_progress' | 'completed'; lease_token: string | null; response_json: any }
-  >();
-  const insertedMessages: any[] = [];
-  const usageRecords: any[] = [];
-  let extendCount = 0;
-  let aiRunCount = 0;
-  let abortCount = 0;
-  let sessionState: any = {
-    id: sessionId,
-    tenant_id: TENANT_A,
-    conversation_id: conversationId,
-    customer_name: 'مشتری صوتی',
-    customer_phone: '09120000000',
-    direction: 'web_rtc',
-    status: 'active',
-    model_used: 'gemini-3.8-live',
-    connection_mode: 'partial_text_relay',
-    implementation_status: 'PARTIAL',
-    turn_count: 0,
-    duration_seconds: 0,
-    transcript: [],
-    detected_entities: [],
-    grounded_citations: [],
-    started_at: startedAt,
-    ended_at: null,
+  type IdemRow = {
+    request_hash: string;
+    status: 'in_progress' | 'completed' | 'needs_reconciliation';
+    stage: 'validating' | 'ai_executing' | 'ai_completed' | 'tts_completed' | 'completed' | 'needs_reconciliation';
+    irreversible_started: boolean;
+    lease_token: string | null;
+    lease_expires_at_ms: number | null;
+    max_lease_deadline_ms: number;
+    lease_renewals: number;
+    spoken_text: string | null;
+    ai_result_json: any;
+    tts_result_json: any;
+    provider_attempt_count: number;
+    last_error_code: string | null;
+    last_error_message: string | null;
+    response_json: any;
+    completed_at: string | null;
   };
+
+  let nowMs = Date.now();
+  const turnIdempotencyTable = new Map<string, IdemRow>();
+  const quotaReservations = new Map<
+    string,
+    {
+      id: string;
+      tenant_id: string;
+      metric: 'voice_minutes' | 'ai_runs';
+      idempotency_key: string;
+      resource_id: string | null;
+      reserved_amount: number;
+      settled_amount: number | null;
+      status: 'reserved' | 'settled' | 'released' | 'expired';
+      expires_at_ms: number;
+    }
+  >();
+
+  // Seed initial active voice_minutes reservation
+  const voiceResId = '00000000-0000-4000-8000-000000009101';
+  quotaReservations.set(voiceResId, {
+    id: voiceResId,
+    tenant_id: TENANT_A,
+    metric: 'voice_minutes',
+    idempotency_key: 'voice-start-res-1',
+    resource_id: sessionId,
+    reserved_amount: 1,
+    settled_amount: null,
+    status: 'reserved',
+    expires_at_ms: nowMs + 180_000,
+  });
+
+  const db = {
+    session: {
+      id: sessionId,
+      tenant_id: TENANT_A,
+      conversation_id: conversationId,
+      customer_name: 'مشتری صوتی',
+      customer_phone: '09120000000',
+      direction: 'web_rtc',
+      status: 'active' as 'active' | 'handoff_queued' | 'completed' | 'failed',
+      model_used: 'gemini-3.8-live',
+      connection_mode: 'partial_text_relay',
+      implementation_status: 'PARTIAL',
+      turn_count: 0,
+      duration_seconds: 0,
+      transcript: [] as any[],
+      detected_entities: [] as string[],
+      grounded_citations: [] as any[],
+      started_at: startedAt,
+      ended_at: null as string | null,
+    },
+    messages: [] as any[],
+    aiRuns: [] as any[],
+    tickets: [] as any[],
+    humanHandoffs: [] as any[],
+    notifications: [] as any[],
+    usageRecords: [] as any[],
+    conversations: new Map<string, any>(
+      conversationId
+        ? [
+            [
+              conversationId,
+              {
+                id: conversationId,
+                tenant_id: TENANT_A,
+                subject: 'مکالمه صوتی با دستیار هوشمند',
+                status: 'ai_handling',
+                ai_handled: true,
+                handoff_reason: null,
+                last_message_preview: '',
+                deleted_at: null,
+              },
+            ],
+          ]
+        : [],
+    ),
+  };
+
+  const counters = {
+    extendCount: 0,
+    aiQuotaReserveCount: 0,
+    abortCount: 0,
+    abortBlockedCount: 0,
+    renewCount: 0,
+    checkpointCount: 0,
+    finalizeAttempts: 0,
+    finalizeCommits: 0,
+    leaseCounter: 0,
+  };
+
+  // Fault injection controls
+  const faults: {
+    failNextVoiceExtendQuota?: boolean;
+    failNextAiReserveQuota?: boolean;
+    failNextFinalizeStep?:
+      | null
+      | 'messages'
+      | 'handoff_ticket'
+      | 'voice_sessions'
+      | 'usage_records'
+      | 'quota_settle'
+      | 'lost_http_response_after_commit';
+    onBeforeFinalizeCommit?: (() => void) | null;
+  } = {};
 
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -906,6 +1016,7 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
 
     if (url.includes('/rest/v1/rpc/radmux_begin_voice_turn_idempotency')) {
       const key = `${body.p_tenant_id}:${body.p_voice_session_id}:${body.p_idempotency_key}`;
+      const ttlMs = Math.max(15, Math.min(Number(body.p_lease_seconds ?? 120), 600)) * 1000;
       const existing = turnIdempotencyTable.get(key);
       if (existing) {
         if (existing.request_hash !== body.p_request_hash) {
@@ -916,57 +1027,634 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
         }
         if (existing.status === 'completed') {
           return new Response(
-            JSON.stringify([{ result_json: { outcome: 'replay', response_json: existing.response_json } }]),
+            JSON.stringify([
+              {
+                result_json: {
+                  outcome: 'replay',
+                  stage: 'completed',
+                  response_json: existing.response_json,
+                  completed_at: existing.completed_at,
+                },
+              },
+            ]),
             { status: 200 },
           );
         }
-        return new Response(JSON.stringify([{ result_json: { outcome: 'in_progress' } }]), { status: 200 });
+        if (existing.status === 'needs_reconciliation') {
+          return new Response(
+            JSON.stringify([
+              {
+                result_json: {
+                  outcome: 'needs_reconciliation',
+                  stage: existing.stage,
+                  last_error_code: existing.last_error_code,
+                  last_error_message: existing.last_error_message,
+                  provider_attempt_count: existing.provider_attempt_count,
+                },
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (existing.lease_expires_at_ms !== null && existing.lease_expires_at_ms > nowMs) {
+          return new Response(
+            JSON.stringify([
+              {
+                result_json: {
+                  outcome: 'in_progress',
+                  stage: existing.stage,
+                  lease_expires_at: new Date(existing.lease_expires_at_ms).toISOString(),
+                },
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        // Expired lease while ai_executing -> fail closed to needs_reconciliation!
+        if (existing.stage === 'ai_executing') {
+          existing.status = 'needs_reconciliation';
+          existing.stage = 'needs_reconciliation';
+          existing.lease_token = null;
+          existing.lease_expires_at_ms = null;
+          existing.last_error_code = existing.last_error_code ?? 'UNCERTAIN_EXTERNAL_AI_OUTCOME';
+          return new Response(
+            JSON.stringify([
+              {
+                result_json: {
+                  outcome: 'needs_reconciliation',
+                  stage: existing.stage,
+                  last_error_code: existing.last_error_code,
+                  provider_attempt_count: existing.provider_attempt_count,
+                },
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        // Safe stale-lease / yielded-lease recovery from validating / ai_completed / tts_completed
+        counters.leaseCounter += 1;
+        const newLease = `lease-${counters.leaseCounter}`;
+        existing.lease_token = newLease;
+        existing.lease_expires_at_ms = nowMs + ttlMs;
+        return new Response(
+          JSON.stringify([
+            {
+              result_json: {
+                outcome: 'acquired',
+                lease_token: newLease,
+                stage: existing.stage,
+                irreversible_started: existing.irreversible_started,
+                spoken_text: existing.spoken_text,
+                ai_result_json: existing.ai_result_json,
+                tts_result_json: existing.tts_result_json,
+                provider_attempt_count: existing.provider_attempt_count,
+                recovered_from_stale_lease: true,
+              },
+            },
+          ]),
+          { status: 200 },
+        );
       }
-      const lease = `lease-${turnIdempotencyTable.size + 1}`;
+
+      counters.leaseCounter += 1;
+      const lease = `lease-${counters.leaseCounter}`;
       turnIdempotencyTable.set(key, {
         request_hash: body.p_request_hash,
         status: 'in_progress',
+        stage: 'validating',
+        irreversible_started: false,
         lease_token: lease,
+        lease_expires_at_ms: nowMs + ttlMs,
+        max_lease_deadline_ms: nowMs + 600_000,
+        lease_renewals: 0,
+        spoken_text: null,
+        ai_result_json: null,
+        tts_result_json: null,
+        provider_attempt_count: 0,
+        last_error_code: null,
+        last_error_message: null,
         response_json: null,
+        completed_at: null,
       });
       return new Response(
-        JSON.stringify([{ result_json: { outcome: 'acquired', lease_token: lease } }]),
+        JSON.stringify([
+          {
+            result_json: {
+              outcome: 'acquired',
+              lease_token: lease,
+              stage: 'validating',
+              irreversible_started: false,
+              spoken_text: null,
+              ai_result_json: null,
+              tts_result_json: null,
+              provider_attempt_count: 0,
+              recovered_from_stale_lease: false,
+            },
+          },
+        ]),
         { status: 200 },
       );
     }
 
-    if (url.includes('/rest/v1/rpc/radmux_complete_voice_turn_idempotency')) {
+    if (url.includes('/rest/v1/rpc/radmux_renew_voice_turn_lease')) {
+      counters.renewCount += 1;
       const key = `${body.p_tenant_id}:${body.p_voice_session_id}:${body.p_idempotency_key}`;
       const row = turnIdempotencyTable.get(key);
-      if (row) {
-        row.status = 'completed';
+      if (!row) {
+        return new Response(
+          JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:idempotency_record_missing' }),
+          { status: 403 },
+        );
+      }
+      if (row.status !== 'in_progress' || row.lease_token !== body.p_lease_token) {
+        return new Response(
+          JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:token_mismatch' }),
+          { status: 403 },
+        );
+      }
+      if (row.lease_expires_at_ms === null || row.lease_expires_at_ms <= nowMs) {
+        return new Response(
+          JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:lease_expired' }),
+          { status: 403 },
+        );
+      }
+      if (nowMs >= row.max_lease_deadline_ms || row.lease_renewals >= 10) {
+        return new Response(
+          JSON.stringify({ code: 'P0001', message: 'VOICE_TURN_MAX_EXECUTION_EXCEEDED' }),
+          { status: 400 },
+        );
+      }
+      const extMs = Math.max(15, Math.min(Number(body.p_extend_seconds ?? 90), 300)) * 1000;
+      row.lease_expires_at_ms = Math.min(row.max_lease_deadline_ms, nowMs + extMs);
+      row.lease_renewals += 1;
+      return new Response(
+        JSON.stringify([
+          {
+            result_json: {
+              renewed: true,
+              stage: row.stage,
+              lease_renewals: row.lease_renewals,
+              lease_expires_at: new Date(row.lease_expires_at_ms).toISOString(),
+            },
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+
+    if (url.includes('/rest/v1/rpc/radmux_checkpoint_voice_turn')) {
+      counters.checkpointCount += 1;
+      const key = `${body.p_tenant_id}:${body.p_voice_session_id}:${body.p_idempotency_key}`;
+      const row = turnIdempotencyTable.get(key);
+      if (!row) {
+        return new Response(
+          JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:idempotency_record_missing' }),
+          { status: 403 },
+        );
+      }
+      if (
+        row.status !== 'in_progress' ||
+        row.lease_token !== body.p_lease_token ||
+        row.lease_expires_at_ms === null ||
+        row.lease_expires_at_ms <= nowMs
+      ) {
+        return new Response(
+          JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:checkpoint_rejected' }),
+          { status: 403 },
+        );
+      }
+      const nextStage = String(body.p_stage);
+      const releaseLease = body.p_release_lease === true;
+      const valid =
+        nextStage === 'needs_reconciliation' ||
+        (releaseLease && row.stage === nextStage && (nextStage === 'ai_completed' || nextStage === 'tts_completed')) ||
+        (row.stage === 'validating' && nextStage === 'ai_executing') ||
+        (row.stage === 'ai_executing' && nextStage === 'ai_completed') ||
+        (row.stage === 'ai_completed' && nextStage === 'tts_completed');
+      if (!valid) {
+        return new Response(
+          JSON.stringify({ code: 'P0001', message: `VOICE_TURN_INVALID_STAGE_TRANSITION:${row.stage}:${nextStage}` }),
+          { status: 400 },
+        );
+      }
+      if (nextStage === 'needs_reconciliation') {
+        row.status = 'needs_reconciliation';
+        row.stage = 'needs_reconciliation';
+        row.irreversible_started = true;
         row.lease_token = null;
-        row.response_json = body.p_response_json;
+        row.lease_expires_at_ms = null;
+        row.last_error_code = body.p_error_code ?? 'RECONCILIATION_REQUIRED';
+        row.last_error_message = body.p_error_message ?? '';
+      } else if (releaseLease) {
+        row.lease_token = null;
+        row.lease_expires_at_ms = null;
+        row.last_error_code = body.p_error_code ?? row.last_error_code;
+        row.last_error_message = body.p_error_message ?? row.last_error_message;
+      } else {
+        row.stage = nextStage as IdemRow['stage'];
+        row.irreversible_started = true;
+        if (nextStage === 'ai_executing') row.provider_attempt_count += 1;
+        if (body.p_spoken_text) row.spoken_text = body.p_spoken_text;
+        if (body.p_ai_result_json) row.ai_result_json = body.p_ai_result_json;
+        if (body.p_tts_result_json) row.tts_result_json = body.p_tts_result_json;
+        const extMs = Math.max(15, Math.min(Number(body.p_extend_seconds ?? 90), 300)) * 1000;
+        row.lease_expires_at_ms = Math.min(row.max_lease_deadline_ms, nowMs + extMs);
       }
       return new Response(
-        JSON.stringify([{ result_json: { status: 'completed', completed_at: new Date().toISOString() } }]),
+        JSON.stringify([
+          {
+            result_json: {
+              status: row.status,
+              stage: row.stage,
+              irreversible_started: row.irreversible_started,
+              provider_attempt_count: row.provider_attempt_count,
+            },
+          },
+        ]),
         { status: 200 },
       );
     }
 
     if (url.includes('/rest/v1/rpc/radmux_abort_voice_turn_idempotency')) {
-      abortCount += 1;
       const key = `${body.p_tenant_id}:${body.p_voice_session_id}:${body.p_idempotency_key}`;
       const row = turnIdempotencyTable.get(key);
-      if (row && row.status === 'in_progress' && row.lease_token === body.p_lease_token) {
-        turnIdempotencyTable.delete(key);
+      if (!row || row.status !== 'in_progress' || row.lease_token !== body.p_lease_token) {
+        return new Response(JSON.stringify([{ result_json: { aborted: false } }]), { status: 200 });
       }
+      if (row.irreversible_started || row.stage !== 'validating') {
+        counters.abortBlockedCount += 1;
+        return new Response(
+          JSON.stringify({
+            code: 'P0001',
+            message: `VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS:${row.stage}`,
+          }),
+          { status: 400 },
+        );
+      }
+      counters.abortCount += 1;
+      turnIdempotencyTable.delete(key);
       return new Response(JSON.stringify([{ result_json: { aborted: true } }]), { status: 200 });
     }
 
+    if (url.includes('/rest/v1/rpc/radmux_finalize_voice_turn_atomic')) {
+      counters.finalizeAttempts += 1;
+      const key = body.p_idempotency_key
+        ? `${body.p_tenant_id}:${body.p_voice_session_id}:${body.p_idempotency_key}`
+        : null;
+      const payload = body.p_payload ?? {};
+
+      // Validate idempotency & lease fencing BEFORE touching DB state
+      let idemRow: IdemRow | undefined;
+      if (key) {
+        idemRow = turnIdempotencyTable.get(key);
+        if (!idemRow) {
+          return new Response(
+            JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:idempotency_record_missing' }),
+            { status: 403 },
+          );
+        }
+        if (idemRow.request_hash !== body.p_request_hash) {
+          return new Response(
+            JSON.stringify({ code: 'P0001', message: 'IDEMPOTENCY_CONFLICT:voice_turn_payload_mismatch' }),
+            { status: 400 },
+          );
+        }
+        if (idemRow.status === 'completed') {
+          return new Response(
+            JSON.stringify([
+              {
+                result_json: {
+                  idempotent_replay: true,
+                  session: db.session,
+                  response_json: idemRow.response_json,
+                  completed_at: idemRow.completed_at,
+                },
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        if (idemRow.status !== 'in_progress') {
+          return new Response(
+            JSON.stringify({ code: 'P0001', message: `VOICE_TURN_NEEDS_RECONCILIATION:${idemRow.status}` }),
+            { status: 400 },
+          );
+        }
+        if (idemRow.lease_token !== body.p_lease_token) {
+          return new Response(
+            JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:token_mismatch' }),
+            { status: 403 },
+          );
+        }
+        if (idemRow.lease_expires_at_ms === null || idemRow.lease_expires_at_ms <= nowMs) {
+          return new Response(
+            JSON.stringify({ code: '42501', message: 'VOICE_TURN_LEASE_LOST:lease_expired' }),
+            { status: 403 },
+          );
+        }
+      }
+
+      if (faults.onBeforeFinalizeCommit) {
+        const hook = faults.onBeforeFinalizeCommit;
+        faults.onBeforeFinalizeCommit = null;
+        hook();
+      }
+
+      // Take full transaction snapshot for true all-or-nothing rollback on injected step failure!
+      const snapSession = structuredClone(db.session);
+      const snapMessages = structuredClone(db.messages);
+      const snapAiRuns = structuredClone(db.aiRuns);
+      const snapTickets = structuredClone(db.tickets);
+      const snapHandoffs = structuredClone(db.humanHandoffs);
+      const snapNotifications = structuredClone(db.notifications);
+      const snapUsage = structuredClone(db.usageRecords);
+      const snapQuotas = structuredClone(Array.from(quotaReservations.entries()));
+      const snapIdem = idemRow ? structuredClone(idemRow) : null;
+
+      const rollback = () => {
+        db.session = snapSession;
+        db.messages = snapMessages;
+        db.aiRuns = snapAiRuns;
+        db.tickets = snapTickets;
+        db.humanHandoffs = snapHandoffs;
+        db.notifications = snapNotifications;
+        db.usageRecords = snapUsage;
+        quotaReservations.clear();
+        for (const [k, v] of snapQuotas) quotaReservations.set(k, v);
+        if (key && snapIdem) turnIdempotencyTable.set(key, snapIdem);
+      };
+
+      try {
+        const endOnly = Boolean(payload.end_session_only);
+        const endSess = Boolean(payload.end_session);
+        const durationSec = Math.max(
+          db.session.duration_seconds,
+          Number(payload.duration_seconds ?? db.session.duration_seconds),
+        );
+
+        if (db.session.status === 'completed') {
+          if (!endOnly) {
+            rollback();
+            return new Response(
+              JSON.stringify({ code: 'P0001', message: 'VOICE_SESSION_ALREADY_COMPLETED' }),
+              { status: 400 },
+            );
+          }
+          const finalResponse = { session_row: structuredClone(db.session), created_ticket_id: null, ai_turn: null };
+          if (idemRow) {
+            idemRow.status = 'completed';
+            idemRow.stage = 'completed';
+            idemRow.lease_token = null;
+            idemRow.lease_expires_at_ms = null;
+            idemRow.spoken_text = null;
+            idemRow.ai_result_json = null;
+            idemRow.tts_result_json = null;
+            idemRow.response_json = finalResponse;
+            idemRow.completed_at = new Date(nowMs).toISOString();
+          }
+          counters.finalizeCommits += 1;
+          return new Response(
+            JSON.stringify([{ result_json: { idempotent_replay: false, session: db.session, response_json: finalResponse } }]),
+            { status: 200 },
+          );
+        }
+
+        if (endOnly) {
+          db.session.status = 'completed';
+          db.session.duration_seconds = durationSec;
+          db.session.ended_at = db.session.ended_at ?? new Date(nowMs).toISOString();
+          if (payload.voice_reservation_id) {
+            const vr = quotaReservations.get(payload.voice_reservation_id);
+            if (vr && vr.status === 'reserved') {
+              vr.status = 'settled';
+              vr.settled_amount = Number((durationSec / 60).toFixed(3));
+            }
+          }
+          const finalResponse = { session_row: structuredClone(db.session), created_ticket_id: null, ai_turn: null };
+          if (idemRow) {
+            idemRow.status = 'completed';
+            idemRow.stage = 'completed';
+            idemRow.lease_token = null;
+            idemRow.lease_expires_at_ms = null;
+            idemRow.spoken_text = null;
+            idemRow.ai_result_json = null;
+            idemRow.tts_result_json = null;
+            idemRow.response_json = finalResponse;
+            idemRow.completed_at = new Date(nowMs).toISOString();
+          }
+          counters.finalizeCommits += 1;
+          return new Response(
+            JSON.stringify([{ result_json: { idempotent_replay: false, session: db.session, response_json: finalResponse } }]),
+            { status: 200 },
+          );
+        }
+
+        const opBase = body.p_idempotency_key
+          ? `voice-turn:${body.p_voice_session_id}:${body.p_idempotency_key}`
+          : null;
+
+        // Step 5a: Conversation + customer & assistant messages
+        if (faults.failNextFinalizeStep === 'messages') {
+          faults.failNextFinalizeStep = null;
+          throw new Error('SIMULATED_DB_FAILURE_MESSAGES');
+        }
+        let createdTicketId: string | null = null;
+        if (db.session.conversation_id) {
+          const custOp = opBase ? `${opBase}:customer` : null;
+          if (!custOp || !db.messages.some((m) => m.operation_key === custOp)) {
+            db.messages.push({
+              tenant_id: body.p_tenant_id,
+              conversation_id: db.session.conversation_id,
+              sender_type: 'customer',
+              body: payload.spoken_text,
+              operation_key: custOp,
+            });
+          }
+          const aiOp = opBase ? `${opBase}:assistant` : null;
+          if (!aiOp || !db.messages.some((m) => m.operation_key === aiOp)) {
+            db.messages.push({
+              tenant_id: body.p_tenant_id,
+              conversation_id: db.session.conversation_id,
+              sender_type: 'ai_assistant',
+              body: payload.response_text,
+              operation_key: aiOp,
+            });
+          }
+          if (payload.handoff_triggered && payload.create_handoff_ticket) {
+            if (faults.failNextFinalizeStep === 'handoff_ticket') {
+              faults.failNextFinalizeStep = null;
+              throw new Error('SIMULATED_DB_FAILURE_HANDOFF_TICKET');
+            }
+            const tktOp = opBase ? `${opBase}:ticket` : null;
+            if (!tktOp || !db.tickets.some((t) => t.operation_key === tktOp)) {
+              createdTicketId = `tkt-${db.tickets.length + 1}`;
+              db.tickets.push({
+                id: createdTicketId,
+                tenant_id: body.p_tenant_id,
+                linked_conversation_id: db.session.conversation_id,
+                operation_key: tktOp,
+              });
+            }
+          }
+        }
+
+        // Step 5b: ai_runs
+        if (!db.aiRuns.some((r) => r.id === payload.ai_run_id)) {
+          db.aiRuns.push({
+            id: payload.ai_run_id,
+            tenant_id: body.p_tenant_id,
+            conversation_id: db.session.conversation_id,
+            query_text: payload.spoken_text,
+            response_text: payload.response_text,
+          });
+        }
+
+        // Step 5c: human_handoffs + notifications
+        if (payload.handoff_triggered && db.session.conversation_id) {
+          const hoOp = opBase ? `${opBase}:handoff` : null;
+          if (!hoOp || !db.humanHandoffs.some((h) => h.operation_key === hoOp)) {
+            db.humanHandoffs.push({
+              tenant_id: body.p_tenant_id,
+              conversation_id: db.session.conversation_id,
+              ai_run_id: payload.ai_run_id,
+              ticket_id: createdTicketId,
+              operation_key: hoOp,
+            });
+            db.notifications.push({
+              tenant_id: body.p_tenant_id,
+              category: 'handoff',
+              reference_id: db.session.conversation_id,
+            });
+          }
+        }
+
+        // Step 5d: Serialized delta append onto LOCKED voice_sessions row
+        if (faults.failNextFinalizeStep === 'voice_sessions') {
+          faults.failNextFinalizeStep = null;
+          throw new Error('SIMULATED_DB_FAILURE_VOICE_SESSIONS');
+        }
+        const nextTranscript = [...db.session.transcript];
+        if (payload.interrupted && nextTranscript.length > 0) {
+          const last = nextTranscript[nextTranscript.length - 1];
+          if (last.speaker === 'ai_voice') {
+            nextTranscript[nextTranscript.length - 1] = { ...last, interrupted: true };
+          }
+        }
+        nextTranscript.push(payload.customer_turn_entry, payload.ai_turn_entry);
+        db.session = {
+          ...db.session,
+          status: endSess ? 'completed' : payload.handoff_triggered ? 'handoff_queued' : 'active',
+          turn_count: db.session.turn_count + 1,
+          duration_seconds: durationSec,
+          transcript: nextTranscript,
+          ended_at: endSess ? (db.session.ended_at ?? new Date(nowMs).toISOString()) : db.session.ended_at,
+        };
+
+        // Step 5e: usage_records (operation_key deduplicated)
+        if (faults.failNextFinalizeStep === 'usage_records') {
+          faults.failNextFinalizeStep = null;
+          throw new Error('SIMULATED_DB_FAILURE_USAGE_RECORDS');
+        }
+        const usageOp = opBase ? `${opBase}:voice` : null;
+        if (!usageOp || !db.usageRecords.some((u) => u.operation_key === usageOp)) {
+          db.usageRecords.push({
+            tenant_id: body.p_tenant_id,
+            usage_type: 'voice_session_turn',
+            reference_id: body.p_voice_session_id,
+            operation_key: usageOp,
+          });
+        }
+
+        // Step 5f: Quota settlement inside SAME transaction
+        if (faults.failNextFinalizeStep === 'quota_settle') {
+          faults.failNextFinalizeStep = null;
+          throw new Error('SIMULATED_DB_FAILURE_QUOTA_SETTLE');
+        }
+        if (payload.ai_reservation_id) {
+          const ar = quotaReservations.get(payload.ai_reservation_id);
+          if (ar && ar.status === 'reserved') {
+            ar.status = 'settled';
+            ar.settled_amount = 1;
+          }
+        }
+        if (endSess && payload.voice_reservation_id) {
+          const vr = quotaReservations.get(payload.voice_reservation_id);
+          if (vr && vr.status === 'reserved') {
+            vr.status = 'settled';
+            vr.settled_amount = Number((durationSec / 60).toFixed(3));
+          }
+        }
+
+        // Step 5g: Complete idempotency record
+        const finalResponse = {
+          session_row: structuredClone(db.session),
+          created_ticket_id: createdTicketId,
+          ai_run_id: payload.ai_run_id,
+          ai_turn: payload.ai_turn_snapshot ?? null,
+          audio_output_base64_wav: payload.audio_output_base64_wav ?? null,
+          audio_mime_type: payload.audio_mime_type ?? 'audio/wav',
+        };
+        if (idemRow) {
+          idemRow.status = 'completed';
+          idemRow.stage = 'completed';
+          idemRow.irreversible_started = true;
+          idemRow.lease_token = null;
+          idemRow.lease_expires_at_ms = null;
+          idemRow.spoken_text = null;
+          idemRow.ai_result_json = null;
+          idemRow.tts_result_json = null;
+          idemRow.response_json = finalResponse;
+          idemRow.completed_at = new Date(nowMs).toISOString();
+        }
+        counters.finalizeCommits += 1;
+
+        // Fault 10: DB transaction committed cleanly, but HTTP response is lost in transit!
+        if (faults.failNextFinalizeStep === 'lost_http_response_after_commit') {
+          faults.failNextFinalizeStep = null;
+          throw new Error('SIMULATED_NETWORK_DROP_AFTER_COMMIT');
+        }
+
+        return new Response(
+          JSON.stringify([
+            {
+              result_json: {
+                idempotent_replay: false,
+                session: db.session,
+                created_ticket_id: createdTicketId,
+                response_json: finalResponse,
+              },
+            },
+          ]),
+          { status: 200 },
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg === 'SIMULATED_NETWORK_DROP_AFTER_COMMIT') {
+          // Transaction ALREADY committed — do NOT roll back!
+          throw err;
+        }
+        rollback();
+        return new Response(JSON.stringify({ code: 'XX000', message: msg }), { status: 500 });
+      }
+    }
+
     if (url.includes('/rest/v1/rpc/radmux_find_active_quota_reservation')) {
+      const active = Array.from(quotaReservations.values()).find(
+        (r) =>
+          r.tenant_id === body.p_tenant_id &&
+          r.metric === body.p_metric &&
+          r.resource_id === body.p_resource_id &&
+          r.status === 'reserved' &&
+          r.expires_at_ms > nowMs,
+      );
+      if (!active) return new Response('[]', { status: 200 });
       return new Response(
         JSON.stringify([
           {
             reservation_json: {
-              reservation_id: 'voice-res-turn-1',
-              reserved_amount: 1,
-              expires_at: new Date(Date.now() + 180_000).toISOString(),
+              reservation_id: active.id,
+              reserved_amount: active.reserved_amount,
+              expires_at: new Date(active.expires_at_ms).toISOString(),
             },
           },
         ]),
@@ -975,24 +1663,24 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
     }
 
     if (url.includes('/rest/v1/rpc/radmux_extend_tenant_quota')) {
-      extendCount += 1;
-      return new Response(
-        JSON.stringify([
-          { reservation_json: { reservation_id: 'voice-res-turn-1', reserved_amount: 1, idempotent_replay: false } },
-        ]),
-        { status: 200 },
-      );
-    }
-
-    if (url.includes('/rest/v1/rpc/radmux_reserve_tenant_quota')) {
-      aiRunCount += 1;
+      if (faults.failNextVoiceExtendQuota) {
+        faults.failNextVoiceExtendQuota = false;
+        return new Response(
+          JSON.stringify({ code: 'P0001', message: 'QUOTA_EXCEEDED:voice_minutes:5:5' }),
+          { status: 400 },
+        );
+      }
+      counters.extendCount += 1;
+      const existing = quotaReservations.get(body.p_reservation_id);
+      if (existing) {
+        existing.reserved_amount += Number(body.p_additional_amount ?? 0);
+      }
       return new Response(
         JSON.stringify([
           {
             reservation_json: {
-              reservation_id: `ai-res-${aiRunCount}`,
-              status: 'reserved',
-              reserved_amount: 1,
+              reservation_id: body.p_reservation_id,
+              reserved_amount: existing?.reserved_amount ?? 1,
               idempotent_replay: false,
             },
           },
@@ -1001,38 +1689,76 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
       );
     }
 
-    if (url.includes('/rest/v1/rpc/radmux_settle_tenant_quota')) {
+    if (url.includes('/rest/v1/rpc/radmux_reserve_tenant_quota')) {
+      if (body.p_metric === 'ai_runs' && faults.failNextAiReserveQuota) {
+        faults.failNextAiReserveQuota = false;
+        return new Response(
+          JSON.stringify({ code: 'P0001', message: 'QUOTA_EXCEEDED:ai_runs:10:10' }),
+          { status: 400 },
+        );
+      }
+      const existingByKey = Array.from(quotaReservations.values()).find(
+        (r) =>
+          r.tenant_id === body.p_tenant_id &&
+          r.metric === body.p_metric &&
+          r.idempotency_key === body.p_idempotency_key,
+      );
+      if (existingByKey) {
+        return new Response(
+          JSON.stringify([
+            {
+              reservation_json: {
+                reservation_id: existingByKey.id,
+                status: existingByKey.status,
+                reserved_amount: existingByKey.reserved_amount,
+                idempotent_replay: true,
+              },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      counters.aiQuotaReserveCount += 1;
+      const newId = `00000000-0000-4000-8000-${String(9200 + counters.aiQuotaReserveCount).padStart(12, '0')}`;
+      quotaReservations.set(newId, {
+        id: newId,
+        tenant_id: body.p_tenant_id,
+        metric: body.p_metric,
+        idempotency_key: body.p_idempotency_key,
+        resource_id: body.p_resource_id ?? null,
+        reserved_amount: Number(body.p_amount ?? 1),
+        settled_amount: null,
+        status: 'reserved',
+        expires_at_ms: nowMs + 300_000,
+      });
       return new Response(
-        JSON.stringify([{ reservation_json: { reservation_id: body.p_reservation_id, status: 'settled' } }]),
+        JSON.stringify([
+          {
+            reservation_json: {
+              reservation_id: newId,
+              status: 'reserved',
+              reserved_amount: Number(body.p_amount ?? 1),
+              idempotent_replay: false,
+            },
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+
+    if (url.includes('/rest/v1/rpc/radmux_release_tenant_quota')) {
+      const r = quotaReservations.get(body.p_reservation_id);
+      if (r && r.status === 'reserved') {
+        r.status = 'released';
+      }
+      return new Response(
+        JSON.stringify([{ reservation_json: { reservation_id: body.p_reservation_id, status: 'released' } }]),
         { status: 200 },
       );
     }
 
     if (url.includes('/rest/v1/voice_sessions?id=eq.') && (!init?.method || init.method === 'GET')) {
-      return new Response(JSON.stringify([sessionState]), { status: 200 });
-    }
-
-    if (url.includes('/rest/v1/voice_sessions?id=eq.') && init?.method === 'PATCH') {
-      sessionState = {
-        ...sessionState,
-        status: body.status,
-        turn_count: body.turn_count ?? sessionState.turn_count,
-        duration_seconds: body.duration_seconds ?? sessionState.duration_seconds,
-        transcript: body.transcript ?? sessionState.transcript,
-        grounded_citations: body.grounded_citations ?? sessionState.grounded_citations,
-        ended_at: body.ended_at ?? sessionState.ended_at,
-      };
-      return new Response(JSON.stringify([sessionState]), { status: 200 });
-    }
-
-    if (url.includes('/rest/v1/messages') && init?.method === 'POST') {
-      insertedMessages.push(body);
-      return new Response(JSON.stringify([body]), { status: 201 });
-    }
-
-    if (url.includes('/rest/v1/usage_records') && init?.method === 'POST') {
-      usageRecords.push(body);
-      return new Response(JSON.stringify([body]), { status: 201 });
+      return new Response(JSON.stringify([structuredClone(db.session)]), { status: 200 });
     }
 
     if (url.includes('/rest/v1/assistant_configurations')) {
@@ -1040,7 +1766,7 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
         JSON.stringify([
           {
             tenant_id: TENANT_A,
-            assistant_name: 'دستیار',
+            assistant_name: 'دستیار رادموکس',
             persona_instructions: 'پاسخ مستند',
             tone: 'formal_technical',
             primary_language: 'fa-IR',
@@ -1051,7 +1777,7 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
             strict_grounding_only: true,
             price_disclosure_guardrail: true,
             prompt_injection_shield: true,
-            auto_create_ticket_on_handoff: false,
+            auto_create_ticket_on_handoff: options?.autoCreateTicketOnHandoff ?? false,
             fallback_message: 'نیاز به بررسی کارشناس.',
             escalation_triggers: [],
             updated_at: startedAt,
@@ -1064,13 +1790,46 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
     return new Response('[]', { status: 200 });
   };
 
+  const simulatePrivacyDeletion = () => {
+    db.session.customer_name = 'مشتری حذف‌شده';
+    db.session.customer_phone = null as any;
+    db.session.transcript = [];
+    db.session.grounded_citations = [];
+    db.session.status = 'completed';
+    db.session.ended_at = new Date(nowMs).toISOString();
+    for (const k of Array.from(turnIdempotencyTable.keys())) {
+      if (k.startsWith(`${TENANT_A}:${sessionId}:`)) {
+        turnIdempotencyTable.delete(k);
+      }
+    }
+  };
+
+  return {
+    sessionId,
+    conversationId,
+    voiceResId,
+    db,
+    counters,
+    faults,
+    turnIdempotencyTable,
+    quotaReservations,
+    fetchImpl,
+    advanceClockMs: (ms: number) => {
+      nowMs += ms;
+    },
+    simulatePrivacyDeletion,
+  };
+}
+
+test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay, conflict 409, concurrent coalescing, lost-response endSession recovery, pre-commit abort & atomic persistence', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
   const repo = new SupabaseV1DomainRepository({
     overrideEnv: {
       SUPABASE_URL: 'https://mock.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'svc-key',
       SUPABASE_PUBLISHABLE_KEY: 'pub-key',
     },
-    fetchImpl,
+    fetchImpl: h.fetchImpl,
   });
 
   const caller = makeCaller(TENANT_A);
@@ -1078,23 +1837,23 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
   // 1. Pre-commit failure (empty input) aborts lease cleanly with zero quota/AI/message side effects
   await assert.rejects(
     () =>
-      repo.processVoiceTurn(caller, sessionId, {
+      repo.processVoiceTurn(caller, h.sessionId, {
         spokenText: '   ',
         idempotencyKey: 'supa-turn-retryable-1',
       }),
     (err: any) => err?.statusCode === 400 && err?.errorCode === 'EMPTY_VOICE_INPUT',
   );
-  assert.equal(abortCount, 1, 'Pre-commit failure must abort the in_progress turn idempotency lease');
-  assert.equal(extendCount, 0, 'Pre-commit failure must consume zero voice quota');
-  assert.equal(insertedMessages.length, 0, 'Pre-commit failure must insert zero messages');
+  assert.equal(h.counters.abortCount, 1, 'Pre-commit failure must abort the in_progress turn idempotency lease');
+  assert.equal(h.counters.extendCount, 0, 'Pre-commit failure must consume zero voice quota');
+  assert.equal(h.db.messages.length, 0, 'Pre-commit failure must insert zero messages');
 
-  // 2. Retrying with the SAME key and valid payload now succeeds, persists customer + AI messages, and commits
+  // 2. Retrying with the SAME key and valid payload now succeeds, persists customer + AI messages atomically, and commits
   const [t1, t2] = await Promise.all([
-    repo.processVoiceTurn(caller, sessionId, {
+    repo.processVoiceTurn(caller, h.sessionId, {
       spokenText: 'سلام، درباره مشخصات کشنده توضیح دهید',
       idempotencyKey: 'supa-turn-retryable-1',
     }),
-    repo.processVoiceTurn(caller, sessionId, {
+    repo.processVoiceTurn(caller, h.sessionId, {
       spokenText: 'سلام، درباره مشخصات کشنده توضیح دهید',
       idempotencyKey: 'supa-turn-retryable-1',
     }),
@@ -1102,27 +1861,35 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
   assert.equal(t2.session.turnCount, 1);
   assert.equal(t1.session.turnCount, 1);
   assert.equal(t2.aiTurn?.responseText, t1.aiTurn?.responseText);
-  assert.equal(extendCount, 1, 'Concurrent identical voice turn must extend quota once');
-  assert.equal(aiRunCount, 1, 'Concurrent identical voice turn must execute AI once');
-  assert.equal(usageRecords.length, 1, 'Usage record must be written once');
-  const customerMsgs = insertedMessages.filter((m) => m.sender_type === 'customer');
-  assert.equal(customerMsgs.length, 1, 'Customer spoken message must be persisted once in canonical conversation');
+  assert.equal(h.counters.extendCount, 1, 'Concurrent identical voice turn must extend quota once');
+  assert.equal(h.db.aiRuns.length, 1, 'Concurrent identical voice turn must persist AI run once');
+  assert.equal(h.db.usageRecords.length, 1, 'Usage record must be written once');
+  assert.equal(
+    h.db.messages.filter((m) => m.sender_type === 'customer').length,
+    1,
+    'Customer spoken message must be persisted once in canonical conversation',
+  );
+  assert.equal(
+    h.db.messages.filter((m) => m.sender_type === 'ai_assistant').length,
+    1,
+    'Assistant message must be persisted once in canonical conversation',
+  );
 
   // 3. Sequential identical replay -> zero extra quota, zero extra AI runs, zero extra messages
-  const t3 = await repo.processVoiceTurn(caller, sessionId, {
+  const t3 = await repo.processVoiceTurn(caller, h.sessionId, {
     spokenText: 'سلام، درباره مشخصات کشنده توضیح دهید',
     idempotencyKey: 'supa-turn-retryable-1',
   });
   assert.equal(t3.session.turnCount, 1);
-  assert.equal(extendCount, 1);
-  assert.equal(aiRunCount, 1);
-  assert.equal(usageRecords.length, 1);
-  assert.equal(insertedMessages.filter((m) => m.sender_type === 'customer').length, 1);
+  assert.equal(h.counters.extendCount, 1);
+  assert.equal(h.db.aiRuns.length, 1);
+  assert.equal(h.db.usageRecords.length, 1);
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'customer').length, 1);
 
   // 4. Same key + different spokenText -> 409 IDEMPOTENCY_CONFLICT
   await assert.rejects(
     () =>
-      repo.processVoiceTurn(caller, sessionId, {
+      repo.processVoiceTurn(caller, h.sessionId, {
         spokenText: 'سوال کاملاً متفاوت',
         idempotencyKey: 'supa-turn-retryable-1',
       }),
@@ -1130,9 +1897,7 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
   );
 
   // 5. Lost-response recovery on an endSession: true spoken turn:
-  //    First call commits and marks session completed; identical retry recovers committed result;
-  //    a NEW key on the completed session fails closed with 409 VOICE_SESSION_ALREADY_COMPLETED.
-  const endTurn1 = await repo.processVoiceTurn(caller, sessionId, {
+  const endTurn1 = await repo.processVoiceTurn(caller, h.sessionId, {
     spokenText: 'ممنون، مکالمه تمام است',
     endSession: true,
     idempotencyKey: 'supa-turn-end-1',
@@ -1140,23 +1905,937 @@ test('P1-04.2 SupabaseV1DomainRepository durable voice-turn idempotency: replay,
   assert.equal(endTurn1.session.status, 'completed');
   assert.equal(endTurn1.session.turnCount, 2);
 
-  const endTurnReplay = await repo.processVoiceTurn(caller, sessionId, {
+  const endTurnReplay = await repo.processVoiceTurn(caller, h.sessionId, {
     spokenText: 'ممنون، مکالمه تمام است',
     endSession: true,
     idempotencyKey: 'supa-turn-end-1',
   });
   assert.equal(endTurnReplay.session.status, 'completed');
   assert.equal(endTurnReplay.session.turnCount, 2);
-  assert.equal(usageRecords.length, 2, 'Replay of endSession turn must NOT duplicate usage_records');
+  assert.equal(h.db.usageRecords.length, 2, 'Replay of endSession turn must NOT duplicate usage_records');
 
   await assert.rejects(
     () =>
-      repo.processVoiceTurn(caller, sessionId, {
+      repo.processVoiceTurn(caller, h.sessionId, {
         spokenText: 'نوبت جدید پس از اتمام',
         idempotencyKey: 'supa-turn-after-end-2',
       }),
     (err: any) => err?.statusCode === 409 && err?.errorCode === 'VOICE_SESSION_ALREADY_COMPLETED',
   );
+});
+
+// ============================================================================
+// Post-CI Green Final Hardening — All 17 Fault-Injection & Crash-Recovery Tests
+// ============================================================================
+
+const SUPA_TEST_ENV = {
+  SUPABASE_URL: 'https://mock.supabase.co',
+  SUPABASE_SERVICE_ROLE_KEY: 'svc-key',
+  SUPABASE_PUBLISHABLE_KEY: 'pub-key',
+};
+
+test('FI-01 & FI-02 Pre-commit failures (400 empty, 503 transcription unavailable, 402 quota exceeded) abort cleanly with ZERO side effects and allow safe retry on same key', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let transcribeAvailable = false;
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    transcribeAdapter: async () => (transcribeAvailable ? 'شرایط گارانتی خودرو چیست؟' : null),
+  });
+  const caller = makeCaller(TENANT_A);
+
+  // Case 1a: 400 EMPTY_VOICE_INPUT
+  await assert.rejects(
+    () => repo.processVoiceTurn(caller, h.sessionId, { spokenText: '', idempotencyKey: 'fi-pre-1' }),
+    (e: any) => e?.statusCode === 400 && e?.errorCode === 'EMPTY_VOICE_INPUT',
+  );
+  // Case 1b: 503 VOICE_TRANSCRIPTION_UNAVAILABLE
+  await assert.rejects(
+    () =>
+      repo.processVoiceTurn(caller, h.sessionId, {
+        audioBase64: 'UklGRg==',
+        audioMimeType: 'audio/wav',
+        idempotencyKey: 'fi-pre-1',
+      }),
+    (e: any) => e?.statusCode === 503 && e?.errorCode === 'VOICE_TRANSCRIPTION_UNAVAILABLE',
+  );
+  // Case 2a: 402 QUOTA_EXCEEDED on voice_minutes extend (before AI execution)
+  transcribeAvailable = true;
+  h.faults.failNextVoiceExtendQuota = true;
+  await assert.rejects(
+    () =>
+      repo.processVoiceTurn(caller, h.sessionId, {
+        audioBase64: 'UklGRg==',
+        audioMimeType: 'audio/wav',
+        idempotencyKey: 'fi-pre-1',
+      }),
+    (e: any) => e?.statusCode === 402 && e?.errorCode === 'QUOTA_EXCEEDED',
+  );
+  // Case 2b: 402 QUOTA_EXCEEDED on ai_runs reserve (before AI execution)
+  h.faults.failNextAiReserveQuota = true;
+  await assert.rejects(
+    () =>
+      repo.processVoiceTurn(caller, h.sessionId, {
+        audioBase64: 'UklGRg==',
+        audioMimeType: 'audio/wav',
+        idempotencyKey: 'fi-pre-1',
+      }),
+    (e: any) => e?.statusCode === 402 && e?.errorCode === 'QUOTA_EXCEEDED',
+  );
+
+  assert.equal(h.counters.abortCount, 4, 'All 4 pre-commit failures must cleanly abort validating lease');
+  assert.equal(h.turnIdempotencyTable.size, 0, 'No poisoned idempotency row remains after pre-commit failure');
+  assert.equal(h.db.messages.length, 0);
+  assert.equal(h.db.aiRuns.length, 0);
+  assert.equal(h.db.usageRecords.length, 0);
+  assert.equal(h.db.session.turn_count, 0);
+
+  // Retry with SAME key now succeeds cleanly
+  const ok = await repo.processVoiceTurn(caller, h.sessionId, {
+    audioBase64: 'UklGRg==',
+    audioMimeType: 'audio/wav',
+    idempotencyKey: 'fi-pre-1',
+  });
+  assert.equal(ok.session.turnCount, 1);
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'customer').length, 1);
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'ai_assistant').length, 1);
+  assert.equal(h.db.aiRuns.length, 1);
+  assert.equal(h.db.usageRecords.length, 1);
+});
+
+test('FI-03 Failure during AI orchestration NEVER aborts row, transitions to needs_reconciliation, writes ZERO DB side effects, and blocks silent duplicate model execution on retry', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let aiInvocations = 0;
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceAiOrchestrator: async () => {
+      aiInvocations += 1;
+      throw new Error('GEMINI_UPSTREAM_504_UNCERTAIN');
+    },
+  });
+  const caller = makeCaller(TENANT_A);
+
+  await assert.rejects(
+    () =>
+      repo.processVoiceTurn(caller, h.sessionId, {
+        spokenText: 'قیمت کامیون چقدر است؟',
+        idempotencyKey: 'fi-ai-fail-3',
+      }),
+    /GEMINI_UPSTREAM_504_UNCERTAIN/,
+  );
+
+  const row = h.turnIdempotencyTable.get(`${TENANT_A}:${h.sessionId}:fi-ai-fail-3`);
+  assert.ok(row, 'Idempotency row MUST NOT be deleted after ai_executing started');
+  assert.equal(row?.status, 'needs_reconciliation');
+  assert.equal(row?.stage, 'needs_reconciliation');
+  assert.equal(row?.irreversible_started, true);
+  assert.equal(h.counters.abortCount, 0, 'Unsafe abort MUST NOT be called after ai_executing');
+  assert.equal(h.db.messages.length, 0);
+  assert.equal(h.db.aiRuns.length, 0);
+  assert.equal(h.db.usageRecords.length, 0);
+  assert.equal(h.db.session.turn_count, 0);
+
+  // Next retry fails closed with 409 VOICE_TURN_NEEDS_RECONCILIATION — zero duplicate AI call!
+  await assert.rejects(
+    () =>
+      repo.processVoiceTurn(caller, h.sessionId, {
+        spokenText: 'قیمت کامیون چقدر است؟',
+        idempotencyKey: 'fi-ai-fail-3',
+      }),
+    (e: any) => e?.statusCode === 409 && e?.errorCode === 'VOICE_TURN_NEEDS_RECONCILIATION',
+  );
+  assert.equal(aiInvocations, 1, 'Retry MUST NOT silently fire a duplicate external AI call');
+});
+
+test('FI-04 Failure during TTS synthesis preserves durable ai_completed checkpoint; retry SKIPS AI (aiCalls=1), retries ONLY TTS, and commits atomically with exact counts=1', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let aiCalls = 0;
+  let ttsCalls = 0;
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceAiOrchestrator: async (input) => {
+      aiCalls += 1;
+      return {
+        aiRun: {
+          id: 'placeholder',
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          queryText: input.queryText,
+          normalizedQuery: input.queryText,
+          modelUsed: 'gemini-2.5-flash',
+          providerMode: 'gemini_live_api',
+          confidence: 0.91,
+          retrievalSimilarityScore: 0.91,
+          groundingStatus: 'grounded',
+          executedTools: ['search_knowledge'],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          responseText: 'پاسخ مستند درباره گارانتی',
+          citations: [],
+          createdTicketId: null,
+          latencyMs: 42,
+          inputTokens: 120,
+          outputTokens: 60,
+          providerError: null,
+          createdAt: new Date().toISOString(),
+        },
+        responseText: 'پاسخ مستند درباره گارانتی',
+        confidence: 0.91,
+        retrievalSimilarityScore: 0.91,
+        groundingStatus: 'grounded',
+        executedTools: ['search_knowledge'],
+        abstained: false,
+        handoffTriggered: false,
+        handoffReason: null,
+        promptInjectionDetected: false,
+        citations: [],
+        providerMode: 'gemini_live_api',
+        providerError: null,
+        trace: [],
+      };
+    },
+    ttsAdapter: async () => {
+      ttsCalls += 1;
+      if (ttsCalls === 1) throw new Error('TTS_UPSTREAM_503');
+      return { audioBase64Wav: 'UklGRkFB', audioMimeType: 'audio/wav', synthesizedBy: 'gemini_tts' };
+    },
+  });
+  const caller = makeCaller(TENANT_A);
+
+  await assert.rejects(
+    () =>
+      repo.processVoiceTurn(caller, h.sessionId, {
+        spokenText: 'گارانتی چقدر است؟',
+        idempotencyKey: 'fi-tts-fail-4',
+      }),
+    /TTS_UPSTREAM_503/,
+  );
+
+  // Verify zero DB writes occurred and ai_completed checkpoint survived
+  const rowAfterTtsFail = h.turnIdempotencyTable.get(`${TENANT_A}:${h.sessionId}:fi-tts-fail-4`);
+  assert.equal(rowAfterTtsFail?.stage, 'ai_completed');
+  assert.equal(rowAfterTtsFail?.irreversible_started, true);
+  assert.ok(rowAfterTtsFail?.ai_result_json, 'Durable ai_result_json must be preserved');
+  assert.equal(h.counters.abortCount, 0);
+  assert.equal(h.db.messages.length, 0);
+  assert.equal(h.db.aiRuns.length, 0);
+  assert.equal(h.db.usageRecords.length, 0);
+  assert.equal(h.db.session.turn_count, 0);
+
+  // Retry resumes from ai_completed checkpoint -> skips AI, runs TTS #2, commits atomically!
+  const recovered = await repo.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'گارانتی چقدر است؟',
+    idempotencyKey: 'fi-tts-fail-4',
+  });
+  assert.equal(aiCalls, 1, 'Recovery from ai_completed MUST NOT re-execute external AI model');
+  assert.equal(ttsCalls, 2);
+  assert.equal(recovered.session.turnCount, 1);
+  assert.equal(recovered.session.audioOutputBase64Wav, 'UklGRkFB');
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'customer').length, 1);
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'ai_assistant').length, 1);
+  assert.equal(h.db.aiRuns.length, 1);
+  assert.equal(h.db.usageRecords.length, 1);
+  assert.equal(h.turnIdempotencyTable.get(`${TENANT_A}:${h.sessionId}:fi-tts-fail-4`)?.status, 'completed');
+});
+
+test('FI-05, FI-06, FI-07, FI-08, FI-09 Failures inside atomic DB finalization (messages, handoff ticket, voice_sessions, usage_records, quota settle) roll back ALL DB writes; retry skips AI & TTS and commits once', async () => {
+  const failureSteps: Array<'messages' | 'handoff_ticket' | 'voice_sessions' | 'usage_records' | 'quota_settle'> = [
+    'messages',
+    'handoff_ticket',
+    'voice_sessions',
+    'usage_records',
+    'quota_settle',
+  ];
+
+  for (const step of failureSteps) {
+    const h = createStatefulVoiceTurnAtomicHarness({ autoCreateTicketOnHandoff: true });
+    let aiCalls = 0;
+    let ttsCalls = 0;
+    const repo = new SupabaseV1DomainRepository({
+      overrideEnv: SUPA_TEST_ENV,
+      fetchImpl: h.fetchImpl,
+      voiceAiOrchestrator: async (input) => {
+        aiCalls += 1;
+        return {
+          aiRun: {
+            id: 'placeholder',
+            tenantId: input.tenantId,
+            conversationId: input.conversationId,
+            queryText: input.queryText,
+            normalizedQuery: input.queryText,
+            modelUsed: 'deterministic-fallback',
+            providerMode: 'policy_guardrail',
+            confidence: null,
+            retrievalSimilarityScore: 0,
+            groundingStatus: 'abstained',
+            executedTools: ['request_human_handoff', 'create_support_ticket'],
+            abstained: true,
+            handoffTriggered: true,
+            handoffReason: 'درخواست مستقیم کارشناس انسانی',
+            promptInjectionDetected: false,
+            responseText: 'درخواست شما به کارشناس ارجاع شد.',
+            citations: [],
+            createdTicketId: null,
+            latencyMs: 12,
+            inputTokens: 0,
+            outputTokens: 0,
+            providerError: null,
+            createdAt: new Date().toISOString(),
+          },
+          responseText: 'درخواست شما به کارشناس ارجاع شد.',
+          confidence: null,
+          retrievalSimilarityScore: 0,
+          groundingStatus: 'abstained',
+          executedTools: ['request_human_handoff', 'create_support_ticket'],
+          abstained: true,
+          handoffTriggered: true,
+          handoffReason: 'درخواست مستقیم کارشناس انسانی',
+          promptInjectionDetected: false,
+          citations: [],
+          providerMode: 'policy_guardrail',
+          providerError: null,
+          trace: [],
+        };
+      },
+      ttsAdapter: async () => {
+        ttsCalls += 1;
+        return { audioBase64Wav: 'UklGRlRU', audioMimeType: 'audio/wav', synthesizedBy: 'local_acoustic_wav' };
+      },
+    });
+    const caller = makeCaller(TENANT_A);
+
+    h.faults.failNextFinalizeStep = step;
+    await assert.rejects(
+      () =>
+        repo.processVoiceTurn(caller, h.sessionId, {
+          spokenText: 'لطفاً به کارشناس وصل کنید',
+          endSession: step === 'quota_settle',
+          idempotencyKey: `fi-atomic-${step}`,
+        }),
+      (err: unknown) =>
+        typeof err === 'object' &&
+        err !== null &&
+        (err as { statusCode?: number }).statusCode === 502 &&
+        (err as { errorCode?: string }).errorCode === 'SUPABASE_REST_ERROR',
+    );
+
+    // Atomic rollback proof: ZERO partial writes anywhere in DB!
+    assert.equal(h.db.messages.length, 0, `[${step}] rollback must leave 0 messages`);
+    assert.equal(h.db.aiRuns.length, 0, `[${step}] rollback must leave 0 ai_runs`);
+    assert.equal(h.db.tickets.length, 0, `[${step}] rollback must leave 0 tickets`);
+    assert.equal(h.db.humanHandoffs.length, 0, `[${step}] rollback must leave 0 human_handoffs`);
+    assert.equal(h.db.notifications.length, 0, `[${step}] rollback must leave 0 notifications`);
+    assert.equal(h.db.usageRecords.length, 0, `[${step}] rollback must leave 0 usage_records`);
+    assert.equal(h.db.session.turn_count, 0, `[${step}] rollback must leave turn_count=0`);
+    assert.equal(h.db.session.transcript.length, 0, `[${step}] rollback must leave empty transcript`);
+    assert.equal(h.counters.abortCount, 0, `[${step}] post-side-effect failure must NOT abort row`);
+    assert.equal(
+      h.turnIdempotencyTable.get(`${TENANT_A}:${h.sessionId}:fi-atomic-${step}`)?.stage,
+      'tts_completed',
+      `[${step}] durable tts_completed checkpoint must be preserved`,
+    );
+
+    // Retry skips BOTH AI and TTS and commits all DB side effects atomically ONCE
+    const res = await repo.processVoiceTurn(caller, h.sessionId, {
+      spokenText: 'لطفاً به کارشناس وصل کنید',
+      endSession: step === 'quota_settle',
+      idempotencyKey: `fi-atomic-${step}`,
+    });
+    assert.equal(aiCalls, 1, `[${step}] retry must reuse ai_completed checkpoint (aiCalls=1)`);
+    assert.equal(ttsCalls, 1, `[${step}] retry must reuse tts_completed checkpoint (ttsCalls=1)`);
+    assert.equal(res.session.turnCount, 1);
+    assert.equal(h.db.messages.filter((m) => m.sender_type === 'customer').length, 1);
+    assert.equal(h.db.messages.filter((m) => m.sender_type === 'ai_assistant').length, 1);
+    assert.equal(h.db.aiRuns.length, 1);
+    assert.equal(h.db.tickets.length, 1);
+    assert.equal(h.db.humanHandoffs.length, 1);
+    assert.equal(h.db.notifications.length, 1);
+    assert.equal(h.db.usageRecords.length, 1);
+    assert.equal(h.db.session.transcript.length, 2);
+    if (step === 'quota_settle') {
+      assert.equal(h.quotaReservations.get(h.voiceResId)?.status, 'settled');
+    }
+  }
+});
+
+test('FI-10 Failure AFTER finalization commits in DB (lost HTTP response): catch block does NOT corrupt completed row; next retry replays exact committed response with ZERO extra calls', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let aiCalls = 0;
+  let ttsCalls = 0;
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceAiOrchestrator: async (input) => {
+      aiCalls += 1;
+      return {
+        aiRun: {
+          id: 'placeholder',
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          queryText: input.queryText,
+          normalizedQuery: input.queryText,
+          modelUsed: 'deterministic-fallback',
+          providerMode: 'deterministic_fallback',
+          confidence: null,
+          retrievalSimilarityScore: 0.7,
+          groundingStatus: 'grounded',
+          executedTools: ['search_knowledge'],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          responseText: 'پاسخ ثبت‌شده در دیتابیس',
+          citations: [],
+          createdTicketId: null,
+          latencyMs: 5,
+          inputTokens: 0,
+          outputTokens: 0,
+          providerError: null,
+          createdAt: new Date().toISOString(),
+        },
+        responseText: 'پاسخ ثبت‌شده در دیتابیس',
+        confidence: null,
+        retrievalSimilarityScore: 0.7,
+        groundingStatus: 'grounded',
+        executedTools: ['search_knowledge'],
+        abstained: false,
+        handoffTriggered: false,
+        handoffReason: null,
+        promptInjectionDetected: false,
+        citations: [],
+        providerMode: 'deterministic_fallback',
+        providerError: null,
+        trace: [],
+      };
+    },
+    ttsAdapter: async () => {
+      ttsCalls += 1;
+      return { audioBase64Wav: 'UklGRk9L', audioMimeType: 'audio/wav', synthesizedBy: 'local_acoustic_wav' };
+    },
+  });
+  const caller = makeCaller(TENANT_A);
+
+  h.faults.failNextFinalizeStep = 'lost_http_response_after_commit';
+  await assert.rejects(
+    () =>
+      repo.processVoiceTurn(caller, h.sessionId, {
+        spokenText: 'وضعیت ارسال قطعات؟',
+        idempotencyKey: 'fi-lost-resp-10',
+      }),
+    /SIMULATED_NETWORK_DROP_AFTER_COMMIT/,
+  );
+
+  // DB already committed cleanly!
+  assert.equal(h.turnIdempotencyTable.get(`${TENANT_A}:${h.sessionId}:fi-lost-resp-10`)?.status, 'completed');
+  assert.equal(h.db.session.turn_count, 1);
+
+  // Retry recovers exact committed result with zero extra AI/TTS/finalize calls
+  const replay = await repo.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'وضعیت ارسال قطعات؟',
+    idempotencyKey: 'fi-lost-resp-10',
+  });
+  assert.equal(replay.session.turnCount, 1);
+  assert.equal(replay.aiTurn?.responseText, 'پاسخ ثبت‌شده در دیتابیس');
+  assert.equal(replay.session.audioOutputBase64Wav, 'UklGRk9L');
+  assert.equal(aiCalls, 1);
+  assert.equal(ttsCalls, 1);
+  assert.equal(h.counters.finalizeCommits, 1);
+  assert.equal(h.db.messages.length, 2);
+  assert.equal(h.db.usageRecords.length, 1);
+});
+
+test('FI-11 & FI-12 Worker crash after AI succeeds + stale worker lease expiry fencing (old worker rejected with 409 VOICE_TURN_LEASE_LOST while recovering worker resumes from ai_completed without re-running AI)', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let aiCalls = 0;
+  let ttsCalls = 0;
+
+  let releaseStaleWorker!: () => void;
+  const staleWorkerPaused = new Promise<void>((r) => {
+    releaseStaleWorker = r;
+  });
+  let worker1EnteredTts!: () => void;
+  const worker1ReachedTts = new Promise<void>((r) => {
+    worker1EnteredTts = r;
+  });
+
+  const makeWorkerRepo = (pauseOnTts: boolean) =>
+    new SupabaseV1DomainRepository({
+      overrideEnv: SUPA_TEST_ENV,
+      fetchImpl: h.fetchImpl,
+      voiceTurnLeaseSeconds: 30,
+      voiceAiOrchestrator: async (input) => {
+        aiCalls += 1;
+        return {
+          aiRun: {
+            id: 'placeholder',
+            tenantId: input.tenantId,
+            conversationId: input.conversationId,
+            queryText: input.queryText,
+            normalizedQuery: input.queryText,
+            modelUsed: 'gemini-2.5-flash',
+            providerMode: 'gemini_live_api',
+            confidence: 0.88,
+            retrievalSimilarityScore: 0.88,
+            groundingStatus: 'grounded',
+            executedTools: ['search_knowledge'],
+            abstained: false,
+            handoffTriggered: false,
+            handoffReason: null,
+            promptInjectionDetected: false,
+            responseText: 'پاسخ بازیابی‌شده از چک‌پوینت',
+            citations: [],
+            createdTicketId: null,
+            latencyMs: 10,
+            inputTokens: 50,
+            outputTokens: 30,
+            providerError: null,
+            createdAt: new Date().toISOString(),
+          },
+          responseText: 'پاسخ بازیابی‌شده از چک‌پوینت',
+          confidence: 0.88,
+          retrievalSimilarityScore: 0.88,
+          groundingStatus: 'grounded',
+          executedTools: ['search_knowledge'],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          citations: [],
+          providerMode: 'gemini_live_api',
+          providerError: null,
+          trace: [],
+        };
+      },
+      ttsAdapter: async () => {
+        ttsCalls += 1;
+        if (pauseOnTts) {
+          worker1EnteredTts();
+          await staleWorkerPaused;
+        }
+        return { audioBase64Wav: 'UklGRlJF', audioMimeType: 'audio/wav', synthesizedBy: 'gemini_tts' };
+      },
+    });
+
+  const caller = makeCaller(TENANT_A);
+  const worker1 = makeWorkerRepo(true);
+  const worker2 = makeWorkerRepo(false);
+
+  // Worker 1 executes AI, checkpoints ai_completed, then stalls inside TTS!
+  const w1Promise = worker1.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'سوال تست انقضای اجاره',
+    idempotencyKey: 'fi-stale-lease-11-12',
+  });
+  await worker1ReachedTts;
+
+  // Advance DB clock past Worker 1's 30s lease
+  h.advanceClockMs(35_000);
+
+  // Worker 2 (separate instance) recovers stale lease at ai_completed -> skips AI, finishes TTS & commits!
+  const w2Result = await worker2.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'سوال تست انقضای اجاره',
+    idempotencyKey: 'fi-stale-lease-11-12',
+  });
+  assert.equal(aiCalls, 1, 'Recovering Worker 2 must reuse ai_completed checkpoint without re-calling AI');
+  assert.equal(w2Result.session.turnCount, 1);
+
+  // Now stale Worker 1 wakes up and tries to checkpoint/finalize with old lease_token -> fenced with 409!
+  releaseStaleWorker();
+  await assert.rejects(
+    () => w1Promise,
+    (e: any) => e?.statusCode === 409 && e?.errorCode === 'VOICE_TURN_LEASE_LOST',
+  );
+
+  // Final DB invariants strictly preserved (exact counts = 1)
+  assert.equal(h.db.session.turn_count, 1);
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'customer').length, 1);
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'ai_assistant').length, 1);
+  assert.equal(h.db.aiRuns.length, 1);
+  assert.equal(h.db.usageRecords.length, 1);
+  assert.equal(h.counters.finalizeCommits, 1);
+  assert.equal(ttsCalls, 2);
+});
+
+test('FI-13 Worker crash mid-AI (stage=ai_executing) and lease expiry transitions row to needs_reconciliation instead of silently firing duplicate model call', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let aiCalls = 0;
+
+  // Seed a crashed worker stuck in ai_executing with an expired lease
+  let workerCrashed!: () => void;
+  const reachedAi = new Promise<void>((r) => {
+    workerCrashed = r;
+  });
+
+  const worker1 = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceTurnLeaseSeconds: 30,
+    voiceAiOrchestrator: async () => {
+      aiCalls += 1;
+      workerCrashed();
+      // Simulate worker process dying silently (never resolves)
+      return new Promise(() => {});
+    },
+  });
+
+  const worker2 = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceTurnLeaseSeconds: 30,
+    voiceAiOrchestrator: async () => {
+      aiCalls += 1;
+      throw new Error('SHOULD_NEVER_RE_RUN_AI');
+    },
+  });
+
+  const caller = makeCaller(TENANT_A);
+  // Launch worker 1 (intentionally unawaited since process crashed mid-call)
+  void worker1.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'پرسش میانی کرش‌شده',
+    idempotencyKey: 'fi-crash-mid-ai-13',
+  });
+  await reachedAi;
+
+  // Lease expires
+  h.advanceClockMs(35_000);
+
+  // Worker 2 attempts retry -> PostgreSQL detects expired ai_executing and fails closed to needs_reconciliation
+  await assert.rejects(
+    () =>
+      worker2.processVoiceTurn(caller, h.sessionId, {
+        spokenText: 'پرسش میانی کرش‌شده',
+        idempotencyKey: 'fi-crash-mid-ai-13',
+      }),
+    (e: any) => e?.statusCode === 409 && e?.errorCode === 'VOICE_TURN_NEEDS_RECONCILIATION',
+  );
+  assert.equal(aiCalls, 1, 'Worker 2 MUST NOT silently fire a duplicate AI call after mid-AI crash');
+  assert.equal(h.db.messages.length, 0);
+  assert.equal(h.db.session.turn_count, 0);
+});
+
+test('FI-14 Multi-instance concurrent duplicate with SAME key returns 409 VOICE_TURN_IN_PROGRESS while active, then exact replay once Instance A commits', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let aiCalls = 0;
+  let releaseInstanceA!: () => void;
+  const holdInstanceA = new Promise<void>((r) => {
+    releaseInstanceA = r;
+  });
+  let instanceAStarted!: () => void;
+  const instanceAReachedAi = new Promise<void>((r) => {
+    instanceAStarted = r;
+  });
+
+  const instanceA = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceTurnInProgressPollAttempts: 2,
+    voiceTurnInProgressPollDelayMs: 5,
+    voiceAiOrchestrator: async (input) => {
+      aiCalls += 1;
+      instanceAStarted();
+      await holdInstanceA;
+      return {
+        aiRun: {
+          id: 'placeholder',
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          queryText: input.queryText,
+          normalizedQuery: input.queryText,
+          modelUsed: 'deterministic-fallback',
+          providerMode: 'deterministic_fallback',
+          confidence: null,
+          retrievalSimilarityScore: 0.8,
+          groundingStatus: 'grounded',
+          executedTools: ['search_knowledge'],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          responseText: 'پاسخ چندنمونه‌ای هماهنگ',
+          citations: [],
+          createdTicketId: null,
+          latencyMs: 10,
+          inputTokens: 0,
+          outputTokens: 0,
+          providerError: null,
+          createdAt: new Date().toISOString(),
+        },
+        responseText: 'پاسخ چندنمونه‌ای هماهنگ',
+        confidence: null,
+        retrievalSimilarityScore: 0.8,
+        groundingStatus: 'grounded',
+        executedTools: ['search_knowledge'],
+        abstained: false,
+        handoffTriggered: false,
+        handoffReason: null,
+        promptInjectionDetected: false,
+        citations: [],
+        providerMode: 'deterministic_fallback',
+        providerError: null,
+        trace: [],
+      };
+    },
+  });
+
+  // Separate repository instance = separate serverless instance (does NOT share voiceTurnInFlight!)
+  const instanceB = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceTurnInProgressPollAttempts: 2,
+    voiceTurnInProgressPollDelayMs: 5,
+  });
+
+  const caller = makeCaller(TENANT_A);
+  const pA = instanceA.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'پرسش هم‌زمان دو نمونه',
+    idempotencyKey: 'fi-multi-inst-14',
+  });
+  await instanceAReachedAi;
+
+  // Instance B polls briefly, then returns 409 VOICE_TURN_IN_PROGRESS
+  await assert.rejects(
+    () =>
+      instanceB.processVoiceTurn(caller, h.sessionId, {
+        spokenText: 'پرسش هم‌زمان دو نمونه',
+        idempotencyKey: 'fi-multi-inst-14',
+      }),
+    (e: any) => e?.statusCode === 409 && e?.errorCode === 'VOICE_TURN_IN_PROGRESS',
+  );
+
+  releaseInstanceA();
+  const resA = await pA;
+  assert.equal(resA.session.turnCount, 1);
+
+  // Once Instance A commits, Instance B retries and gets exact replay
+  const resB = await instanceB.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'پرسش هم‌زمان دو نمونه',
+    idempotencyKey: 'fi-multi-inst-14',
+  });
+  assert.equal(resB.session.turnCount, 1);
+  assert.equal(resB.aiTurn?.responseText, resA.aiTurn?.responseText);
+  assert.equal(aiCalls, 1);
+  assert.equal(h.db.messages.length, 2);
+  assert.equal(h.db.usageRecords.length, 1);
+});
+
+test('FI-15 Concurrent turns with TWO DIFFERENT keys on the SAME voice session serialize cleanly at finalization with ZERO transcript or turnCount overwrites', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  const makeInstance = () =>
+    new SupabaseV1DomainRepository({
+      overrideEnv: SUPA_TEST_ENV,
+      fetchImpl: h.fetchImpl,
+      ttsAdapter: async () => ({
+        audioBase64Wav: 'UklGRjE1',
+        audioMimeType: 'audio/wav',
+        synthesizedBy: 'local_acoustic_wav',
+      }),
+    });
+
+  const inst1 = makeInstance();
+  const inst2 = makeInstance();
+  const caller = makeCaller(TENANT_A);
+
+  // Both instances start concurrently against turn_count=0 with two distinct keys
+  const [r1, r2] = await Promise.all([
+    inst1.processVoiceTurn(caller, h.sessionId, {
+      spokenText: 'پرسش اول هم‌زمان',
+      idempotencyKey: 'fi-same-sess-key-A',
+    }),
+    inst2.processVoiceTurn(caller, h.sessionId, {
+      spokenText: 'پرسش دوم هم‌زمان',
+      idempotencyKey: 'fi-same-sess-key-B',
+    }),
+  ]);
+
+  assert.ok(r1.session.turnCount >= 1 && r2.session.turnCount >= 1);
+  assert.equal(h.db.session.turn_count, 2, 'Both distinct turns MUST increment turn_count to 2');
+  assert.equal(h.db.session.transcript.length, 4, 'Both customer+AI turn pairs (4 entries) must survive in transcript');
+  assert.ok(h.db.session.transcript.some((e) => e.text === 'پرسش اول هم‌زمان'));
+  assert.ok(h.db.session.transcript.some((e) => e.text === 'پرسش دوم هم‌زمان'));
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'customer').length, 2);
+  assert.equal(h.db.messages.filter((m) => m.sender_type === 'ai_assistant').length, 2);
+  assert.equal(h.db.aiRuns.length, 2);
+  assert.equal(h.db.usageRecords.length, 2);
+});
+
+test('FI-16 Session termination (endSession: true) racing with an active spoken turn fails the late spoken turn closed with 409 VOICE_SESSION_ALREADY_COMPLETED and ZERO partial writes', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let spokenTurnPaused!: () => void;
+  const resumeSpokenTurn = new Promise<void>((r) => {
+    spokenTurnPaused = r;
+  });
+  let spokenEnteredAi!: () => void;
+  const spokenReachedAi = new Promise<void>((r) => {
+    spokenEnteredAi = r;
+  });
+
+  const instSpoken = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceAiOrchestrator: async (input) => {
+      spokenEnteredAi();
+      await resumeSpokenTurn;
+      return {
+        aiRun: {
+          id: 'placeholder',
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          queryText: input.queryText,
+          normalizedQuery: input.queryText,
+          modelUsed: 'deterministic-fallback',
+          providerMode: 'deterministic_fallback',
+          confidence: null,
+          retrievalSimilarityScore: 0.7,
+          groundingStatus: 'grounded',
+          executedTools: ['search_knowledge'],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          responseText: 'پاسخ نوبت دیرهنگام',
+          citations: [],
+          createdTicketId: null,
+          latencyMs: 5,
+          inputTokens: 0,
+          outputTokens: 0,
+          providerError: null,
+          createdAt: new Date().toISOString(),
+        },
+        responseText: 'پاسخ نوبت دیرهنگام',
+        confidence: null,
+        retrievalSimilarityScore: 0.7,
+        groundingStatus: 'grounded',
+        executedTools: ['search_knowledge'],
+        abstained: false,
+        handoffTriggered: false,
+        handoffReason: null,
+        promptInjectionDetected: false,
+        citations: [],
+        providerMode: 'deterministic_fallback',
+        providerError: null,
+        trace: [],
+      };
+    },
+  });
+  const instEnd = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+  });
+
+  const caller = makeCaller(TENANT_A);
+  const spokenPromise = instSpoken.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'نوبت در حال اجرا حین اتمام نشست',
+    idempotencyKey: 'fi-race-spoken-16',
+  });
+  await spokenReachedAi;
+
+  // Concurrent endSession commits first
+  const endRes = await instEnd.processVoiceTurn(caller, h.sessionId, {
+    endSession: true,
+    idempotencyKey: 'fi-race-end-16',
+  });
+  assert.equal(endRes.session.status, 'completed');
+  assert.equal(h.quotaReservations.get(h.voiceResId)?.status, 'settled');
+
+  // Now the late spoken turn finishes AI/TTS and attempts atomic finalization -> fails closed!
+  spokenTurnPaused();
+  await assert.rejects(
+    () => spokenPromise,
+    (e: any) => e?.statusCode === 409 && e?.errorCode === 'VOICE_SESSION_ALREADY_COMPLETED',
+  );
+  assert.equal(h.db.session.status, 'completed');
+  assert.equal(h.db.session.turn_count, 0);
+  assert.equal(h.db.messages.length, 0);
+  assert.equal(h.db.usageRecords.length, 0);
+});
+
+test('FI-17 Privacy deletion racing with an active voice turn purges turn checkpoints and fences the in-flight worker with 409 VOICE_TURN_LEASE_LOST (ZERO resurrected PII)', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  let resumeTurn!: () => void;
+  const holdTurn = new Promise<void>((r) => {
+    resumeTurn = r;
+  });
+  let reachedAi!: () => void;
+  const aiStarted = new Promise<void>((r) => {
+    reachedAi = r;
+  });
+
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceAiOrchestrator: async (input) => {
+      reachedAi();
+      await holdTurn;
+      return {
+        aiRun: {
+          id: 'placeholder',
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          queryText: input.queryText,
+          normalizedQuery: input.queryText,
+          modelUsed: 'deterministic-fallback',
+          providerMode: 'deterministic_fallback',
+          confidence: null,
+          retrievalSimilarityScore: 0.7,
+          groundingStatus: 'grounded',
+          executedTools: ['search_knowledge'],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          responseText: 'متن محرمانه مشتری که نباید بازگردد',
+          citations: [],
+          createdTicketId: null,
+          latencyMs: 5,
+          inputTokens: 0,
+          outputTokens: 0,
+          providerError: null,
+          createdAt: new Date().toISOString(),
+        },
+        responseText: 'متن محرمانه مشتری که نباید بازگردد',
+        confidence: null,
+        retrievalSimilarityScore: 0.7,
+        groundingStatus: 'grounded',
+        executedTools: ['search_knowledge'],
+        abstained: false,
+        handoffTriggered: false,
+        handoffReason: null,
+        promptInjectionDetected: false,
+        citations: [],
+        providerMode: 'deterministic_fallback',
+        providerError: null,
+        trace: [],
+      };
+    },
+  });
+
+  const caller = makeCaller(TENANT_A);
+  const turnPromise = repo.processVoiceTurn(caller, h.sessionId, {
+    spokenText: 'شماره ملی من ۱۲۳۴۵۶۷۸۹۰ است',
+    idempotencyKey: 'fi-privacy-race-17',
+  });
+  await aiStarted;
+
+  // Privacy deletion completes while turn is in flight: redacts voice_sessions and deletes private.voice_turn_idempotency!
+  h.simulatePrivacyDeletion();
+  assert.equal(h.turnIdempotencyTable.size, 0, 'Privacy deletion must purge active voice_turn_idempotency checkpoint');
+
+  // Active turn resumes and tries to checkpoint ai_completed -> fenced immediately with 409 VOICE_TURN_LEASE_LOST!
+  resumeTurn();
+  await assert.rejects(
+    () => turnPromise,
+    (e: any) => e?.statusCode === 409 && e?.errorCode === 'VOICE_TURN_LEASE_LOST',
+  );
+
+  // Verify ZERO PII resurrected into voice_sessions, messages, ai_runs, or voice_turn_idempotency
+  assert.equal(h.db.session.status, 'completed');
+  assert.equal(h.db.session.transcript.length, 0);
+  assert.equal(h.db.messages.length, 0);
+  assert.equal(h.db.aiRuns.length, 0);
+  assert.equal(h.turnIdempotencyTable.size, 0);
 });
 
 test('P1-04.3 HTTP API voice-turn idempotency (/api/v1/voice/turns & /api/v1/portal/voice/turns): replay, 409 conflict, coalescing, pre-commit retry safety, and cross-customer isolation', async () => {

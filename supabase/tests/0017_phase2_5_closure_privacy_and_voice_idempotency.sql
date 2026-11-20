@@ -21,6 +21,18 @@
 --             coalesces in-progress turns, rejects conflicting hashes, and allows safe retry on abort.
 --   8. Least-privilege verification: anon/authenticated/service_role have zero direct table access
 --      to private.* tables and only service_role may execute the new RPCs.
+--   9. P0-05 Post-CI Atomic Voice-Turn Finalization & Crash Recovery:
+--      - Lease renewal, stale-token fencing (42501 VOICE_TURN_LEASE_LOST), bounded max renewals
+--      - Monotonic checkpoint transitions (validating -> ai_executing -> ai_completed -> tts_completed),
+--        invalid transition rejection, safe lease yield (p_release_lease=true) preserving checkpoints
+--      - Abort strictly forbidden after irreversible_started=true / stage<>'validating'
+--      - Mid-AI crash recovery transitions expired ai_executing row to needs_reconciliation
+--      - Stale-lease recovery from ai_completed issues new lease_token, returns checkpoint, fences old worker
+--      - Single-transaction radmux_finalize_voice_turn_atomic commits messages, conversation, ai_runs,
+--        ai_response_evidence, handoff ticket/event/handoff/notification/outbox, serialized delta append
+--        onto voice_sessions, usage_records, quota settlement, and idempotency completion atomically
+--      - Same-session serialization across two distinct keys preserves both turns & operation_key uniqueness
+--      - Privacy deletion purges in_progress checkpoints + redacts ai_runs and fences stale finalization
 -- All fixtures roll back cleanly.
 BEGIN;
 
@@ -43,6 +55,24 @@ BEGIN
      OR has_function_privilege('authenticated', 'public.radmux_begin_voice_turn_idempotency(uuid,uuid,text,text,integer)', 'EXECUTE')
      OR NOT has_function_privilege('service_role', 'public.radmux_begin_voice_turn_idempotency(uuid,uuid,text,text,integer)', 'EXECUTE') THEN
     RAISE EXCEPTION 'TEST_FAILURE: radmux_begin_voice_turn_idempotency must be service_role-only';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.radmux_renew_voice_turn_lease(uuid,uuid,text,text,integer)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.radmux_renew_voice_turn_lease(uuid,uuid,text,text,integer)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.radmux_renew_voice_turn_lease(uuid,uuid,text,text,integer)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'TEST_FAILURE: radmux_renew_voice_turn_lease must be service_role-only';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.radmux_checkpoint_voice_turn(uuid,uuid,text,text,text,text,jsonb,jsonb,text,text,integer,boolean)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.radmux_checkpoint_voice_turn(uuid,uuid,text,text,text,text,jsonb,jsonb,text,text,integer,boolean)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.radmux_checkpoint_voice_turn(uuid,uuid,text,text,text,text,jsonb,jsonb,text,text,integer,boolean)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'TEST_FAILURE: radmux_checkpoint_voice_turn must be service_role-only';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.radmux_finalize_voice_turn_atomic(uuid,uuid,text,text,text,jsonb)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.radmux_finalize_voice_turn_atomic(uuid,uuid,text,text,text,jsonb)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.radmux_finalize_voice_turn_atomic(uuid,uuid,text,text,text,jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'TEST_FAILURE: radmux_finalize_voice_turn_atomic must be service_role-only';
   END IF;
 END;
 $$;
@@ -605,6 +635,429 @@ BEGIN
     FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_pvs_sess_id, 'turn-key-abort', 'turn-hash-abort', 120);
   IF v_turn_begin ->> 'outcome' <> 'acquired' THEN
     RAISE EXCEPTION 'TEST_FAILURE: aborted voice turn could not be safely retried';
+  END IF;
+END;
+$$;
+
+-- ============================================================================
+-- P0-05: Post-CI Atomic Voice-Turn Finalization, Crash-Recovery Checkpoints,
+--        Lease Renewal, Stale-Worker Fencing, Same-Session Serialization,
+--        Operation-Key Uniqueness & Privacy Deletion Compatibility
+-- ============================================================================
+DO $$
+DECLARE
+  v_tenant_a UUID := '88888888-8888-4888-8888-888888888801';
+  v_tenant_b UUID := '88888888-8888-4888-8888-888888888802';
+  v_cust_p5 UUID := '99999999-9999-4999-8999-999999999911';
+  v_portal_p5 UUID := '99999999-9999-4999-8999-999999999921';
+  v_conv_p5 UUID := '99999999-9999-4999-8999-999999999931';
+  v_sess_p5 UUID := '99999999-9999-4999-8999-999999999941';
+  v_ai_run_1 UUID := '99999999-9999-4999-8999-999999999951';
+  v_ai_run_2 UUID := '99999999-9999-4999-8999-999999999952';
+  v_req_del_p5 UUID := '99999999-9999-4999-8999-999999999961';
+  v_res_ai JSONB;
+  v_ai_res_id UUID;
+  v_begin JSONB;
+  v_renew JSONB;
+  v_cp JSONB;
+  v_fin1 JSONB;
+  v_fin1_replay JSONB;
+  v_fin2 JSONB;
+  v_lease_1 TEXT;
+  v_lease_2 TEXT;
+  v_lease_mid TEXT;
+  v_lease_priv TEXT;
+  v_caught BOOLEAN := false;
+  v_msg_count INTEGER;
+  v_ticket_count INTEGER;
+  v_handoff_count INTEGER;
+  v_usage_count INTEGER;
+  v_ai_run_count INTEGER;
+  v_notif_count INTEGER;
+  v_outbox_count INTEGER;
+  v_sess_turn_count INTEGER;
+  v_sess_transcript_len INTEGER;
+  v_res_status TEXT;
+  v_scrub_spoken TEXT;
+  v_scrub_ai JSONB;
+  v_scrub_tts JSONB;
+  v_priv_queue JSONB;
+  v_priv_claim JSONB;
+  v_priv_job_id UUID;
+  v_priv_job_lease TEXT;
+  v_idem_remaining INTEGER;
+  v_ai_run_query TEXT;
+  v_ai_run_response TEXT;
+BEGIN
+  -- Setup isolated customer, portal account, canonical conversation & active voice session
+  INSERT INTO public.customers (id, tenant_id, full_name, phone, email)
+  VALUES (v_cust_p5, v_tenant_a, 'P05 Voice Customer', '+989125550005', 'p05@example.test');
+
+  INSERT INTO public.customer_portal_accounts (id, tenant_id, customer_id, firebase_uid, full_name, email, status)
+  VALUES (v_portal_p5, v_tenant_a, v_cust_p5, 'fb-p05-unique-uid', 'P05 Voice Customer', 'p05@example.test', 'active');
+
+  INSERT INTO public.conversations (id, tenant_id, customer_id, customer_name, subject, channel, status)
+  VALUES (v_conv_p5, v_tenant_a, v_cust_p5, 'P05 Voice Customer', 'مکالمه صوتی اتمیک P05', 'voice_live', 'ai_handling');
+
+  INSERT INTO public.webhook_endpoints (
+    tenant_id, name, target_url, events, signing_secret_hash,
+    signing_secret_ciphertext, secret_key_version, secret_rotation_required, is_active
+  )
+  VALUES (
+    v_tenant_a, 'P05 Handoff Hook', 'https://hooks.example.test/p05',
+    ARRAY['handoff.requested', 'message.created', 'ticket.created'],
+    'hash-p05', 'v1:iv:tag:ct', 1, false, true
+  );
+
+  INSERT INTO public.voice_sessions (
+    id, tenant_id, conversation_id, customer_id, portal_account_id, firebase_uid,
+    customer_name, customer_phone, direction, status, model_used, turn_count, duration_seconds, transcript
+  )
+  VALUES (
+    v_sess_p5, v_tenant_a, v_conv_p5, v_cust_p5, v_portal_p5, 'fb-p05-unique-uid',
+    'P05 Voice Customer', '+989125550005', 'web_rtc', 'active', 'gemini-2.5-flash', 0, 0, '[]'::jsonb
+  );
+
+  -- 1. Begin -> validating stage, renew lease, verify wrong lease rejected (42501)
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-1', 'p05-hash-1', 60);
+  IF v_begin ->> 'outcome' <> 'acquired'
+     OR v_begin ->> 'stage' <> 'validating'
+     OR (v_begin ->> 'irreversible_started')::boolean IS NOT FALSE THEN
+    RAISE EXCEPTION 'TEST_FAILURE: P05 begin did not start in validating stage: %', v_begin;
+  END IF;
+  v_lease_1 := v_begin ->> 'lease_token';
+
+  SELECT result_json INTO v_renew
+    FROM public.radmux_renew_voice_turn_lease(v_tenant_a, v_sess_p5, 'p05-turn-1', v_lease_1, 90);
+  IF (v_renew ->> 'renewed')::boolean IS NOT TRUE OR (v_renew ->> 'lease_renewals')::integer <> 1 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: P05 lease renewal did not increment lease_renewals: %', v_renew;
+  END IF;
+
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_renew_voice_turn_lease(v_tenant_a, v_sess_p5, 'p05-turn-1', 'wrong-lease-token', 90);
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    IF SQLERRM LIKE 'VOICE_TURN_LEASE_LOST%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: wrong lease token was allowed to renew lease';
+  END IF;
+
+  -- 2. Invalid stage skip (validating -> tts_completed) MUST fail with VOICE_TURN_INVALID_STAGE_TRANSITION
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_checkpoint_voice_turn(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', v_lease_1, 'tts_completed'
+    );
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM LIKE 'VOICE_TURN_INVALID_STAGE_TRANSITION%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: invalid stage skip validating->tts_completed was not rejected';
+  END IF;
+
+  -- 3. Valid transitions: validating -> ai_executing -> ai_completed
+  SELECT result_json INTO v_cp
+    FROM public.radmux_checkpoint_voice_turn(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', v_lease_1, 'ai_executing', 'پرسش فنی دیزل P05'
+    );
+  IF v_cp ->> 'stage' <> 'ai_executing'
+     OR (v_cp ->> 'irreversible_started')::boolean IS NOT TRUE
+     OR (v_cp ->> 'provider_attempt_count')::integer <> 1 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: ai_executing checkpoint invalid: %', v_cp;
+  END IF;
+
+  -- 4. Abort MUST be strictly FORBIDDEN after irreversible_started=true (ai_executing)
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_abort_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-1', v_lease_1);
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM LIKE 'VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: abort succeeded after ai_executing side effects started';
+  END IF;
+
+  -- Advance to ai_completed with durable AI checkpoint
+  SELECT result_json INTO v_cp
+    FROM public.radmux_checkpoint_voice_turn(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', v_lease_1, 'ai_completed',
+      'پرسش فنی دیزل P05',
+      jsonb_build_object('aiRunId', v_ai_run_1, 'responseText', 'پاسخ مستند P05')
+    );
+  IF v_cp ->> 'stage' <> 'ai_completed' THEN
+    RAISE EXCEPTION 'TEST_FAILURE: ai_completed checkpoint invalid: %', v_cp;
+  END IF;
+
+  -- Safe lease yield at ai_completed (p_release_lease=true) preserves ai_result_json while releasing lease
+  SELECT result_json INTO v_cp
+    FROM public.radmux_checkpoint_voice_turn(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', v_lease_1, 'ai_completed',
+      NULL, NULL, NULL, 'TTS_TRANSIENT_ERROR', 'TTS timed out', 90, true
+    );
+  IF v_cp ->> 'stage' <> 'ai_completed' OR v_cp ->> 'lease_expires_at' IS NOT NULL THEN
+    RAISE EXCEPTION 'TEST_FAILURE: safe lease yield at ai_completed did not release lease cleanly: %', v_cp;
+  END IF;
+
+  -- 5. Recovering worker acquires NEW lease_token + durable ai_result_json; old lease_1 is fenced!
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-1', 'p05-hash-1', 60);
+  IF v_begin ->> 'outcome' <> 'acquired'
+     OR (v_begin ->> 'recovered_from_stale_lease')::boolean IS NOT TRUE
+     OR v_begin ->> 'stage' <> 'ai_completed'
+     OR (v_begin -> 'ai_result_json' ->> 'responseText') IS DISTINCT FROM 'پاسخ مستند P05' THEN
+    RAISE EXCEPTION 'TEST_FAILURE: stale-lease recovery did not return durable ai_completed checkpoint: %', v_begin;
+  END IF;
+  v_lease_2 := v_begin ->> 'lease_token';
+  IF v_lease_2 = v_lease_1 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: recovery did not rotate lease_token';
+  END IF;
+
+  -- Old worker (v_lease_1) MUST be fenced on checkpoint AND finalize
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_checkpoint_voice_turn(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', v_lease_1, 'tts_completed'
+    );
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    IF SQLERRM LIKE 'VOICE_TURN_LEASE_LOST%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: stale worker v_lease_1 was not fenced on checkpoint';
+  END IF;
+
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_finalize_voice_turn_atomic(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', 'p05-hash-1', v_lease_1,
+      jsonb_build_object('spoken_text', 'پرسش فنی دیزل P05', 'response_text', 'پاسخ مستند P05')
+    );
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    IF SQLERRM LIKE 'VOICE_TURN_LEASE_LOST%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: stale worker v_lease_1 was not fenced on radmux_finalize_voice_turn_atomic';
+  END IF;
+
+  -- 6. Mid-AI crash test (separate key): expired ai_executing -> transitions to needs_reconciliation
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-mid-ai', 'p05-hash-mid-ai', 60);
+  v_lease_mid := v_begin ->> 'lease_token';
+  PERFORM public.radmux_checkpoint_voice_turn(
+    v_tenant_a, v_sess_p5, 'p05-turn-mid-ai', v_lease_mid, 'ai_executing', 'پرسش نیمه‌تمام'
+  );
+
+  RESET ROLE;
+  UPDATE private.voice_turn_idempotency
+     SET lease_expires_at = now() - interval '10 seconds'
+   WHERE tenant_id = v_tenant_a AND voice_session_id = v_sess_p5 AND idempotency_key = 'p05-turn-mid-ai';
+  SET LOCAL ROLE service_role;
+
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-mid-ai', 'p05-hash-mid-ai', 60);
+  IF v_begin ->> 'outcome' <> 'needs_reconciliation'
+     OR v_begin ->> 'last_error_code' <> 'UNCERTAIN_EXTERNAL_AI_OUTCOME' THEN
+    RAISE EXCEPTION 'TEST_FAILURE: expired ai_executing did not fail closed to needs_reconciliation: %', v_begin;
+  END IF;
+
+  -- 7. Single-transaction radmux_finalize_voice_turn_atomic with handoff + ticket + quota settlement
+  SELECT result_json INTO v_res_ai
+    FROM public.radmux_reserve_tenant_quota(v_tenant_a, 'ai_runs', 1, 'p05-ai-res-1', 120, 'p05-ai-res-hash-1', v_sess_p5);
+  v_ai_res_id := (v_res_ai ->> 'reservation_id')::uuid;
+
+  SELECT result_json INTO v_fin1
+    FROM public.radmux_finalize_voice_turn_atomic(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', 'p05-hash-1', v_lease_2,
+      jsonb_build_object(
+        'duration_seconds', 45,
+        'end_session', false,
+        'ai_reservation_id', v_ai_res_id,
+        'spoken_text', 'پرسش فنی دیزل P05',
+        'response_text', 'پاسخ مستند P05 با ارجاع کارشناس',
+        'assistant_name', 'دستیار هوشمند رادموکس',
+        'ai_run_id', v_ai_run_1,
+        'handoff_triggered', true,
+        'handoff_reason', 'نیاز به بررسی کارشناس فروش P05',
+        'create_handoff_ticket', true,
+        'provider_mode', 'gemini_live_api',
+        'model_used', 'gemini-2.5-flash',
+        'confidence', 0.88,
+        'abstained', false,
+        'prompt_injection_detected', false,
+        'latency_ms', 420,
+        'input_tokens', 120,
+        'output_tokens', 80,
+        'citations', jsonb_build_array(
+          jsonb_build_object('sourceCode', 'SRC-P05', 'sourceTitle', 'کاتالوگ P05', 'excerpt', 'مشخصات فنی P05', 'similarityScore', 0.91)
+        ),
+        'customer_turn_entry', jsonb_build_object('id', 'vt-c1', 'speaker', 'customer', 'text', 'پرسش فنی دیزل P05', 'timestamp', now()),
+        'ai_turn_entry', jsonb_build_object('id', 'vt-a1', 'speaker', 'ai_voice', 'text', 'پاسخ مستند P05 با ارجاع کارشناس', 'timestamp', now()),
+        'ai_turn_snapshot', jsonb_build_object('aiRunId', v_ai_run_1, 'responseText', 'پاسخ مستند P05 با ارجاع کارشناس')
+      )
+    );
+  IF (v_fin1 ->> 'idempotent_replay')::boolean IS NOT FALSE
+     OR NULLIF(v_fin1 ->> 'created_ticket_id', '') IS NULL THEN
+    RAISE EXCEPTION 'TEST_FAILURE: radmux_finalize_voice_turn_atomic did not commit cleanly: %', v_fin1;
+  END IF;
+
+  -- Verify all DB side effects committed atomically
+  SELECT count(*)::integer INTO v_msg_count FROM public.messages WHERE tenant_id = v_tenant_a AND conversation_id = v_conv_p5;
+  SELECT count(*)::integer INTO v_ticket_count FROM public.tickets WHERE tenant_id = v_tenant_a AND linked_conversation_id = v_conv_p5;
+  SELECT count(*)::integer INTO v_handoff_count FROM public.human_handoffs WHERE tenant_id = v_tenant_a AND conversation_id = v_conv_p5;
+  SELECT count(*)::integer INTO v_usage_count FROM public.usage_records WHERE tenant_id = v_tenant_a AND operation_key LIKE 'voice-turn:' || v_sess_p5::text || ':p05-turn-1:%';
+  SELECT count(*)::integer INTO v_ai_run_count FROM public.ai_runs WHERE tenant_id = v_tenant_a AND id = v_ai_run_1;
+  SELECT count(*)::integer INTO v_notif_count FROM public.notifications WHERE tenant_id = v_tenant_a AND reference_id = v_conv_p5::text AND category = 'handoff';
+  SELECT turn_count, jsonb_array_length(transcript) INTO v_sess_turn_count, v_sess_transcript_len
+    FROM public.voice_sessions WHERE id = v_sess_p5;
+
+  IF v_msg_count <> 2 OR v_ticket_count <> 1 OR v_handoff_count <> 1 OR v_usage_count <> 2
+     OR v_ai_run_count <> 1 OR v_notif_count <> 1 OR v_sess_turn_count <> 1 OR v_sess_transcript_len <> 2 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: atomic finalization counts mismatch: msgs=% tkt=% hoff=% usage=% ai=% notif=% turns=% tlen=%',
+      v_msg_count, v_ticket_count, v_handoff_count, v_usage_count, v_ai_run_count, v_notif_count, v_sess_turn_count, v_sess_transcript_len;
+  END IF;
+
+  -- Verify quota reservation settled & working checkpoint columns scrubbed on completion
+  RESET ROLE;
+  SELECT status INTO v_res_status FROM private.quota_reservations WHERE id = v_ai_res_id;
+  SELECT spoken_text, ai_result_json, tts_result_json
+    INTO v_scrub_spoken, v_scrub_ai, v_scrub_tts
+    FROM private.voice_turn_idempotency
+   WHERE tenant_id = v_tenant_a AND voice_session_id = v_sess_p5 AND idempotency_key = 'p05-turn-1';
+  SELECT count(*)::integer INTO v_outbox_count
+    FROM private.webhook_outbox_deliveries
+   WHERE tenant_id = v_tenant_a AND event_id = 'handoff.requested:' || v_ai_run_1::text;
+  SET LOCAL ROLE service_role;
+
+  IF v_res_status <> 'settled'
+     OR v_outbox_count <> 1
+     OR v_scrub_spoken IS NOT NULL
+     OR v_scrub_ai IS NOT NULL
+     OR v_scrub_tts IS NOT NULL THEN
+    RAISE EXCEPTION 'TEST_FAILURE: quota/outbox/scrub mismatch: res=% outbox=% spoken=%', v_res_status, v_outbox_count, v_scrub_spoken;
+  END IF;
+
+  -- 8. Duplicate finalize with same key & hash returns idempotent_replay=true with ZERO duplicate rows
+  SELECT result_json INTO v_fin1_replay
+    FROM public.radmux_finalize_voice_turn_atomic(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', 'p05-hash-1', v_lease_2, '{}'::jsonb
+    );
+  IF (v_fin1_replay ->> 'idempotent_replay')::boolean IS NOT TRUE THEN
+    RAISE EXCEPTION 'TEST_FAILURE: duplicate finalize did not return idempotent_replay=true: %', v_fin1_replay;
+  END IF;
+
+  -- Conflicting hash on completed turn MUST fail with IDEMPOTENCY_CONFLICT
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_finalize_voice_turn_atomic(
+      v_tenant_a, v_sess_p5, 'p05-turn-1', 'p05-hash-CONFLICT', v_lease_2, '{}'::jsonb
+    );
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM LIKE 'IDEMPOTENCY_CONFLICT%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: conflicting hash on finalize did not raise IDEMPOTENCY_CONFLICT';
+  END IF;
+
+  -- 9. Same-session serialization: second distinct turn appends deltas onto locked transcript (no overwrites!)
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-2', 'p05-hash-2', 60);
+  SELECT result_json INTO v_fin2
+    FROM public.radmux_finalize_voice_turn_atomic(
+      v_tenant_a, v_sess_p5, 'p05-turn-2', 'p05-hash-2', v_begin ->> 'lease_token',
+      jsonb_build_object(
+        'duration_seconds', 75,
+        'end_session', false,
+        'spoken_text', 'پرسش دوم روی همان نشست',
+        'response_text', 'پاسخ دوم مستند',
+        'ai_run_id', v_ai_run_2,
+        'provider_mode', 'deterministic_grounded_policy',
+        'model_used', 'deterministic-policy',
+        'confidence', 0.92,
+        'customer_turn_entry', jsonb_build_object('id', 'vt-c2', 'speaker', 'customer', 'text', 'پرسش دوم روی همان نشست', 'timestamp', now()),
+        'ai_turn_entry', jsonb_build_object('id', 'vt-a2', 'speaker', 'ai_voice', 'text', 'پاسخ دوم مستند', 'timestamp', now())
+      )
+    );
+  SELECT turn_count, jsonb_array_length(transcript) INTO v_sess_turn_count, v_sess_transcript_len
+    FROM public.voice_sessions WHERE id = v_sess_p5;
+  SELECT count(*)::integer INTO v_msg_count FROM public.messages WHERE tenant_id = v_tenant_a AND conversation_id = v_conv_p5;
+  IF v_sess_turn_count <> 2 OR v_sess_transcript_len <> 4 OR v_msg_count <> 4 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: second turn overwrote first turn! turns=% tlen=% msgs=%',
+      v_sess_turn_count, v_sess_transcript_len, v_msg_count;
+  END IF;
+
+  -- Cross-tenant voice session access MUST fail closed with VOICE_SESSION_NOT_FOUND
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_finalize_voice_turn_atomic(
+      v_tenant_b, v_sess_p5, 'p05-cross-tenant', 'p05-cross-hash', 'any-lease', '{}'::jsonb
+    );
+  EXCEPTION WHEN SQLSTATE 'P0002' THEN
+    IF SQLERRM LIKE 'VOICE_SESSION_NOT_FOUND%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: cross-tenant finalize was not rejected with VOICE_SESSION_NOT_FOUND';
+  END IF;
+
+  -- 10. Privacy deletion compatibility: in_progress checkpoint PII + ai_runs redacted, stale finalize fenced
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-inflight-priv', 'p05-hash-priv', 120);
+  v_lease_priv := v_begin ->> 'lease_token';
+  PERFORM public.radmux_checkpoint_voice_turn(
+    v_tenant_a, v_sess_p5, 'p05-turn-inflight-priv', v_lease_priv, 'ai_executing', 'شماره کارت محرمانه P05'
+  );
+  PERFORM public.radmux_checkpoint_voice_turn(
+    v_tenant_a, v_sess_p5, 'p05-turn-inflight-priv', v_lease_priv, 'ai_completed',
+    'شماره کارت محرمانه P05',
+    jsonb_build_object('responseText', 'پاسخ محرمانه P05')
+  );
+
+  INSERT INTO public.data_privacy_requests (id, tenant_id, customer_id, firebase_uid, request_type, status, reason)
+  VALUES (v_req_del_p5, v_tenant_a, v_cust_p5, 'fb-p05-unique-uid', 'deletion', 'pending', 'درخواست حذف کامل P05');
+
+  SELECT result_json INTO v_priv_queue
+    FROM public.radmux_queue_customer_deletion(v_tenant_a, v_cust_p5, v_req_del_p5, v_portal_p5, 'fb-p05-unique-uid');
+  v_priv_job_id := (v_priv_queue ->> 'job_id')::uuid;
+
+  SELECT result_json INTO v_priv_claim
+    FROM public.radmux_claim_privacy_deletion_job('p05-privacy-worker', 300);
+  IF (v_priv_claim ->> 'job_id')::uuid IS DISTINCT FROM v_priv_job_id THEN
+    RAISE EXCEPTION 'TEST_FAILURE: claimed privacy job mismatch expected=% got=%', v_priv_job_id, v_priv_claim;
+  END IF;
+  v_priv_job_lease := v_priv_claim ->> 'lease_token';
+
+  PERFORM public.radmux_record_privacy_deletion_stage(v_priv_job_id, v_priv_job_lease, 'firebase_deleted', '{"action":"deleted"}'::jsonb);
+  PERFORM public.radmux_record_privacy_deletion_stage(v_priv_job_id, v_priv_job_lease, 'storage_cleaned', '{"deletedCount":0}'::jsonb);
+  PERFORM public.radmux_complete_privacy_deletion_job(v_priv_job_id, v_priv_job_lease);
+
+  RESET ROLE;
+  SELECT count(*)::integer INTO v_idem_remaining
+    FROM private.voice_turn_idempotency
+   WHERE tenant_id = v_tenant_a AND voice_session_id = v_sess_p5;
+  SET LOCAL ROLE service_role;
+
+  SELECT query_text, response_text INTO v_ai_run_query, v_ai_run_response
+    FROM public.ai_runs WHERE id = v_ai_run_1;
+
+  IF v_idem_remaining <> 0
+     OR v_ai_run_query LIKE '%P05%'
+     OR v_ai_run_response LIKE '%P05%' THEN
+    RAISE EXCEPTION 'TEST_FAILURE: privacy deletion left checkpoint PII or unredacted ai_runs! idem=% q=% r=%',
+      v_idem_remaining, v_ai_run_query, v_ai_run_response;
+  END IF;
+
+  -- Stale in-flight worker attempting to finalize AFTER privacy deletion MUST fail closed!
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_finalize_voice_turn_atomic(
+      v_tenant_a, v_sess_p5, 'p05-turn-inflight-priv', 'p05-hash-priv', v_lease_priv,
+      jsonb_build_object('spoken_text', 'شماره کارت محرمانه P05', 'response_text', 'پاسخ محرمانه P05')
+    );
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    IF SQLERRM LIKE 'VOICE_TURN_LEASE_LOST%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: worker was allowed to finalize voice turn after privacy deletion purged idempotency record';
   END IF;
 END;
 $$;

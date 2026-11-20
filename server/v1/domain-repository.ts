@@ -4023,18 +4023,32 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         second: '2-digit',
       });
 
+      // Re-read the latest voice session snapshot right before committing so two concurrent
+      // distinct turn keys on the same session NEVER silently overwrite each other's transcript.
+      const latestSession = this.voiceSessions.get(sessionId);
+      if (!latestSession) {
+        throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
+      }
+      if (latestSession.status === 'completed') {
+        throw new V1AuthError(
+          409,
+          'VOICE_SESSION_ALREADY_COMPLETED',
+          'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
+        );
+      }
+
       const prevTranscript = input.interrupted
-        ? existing.transcript.map((entry, idx) =>
-            idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
+        ? latestSession.transcript.map((entry, idx) =>
+            idx === latestSession.transcript.length - 1 && entry.speaker === 'ai_voice'
               ? { ...entry, interrupted: true }
               : entry,
           )
-        : existing.transcript;
+        : latestSession.transcript;
 
       const customerTurn: V1VoiceTurnEntry = {
         id: `vt-c-${Date.now().toString(36)}`,
         speaker: 'customer',
-        speakerLabel: existing.customerName,
+        speakerLabel: latestSession.customerName,
         text: spokenText,
         timestamp: timeStr,
       };
@@ -4043,7 +4057,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         id: `vt-a-${Date.now().toString(36)}`,
         speaker: 'ai_voice',
         speakerLabel:
-          existing.connectionMode === 'live_webrtc'
+          latestSession.connectionMode === 'live_webrtc'
             ? 'دستیار صوتی رادموکس'
             : 'دستیار رادموکس (Text-Relay)',
         text: aiTurn.responseText,
@@ -4054,27 +4068,27 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       };
 
       const updated: V1VoiceSessionRecord = {
-        ...existing,
+        ...latestSession,
         status: input.endSession
           ? 'completed'
           : aiTurn.handoffTriggered
             ? 'handoff_queued'
             : 'active',
-        turnCount: existing.turnCount + 1,
+        turnCount: latestSession.turnCount + 1,
         durationSeconds: Math.max(
-          existing.durationSeconds,
-          Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
+          latestSession.durationSeconds,
+          Math.max(1, Math.round((Date.now() - Date.parse(latestSession.startedAt)) / 1000)),
         ),
         transcript: [...prevTranscript, customerTurn, aiVoiceTurn],
         groundedCitations: [
-          ...existing.groundedCitations,
+          ...latestSession.groundedCitations,
           ...aiTurn.citations.filter(
-            (c) => !existing.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
+            (c) => !latestSession.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
           ),
         ],
         audioOutputBase64Wav: speechOut.audioBase64Wav,
         audioMimeType: speechOut.audioMimeType,
-        endedAt: input.endSession ? new Date().toISOString() : existing.endedAt,
+        endedAt: input.endSession ? new Date().toISOString() : latestSession.endedAt,
       };
 
       this.voiceSessions.set(sessionId, updated);
@@ -6485,6 +6499,20 @@ export interface SupabaseV1RepositoryOptions {
   readonly fetchImpl?: typeof fetch;
   readonly embedAdapter?: EmbeddingProviderAdapter;
   readonly modelAdapter?: AiModelProviderAdapter;
+  readonly ttsAdapter?: (
+    text: string,
+  ) => Promise<{
+    readonly audioBase64Wav: string;
+    readonly audioMimeType: 'audio/wav';
+    readonly synthesizedBy: 'gemini_tts' | 'local_acoustic_wav';
+  }>;
+  readonly transcribeAdapter?: (audioBase64: string, mimeType: string) => Promise<string | null>;
+  readonly voiceAiOrchestrator?: (
+    input: Parameters<typeof executeAiOrchestrationTurn>[0],
+  ) => Promise<OrchestrateAiTurnOutput>;
+  readonly voiceTurnLeaseSeconds?: number;
+  readonly voiceTurnInProgressPollAttempts?: number;
+  readonly voiceTurnInProgressPollDelayMs?: number;
 }
 
 function parsePgVectorString(raw: unknown): readonly number[] {
@@ -6512,6 +6540,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   private readonly fetchFn: typeof fetch;
   private readonly embedAdapter?: EmbeddingProviderAdapter;
   private readonly modelAdapter?: AiModelProviderAdapter;
+  private readonly ttsAdapter?: SupabaseV1RepositoryOptions['ttsAdapter'];
+  private readonly transcribeAdapter?: SupabaseV1RepositoryOptions['transcribeAdapter'];
+  private readonly voiceAiOrchestrator?: SupabaseV1RepositoryOptions['voiceAiOrchestrator'];
+  private readonly voiceTurnLeaseSeconds: number;
+  private readonly voiceTurnInProgressPollAttempts: number;
+  private readonly voiceTurnInProgressPollDelayMs: number;
   private readonly voiceTurnInFlight = new Map<
     string,
     {
@@ -6529,6 +6563,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     this.fetchFn = options.fetchImpl ?? globalThis.fetch;
     this.embedAdapter = options.embedAdapter;
     this.modelAdapter = options.modelAdapter;
+    this.ttsAdapter = options.ttsAdapter;
+    this.transcribeAdapter = options.transcribeAdapter;
+    this.voiceAiOrchestrator = options.voiceAiOrchestrator;
+    this.voiceTurnLeaseSeconds = options.voiceTurnLeaseSeconds ?? 120;
+    this.voiceTurnInProgressPollAttempts = options.voiceTurnInProgressPollAttempts ?? 5;
+    this.voiceTurnInProgressPollDelayMs = options.voiceTurnInProgressPollDelayMs ?? 60;
   }
 
   /**
@@ -6589,6 +6629,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
       if (response.status === 401 || response.status === 403) {
+        if (response.status === 403 && errText.includes('VOICE_TURN_LEASE_LOST')) {
+          throw new V1AuthError(
+            409,
+            'VOICE_TURN_LEASE_LOST',
+            'مهلت یا مالکیت پردازش این نوبت صوتی منقضی شده یا به پردازشگر دیگری منتقل شده است.',
+          );
+        }
         if (response.status === 403 && errText.includes('CUSTOMER_OWNERSHIP_VIOLATION')) {
           throw new V1AuthError(
             403,
@@ -6602,9 +6649,21 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           'دسترسی به منبع درخواستی توسط سیاست‌های امنیتی پایگاه داده رد شد.',
         );
       }
-      if (response.status === 400 && errText) {
+      if ((response.status === 400 || response.status === 404 || response.status === 409) && errText) {
         try {
           const parsed = JSON.parse(errText) as { code?: string; message?: string };
+          if (typeof parsed?.message === 'string') {
+            if (parsed.message.includes('VOICE_TURN_LEASE_LOST')) {
+              throw new V1AuthError(
+                409,
+                'VOICE_TURN_LEASE_LOST',
+                'مهلت یا مالکیت پردازش این نوبت صوتی منقضی شده یا به پردازشگر دیگری منتقل شده است.',
+              );
+            }
+            if (parsed.message.includes('VOICE_SESSION_NOT_FOUND')) {
+              throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
+            }
+          }
           if (parsed?.code === 'P0001' && typeof parsed.message === 'string') {
             if (parsed.message.includes('QUOTA_EXCEEDED')) {
               throw new V1AuthError(402, 'QUOTA_EXCEEDED', 'سقف مصرف اشتراک در دوره صورتحساب جاری به پایان رسیده است.');
@@ -6629,6 +6688,41 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             }
             if (parsed.message.includes('RESERVATION_INACTIVE')) {
               throw new V1AuthError(409, 'RESERVATION_INACTIVE', 'رزرو سهمیه مرتبط با این کلید یکتایی آزاد یا غیرفعال شده است.');
+            }
+            if (parsed.message.includes('VOICE_SESSION_ALREADY_COMPLETED')) {
+              throw new V1AuthError(
+                409,
+                'VOICE_SESSION_ALREADY_COMPLETED',
+                'این نشست صوتی پیش‌تر پایان یافته است و امکان ثبت نوبت جدید روی آن وجود ندارد.',
+              );
+            }
+            if (parsed.message.includes('VOICE_TURN_NEEDS_RECONCILIATION')) {
+              throw new V1AuthError(
+                409,
+                'VOICE_TURN_NEEDS_RECONCILIATION',
+                'وضعیت پاسخ هوش مصنوعی این نوبت صوتی نامشخص است و نیازمند بررسی پیش از اجرای مجدد است.',
+              );
+            }
+            if (parsed.message.includes('VOICE_TURN_MAX_EXECUTION_EXCEEDED')) {
+              throw new V1AuthError(
+                409,
+                'VOICE_TURN_MAX_EXECUTION_EXCEEDED',
+                'حداکثر زمان مجاز پردازش این نوبت صوتی به پایان رسیده است.',
+              );
+            }
+            if (parsed.message.includes('VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS')) {
+              throw new V1AuthError(
+                409,
+                'VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS',
+                'لغو کلید یکتایی پس از آغاز عملیات غیرقابل بازگشت مجاز نیست.',
+              );
+            }
+            if (parsed.message.includes('VOICE_TURN_INVALID_STAGE_TRANSITION')) {
+              throw new V1AuthError(
+                409,
+                'VOICE_TURN_INVALID_STAGE_TRANSITION',
+                'گذار مرحله پردازش نوبت صوتی معتبر نیست.',
+              );
             }
           }
         } catch (parseOrMappedErr) {
@@ -9419,6 +9513,204 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     };
   }
 
+  private hydrateVoiceTurnResponse(raw: any): {
+    readonly session: V1VoiceSessionRecord;
+    readonly aiTurn?: OrchestrateAiTurnOutput;
+  } {
+    if (!raw || typeof raw !== 'object') {
+      throw new V1AuthError(
+        503,
+        'VOICE_TURN_IDEMPOTENCY_RPC_UNAVAILABLE',
+        'پاسخ ذخیره‌شده یکتایی نوبت صوتی معتبر نیست.',
+      );
+    }
+
+    // Legacy cached format: { session: V1VoiceSessionRecord, aiTurn?: OrchestrateAiTurnOutput }
+    if (raw.session && typeof raw.session === 'object' && typeof raw.session.id === 'string') {
+      return {
+        session: raw.session as V1VoiceSessionRecord,
+        aiTurn: (raw.aiTurn ?? undefined) as OrchestrateAiTurnOutput | undefined,
+      };
+    }
+
+    // Canonical atomic DB finalization envelope: { session_row, ai_turn, audio_output_base64_wav, audio_mime_type, created_ticket_id }
+    const sessionRow = raw.session_row ?? raw.session;
+    if (!sessionRow || typeof sessionRow !== 'object') {
+      throw new V1AuthError(
+        503,
+        'VOICE_TURN_IDEMPOTENCY_RPC_UNAVAILABLE',
+        'پاسخ نهایی‌سازی یکتایی نوبت صوتی فاقد رکورد نشست است.',
+      );
+    }
+
+    const mappedSession = this.mapVoiceSessionRow(sessionRow);
+    const session: V1VoiceSessionRecord = raw.audio_output_base64_wav
+      ? {
+          ...mappedSession,
+          audioOutputBase64Wav: String(raw.audio_output_base64_wav),
+          audioMimeType: (raw.audio_mime_type ?? 'audio/wav') as 'audio/wav',
+        }
+      : mappedSession;
+
+    let aiTurn: OrchestrateAiTurnOutput | undefined;
+    if (raw.ai_turn && typeof raw.ai_turn === 'object') {
+      const snap = raw.ai_turn as OrchestrateAiTurnOutput;
+      const createdTicketId =
+        typeof raw.created_ticket_id === 'string'
+          ? raw.created_ticket_id
+          : (snap.aiRun?.createdTicketId ?? null);
+      aiTurn = {
+        ...snap,
+        aiRun: {
+          ...snap.aiRun,
+          createdTicketId,
+        },
+      };
+    }
+
+    return aiTurn ? { session, aiTurn } : { session };
+  }
+
+  private mapVoiceTurnRpcError(err: unknown): never {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (msg.includes('IDEMPOTENCY_CONFLICT')) {
+      throw new V1AuthError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'کلید یکتایی نوبت صوتی (Idempotency-Key) قبلاً با محتوای متفاوتی ثبت شده است.',
+      );
+    }
+    if (msg.includes('VOICE_SESSION_NOT_FOUND')) {
+      throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
+    }
+    if (msg.includes('VOICE_SESSION_ALREADY_COMPLETED')) {
+      throw new V1AuthError(
+        409,
+        'VOICE_SESSION_ALREADY_COMPLETED',
+        'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
+      );
+    }
+    if (msg.includes('VOICE_TURN_LEASE_LOST')) {
+      throw new V1AuthError(
+        409,
+        'VOICE_TURN_LEASE_LOST',
+        'اجاره پردازش این نوبت صوتی منقضی یا توسط درخواست دیگری جایگزین شده است؛ عملیات برای حفظ یکپارچگی متوقف شد.',
+      );
+    }
+    if (msg.includes('VOICE_TURN_MAX_EXECUTION_EXCEEDED')) {
+      throw new V1AuthError(
+        409,
+        'VOICE_TURN_MAX_EXECUTION_EXCEEDED',
+        'حداکثر زمان مجاز پردازش نوبت صوتی به پایان رسیده است.',
+      );
+    }
+    if (msg.includes('VOICE_TURN_NEEDS_RECONCILIATION')) {
+      throw new V1AuthError(
+        409,
+        'VOICE_TURN_NEEDS_RECONCILIATION',
+        'این نوبت صوتی به دلیل خطای میانی نیازمند بررسی و تطبیق وضعیت است و به‌صورت خودکار مجدداً اجرا نمی‌شود.',
+      );
+    }
+    if (msg.includes('VOICE_TURN_INVALID_STAGE_TRANSITION')) {
+      throw new V1AuthError(
+        409,
+        'VOICE_TURN_INVALID_STAGE_TRANSITION',
+        'تغییر مرحله غیرمجاز در چرخه پردازش نوبت صوتی رخ داد.',
+      );
+    }
+    if (msg.includes('VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS')) {
+      throw new V1AuthError(
+        409,
+        'VOICE_TURN_ABORT_FORBIDDEN_AFTER_SIDE_EFFECTS',
+        'پس از آغاز پردازش غیرقابل بازگشت، لغو رکورد یکتایی نوبت صوتی مجاز نیست.',
+      );
+    }
+    if (msg.includes('RESERVATION_EXPIRED')) {
+      throw new V1AuthError(
+        409,
+        'RESERVATION_EXPIRED',
+        'رزرو سهمیه مرتبط با این نوبت صوتی منقضی شده است.',
+      );
+    }
+    if (msg.includes('RESERVATION_INACTIVE')) {
+      throw new V1AuthError(
+        409,
+        'RESERVATION_INACTIVE',
+        'رزرو سهمیه مرتبط با این نوبت صوتی غیرفعال است.',
+      );
+    }
+    throw err;
+  }
+
+  /**
+   * Executes pure AI orchestration (read-only DB fetch + external Gemini / deterministic
+   * generation) WITHOUT performing any database writes, so voice turns can checkpoint the
+   * AI output durably and commit all DB side effects in ONE atomic PostgreSQL transaction.
+   *
+   * Note on external provider semantics: `@google/genai` `models.generateContent` does NOT
+   * offer native provider-level idempotency keys. External model execution is therefore NOT
+   * provider-guaranteed exactly-once; crash safety relies on persisting `ai_executing` before
+   * invocation and `ai_completed` immediately after invocation so retries never re-call AI
+   * once a result is durably checkpointed, and fail closed to `needs_reconciliation` if a
+   * worker crashes mid-call with an uncertain provider outcome.
+   */
+  private async executePureVoiceAiOrchestration(
+    caller: V1CallerContext,
+    input: {
+      readonly queryText: string;
+      readonly conversationId: string | null;
+      readonly customerName: string;
+    },
+  ): Promise<{
+    readonly aiTurn: OrchestrateAiTurnOutput;
+    readonly assistantName: string;
+    readonly autoCreateTicketOnHandoff: boolean;
+  }> {
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+
+    const [config, docRows, chunkRows] = await Promise.all([
+      this.getAssistantConfig(caller),
+      this.restRequest<any[]>(
+        `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=*`,
+        { caller, preferServiceRole },
+      ),
+      this.restRequest<any[]>(
+        `knowledge_chunks?tenant_id=eq.${caller.tenantId}&select=*`,
+        { caller, preferServiceRole },
+      ),
+    ]);
+
+    const orchestrateFn = this.voiceAiOrchestrator ?? executeAiOrchestrationTurn;
+    const rawResult = await orchestrateFn({
+      tenantId: caller.tenantId,
+      conversationId: input.conversationId,
+      queryText: input.queryText,
+      customerName: input.customerName,
+      assistantConfig: config,
+      documents: docRows.map((d) => this.mapDocumentRow(d)),
+      chunks: chunkRows.map((c) => this.mapChunkRow(c)),
+      modelAdapter: this.modelAdapter,
+      embedAdapter: this.embedAdapter,
+    });
+
+    const aiRunUuid = randomUUID();
+    const aiTurn: OrchestrateAiTurnOutput = {
+      ...rawResult,
+      aiRun: {
+        ...rawResult.aiRun,
+        id: aiRunUuid,
+        createdTicketId: null,
+      },
+    };
+
+    return {
+      aiTurn,
+      assistantName: config.assistantName,
+      autoCreateTicketOnHandoff: config.autoCreateTicketOnHandoff,
+    };
+  }
+
   public async processVoiceTurn(
     caller: V1CallerContext,
     sessionId: string,
@@ -9465,6 +9757,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       ? `${caller.tenantId}:${sessionId}:${validatedTurnKey}`
       : null;
 
+    // Same-process coalescing optimization ONLY. Cross-instance concurrency and crash
+    // recovery are enforced strictly by PostgreSQL (private.voice_turn_idempotency +
+    // public.voice_sessions FOR UPDATE). Across separate serverless instances, a concurrent
+    // caller polls briefly and then receives 409 VOICE_TURN_IN_PROGRESS.
     if (turnBindingKey && turnRequestHash) {
       const inFlight = this.voiceTurnInFlight.get(turnBindingKey);
       if (inFlight) {
@@ -9485,10 +9781,25 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }> => {
       let leaseToken: string | null = null;
       let turnCommitted = false;
+      let currentStage: 'validating' | 'ai_executing' | 'ai_completed' | 'tts_completed' = 'validating';
+      let irreversibleStarted = false;
+      let checkpointSpokenText: string | null = null;
+      let checkpointAiResult: {
+        readonly aiTurn: OrchestrateAiTurnOutput;
+        readonly assistantName: string;
+        readonly autoCreateTicketOnHandoff: boolean;
+        readonly aiReservationId: string | null;
+      } | null = null;
+      let checkpointTtsResult: {
+        readonly audioBase64Wav: string;
+        readonly audioMimeType: 'audio/wav';
+        readonly synthesizedBy: 'gemini_tts' | 'local_acoustic_wav';
+      } | null = null;
+      let aiReservationId: string | null = null;
 
-      // Durable DB-backed voice-turn idempotency claim MUST execute BEFORE
-      // existing.status === 'completed' so lost-response retries of a committed
-      // turn (including endSession: true) return the exact original payload.
+      // 1. Durable DB-backed voice-turn idempotency claim & stale-lease checkpoint recovery
+      //    MUST execute BEFORE existing.status === 'completed' so lost-response retries of a
+      //    committed turn (including endSession: true) return the exact original payload.
       if (validatedTurnKey && turnRequestHash) {
         const callBeginRpc = async (): Promise<any> => {
           try {
@@ -9500,23 +9811,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 p_voice_session_id: sessionId,
                 p_idempotency_key: validatedTurnKey,
                 p_request_hash: turnRequestHash,
-                p_lease_seconds: 120,
+                p_lease_seconds: this.voiceTurnLeaseSeconds,
               }),
             });
             return beginRows[0]?.result_json ?? null;
           } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err ?? '');
-            if (msg.includes('IDEMPOTENCY_CONFLICT')) {
-              throw new V1AuthError(
-                409,
-                'IDEMPOTENCY_CONFLICT',
-                'کلید یکتایی نوبت صوتی (Idempotency-Key) قبلاً با محتوای متفاوتی ثبت شده است.',
-              );
-            }
-            if (msg.includes('VOICE_SESSION_NOT_FOUND')) {
-              throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
-            }
-            throw err;
+            this.mapVoiceTurnRpcError(err);
           }
         };
 
@@ -9530,8 +9830,14 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         }
 
         if (beginResult.outcome === 'in_progress') {
-          for (let attempt = 0; attempt < 5 && beginResult.outcome === 'in_progress'; attempt += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 60));
+          for (
+            let attempt = 0;
+            attempt < this.voiceTurnInProgressPollAttempts && beginResult.outcome === 'in_progress';
+            attempt += 1
+          ) {
+            if (this.voiceTurnInProgressPollDelayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, this.voiceTurnInProgressPollDelayMs));
+            }
             beginResult = await callBeginRpc();
             if (!beginResult || typeof beginResult.outcome !== 'string') {
               throw new V1AuthError(
@@ -9544,17 +9850,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         }
 
         if (beginResult.outcome === 'replay') {
-          const cached = beginResult.response_json as
-            | { readonly session: V1VoiceSessionRecord; readonly aiTurn?: OrchestrateAiTurnOutput }
-            | undefined;
-          if (!cached || !cached.session) {
-            throw new V1AuthError(
-              503,
-              'VOICE_TURN_IDEMPOTENCY_RPC_UNAVAILABLE',
-              'پاسخ ذخیره‌شده یکتایی نوبت صوتی معتبر نیست.',
-            );
-          }
-          return cached;
+          return this.hydrateVoiceTurnResponse(beginResult.response_json);
+        }
+
+        if (beginResult.outcome === 'needs_reconciliation') {
+          throw new V1AuthError(
+            409,
+            'VOICE_TURN_NEEDS_RECONCILIATION',
+            'این نوبت صوتی به دلیل توقف یا خطای میانی نیازمند تطبیق وضعیت است و برای جلوگیری از اجرای تکراری مدل متوقف شد.',
+          );
         }
 
         if (beginResult.outcome === 'in_progress') {
@@ -9572,51 +9876,132 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             'قفل یکتایی نوبت صوتی از پایگاه داده دریافت نشد.',
           );
         }
+
         leaseToken = String(beginResult.lease_token);
+        const recoveredStage = String(beginResult.stage ?? 'validating');
+        if (
+          recoveredStage === 'validating' ||
+          recoveredStage === 'ai_executing' ||
+          recoveredStage === 'ai_completed' ||
+          recoveredStage === 'tts_completed'
+        ) {
+          currentStage = recoveredStage;
+        }
+        irreversibleStarted =
+          Boolean(beginResult.irreversible_started) || currentStage !== 'validating';
+        checkpointSpokenText =
+          typeof beginResult.spoken_text === 'string' && beginResult.spoken_text.trim().length > 0
+            ? beginResult.spoken_text
+            : null;
+        if (beginResult.ai_result_json && typeof beginResult.ai_result_json === 'object') {
+          checkpointAiResult = beginResult.ai_result_json;
+          aiReservationId = checkpointAiResult?.aiReservationId ?? null;
+        }
+        if (beginResult.tts_result_json && typeof beginResult.tts_result_json === 'object') {
+          checkpointTtsResult = beginResult.tts_result_json;
+        }
       }
 
-      const completeTurnIdempotency = async (result: {
+      const renewTurnLease = async (): Promise<void> => {
+        if (!validatedTurnKey || !leaseToken) return;
+        try {
+          await this.restRequest<any[]>('rpc/radmux_renew_voice_turn_lease', {
+            method: 'POST',
+            preferServiceRole: true,
+            body: JSON.stringify({
+              p_tenant_id: caller.tenantId,
+              p_voice_session_id: sessionId,
+              p_idempotency_key: validatedTurnKey,
+              p_lease_token: leaseToken,
+              p_extend_seconds: Math.max(30, Math.min(this.voiceTurnLeaseSeconds, 300)),
+            }),
+          });
+        } catch (err) {
+          this.mapVoiceTurnRpcError(err);
+        }
+      };
+
+      const checkpointTurn = async (
+        nextStage: 'ai_executing' | 'ai_completed' | 'tts_completed' | 'needs_reconciliation',
+        opts: {
+          readonly spokenText?: string | null;
+          readonly aiResultJson?: unknown;
+          readonly ttsResultJson?: unknown;
+          readonly errorCode?: string | null;
+          readonly errorMessage?: string | null;
+          readonly releaseLease?: boolean;
+        } = {},
+      ): Promise<void> => {
+        if (!validatedTurnKey || !leaseToken) return;
+        // Mark irreversible BEFORE awaiting ai_executing so even an ambiguous network
+        // failure on the checkpoint call never triggers a blind unsafe abort in catch.
+        if (nextStage === 'ai_executing' || nextStage === 'needs_reconciliation') {
+          irreversibleStarted = true;
+        }
+        try {
+          await this.restRequest<any[]>('rpc/radmux_checkpoint_voice_turn', {
+            method: 'POST',
+            preferServiceRole: true,
+            body: JSON.stringify({
+              p_tenant_id: caller.tenantId,
+              p_voice_session_id: sessionId,
+              p_idempotency_key: validatedTurnKey,
+              p_lease_token: leaseToken,
+              p_stage: nextStage,
+              p_spoken_text: opts.spokenText ?? null,
+              p_ai_result_json: opts.aiResultJson ?? null,
+              p_tts_result_json: opts.ttsResultJson ?? null,
+              p_error_code: opts.errorCode ?? null,
+              p_error_message: opts.errorMessage ?? null,
+              p_extend_seconds: Math.max(30, Math.min(this.voiceTurnLeaseSeconds, 300)),
+              p_release_lease: opts.releaseLease === true,
+            }),
+          });
+          if (nextStage !== 'needs_reconciliation') {
+            currentStage = nextStage;
+          }
+          irreversibleStarted = true;
+        } catch (err) {
+          this.mapVoiceTurnRpcError(err);
+        }
+      };
+
+      const finalizeTurnAtomic = async (payload: Record<string, unknown>): Promise<{
         readonly session: V1VoiceSessionRecord;
         readonly aiTurn?: OrchestrateAiTurnOutput;
-      }) => {
-        if (!validatedTurnKey || !leaseToken) return;
-        await this.restRequest<any[]>('rpc/radmux_complete_voice_turn_idempotency', {
-          method: 'POST',
-          preferServiceRole: true,
-          body: JSON.stringify({
-            p_tenant_id: caller.tenantId,
-            p_voice_session_id: sessionId,
-            p_idempotency_key: validatedTurnKey,
-            p_lease_token: leaseToken,
-            p_response_json: result,
-          }),
-        });
-        turnCommitted = true;
+      }> => {
+        try {
+          const finRows = await this.restRequest<any[]>('rpc/radmux_finalize_voice_turn_atomic', {
+            method: 'POST',
+            preferServiceRole: true,
+            body: JSON.stringify({
+              p_tenant_id: caller.tenantId,
+              p_voice_session_id: sessionId,
+              p_idempotency_key: validatedTurnKey,
+              p_request_hash: turnRequestHash,
+              p_lease_token: leaseToken,
+              p_payload: payload,
+            }),
+          });
+          const finResult = finRows[0]?.result_json;
+          if (!finResult || typeof finResult !== 'object') {
+            throw new V1AuthError(
+              503,
+              'VOICE_TURN_FINALIZATION_RPC_UNAVAILABLE',
+              'پاسخ نهایی‌سازی تراکنشی نوبت صوتی از پایگاه داده معتبر نیست.',
+            );
+          }
+          turnCommitted = true;
+          return this.hydrateVoiceTurnResponse(finResult.response_json ?? { session_row: finResult.session });
+        } catch (err) {
+          this.mapVoiceTurnRpcError(err);
+        }
       };
 
       try {
-        // P0-03 hardening: completed sessions handle endSession retries idempotently
-        // without re-patching drifted wall-clock duration, and reject new turns.
-        if (existing.status === 'completed') {
-          if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
-            const residualRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
-            if (residualRes) {
-              await this.settleTenantQuota(
-                caller,
-                residualRes.reservationId,
-                Number((existing.durationSeconds / 60).toFixed(3)),
-              );
-            }
-            const endReplayResult = { session: existing };
-            await completeTurnIdempotency(endReplayResult);
-            return endReplayResult;
-          }
-          throw new V1AuthError(
-            409,
-            'VOICE_SESSION_ALREADY_COMPLETED',
-            'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
-          );
-        }
+        const isEndSessionOnly = Boolean(
+          input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim(),
+        );
 
         const computeElapsedSeconds = (): number =>
           Math.max(
@@ -9624,43 +10009,43 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
           );
 
-        // Look up the active reservation bound to this voice session so multi-minute sessions
-        // extend atomically before consuming additional minutes and settle exact elapsed duration on end.
-        let activeRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
-        const elapsedSecondsBeforeTurn = computeElapsedSeconds();
-        const requiredMinutesBeforeTurn = Math.max(1, Math.ceil(elapsedSecondsBeforeTurn / 60));
-
-        if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
-          const actualMinutes = Number((elapsedSecondsBeforeTurn / 60).toFixed(3));
-          const updatedRows = await this.restRequest<any[]>(
-            `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
-            {
-              method: 'PATCH',
-              caller,
-              extraHeaders: { Prefer: 'return=representation' },
-              body: JSON.stringify({
-                status: 'completed',
-                duration_seconds: elapsedSecondsBeforeTurn,
-                ended_at: new Date().toISOString(),
-              }),
-            },
+        // Pre-commit fast check for completed sessions (re-checked atomically under FOR UPDATE in DB).
+        if (existing.status === 'completed' && !isEndSessionOnly) {
+          throw new V1AuthError(
+            409,
+            'VOICE_SESSION_ALREADY_COMPLETED',
+            'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
           );
-          if (activeRes) {
-            await this.settleTenantQuota(caller, activeRes.reservationId, actualMinutes);
-          }
-          const endResult = { session: this.mapVoiceSessionRow(updatedRows[0]) };
-          await completeTurnIdempotency(endResult);
-          return endResult;
         }
 
-        // Validate / transcribe spoken input BEFORE extending quota so pre-commit
-        // validation/transcription failures abort cleanly without consuming quota.
-        let spokenText = (input.spokenText ?? '').trim();
+        // Look up the active voice_minutes reservation bound to this voice session.
+        let activeRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
+        const elapsedSecondsBeforeTurn =
+          existing.status === 'completed' ? existing.durationSeconds : computeElapsedSeconds();
+
+        if (isEndSessionOnly) {
+          return await finalizeTurnAtomic({
+            end_session_only: true,
+            end_session: true,
+            duration_seconds: elapsedSecondsBeforeTurn,
+            voice_reservation_id: activeRes?.reservationId ?? null,
+          });
+        }
+
+        // 2. Pre-commit input validation & transcription (before ANY quota or irreversible state).
+        let spokenText = checkpointSpokenText ?? (input.spokenText ?? '').trim();
         if (!spokenText && input.audioBase64?.trim()) {
-          const transcribed = await transcribeCustomerAudioBase64(
+          const transcribeFn = this.transcribeAdapter
+            ? (audio: string, mime: string) => this.transcribeAdapter!(audio, mime)
+            : (audio: string, mime: string) =>
+                transcribeCustomerAudioBase64(
+                  audio,
+                  mime,
+                  this.env as Record<string, string | undefined>,
+                );
+          const transcribed = await transcribeFn(
             input.audioBase64,
             input.audioMimeType ?? 'audio/wav',
-            this.env as Record<string, string | undefined>,
           );
           if (!transcribed) {
             throw new V1AuthError(
@@ -9676,7 +10061,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
         }
 
-        // Ensure voice-minute budget covers current elapsed wall-clock duration BEFORE executing AI/speech.
+        // 3. Quota budget checks/reservations (idempotent keys, strictly before AI execution).
+        const requiredMinutesBeforeTurn = Math.max(1, Math.ceil(elapsedSecondsBeforeTurn / 60));
         if (activeRes) {
           const additionalMinutes = Math.max(0, requiredMinutesBeforeTurn - activeRes.reservedAmount);
           const extKey =
@@ -9696,7 +10082,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             expiresAt: new Date(Date.now() + 180_000).toISOString(),
           };
         } else {
-          // No active reservation (e.g. legacy session or expired lease): reserve incremental budget or block with 402.
           const fallbackReserve = await this.reserveTenantQuota(
             caller,
             'voice_minutes',
@@ -9706,11 +10091,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
               : `voice-resume:${sessionId}:t${existing.turnCount + 1}`,
             180,
             {
-              requestHash: this.computeQuotaRequestHash('voice_minutes', Math.max(1, requiredMinutesBeforeTurn), {
-                op: 'processVoiceTurnResume',
-                sessionId,
-                turn: existing.turnCount + 1,
-              }),
+              requestHash: this.computeQuotaRequestHash(
+                'voice_minutes',
+                Math.max(1, requiredMinutesBeforeTurn),
+                {
+                  op: 'processVoiceTurnResume',
+                  sessionId,
+                  turn: existing.turnCount + 1,
+                },
+              ),
               resourceId: sessionId,
             },
           );
@@ -9723,166 +10112,234 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           }
         }
 
-        // Persist the customer's spoken turn into the canonical linked conversation
-        // thread (inside the once-only turn idempotency guard so retries never duplicate it).
-        if (existing.conversationId) {
-          const spokenNowIso = new Date().toISOString();
-          await this.restRequest<any[]>('messages', {
-            method: 'POST',
-            caller,
-            body: JSON.stringify({
-              id: randomUUID(),
-              tenant_id: caller.tenantId,
-              conversation_id: existing.conversationId,
-              sender_type: 'customer',
-              sender_name: existing.customerName,
-              body: spokenText,
-              is_internal_note: false,
-              confidence: null,
-              citations: [],
-            }),
+        // Reserve ai_runs quota once (skipped if already recovered from durable ai_completed checkpoint).
+        if (!checkpointAiResult) {
+          const aiQuotaHash = this.computeQuotaRequestHash('ai_runs', 1, {
+            op: 'processVoiceTurnAi',
+            sessionId,
+            conversationId: existing.conversationId ?? null,
+            queryText: spokenText,
           });
-          await this.restRequest<any[]>(
-            `conversations?id=eq.${encodeURIComponent(existing.conversationId)}&tenant_id=eq.${caller.tenantId}`,
-            {
-              method: 'PATCH',
-              caller,
-              body: JSON.stringify({
-                last_message_preview: spokenText.slice(0, 120),
-                last_message_at: spokenNowIso,
-                updated_at: spokenNowIso,
-              }),
-            },
+          const aiQuotaRes = await this.reserveTenantQuota(
+            caller,
+            'ai_runs',
+            1,
+            validatedTurnKey ? `${validatedTurnKey}:ai` : undefined,
+            300,
+            { requestHash: aiQuotaHash },
           );
+          aiReservationId = aiQuotaRes.reservationId;
         }
 
-        const aiTurn = await this.runAiAssistantQuery(caller, {
-          queryText: spokenText,
-          conversationId: existing.conversationId,
-          customerName: existing.customerName,
-          idempotencyKey: validatedTurnKey ? `${validatedTurnKey}:ai` : undefined,
-        });
+        // 4. External AI Orchestration Stage (strictly outside PostgreSQL transaction).
+        //    Skip completely if ai_result_json was already durably checkpointed!
+        let aiOutcome: {
+          readonly aiTurn: OrchestrateAiTurnOutput;
+          readonly assistantName: string;
+          readonly autoCreateTicketOnHandoff: boolean;
+          readonly aiReservationId: string | null;
+        };
 
-        const speechOut = await synthesizePersianSpeechWavBase64(
-          aiTurn.responseText,
-          this.env as Record<string, string | undefined>,
-        );
+        if (
+          checkpointAiResult &&
+          (currentStage === 'ai_completed' || currentStage === 'tts_completed')
+        ) {
+          aiOutcome = checkpointAiResult;
+          aiReservationId = checkpointAiResult.aiReservationId ?? aiReservationId;
+        } else {
+          await checkpointTurn('ai_executing', { spokenText });
 
+          const orchestrated = await this.executePureVoiceAiOrchestration(caller, {
+            queryText: spokenText,
+            conversationId: existing.conversationId,
+            customerName: existing.customerName,
+          });
+
+          aiOutcome = {
+            aiTurn: orchestrated.aiTurn,
+            assistantName: orchestrated.assistantName,
+            autoCreateTicketOnHandoff: orchestrated.autoCreateTicketOnHandoff,
+            aiReservationId,
+          };
+
+          // Persist AI output durably BEFORE running TTS or DB finalization.
+          await checkpointTurn('ai_completed', {
+            spokenText,
+            aiResultJson: aiOutcome,
+          });
+        }
+
+        // 5. External TTS Synthesis Stage (explicit awaited lease heartbeat before TTS;
+        //    reuses durable tts_result_json checkpoint on recovery).
+        let speechOut: {
+          readonly audioBase64Wav: string;
+          readonly audioMimeType: 'audio/wav';
+          readonly synthesizedBy: 'gemini_tts' | 'local_acoustic_wav';
+        };
+
+        if (checkpointTtsResult && currentStage === 'tts_completed') {
+          speechOut = checkpointTtsResult;
+        } else {
+          await renewTurnLease();
+          speechOut = this.ttsAdapter
+            ? await this.ttsAdapter(aiOutcome.aiTurn.responseText)
+            : await synthesizePersianSpeechWavBase64(
+                aiOutcome.aiTurn.responseText,
+                this.env as Record<string, string | undefined>,
+              );
+          await checkpointTurn('tts_completed', {
+            ttsResultJson: speechOut,
+          });
+        }
+
+        // 6. Single Atomic PostgreSQL Finalization Transaction.
+        //    Passes ONLY turn deltas so the DB locks voice_sessions FOR UPDATE and appends
+        //    onto the latest committed transcript & turn_count without stale overwrites.
         const timeStr = new Date().toLocaleTimeString('fa-IR', {
           hour: '2-digit',
           minute: '2-digit',
           second: '2-digit',
         });
-
-        const prevTranscript = input.interrupted
-          ? existing.transcript.map((entry, idx) =>
-              idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
-                ? { ...entry, interrupted: true }
-                : entry,
-            )
-          : existing.transcript;
-
-        const newTranscript: V1VoiceTurnEntry[] = [
-          ...prevTranscript,
-          {
-            id: `vt-c-${Date.now().toString(36)}`,
-            speaker: 'customer',
-            speakerLabel: existing.customerName,
-            text: spokenText,
-            timestamp: timeStr,
-          },
-          {
-            id: `vt-a-${Date.now().toString(36)}`,
-            speaker: 'ai_voice',
-            speakerLabel:
-              existing.connectionMode === 'live_webrtc'
-                ? 'دستیار صوتی رادموکس'
-                : 'دستیار رادموکس (Text-Relay)',
-            text: aiTurn.responseText,
-            timestamp: timeStr,
-            confidence: aiTurn.confidence,
-            citations: aiTurn.citations,
-            audioBase64Wav: speechOut.audioBase64Wav,
-          },
-        ];
-
-        const mergedCitations: V1CitationItem[] = [
-          ...existing.groundedCitations,
-          ...aiTurn.citations.filter(
-            (c) => !existing.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
-          ),
-        ];
+        const turnSuffix = aiOutcome.aiTurn.aiRun.id.replace(/-/g, '').slice(0, 10);
+        const customerTurnEntry: V1VoiceTurnEntry = {
+          id: `vt-c-${turnSuffix}`,
+          speaker: 'customer',
+          speakerLabel: existing.customerName,
+          text: spokenText,
+          timestamp: timeStr,
+        };
+        const aiTurnEntry: V1VoiceTurnEntry = {
+          id: `vt-a-${turnSuffix}`,
+          speaker: 'ai_voice',
+          speakerLabel:
+            existing.connectionMode === 'live_webrtc'
+              ? 'دستیار صوتی رادموکس'
+              : 'دستیار رادموکس (Text-Relay)',
+          text: aiOutcome.aiTurn.responseText,
+          timestamp: timeStr,
+          confidence: aiOutcome.aiTurn.confidence,
+          citations: aiOutcome.aiTurn.citations,
+          audioBase64Wav: speechOut.audioBase64Wav,
+        };
 
         const finalElapsedSeconds = computeElapsedSeconds();
 
-        const updatedRows = await this.restRequest<any[]>(
-          `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
-          {
-            method: 'PATCH',
-            caller,
-            extraHeaders: { Prefer: 'return=representation' },
-            body: JSON.stringify({
-              status: input.endSession
-                ? 'completed'
-                : aiTurn.handoffTriggered
-                  ? 'handoff_queued'
-                  : 'active',
-              turn_count: existing.turnCount + 1,
-              duration_seconds: finalElapsedSeconds,
-              transcript: newTranscript,
-              grounded_citations: mergedCitations,
-              ended_at: input.endSession ? new Date().toISOString() : existing.endedAt,
-            }),
-          },
-        );
-
-        await this.restRequest<any[]>('usage_records', {
-          method: 'POST',
-          caller,
-          body: JSON.stringify({
-            id: randomUUID(),
-            tenant_id: caller.tenantId,
-            usage_type: 'voice_session_turn',
-            model_name: existing.modelUsed,
-            units_consumed: 1,
-            reference_id: sessionId,
-          }),
+        return await finalizeTurnAtomic({
+          end_session_only: false,
+          end_session: Boolean(input.endSession),
+          interrupted: Boolean(input.interrupted),
+          duration_seconds: finalElapsedSeconds,
+          spoken_text: spokenText,
+          response_text: aiOutcome.aiTurn.responseText,
+          normalized_query: aiOutcome.aiTurn.aiRun.normalizedQuery,
+          assistant_name: aiOutcome.assistantName,
+          ai_run_id: aiOutcome.aiTurn.aiRun.id,
+          model_used: aiOutcome.aiTurn.aiRun.modelUsed,
+          provider_mode: aiOutcome.aiTurn.providerMode,
+          confidence: aiOutcome.aiTurn.confidence,
+          abstained: aiOutcome.aiTurn.abstained,
+          handoff_triggered: aiOutcome.aiTurn.handoffTriggered,
+          handoff_reason: aiOutcome.aiTurn.handoffReason,
+          create_handoff_ticket: aiOutcome.autoCreateTicketOnHandoff,
+          prompt_injection_detected: aiOutcome.aiTurn.promptInjectionDetected,
+          latency_ms: aiOutcome.aiTurn.aiRun.latencyMs,
+          input_tokens: aiOutcome.aiTurn.aiRun.inputTokens ?? 0,
+          output_tokens: aiOutcome.aiTurn.aiRun.outputTokens ?? 0,
+          provider_error: aiOutcome.aiTurn.providerError,
+          citations: aiOutcome.aiTurn.citations,
+          customer_turn_entry: customerTurnEntry,
+          ai_turn_entry: aiTurnEntry,
+          voice_reservation_id: activeRes?.reservationId ?? null,
+          ai_reservation_id: aiOutcome.aiReservationId ?? null,
+          ai_turn_snapshot: aiOutcome.aiTurn,
+          audio_output_base64_wav: speechOut.audioBase64Wav,
+          audio_mime_type: speechOut.audioMimeType,
         });
-
-        if (input.endSession && activeRes) {
-          await this.settleTenantQuota(
-            caller,
-            activeRes.reservationId,
-            Number((finalElapsedSeconds / 60).toFixed(3)),
-          );
-        }
-
-        const mapped = this.mapVoiceSessionRow(updatedRows[0]);
-        const finalResult = {
-          session: {
-            ...mapped,
-            audioOutputBase64Wav: speechOut.audioBase64Wav,
-            audioMimeType: speechOut.audioMimeType,
-          },
-          aiTurn,
-        };
-        await completeTurnIdempotency(finalResult);
-        return finalResult;
       } catch (err) {
+        const errCode =
+          err instanceof V1AuthError ? err.errorCode : 'VOICE_TURN_EXECUTION_ERROR';
+        const errMsg = err instanceof Error ? err.message : String(err ?? '');
+
+        const isLeaseOrTerminalConflict =
+          err instanceof V1AuthError &&
+          (err.errorCode === 'VOICE_TURN_LEASE_LOST' ||
+            err.errorCode === 'IDEMPOTENCY_CONFLICT' ||
+            err.errorCode === 'VOICE_TURN_NEEDS_RECONCILIATION' ||
+            err.errorCode === 'VOICE_SESSION_ALREADY_COMPLETED');
+
         if (validatedTurnKey && leaseToken && !turnCommitted) {
+          if (!irreversibleStarted && currentStage === 'validating') {
+            // Safe pre-commit abort: ZERO irreversible side effects have occurred.
+            try {
+              await this.restRequest<any[]>('rpc/radmux_abort_voice_turn_idempotency', {
+                method: 'POST',
+                preferServiceRole: true,
+                body: JSON.stringify({
+                  p_tenant_id: caller.tenantId,
+                  p_voice_session_id: sessionId,
+                  p_idempotency_key: validatedTurnKey,
+                  p_lease_token: leaseToken,
+                }),
+              });
+            } catch {
+              // Lease expires automatically if abort RPC is unreachable.
+            }
+            if (aiReservationId) {
+              try {
+                await this.releaseTenantQuota(caller, aiReservationId, 'voice_turn_pre_commit_abort');
+              } catch {
+                // Reservation expires by TTL if release RPC fails.
+              }
+            }
+          } else if (!isLeaseOrTerminalConflict) {
+            // Post-side-effect failure: NEVER delete/abort the idempotency record!
+            // - If in ai_executing (uncertain external AI outcome): transition to
+            //   needs_reconciliation so retries never silently duplicate model calls.
+            // - If in ai_completed or tts_completed (durable checkpoint persisted):
+            //   yield the lease cleanly while keeping stage & checkpoint intact so the
+            //   next retry resumes immediately without re-running completed AI/TTS stages.
+            try {
+              if (currentStage === 'ai_completed' || currentStage === 'tts_completed') {
+                await this.restRequest<any[]>('rpc/radmux_checkpoint_voice_turn', {
+                  method: 'POST',
+                  preferServiceRole: true,
+                  body: JSON.stringify({
+                    p_tenant_id: caller.tenantId,
+                    p_voice_session_id: sessionId,
+                    p_idempotency_key: validatedTurnKey,
+                    p_lease_token: leaseToken,
+                    p_stage: currentStage,
+                    p_error_code: errCode,
+                    p_error_message: errMsg.slice(0, 400),
+                    p_release_lease: true,
+                  }),
+                });
+              } else {
+                await this.restRequest<any[]>('rpc/radmux_checkpoint_voice_turn', {
+                  method: 'POST',
+                  preferServiceRole: true,
+                  body: JSON.stringify({
+                    p_tenant_id: caller.tenantId,
+                    p_voice_session_id: sessionId,
+                    p_idempotency_key: validatedTurnKey,
+                    p_lease_token: leaseToken,
+                    p_stage: 'needs_reconciliation',
+                    p_error_code: errCode,
+                    p_error_message: errMsg.slice(0, 400),
+                    p_release_lease: false,
+                  }),
+                });
+              }
+            } catch {
+              // If DB already committed (e.g., lost HTTP response after commit) or lease
+              // expired, this checkpoint call is safely rejected by PostgreSQL fencing.
+            }
+          }
+        } else if (!validatedTurnKey && !turnCommitted && aiReservationId && !irreversibleStarted) {
           try {
-            await this.restRequest<any[]>('rpc/radmux_abort_voice_turn_idempotency', {
-              method: 'POST',
-              preferServiceRole: true,
-              body: JSON.stringify({
-                p_tenant_id: caller.tenantId,
-                p_voice_session_id: sessionId,
-                p_idempotency_key: validatedTurnKey,
-                p_lease_token: leaseToken,
-              }),
-            });
+            await this.releaseTenantQuota(caller, aiReservationId, 'voice_turn_failed');
           } catch {
-            // Lease expires automatically if abort RPC is unreachable.
+            // Reservation expires by TTL.
           }
         }
         throw err;

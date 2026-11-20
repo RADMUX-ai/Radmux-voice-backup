@@ -6,7 +6,7 @@
 
 Although the worker endpoints, lease-locked PostgreSQL RPCs, retry/backoff state machines, and unit/SQL contract tests are implemented in code, **background workers are NOT running in production** until ALL four prerequisites below are completed and observed live:
 
-1. **Pending database migrations applied:** `20261119030000_privacy_deletion_worker_rpcs.sql`, `20261119040000_atomic_subscription_quota_reservations.sql`, `20261119050000_webhook_event_outbox_dispatcher.sql`, `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`, and `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` must be applied to Supabase project `elsnfkftiyxutdcsswee` after history repair (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`) and explicit release approval.
+1. **Pending database migrations applied:** `20261119030000_privacy_deletion_worker_rpcs.sql`, `20261119040000_atomic_subscription_quota_reservations.sql`, `20261119050000_webhook_event_outbox_dispatcher.sql`, `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`, `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`, and `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` must be applied to Supabase project `elsnfkftiyxutdcsswee` after history repair (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`) and explicit release approval.
 2. **Vercel routing & deployment enabled:** `vercel.json` is currently paused (`"git": { "deploymentEnabled": false }`) and its `/api/v1/:domain(...)/:path*` rewrite pattern does **not** currently include `internal`. Before scheduling against Vercel, an approved release change must either add `internal` to the rewrite allowlist routing to `/api/v1/router` or expose dedicated serverless entrypoints under `api/v1/internal/workers/`.
 3. **Server-only worker secret provisioned:** `RADMUX_WORKER_SECRET` (preferred) or `CRON_SECRET` must be configured in server-only environment variables on both the application host and the external scheduler.
 4. **External scheduler configured & observed:** An external cron/scheduler must invoke both endpoints on schedule and be verified via live `200 OK` responses, database lease progression, and dead-letter alerting tests.
@@ -125,11 +125,17 @@ Configure monitoring alerts (e.g., Sentry, Datadog, PagerDuty, or Supabase sched
   2. Confirm whether the customer endpoint is unreachable, returning `4xx/5xx`, or failed SSRF validation.
   3. If an endpoint's signing secret was rotated (`secret_rotation_required`), rotate via the settings API before re-enabling deliveries.
 
+- **Voice-turn durable idempotency (`private.voice_turn_idempotency` — `needs_reconciliation`):**
+  1. Gemini `@google/genai` `models.generateContent` calls (transcription, grounded generation, TTS) do **not** provide a native provider-level idempotency key. When a worker crashes after persisting stage `ai_executing` and before checkpointing `ai_completed`, stale-lease recovery fails closed into `status = 'needs_reconciliation'` (`409 VOICE_TURN_NEEDS_RECONCILIATION`, `last_error_code = 'UNCERTAIN_EXTERNAL_AI_OUTCOME'`) rather than silently firing a duplicate external model call.
+  2. Inspect `stage`, `provider_attempt_count`, `last_error_code`, `last_error_message`, and `updated_at` on `private.voice_turn_idempotency` alongside provider usage logs.
+  3. Cross-instance duplicate requests while another instance holds an active lease return `409 VOICE_TURN_IN_PROGRESS` after bounded polling (clients should retry with the same `Idempotency-Key` after backoff). Stale workers whose lease expired or was reclaimed fail closed with `409 VOICE_TURN_LEASE_LOST` and never commit partial DB side effects.
+  4. Alert (P2) if any row in `private.voice_turn_idempotency` enters `status = 'needs_reconciliation'`.
+
 ---
 
 ## 6. Verification Checklist Before Marking Workers `LIVE`
 
-- [ ] `20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, and `20261119070000` applied to target Supabase database and verified via `supabase migration list --remote`.
+- [ ] `20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, and `20261120000000` applied to target Supabase database and verified via `supabase migration list --remote`.
 - [ ] `/api/v1/internal/workers/privacy-deletions` and `/api/v1/internal/workers/webhooks` routed and reachable on deployed environment (and returning `401` when called without `RADMUX_WORKER_SECRET`).
 - [ ] `RADMUX_WORKER_SECRET` configured in server environment and external scheduler only.
 - [ ] External scheduler configured at documented cadence (`*/2 * * * *` privacy deletions, `* * * * *` webhooks) with bounded batch sizes and `45s` timeout.
