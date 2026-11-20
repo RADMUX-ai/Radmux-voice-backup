@@ -293,13 +293,13 @@ export function buildProductHealthReadinessMatrix(params: {
       id: 'mod-db-security',
       domain: 'database_ops',
       domainLabelFa: 'پایگاه داده و عملیات',
-      nameFa: 'مهاجرت‌های ۲۰گانه PostgreSQL، حداقل دسترسی (Least Privilege) و Fail-Closed Storage',
-      nameEn: '20 Sequential SQL Migrations, 41-Table RLS & Fail-Closed Binary Storage',
+      nameFa: 'مهاجرت‌های ۲۱گانه PostgreSQL، حداقل دسترسی (Least Privilege) و Fail-Closed Storage',
+      nameEn: '21 Sequential SQL Migrations, 41-Table RLS & Fail-Closed Binary Storage',
       application: 'shared_platform',
       status: runtimeMode === 'live_supabase' && hasSupabaseConfig ? 'PARTIAL' : 'BLOCKED',
       completionPercent: 0,
       summaryFa:
-        'پوشش ۳۳ جدول عمومی با RLS اجباری، حذف کامل دسترسی DELETE از authenticated، و خطای صریح ۵۰۲/۵۰۳ در صورت عدم دسترسی به Storage یا هدر کاربری.',
+        'پوشش ۴۱ جدول عمومی با RLS اجباری، حذف کامل دسترسی DELETE از authenticated، و خطای صریح ۵۰۲/۵۰۳ در صورت عدم دسترسی به Storage یا هدر کاربری.',
       verificationEvidence:
         'supabase/tests/0004_0008_least_privilege.test.ts + server/v1/workflows-a-to-h.test.ts (Workflows B & H)',
       missingDependency:
@@ -319,16 +319,16 @@ export function buildProductHealthReadinessMatrix(params: {
       completionPercent: 0,
       summaryFa:
         env.RADMUX_REALTIME_TRANSPORT === 'supabase_broadcast' && hasSupabaseConfig
-          ? 'آداپتور توزیع‌شده Supabase Realtime Broadcast با کانال‌های ایزوله به ازای هر مستأجر فعال است؛ تا تأیید زنده بین دو نمونه مستقل در Staging وضعیت PARTIAL باقی می‌ماند.'
-          : 'پخش رویداد در حالت پیش‌فرض تک‌فرآیندی (in_process_single_instance) است و به‌عنوان همگام‌سازی چندنمونه‌ای گزارش نمی‌شود؛ برای محیط چندنمونه‌ای فعال‌سازی RADMUX_REALTIME_TRANSPORT=supabase_broadcast یا کارگزار مشترک الزامی است.',
+          ? 'ناشر Supabase Realtime Broadcast REST فعال است (publishReady=true)، اما بدون پل اشتراک پایدار (channelBridge)، دریافت چندنمونه‌ای (subscribeReady/multiInstanceReady) غیرفعال (false) گزارش می‌شود و تا تأیید زنده بین دو نمونه مستقل در Staging وضعیت PARTIAL باقی می‌ماند.'
+          : 'پخش رویداد در حالت پیش‌فرض تک‌فرآیندی (in_process_single_instance) است و به‌عنوان همگام‌سازی چندنمونه‌ای گزارش نمی‌شود؛ برای محیط چندنمونه‌ای فعال‌سازی RADMUX_REALTIME_TRANSPORT=supabase_broadcast همراه با پل اشتراک پایدار الزامی است.',
       verificationEvidence:
-        'server/v1/realtime-bus.ts + server/v1/realtime-distributed.test.ts (cross-instance fan-out, Last-Event-ID replay & internal-note isolation)',
+        'server/v1/realtime-bus.ts + server/v1/realtime-distributed.test.ts (publish/subscribe honesty, cross-instance fan-out, Last-Event-ID replay & internal-note isolation)',
       missingDependency:
         env.RADMUX_REALTIME_TRANSPORT === 'supabase_broadcast' && hasSupabaseConfig
-          ? 'آزمون زنده چندنمونه‌ای (Cross-Instance Staging Verification) روی Supabase Realtime Broadcast'
+          ? 'پل اشتراک پایدار (channelBridge) و آزمون زنده چندنمونه‌ای (Cross-Instance Staging Verification) روی Supabase Realtime Broadcast'
           : 'پیکربندی RADMUX_REALTIME_TRANSPORT=supabase_broadcast و کارگزار اشتراک پایدار در محیط چندنمونه‌ای',
       nextActionFa:
-        'تأیید زنده تحویل رویداد بین دو نمونه مستقل روی Supabase Realtime Broadcast در محیط Staging',
+        'اتصال پل اشتراک پایدار و تأیید زنده تحویل رویداد بین دو نمونه مستقل روی Supabase Realtime Broadcast در محیط Staging',
     }),
   ];
 

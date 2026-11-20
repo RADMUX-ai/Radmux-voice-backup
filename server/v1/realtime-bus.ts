@@ -47,14 +47,26 @@ export type V1RealtimeTransportMode =
 
 export interface V1RealtimeTransportStatus {
   readonly mode: V1RealtimeTransportMode;
+  readonly publishReady: boolean;
+  readonly subscribeReady: boolean;
   readonly multiInstanceReady: boolean;
+  readonly liveStagingVerified: boolean;
+  readonly missingSubscriberReason: string | null;
+  readonly lastPublishError: string | null;
+  readonly lastSubscribeError: string | null;
   readonly implementationStatus: 'PARTIAL' | 'LIVE';
   readonly detail: string;
 }
 
 export interface V1DistributedRealtimeTransport {
   readonly mode: V1RealtimeTransportMode;
+  readonly publishReady?: boolean;
+  readonly subscribeReady?: boolean;
   readonly multiInstanceReady: boolean;
+  readonly liveStagingVerified?: boolean;
+  readonly missingSubscriberReason?: string | null;
+  readonly lastPublishError?: string | null;
+  readonly lastSubscribeError?: string | null;
   publish(event: V1RealtimeEventPayload): Promise<void> | void;
   subscribe(
     tenantId: string,
@@ -102,7 +114,14 @@ export function isEventVisibleToSubscriber(
  */
 export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtimeTransport {
   public readonly mode: V1RealtimeTransportMode = 'supabase_realtime_broadcast';
-  public readonly multiInstanceReady = true;
+  public readonly publishReady = true;
+  public readonly subscribeReady: boolean;
+  public readonly multiInstanceReady: boolean;
+  public readonly liveStagingVerified = false;
+  public readonly missingSubscriberReason: string | null;
+
+  private _lastPublishError: string | null = null;
+  private _lastSubscribeError: string | null = null;
 
   private readonly supabaseUrl: string;
   private readonly serviceRoleKey: string;
@@ -111,6 +130,7 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
     subscribeTopic(topic: string, handler: (event: V1RealtimeEventPayload) => void): () => void;
   };
   private readonly onPublishError?: (err: unknown, event: V1RealtimeEventPayload) => void;
+  private readonly onSubscribeError?: (err: unknown, tenantId: string) => void;
 
   constructor(options: {
     readonly supabaseUrl: string;
@@ -120,12 +140,25 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
       subscribeTopic(topic: string, handler: (event: V1RealtimeEventPayload) => void): () => void;
     };
     readonly onPublishError?: (err: unknown, event: V1RealtimeEventPayload) => void;
+    readonly onSubscribeError?: (err: unknown, tenantId: string) => void;
   }) {
     this.supabaseUrl = options.supabaseUrl.trim().replace(/\/+$/, '');
     this.serviceRoleKey = options.serviceRoleKey.trim();
     this.fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.channelBridge = options.channelBridge;
     this.onPublishError = options.onPublishError;
+    this.onSubscribeError = options.onSubscribeError;
+    this.subscribeReady = Boolean(this.channelBridge);
+    this.multiInstanceReady = this.publishReady && this.subscribeReady;
+    this.missingSubscriberReason = this.subscribeReady ? null : 'SUBSCRIBER_BRIDGE_UNCONFIGURED';
+  }
+
+  public get lastPublishError(): string | null {
+    return this._lastPublishError;
+  }
+
+  public get lastSubscribeError(): string | null {
+    return this._lastSubscribeError;
   }
 
   public async publish(event: V1RealtimeEventPayload): Promise<void> {
@@ -151,9 +184,13 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
       });
       if (!res.ok) {
         const err = new Error(`Supabase Realtime Broadcast failed (HTTP ${res.status})`);
+        this._lastPublishError = err.message;
         this.onPublishError?.(err, event);
+        return;
       }
+      this._lastPublishError = null;
     } catch (err) {
+      this._lastPublishError = err instanceof Error ? err.message : String(err ?? 'Unknown publish error');
       this.onPublishError?.(err, event);
     }
   }
@@ -163,13 +200,26 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
     onRemoteEvent: (event: V1RealtimeEventPayload) => void,
   ): () => void {
     if (!this.channelBridge) {
+      const err = new Error(
+        'SUBSCRIBER_BRIDGE_UNCONFIGURED: Supabase Realtime Broadcast transport cannot receive cross-instance events without a persistent subscriber channelBridge.',
+      );
+      this._lastSubscribeError = err.message;
+      this.onSubscribeError?.(err, tenantId);
       return () => {};
     }
     const topic = formatTenantRealtimeTopic(tenantId);
-    return this.channelBridge.subscribeTopic(topic, (evt) => {
-      if (evt.tenantId !== tenantId) return;
-      onRemoteEvent(evt);
-    });
+    try {
+      this._lastSubscribeError = null;
+      return this.channelBridge.subscribeTopic(topic, (evt) => {
+        if (evt.tenantId !== tenantId) return;
+        onRemoteEvent(evt);
+      });
+    } catch (err) {
+      this._lastSubscribeError =
+        err instanceof Error ? err.message : String(err ?? 'Unknown subscribe error');
+      this.onSubscribeError?.(err, tenantId);
+      return () => {};
+    }
   }
 }
 
@@ -212,25 +262,56 @@ export class V1RealtimeBus {
     if (!this.transport) {
       return {
         mode: 'in_process_single_instance',
+        publishReady: false,
+        subscribeReady: false,
         multiInstanceReady: false,
+        liveStagingVerified: false,
+        missingSubscriberReason: 'DISTRIBUTED_TRANSPORT_UNCONFIGURED',
+        lastPublishError: null,
+        lastSubscribeError: null,
         implementationStatus: 'PARTIAL',
         detail:
-          'Single-process in-memory EventBus active; cross-instance fan-out requires Supabase Realtime Broadcast or shared broker.',
+          'Single-process in-memory EventBus active; cross-instance fan-out requires a distributed publisher and persistent subscriber bridge.',
       };
     }
+
+    const publishReady = this.transport.publishReady ?? true;
+    const subscribeReady = this.transport.subscribeReady ?? Boolean(this.transport.multiInstanceReady);
+    const multiInstanceReady = Boolean(this.transport.multiInstanceReady && publishReady && subscribeReady);
+    const liveStagingVerified = Boolean(this.transport.liveStagingVerified && multiInstanceReady);
+    const missingSubscriberReason = subscribeReady
+      ? null
+      : (this.transport.missingSubscriberReason ?? 'SUBSCRIBER_BRIDGE_UNCONFIGURED');
+
+    let detail: string;
+    if (this.transport.mode === 'supabase_realtime_broadcast' && !subscribeReady) {
+      detail =
+        'Supabase Realtime Broadcast REST publisher is configured, but no persistent subscriber channelBridge is attached (publishReady=true, subscribeReady=false, multiInstanceReady=false).';
+    } else if (this.transport.mode === 'supabase_realtime_broadcast') {
+      detail =
+        'Supabase Realtime Broadcast publisher and subscriber bridge attached (tenant-isolated topics); remains PARTIAL until verified end-to-end on live staging.';
+    } else {
+      detail = multiInstanceReady
+        ? 'Distributed realtime pub/sub transport attached (publishReady=true, subscribeReady=true); remains PARTIAL until live staging verification.'
+        : 'Distributed realtime transport attached without active subscriber readiness (multiInstanceReady=false).';
+    }
+
     return {
       mode: this.transport.mode,
-      multiInstanceReady: this.transport.multiInstanceReady,
-      implementationStatus: 'PARTIAL',
-      detail:
-        this.transport.mode === 'supabase_realtime_broadcast'
-          ? 'Supabase Realtime Broadcast adapter active (tenant-isolated topics); full multi-instance verification requires live staging broker.'
-          : 'Distributed realtime pub/sub transport attached.',
+      publishReady,
+      subscribeReady,
+      multiInstanceReady,
+      liveStagingVerified,
+      missingSubscriberReason,
+      lastPublishError: this.transport.lastPublishError ?? null,
+      lastSubscribeError: this.transport.lastSubscribeError ?? null,
+      implementationStatus: liveStagingVerified ? 'LIVE' : 'PARTIAL',
+      detail,
     };
   }
 
-  private recordInReplayBuffer(payload: V1RealtimeEventPayload): void {
-    if (this.seenEventIds.has(payload.id)) return;
+  private recordInReplayBuffer(payload: V1RealtimeEventPayload): boolean {
+    if (this.seenEventIds.has(payload.id)) return false;
     this.seenEventIds.add(payload.id);
     if (this.seenEventIds.size > 5000) {
       const first = this.seenEventIds.values().next().value;
@@ -246,10 +327,12 @@ export class V1RealtimeBus {
     if (history.length > MAX_REPLAY_PER_TENANT) {
       history.splice(0, history.length - MAX_REPLAY_PER_TENANT);
     }
+    return true;
   }
 
   private dispatchLocally(payload: V1RealtimeEventPayload): void {
-    this.recordInReplayBuffer(payload);
+    const isFresh = this.recordInReplayBuffer(payload);
+    if (!isFresh) return;
     const set = this.listenersByTenant.get(payload.tenantId);
     if (!set || set.size === 0) return;
     for (const listener of Array.from(set)) {
@@ -356,7 +439,10 @@ export class V1RealtimeBus {
     set.add(wrapped);
     this.ensureRemoteSubscription(params.tenantId);
 
+    let unsubscribed = false;
     return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
       const current = this.listenersByTenant.get(params.tenantId);
       if (!current) return;
       current.delete(wrapped);

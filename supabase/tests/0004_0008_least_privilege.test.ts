@@ -32,6 +32,7 @@ const EXPECTED_MIGRATIONS = [
   '20261119030000_privacy_deletion_worker_rpcs.sql',
   '20261119040000_atomic_subscription_quota_reservations.sql',
   '20261119050000_webhook_event_outbox_dispatcher.sql',
+  '20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -315,4 +316,36 @@ test('20. Durable webhook event outbox migration enforces private queue, transac
   assert.match(testSql, /is_internal_note/i);
   assert.match(testSql, /privacy\.deletion_requested/i);
 });
+
+test('21. Phase 2.5 closure migration scrubs raw firebase_uid on completed jobs, restricts voice redaction to verified ownership, fixes app_user_id join, and adds atomic voice idempotency RPC', () => {
+  const file = '20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql';
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
+  const sqlWithoutComments = sql.replace(/--[^\n]*/g, '');
+  assert.match(sql, /ALTER TABLE private\.privacy_deletion_jobs[\s\S]*ALTER COLUMN firebase_uid DROP NOT NULL/i);
+  assert.match(sql, /privacy_deletion_jobs_uid_lifecycle_check/i);
+  assert.match(sql, /status = 'completed' AND firebase_uid IS NULL/i);
+  assert.match(sql, /JOIN public\.memberships m ON m\.app_user_id = au\.id/i);
+  assert.doesNotMatch(sqlWithoutComments, /JOIN public\.memberships m ON m\.user_id/i);
+  assert.doesNotMatch(sqlWithoutComments, /OR firebase_uid = v_job\.firebase_uid/i);
+  assert.match(sql, /UPDATE public\.conversation_assignments/i);
+  assert.match(sql, /SET status = 'completed'[\s\S]*firebase_uid = NULL/i);
+  assert.match(sql, /unowned_legacy_voice_sessions_flagged/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_start_voice_session_idempotent/i);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.radmux_start_voice_session_idempotent[\s\S]*FROM PUBLIC, anon, authenticated/i);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.radmux_start_voice_session_idempotent[\s\S]*TO service_role/i);
+  assert.doesNotMatch(sql, /CREATE TABLE IF NOT EXISTS public\./i);
+
+  const testSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/tests/0017_phase2_5_closure_privacy_and_voice_idempotency.sql'),
+    'utf8',
+  );
+  assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(testSql, /radmux_start_voice_session_idempotent/i);
+  assert.match(testSql, /IDEMPOTENCY_CONFLICT/i);
+  assert.match(testSql, /RESERVATION_EXPIRED/i);
+  assert.match(testSql, /RESERVATION_INACTIVE/i);
+  assert.match(testSql, /unowned_legacy_voice_sessions_flagged/i);
+});
+
 

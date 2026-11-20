@@ -18,10 +18,22 @@ class InMemorySharedBroker {
   private readonly handlersByTopic = new Map<string, Set<(event: V1RealtimeEventPayload) => void>>();
   private readonly replayByTenant = new Map<string, V1RealtimeEventPayload[]>();
 
+  public injectRawEventToTopic(topic: string, event: V1RealtimeEventPayload): void {
+    const subs = this.handlersByTopic.get(topic);
+    if (!subs) return;
+    for (const fn of Array.from(subs)) {
+      fn(event);
+    }
+  }
+
   public createTransportForInstance(): V1DistributedRealtimeTransport {
     return {
       mode: 'distributed_broker',
+      publishReady: true,
+      subscribeReady: true,
       multiInstanceReady: true,
+      liveStagingVerified: false,
+      missingSubscriberReason: null,
       publish: (event) => {
         const topic = formatTenantRealtimeTopic(event.tenantId);
         let hist = this.replayByTenant.get(event.tenantId);
@@ -59,7 +71,7 @@ class InMemorySharedBroker {
   }
 }
 
-test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scoped events and blocks cross-tenant, cross-customer, and internal-note leaks', () => {
+test('P1.2 Distributed Realtime: bidirectional A<->B delivery, cross-tenant isolation, customer/internal-note filtering, and scoped replay', () => {
   const sharedBroker = new InMemorySharedBroker();
   const instanceA = new V1RealtimeBus({
     instanceId: 'vercel-fn-a',
@@ -70,16 +82,21 @@ test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scope
     transport: sharedBroker.createTransportForInstance(),
   });
 
-  const operatorT1Received: V1RealtimeEventPayload[] = [];
+  const operatorT1OnAReceived: V1RealtimeEventPayload[] = [];
+  const operatorT1OnBReceived: V1RealtimeEventPayload[] = [];
   const customer1Received: V1RealtimeEventPayload[] = [];
   const customer2Received: V1RealtimeEventPayload[] = [];
   const tenant2OperatorReceived: V1RealtimeEventPayload[] = [];
 
-  // Subscribers live on Instance B while mutations publish on Instance A
+  const uA = instanceA.subscribe({
+    tenantId: 'tenant-1',
+    scope: 'operator',
+    onEvent: (e) => operatorT1OnAReceived.push(e),
+  });
   const u1 = instanceB.subscribe({
     tenantId: 'tenant-1',
     scope: 'operator',
-    onEvent: (e) => operatorT1Received.push(e),
+    onEvent: (e) => operatorT1OnBReceived.push(e),
   });
   const u2 = instanceB.subscribe({
     tenantId: 'tenant-1',
@@ -99,7 +116,7 @@ test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scope
     onEvent: (e) => tenant2OperatorReceived.push(e),
   });
 
-  // 1. Customer-visible reply published on Instance A -> delivered to Tenant 1 operator + Customer 1 on Instance B
+  // 1. Instance A -> Instance B (customer-visible reply)
   const evt1 = instanceA.publish({
     type: 'conversation.updated',
     tenantId: 'tenant-1',
@@ -109,7 +126,7 @@ test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scope
     operatorOnly: false,
   });
 
-  // 2. Internal operator note published on Instance A -> delivered ONLY to Tenant 1 operator, NEVER to Customer 1 or 2!
+  // 2. Internal operator note published on Instance A -> delivered ONLY to operators, NEVER customers
   const evt2 = instanceA.publish({
     type: 'conversation.updated',
     tenantId: 'tenant-1',
@@ -119,8 +136,8 @@ test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scope
     operatorOnly: true,
   });
 
-  // 3. Ticket update for Customer 2 on Instance A -> delivered to Tenant 1 operator + Customer 2, NEVER Customer 1 or Tenant 2
-  const evt3 = instanceA.publish({
+  // 3. Instance B -> Instance A (bidirectional delivery) for Customer 2
+  const evt3 = instanceB.publish({
     type: 'ticket.updated',
     tenantId: 'tenant-1',
     customerId: 'cust-2',
@@ -129,7 +146,16 @@ test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scope
     operatorOnly: false,
   });
 
-  assert.equal(operatorT1Received.length, 3);
+  assert.deepEqual(
+    operatorT1OnBReceived.map((e) => e.id),
+    [evt1.id, evt2.id, evt3.id],
+    'Instance B operator receives A->B and local events',
+  );
+  assert.deepEqual(
+    operatorT1OnAReceived.map((e) => e.id),
+    [evt1.id, evt2.id, evt3.id],
+    'Instance A operator receives local and B->A events',
+  );
   assert.deepEqual(
     customer1Received.map((e) => e.id),
     [evt1.id],
@@ -142,7 +168,21 @@ test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scope
   );
   assert.equal(tenant2OperatorReceived.length, 0, 'Tenant 2 must never observe Tenant 1 events');
 
-  // 4. Last-Event-ID replay on reconnect to Instance B strictly respects customer isolation & operatorOnly
+  // 4. Duplicate remote delivery of an already-seen event ID must be deduplicated
+  sharedBroker.injectRawEventToTopic(formatTenantRealtimeTopic('tenant-1'), evt1);
+  sharedBroker.injectRawEventToTopic(formatTenantRealtimeTopic('tenant-1'), evt1);
+  assert.equal(
+    operatorT1OnBReceived.filter((e) => e.id === evt1.id).length,
+    1,
+    'Duplicate broker delivery must not emit duplicate events to subscribers',
+  );
+  assert.equal(
+    customer1Received.filter((e) => e.id === evt1.id).length,
+    1,
+    'Duplicate broker delivery must not emit duplicate events to customer subscribers',
+  );
+
+  // 5. Scoped Last-Event-ID replay on reconnect respects customer isolation & operatorOnly
   const replayedForCust1 = instanceB.getReplayableEvents({
     tenantId: 'tenant-1',
     scope: 'customer_portal',
@@ -162,19 +202,75 @@ test('P1.2 Distributed Realtime: cross-instance publish/subscribe delivers scope
     'Operator replay after evt1 receives evt2 and evt3 across instances',
   );
 
+  uA();
   u1();
   u2();
   u3();
   u4();
 });
 
-test('P1.2 SupabaseRealtimeBroadcastTransport publishes tenant-isolated topics and product readiness honestly reports PARTIAL', async () => {
-  const postedRequests: Array<{ url: string; headers: Record<string, string>; body: any }> = [];
+test('P1.2 Distributed Realtime: disconnected subscriber recovery & idempotent double-unsubscribe', () => {
+  const sharedBroker = new InMemorySharedBroker();
+  const instanceA = new V1RealtimeBus({
+    instanceId: 'inst-pub',
+    transport: sharedBroker.createTransportForInstance(),
+  });
+  const instanceB = new V1RealtimeBus({
+    instanceId: 'inst-sub',
+    transport: sharedBroker.createTransportForInstance(),
+  });
 
-  const transport = new SupabaseRealtimeBroadcastTransport({
+  const receivedBeforeDisconnect: V1RealtimeEventPayload[] = [];
+  const unsub1 = instanceB.subscribe({
+    tenantId: 'tenant-r',
+    scope: 'operator',
+    onEvent: (e) => receivedBeforeDisconnect.push(e),
+  });
+
+  const e1 = instanceA.publish({ type: 'ticket.updated', tenantId: 'tenant-r', resourceId: 't-1' });
+  assert.equal(receivedBeforeDisconnect.length, 1);
+
+  // Disconnect (calling unsubscribe twice must be safe/idempotent)
+  unsub1();
+  unsub1();
+
+  // Event published while disconnected is missed live, then recovered via replay on reconnect
+  const e2 = instanceA.publish({ type: 'ticket.updated', tenantId: 'tenant-r', resourceId: 't-2' });
+  assert.equal(receivedBeforeDisconnect.length, 1);
+
+  const missed = instanceB.getReplayableEvents({
+    tenantId: 'tenant-r',
+    scope: 'operator',
+    lastEventId: e1.id,
+  });
+  assert.deepEqual(missed.map((e) => e.id), [e2.id]);
+
+  // Reconnect subscriber -> receives subsequent remote events cleanly
+  const receivedAfterReconnect: V1RealtimeEventPayload[] = [];
+  const unsub2 = instanceB.subscribe({
+    tenantId: 'tenant-r',
+    scope: 'operator',
+    onEvent: (e) => receivedAfterReconnect.push(e),
+  });
+  const e3 = instanceA.publish({ type: 'ticket.updated', tenantId: 'tenant-r', resourceId: 't-3' });
+  assert.deepEqual(receivedAfterReconnect.map((e) => e.id), [e3.id]);
+  unsub2();
+});
+
+test('P1.2 SupabaseRealtimeBroadcastTransport honestly distinguishes publishReady vs subscribeReady, surfaces missing channelBridge/publish errors, and readiness stays PARTIAL', async () => {
+  const postedRequests: Array<{ url: string; headers: Record<string, string>; body: any }> = [];
+  const subscribeErrors: Array<{ err: unknown; tenantId: string }> = [];
+  const publishErrors: Array<{ err: unknown; eventId: string }> = [];
+  let failNextPublish = false;
+
+  // 1. Without channelBridge: publishReady=true, subscribeReady=false, multiInstanceReady=false, explicit reason!
+  const publishOnlyTransport = new SupabaseRealtimeBroadcastTransport({
     supabaseUrl: 'https://mock-proj.supabase.co',
     serviceRoleKey: 'svc-role-secret',
     fetchImpl: async (input, init) => {
+      if (failNextPublish) {
+        return new Response('gateway error', { status: 502 });
+      }
       postedRequests.push({
         url: typeof input === 'string' ? input : input.toString(),
         headers: (init?.headers ?? {}) as Record<string, string>,
@@ -182,9 +278,43 @@ test('P1.2 SupabaseRealtimeBroadcastTransport publishes tenant-isolated topics a
       });
       return new Response(JSON.stringify({ ok: true }), { status: 202 });
     },
+    onPublishError: (err, evt) => publishErrors.push({ err, eventId: evt.id }),
+    onSubscribeError: (err, tenantId) => subscribeErrors.push({ err, tenantId }),
   });
 
-  await transport.publish({
+  assert.equal(publishOnlyTransport.publishReady, true);
+  assert.equal(publishOnlyTransport.subscribeReady, false);
+  assert.equal(
+    publishOnlyTransport.multiInstanceReady,
+    false,
+    'multiInstanceReady MUST be false when channelBridge is missing',
+  );
+  assert.equal(publishOnlyTransport.liveStagingVerified, false);
+  assert.equal(publishOnlyTransport.missingSubscriberReason, 'SUBSCRIBER_BRIDGE_UNCONFIGURED');
+
+  const busWithoutBridge = new V1RealtimeBus({ instanceId: 'fn-no-bridge', transport: publishOnlyTransport });
+  const statusNoBridge = busWithoutBridge.getTransportStatus();
+  assert.equal(statusNoBridge.mode, 'supabase_realtime_broadcast');
+  assert.equal(statusNoBridge.publishReady, true);
+  assert.equal(statusNoBridge.subscribeReady, false);
+  assert.equal(statusNoBridge.multiInstanceReady, false);
+  assert.equal(statusNoBridge.liveStagingVerified, false);
+  assert.equal(statusNoBridge.missingSubscriberReason, 'SUBSCRIBER_BRIDGE_UNCONFIGURED');
+  assert.equal(statusNoBridge.implementationStatus, 'PARTIAL');
+
+  // Subscribing without channelBridge MUST explicitly report error via callback & lastSubscribeError
+  const unsub = busWithoutBridge.subscribe({
+    tenantId: 'tenant-abc',
+    scope: 'operator',
+    onEvent: () => {},
+  });
+  assert.equal(subscribeErrors.length, 1);
+  assert.equal(subscribeErrors[0]?.tenantId, 'tenant-abc');
+  assert.match(busWithoutBridge.getTransportStatus().lastSubscribeError ?? '', /SUBSCRIBER_BRIDGE_UNCONFIGURED/);
+  unsub();
+
+  // Publishing succeeds on 202 and hits tenant-isolated topic
+  await publishOnlyTransport.publish({
     id: 'evt-test-1',
     type: 'ticket.updated',
     tenantId: 'tenant-abc',
@@ -193,25 +323,57 @@ test('P1.2 SupabaseRealtimeBroadcastTransport publishes tenant-isolated topics a
     operatorOnly: false,
     timestamp: new Date().toISOString(),
   });
-
   assert.equal(postedRequests.length, 1);
   assert.equal(postedRequests[0]?.url, 'https://mock-proj.supabase.co/realtime/v1/api/broadcast');
   assert.equal(postedRequests[0]?.body?.messages?.[0]?.topic, 'radmux:tenant:tenant-abc');
-  assert.equal(postedRequests[0]?.body?.messages?.[0]?.event, 'ticket.updated');
+  assert.equal(publishOnlyTransport.lastPublishError, null);
 
-  // Single-process fallback must explicitly report multiInstanceReady = false
+  // Publish HTTP failure is surfaced explicitly (not silently swallowed)
+  failNextPublish = true;
+  await publishOnlyTransport.publish({
+    id: 'evt-test-fail',
+    type: 'ticket.updated',
+    tenantId: 'tenant-abc',
+    timestamp: new Date().toISOString(),
+  });
+  assert.equal(publishErrors.length, 1);
+  assert.match(publishOnlyTransport.lastPublishError ?? '', /HTTP 502/);
+
+  // 2. With channelBridge attached: publishReady=true, subscribeReady=true, multiInstanceReady=true,
+  //    yet liveStagingVerified=false and implementationStatus remains PARTIAL!
+  const bridgedTransport = new SupabaseRealtimeBroadcastTransport({
+    supabaseUrl: 'https://mock-proj.supabase.co',
+    serviceRoleKey: 'svc-role-secret',
+    channelBridge: {
+      subscribeTopic: () => () => {},
+    },
+  });
+  const busWithBridge = new V1RealtimeBus({ instanceId: 'fn-with-bridge', transport: bridgedTransport });
+  const statusWithBridge = busWithBridge.getTransportStatus();
+  assert.equal(statusWithBridge.publishReady, true);
+  assert.equal(statusWithBridge.subscribeReady, true);
+  assert.equal(statusWithBridge.multiInstanceReady, true);
+  assert.equal(statusWithBridge.liveStagingVerified, false);
+  assert.equal(statusWithBridge.missingSubscriberReason, null);
+  assert.equal(statusWithBridge.implementationStatus, 'PARTIAL');
+
+  // 3. Single-process fallback explicitly reports publishReady=false, subscribeReady=false, multiInstanceReady=false
   const localBus = new V1RealtimeBus({ instanceId: 'local-only', transport: null });
   const localStatus = localBus.getTransportStatus();
   assert.equal(localStatus.mode, 'in_process_single_instance');
+  assert.equal(localStatus.publishReady, false);
+  assert.equal(localStatus.subscribeReady, false);
   assert.equal(localStatus.multiInstanceReady, false);
+  assert.equal(localStatus.liveStagingVerified, false);
 
-  // Readiness matrix must report realtime transport honestly as PARTIAL/DEMO (never falsely LIVE)
+  // 4. Readiness matrix MUST report realtime transport honestly as PARTIAL (never LIVE)
   const matrix = buildProductHealthReadinessMatrix({
     tenantId: 'tenant-abc',
     runtimeMode: 'live_supabase',
     env: {
       SUPABASE_URL: 'https://mock-proj.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'svc-role-secret',
+      RADMUX_REALTIME_TRANSPORT: 'supabase_broadcast',
     },
     publishedDocs: [],
     totalChunksCount: 0,
@@ -222,4 +384,5 @@ test('P1.2 SupabaseRealtimeBroadcastTransport publishes tenant-isolated topics a
   const realtimeCap = matrix.capabilities.find((c) => c.id === 'mod-realtime-transport');
   assert.ok(realtimeCap, 'mod-realtime-transport must be present in readiness matrix');
   assert.equal(realtimeCap.status, 'PARTIAL');
+  assert.match(realtimeCap.summaryFa, /channelBridge|subscribeReady/);
 });

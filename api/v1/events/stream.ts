@@ -100,7 +100,11 @@ export default async function eventsStreamHandler(
     tenantId: streamCaller.tenantId,
     customerId: streamCaller.customerId ?? null,
     transportMode: transportStatus.mode,
+    publishReady: transportStatus.publishReady,
+    subscribeReady: transportStatus.subscribeReady,
     multiInstanceReady: transportStatus.multiInstanceReady,
+    liveStagingVerified: transportStatus.liveStagingVerified,
+    missingSubscriberReason: transportStatus.missingSubscriberReason,
     connectedAt: new Date().toISOString(),
   });
 

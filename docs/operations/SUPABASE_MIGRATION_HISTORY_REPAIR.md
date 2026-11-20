@@ -6,14 +6,15 @@ This runbook governs migration-history alignment between the local `main` branch
 
 Current migration inventory on `main`:
 
-- **Total local migration files:** `20`
+- **Total local migration files:** `21`
 - **Registered remote migrations on `elsnfkftiyxutdcsswee`:** `17`
   - **8 U0-1 / U0-2 foundation migrations** (`20261108222538`–`20261109082544`): already applied and timestamp-aligned between local and remote.
   - **9 applied V1 / Phase 1 / Phase 1.1 migrations** (`20261115000000`–`20261119020000`): SQL **has already been applied** to `elsnfkftiyxutdcsswee`, but Supabase MCP `apply_migration` recorded server-generated remote timestamps (`20261118225317`–`20261118225413`) instead of the local 14-digit filename prefixes.
-- **Expected pending Phase 2 / Phase 2.5 migrations (NOT yet applied to cloud):** `3`
+- **Expected pending Phase 2 / Phase 2.5 migrations (NOT yet applied to cloud):** `4`
   - `20261119030000_privacy_deletion_worker_rpcs.sql`
   - `20261119040000_atomic_subscription_quota_reservations.sql`
   - `20261119050000_webhook_event_outbox_dispatcher.sql`
+  - `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
 
 The 9-to-9 mismatch for the already-applied V1 migrations is a migration-history bookkeeping discrepancy — **not** a reason to re-run their SQL. Supabase CLI compares only migration timestamps; `supabase migration repair` updates history records only and does not execute or reverse SQL.
 
@@ -42,20 +43,21 @@ Each row below maps a **local `main`-branch migration file whose full SQL was al
 
 ## Expected pending migrations (DO NOT mark applied during history repair)
 
-These **3** Phase 2 / Phase 2.5 migrations exist locally on `main` (`20` total local files vs `17` applied cloud migrations) and have **NOT** been executed against `elsnfkftiyxutdcsswee`:
+These **4** Phase 2 / Phase 2.5 migrations exist locally on `main` (`21` total local files vs `17` applied cloud migrations) and have **NOT** been executed against `elsnfkftiyxutdcsswee`:
 
 | Local version | Migration filename | Scope | Cloud SQL status |
 |---|---|---|---|
 | `20261119030000` | `20261119030000_privacy_deletion_worker_rpcs.sql` | Lease-locked privacy deletion worker RPCs, cross-tenant Firebase identity guard, complete PII redaction across all customer-linked tables | **Pending** |
 | `20261119040000` | `20261119040000_atomic_subscription_quota_reservations.sql` | Private atomic quota reservations, voice-minute reserve/extend/settle lifecycle, idempotency conflict/expiry enforcement | **Pending** |
 | `20261119050000` | `20261119050000_webhook_event_outbox_dispatcher.sql` | Private webhook outbox queue, transactional PostgreSQL triggers on domain tables, lease claim/complete RPCs | **Pending** |
+| `20261119060000` | `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql` | Zero raw `firebase_uid` retention on completed deletion jobs, strict ownership-only `voice_sessions` redaction, `memberships.app_user_id` fix, complete 14-table redaction, and atomic `radmux_start_voice_session_idempotent` RPC | **Pending** |
 
-**Critical rule:** Never pass `20261119030000`, `20261119040000`, or `20261119050000` to `supabase migration repair --status applied`. Marking them applied without executing their SQL would skip creating the Phase 2 / 2.5 private tables, triggers, and RPCs.
+**Critical rule:** Never pass `20261119030000`, `20261119040000`, `20261119050000`, or `20261119060000` to `supabase migration repair --status applied`. Marking them applied without executing their SQL would skip creating the Phase 2 / 2.5 private tables, triggers, constraints, and RPCs.
 
 ## Required procedure (authenticated operator shell with Supabase CLI v3)
 
 1. Work on `main` only. Fetch latest `main` before doing anything.
-2. Confirm `supabase/migrations/` contains all `20` expected `.sql` files (8 foundation + 9 applied V1 + 3 pending Phase 2 / 2.5). Do not modify any of the 17 applied migration files.
+2. Confirm `supabase/migrations/` contains all `21` expected `.sql` files (8 foundation + 9 applied V1 + 4 pending Phase 2 / 2.5). Do not modify any of the 17 applied migration files.
 3. Verify Supabase CLI v3 and link strictly to project `elsnfkftiyxutdcsswee`:
    ```bash
    supabase --version
@@ -65,7 +67,7 @@ These **3** Phase 2 / Phase 2.5 migrations exist locally on `main` (`20` total l
 4. Inspect the pre-repair `supabase migration list --remote` output:
    - Confirm the 8 U0-1/U0-2 versions (`20261108222538`–`20261109082544`) match 1-to-1.
    - Confirm all 9 MCP-generated remote versions (`20261118225317`–`20261118225413`) are present on remote and that the live schema contains the objects from the corresponding 9 local files.
-   - Confirm `20261119030000`, `20261119040000`, and `20261119050000` are present locally only.
+   - Confirm `20261119030000`, `20261119040000`, `20261119050000`, and `20261119060000` are present locally only.
    - If any row does not match this inventory, **STOP** and report the discrepancy. Do not guess.
 5. Only after confirming the exact 9-to-9 mapping, mark **only** the 9 already-applied local V1 versions as applied:
    ```bash
@@ -91,12 +93,13 @@ These **3** Phase 2 / Phase 2.5 migrations exist locally on `main` (`20` total l
    ```
    **Exact expected post-repair result:**
    - `supabase migration list --remote` shows all `17` previously applied migrations (`20261108222538`–`20261119020000`) aligned 1-to-1 between local and remote, with **zero** orphan MCP timestamps (`20261118225317`–`20261118225413`).
-   - `supabase db push --dry-run --remote` proposes **EXACTLY AND ONLY** the `3` expected pending Phase 2 / 2.5 migrations:
+   - `supabase db push --dry-run --remote` proposes **EXACTLY AND ONLY** the `4` expected pending Phase 2 / 2.5 migrations:
      1. `20261119030000_privacy_deletion_worker_rpcs.sql`
      2. `20261119040000_atomic_subscription_quota_reservations.sql`
      3. `20261119050000_webhook_event_outbox_dispatcher.sql`
-   - If the dry run proposes any of the 17 historical migrations or omits any of the 3 pending migrations, **STOP immediately** and do **NOT** run `supabase db push`.
-8. Only in a **separately approved production release window** (after CI passes full clean PG17 replay + SQL suites `0002` through `0016` and the dry-run above matches strictly), apply the 3 pending migrations and re-run `supabase migration list --remote` to verify `20/20` alignment.
+     4. `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
+   - If the dry run proposes any of the 17 historical migrations or omits any of the 4 pending migrations, **STOP immediately** and do **NOT** run `supabase db push`.
+8. Only in a **separately approved production release window** (after CI passes full clean PG17 replay + SQL suites `0002` through `0017` and the dry-run above matches strictly), apply the 4 pending migrations and re-run `supabase migration list --remote` to verify `21/21` alignment.
 9. Record the CLI version, before/after `migration list --remote`, `db push --dry-run --remote` output, exact commit SHA, and UTC timestamp in `docs/BUILD_LOG.md`.
 
 ## Hard prohibitions
@@ -104,7 +107,7 @@ These **3** Phase 2 / Phase 2.5 migrations exist locally on `main` (`20` total l
 - Do **not** run `supabase db push` without `--dry-run` during history repair or without explicit owner approval for production release.
 - Do **not** run `supabase db reset`, `migration up`, `migration down`, or any replay of the 17 already-applied SQL files against the live cloud database.
 - Do **not** edit `supabase_migrations.schema_migrations` directly via raw SQL or PostgREST.
-- Do **not** mark the 3 pending migrations (`20261119030000`, `20261119040000`, `20261119050000`) as `applied` during history repair.
+- Do **not** mark the 4 pending migrations (`20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`) as `applied` during history repair.
 - Do **not** rename or alter the 17 historical migration files, `package.json`, or `bun.lock`.
 - Do **not** connect to any Supabase project other than `elsnfkftiyxutdcsswee`.
 - Do **not** claim history repair or cloud migration push succeeded unless the captured post-repair `migration list --remote` and `db push --dry-run --remote` outputs are verified and logged.

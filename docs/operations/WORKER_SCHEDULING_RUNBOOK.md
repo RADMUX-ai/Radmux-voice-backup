@@ -6,7 +6,7 @@
 
 Although the worker endpoints, lease-locked PostgreSQL RPCs, retry/backoff state machines, and unit/SQL contract tests are implemented in code, **background workers are NOT running in production** until ALL four prerequisites below are completed and observed live:
 
-1. **Pending database migrations applied:** `20261119030000_privacy_deletion_worker_rpcs.sql`, `20261119040000_atomic_subscription_quota_reservations.sql`, and `20261119050000_webhook_event_outbox_dispatcher.sql` must be applied to Supabase project `elsnfkftiyxutdcsswee` after history repair (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`) and explicit release approval.
+1. **Pending database migrations applied:** `20261119030000_privacy_deletion_worker_rpcs.sql`, `20261119040000_atomic_subscription_quota_reservations.sql`, `20261119050000_webhook_event_outbox_dispatcher.sql`, and `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql` must be applied to Supabase project `elsnfkftiyxutdcsswee` after history repair (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`) and explicit release approval.
 2. **Vercel routing & deployment enabled:** `vercel.json` is currently paused (`"git": { "deploymentEnabled": false }`) and its `/api/v1/:domain(...)/:path*` rewrite pattern does **not** currently include `internal`. Before scheduling against Vercel, an approved release change must either add `internal` to the rewrite allowlist routing to `/api/v1/router` or expose dedicated serverless entrypoints under `api/v1/internal/workers/`.
 3. **Server-only worker secret provisioned:** `RADMUX_WORKER_SECRET` (preferred) or `CRON_SECRET` must be configured in server-only environment variables on both the application host and the external scheduler.
 4. **External scheduler configured & observed:** An external cron/scheduler must invoke both endpoints on schedule and be verified via live `200 OK` responses, database lease progression, and dead-letter alerting tests.
@@ -28,7 +28,7 @@ Both worker endpoints are handled in `server/v1/api-router.ts` and are **server-
 - **Stages enforced before DB redaction & completion:**
   1. **Firebase Auth stage:** Deletes the Firebase Auth user via Identity Toolkit `accounts:delete` **only** when `firebase_delete_allowed = true` (i.e., the `firebase_uid` is not linked to any active account in another tenant or any active operator membership). If shared across tenants/operators, detaches only the requesting tenant's customer account (`action: 'detached_tenant_only'`) without deleting the global Firebase identity.
   2. **Storage cleanup stage:** Paginates completely through `portal-attachments` under `<tenantId>/<customerId>/` (and legacy `<tenantId>/customers/<customerId>/`), enforces explicit depth (`maxDepth = 12`) and object count (`maxObjects = 5000`) safety caps, deletes in batches of 100, and verifies zero residual objects before recording `storage_cleaned`. Any limit overflow (`STORAGE_CLEANUP_LIMIT_EXCEEDED`), pagination error, or residual file (`STORAGE_CLEANUP_INCOMPLETE`) fails closed and never marks `storage_cleaned`.
-  3. **Atomic PostgreSQL redaction & completion:** Redacts all customer-linked PII tables (`customers`, `customer_memories`, `customer_portal_accounts`, `customer_claim_invitations`, `conversations`, `messages`, `conversation_notes`, `widget_sessions`, `tickets`, `ticket_events`, `voice_sessions`, customer and operator `notifications`, `data_privacy_requests`) and writes a zero-PII append-only `audit_logs` entry.
+  3. **Atomic PostgreSQL redaction & completion:** Redacts all 14 customer-linked PII tables (`customers`, `customer_memories`, `customer_portal_accounts`, `customer_claim_invitations`, `conversations` including `tags`, `messages`, `conversation_notes`, `conversation_assignments`, `widget_sessions`, `tickets`, `ticket_events`, verified-ownership-only `voice_sessions`, customer and referenced operator `notifications`, and all `data_privacy_requests` for that customer), atomically scrubs raw `firebase_uid = NULL` on the completed `private.privacy_deletion_jobs` row, flags any ambiguous unowned legacy voice sessions for operator review without deleting another customer's sessions, and writes a zero-PII append-only `audit_logs` entry.
 - **Request body (JSON, optional):**
   ```json
   {
@@ -129,7 +129,7 @@ Configure monitoring alerts (e.g., Sentry, Datadog, PagerDuty, or Supabase sched
 
 ## 6. Verification Checklist Before Marking Workers `LIVE`
 
-- [ ] `20261119030000`, `20261119040000`, and `20261119050000` applied to target Supabase database and verified via `supabase migration list --remote`.
+- [ ] `20261119030000`, `20261119040000`, `20261119050000`, and `20261119060000` applied to target Supabase database and verified via `supabase migration list --remote`.
 - [ ] `/api/v1/internal/workers/privacy-deletions` and `/api/v1/internal/workers/webhooks` routed and reachable on deployed environment (and returning `401` when called without `RADMUX_WORKER_SECRET`).
 - [ ] `RADMUX_WORKER_SECRET` configured in server environment and external scheduler only.
 - [ ] External scheduler configured at documented cadence (`*/2 * * * *` privacy deletions, `* * * * *` webhooks) with bounded batch sizes and `45s` timeout.

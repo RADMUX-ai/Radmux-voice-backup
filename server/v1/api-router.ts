@@ -1273,10 +1273,15 @@ export async function evaluateV1ApiRequest(
         }
         if (method === 'POST') {
           const body = parseJsonBody(req.body);
+          const reqIdemKey =
+            readHeader(req.headers, 'idempotency-key') ??
+            readHeader(req.headers, 'x-idempotency-key') ??
+            (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined);
           const session = await repo.startCustomerPortalVoiceSession(portalCaller, {
             conversationId: body.conversationId ? String(body.conversationId) : null,
             connectionMode:
               body.connectionMode === 'partial_text_relay' ? 'partial_text_relay' : 'live_webrtc',
+            idempotencyKey: reqIdemKey,
           });
           return {
             statusCode: 201,
@@ -1289,12 +1294,17 @@ export async function evaluateV1ApiRequest(
       if (pathname === '/api/v1/portal/voice/turns' && method === 'POST') {
         const body = parseJsonBody(req.body);
         const sessionId = String(body.sessionId ?? '');
+        const reqIdemKey =
+          readHeader(req.headers, 'idempotency-key') ??
+          readHeader(req.headers, 'x-idempotency-key') ??
+          (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined);
         const turnResult = await repo.processCustomerPortalVoiceTurn(portalCaller, sessionId, {
           spokenText: String(body.spokenText ?? body.callerTranscript ?? ''),
           audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : undefined,
           audioMimeType: typeof body.audioMimeType === 'string' ? body.audioMimeType : undefined,
           interrupted: Boolean(body.interrupted),
           endSession: Boolean(body.endSession),
+          idempotencyKey: reqIdemKey,
         });
         return {
           statusCode: 200,

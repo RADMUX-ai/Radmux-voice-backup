@@ -560,6 +560,41 @@ test('R4 SupabaseV1DomainRepository: enforces RBAC role-escalation ceiling, owne
     if (url.includes('roles?id=eq.role-agent')) {
       return new Response(JSON.stringify([{ name: 'support_agent' }]), { status: 200 });
     }
+    if (url.includes('/rest/v1/rpc/radmux_start_voice_session_idempotent')) {
+      return new Response(
+        JSON.stringify([
+          {
+            result_json: {
+              idempotent_replay: false,
+              session: {
+                id: 'vs-1',
+                tenant_id: tenantId,
+                customer_name: 'مشتری صوتی',
+                customer_phone: '09120000000',
+                direction: 'web_rtc',
+                status: 'active',
+                model_used: 'gemini-3.8-live',
+                connection_mode: 'live_webrtc',
+                implementation_status: 'PARTIAL',
+                turn_count: 0,
+                duration_seconds: 0,
+                transcript: [],
+                detected_entities: [],
+                grounded_citations: [],
+                started_at: nowIso,
+              },
+              reservation: {
+                reservation_id: 'res-vs-1',
+                status: 'reserved',
+                reserved_amount: 1,
+                resource_id: 'vs-1',
+              },
+            },
+          },
+        ]),
+        { status: 200 },
+      );
+    }
     if (url.includes('/rest/v1/voice_sessions')) {
       return new Response(
         JSON.stringify([{
