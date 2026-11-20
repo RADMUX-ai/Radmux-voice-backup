@@ -1847,7 +1847,7 @@ RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, private
-AS $
+AS $$
 DECLARE
   v_account public.customer_portal_accounts%ROWTYPE;
 BEGIN
@@ -1903,7 +1903,7 @@ BEGIN
     END IF;
   END IF;
 END;
-$;
+$$;
 
 ALTER FUNCTION private.radmux_assert_voice_session_customer_eligible(UUID, UUID, UUID, TEXT)
   OWNER TO postgres;
@@ -1939,7 +1939,7 @@ RETURNS TABLE (result_json JSONB)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, private
-AS $
+AS $$
 BEGIN
   IF COALESCE(
        NULLIF(current_setting('request.jwt.claim.role', true), ''),
@@ -1972,7 +1972,7 @@ BEGIN
       p_session_id
     ) AS delegated;
 END;
-$;
+$$;
 
 REVOKE ALL ON FUNCTION public.radmux_start_voice_session_idempotent(
   UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
