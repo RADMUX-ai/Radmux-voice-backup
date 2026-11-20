@@ -6636,11 +6636,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             'مهلت یا مالکیت پردازش این نوبت صوتی منقضی شده یا به پردازشگر دیگری منتقل شده است.',
           );
         }
-        if (response.status === 403 && errText.includes('CUSTOMER_OWNERSHIP_VIOLATION')) {
+        if (
+          response.status === 403 &&
+          (errText.includes('CUSTOMER_OWNERSHIP_VIOLATION') ||
+            errText.includes('CUSTOMER_PORTAL_IDENTITY_MISMATCH'))
+        ) {
           throw new V1AuthError(
             403,
             'CUSTOMER_OWNERSHIP_VIOLATION',
-            'گفتگو یا حساب پورتال انتخاب‌شده متعلق به این مشتری نیست.',
+            'هویت یا مالکیت حساب مشتری برای این عملیات معتبر نیست.',
           );
         }
         throw new V1AuthError(
@@ -6679,6 +6683,19 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             }
             if (parsed.message.includes('SUBSCRIPTION_PERIOD_INVALID')) {
               throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر در پایگاه داده معتبر نیست.');
+            }
+            if (parsed.message.includes('CUSTOMER_DELETION_PENDING')) {
+              throw new V1AuthError(409, 'CUSTOMER_DELETION_PENDING', 'برای این حساب درخواست حذف اطلاعات در جریان است و شروع تماس صوتی جدید مجاز نیست.');
+            }
+            if (parsed.message.includes('CUSTOMER_NOT_AVAILABLE_FOR_VOICE')) {
+              throw new V1AuthError(404, 'CUSTOMER_NOT_AVAILABLE_FOR_VOICE', 'حساب مشتری برای شروع نشست صوتی در دسترس نیست.');
+            }
+            if (parsed.message.includes('CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE')) {
+              throw new V1AuthError(403, 'CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE', 'حساب پورتال مشتری فعال نیست.');
+            }
+            if (parsed.message.includes('CUSTOMER_PORTAL_IDENTITY_MISMATCH') ||
+                parsed.message.includes('CUSTOMER_OWNERSHIP_VIOLATION')) {
+              throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'هویت یا مالکیت حساب مشتری برای این عملیات معتبر نیست.');
             }
             if (parsed.message.includes('IDEMPOTENCY_CONFLICT')) {
               throw new V1AuthError(409, 'IDEMPOTENCY_CONFLICT', 'کلید یکتایی (Idempotency-Key) قبلاً با مقدار یا محتوای متفاوتی ثبت شده است.');
