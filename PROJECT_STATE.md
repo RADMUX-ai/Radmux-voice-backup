@@ -663,11 +663,31 @@ This section records the post-CI green final hardening pass built on verified gr
 - **Multi-Instance Semantics:** `voiceTurnInFlight` coalesces strictly within the same Node/Bun process; cross-instance duplicates observe `in_progress` in PostgreSQL, perform bounded polling, and return `409 VOICE_TURN_IN_PROGRESS` when still active. Two different idempotency keys on the same session serialize under `voice_sessions FOR UPDATE` and append deltas without overwriting each other.
 - **Test & Governance Updates:** Added all 17 deterministic fault-injection scenarios (`FI-01`–`FI-17`) in `server/v1/voice-idempotency.test.ts` backed by a stateful PostgreSQL transaction/rollback simulator; extended `supabase/tests/0017_phase2_5_closure_privacy_and_voice_idempotency.sql` with `P0-05` adversarial SQL tests; updated `supabase/tests/0004_0008_least_privilege.test.ts` (`23` migrations + Test 23), `server/v1/product-readiness.ts`, `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md` (`23` local = `17` applied + `6` pending), and `docs/operations/WORKER_SCHEDULING_RUNBOOK.md`.
 
-### 19.3 Honest Verification Boundaries
-- **Verified Prior CI Baseline:** Commit `4887a2288285b646b48a374f581c862c7eb63c58`, GitHub Actions Run `44719248648` (`"U0-2 identity and schema remediation"` — **PASSED**).
-- **PASS locally (new changes):** Lockfile SHA-256 verification, migration count (`23`), `compile_applet` (`vite build`), `lint_applet` (`tsc --noEmit`), ADR-0002 / server-boundary / browser bundle secret scans, static SQL audit across all 23 migrations & `0002`–`0017`, and all deterministic application test suites (including all 17 voice-turn fault-injection tests).
-- **BLOCKED locally (require sync/push to `RADMUX-ai/Radmux-voice-backup` `main` and GitHub Actions / PG17 runtime):** Clean PostgreSQL 17 replay of all 23 migrations, live PG17 execution of `0002`–`0017` (including new `P0-05` assertions), `supabase db lint --fail-on error`, new GitHub Actions CI run on the post-hardening commit SHA, remote cloud migration repair/push, and live staging verification.
+### 19.3 Final Hardening Corrections After First PostgreSQL Replay
 
+1. **Non-Sliding Absolute Voice-Turn Deadline:** `radmux_begin_voice_turn_idempotency` now checks `max_lease_deadline` before returning an apparently active lease and before stale-lease recovery. Recovery no longer advances the absolute deadline; a recovered lease is capped with `LEAST(max_lease_deadline, requested_lease_expiry)`. Once the absolute deadline is reached, the operation is fenced into `needs_reconciliation`; an expired `ai_executing` stage is reported as `UNCERTAIN_EXTERNAL_AI_OUTCOME`. SQL test `0017` covers both sliding-deadline prevention and expiry of an otherwise active lease.
+2. **Privacy-Deletion / Voice Finalization Lock Order:** `radmux_complete_privacy_deletion_job` now locks the customer row and its portal-account rows before enumerating and locking that customer’s voice sessions; it then removes the corresponding private voice-turn checkpoints before mutating conversations/messages. The effective order is customer -> portal account -> voice session -> voice-turn idempotency -> conversation/message. This aligns deletion with the finalizer’s voice-session-first lock order and fences in-flight turns.
+3. **Voice-Start Eligibility During Deletion:** The original service-role-only `radmux_start_voice_session_idempotent` implementation is preserved behind a restricted internal delegate. Its public RPC name is now a service-role-only wrapper that locks and validates the customer/portal identity, rejects deleted or inactive records, and refuses a new voice session while a deletion request is `pending` or `in_review`. SQL test `0017` asserts that a queued deletion prevents a fresh portal voice session.
+4. **Canonical SQL Test Contracts:** Corrected P0-05 test calls to match the existing quota-reservation and privacy-deletion RPC signatures/return-column names. The test changes do not weaken production grants or least-privilege rules.
 
+### 19.4 Governance Invariants
 
+- **23 sequential local migrations**; Migration #23 is additive. All 22 prior migration files remain unchanged.
+- **41 public tables preserved**; Migration #23 adds no new public tables. Additional operational state remains in `private`.
+- `package.json` and `bun.lock` remain untouched by this hardening pass; CI Hash Lock Guard passes.
+- ADR-0002 remains enforced: zero Firestore imports in the browser/server application paths.
+- `vercel.json` remains unchanged with production deployment paused. No production deploy, worker scheduling, secret mutation, remote migration repair, or remote migration push was performed.
 
+### 19.5 Verified GitHub Actions Evidence
+
+- **Exact verified `main` SHA:** `c77f2d8c06978f659cefc10fd2a6bd02985015cc`.
+- **Workflow:** [U0-2 identity and schema remediation — Run 44767526380](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/44767526380) — **SUCCESS, 40/40 steps**.
+- The run cleanly started isolated PostgreSQL 17, replayed all 23 migrations from an empty local database, executed SQL security regression suites `0002`–`0017` (including P0-05), and completed `supabase db lint --fail-on error` with `No schema errors found`.
+- CI also passed the package/lock hash guard, frozen dependency installation, TypeScript contract check, production build, zero-Firestore/server-boundary/browser-secret scans, and all configured application test suites (identity/RBAC, persistence, privacy deletion, quota, voice idempotency, webhook outbox, distributed realtime, widget, RAG/AI, sandbox E2E, adversarial multi-tenancy, product-readiness, frontend routing, and API health).
+- The first CI run for intermediate SHA `452158c` correctly caught malformed dollar-quote delimiters in the newly added wrapper functions. Those delimiters were corrected before the successful run on `c77f2d8`; do not use the intermediate failed run as the final verification result.
+
+### 19.6 Remaining Release Gates
+
+- **Supabase Cloud:** The six migrations `20261119030000` through `20261120000000` remain pending according to the migration-history runbook. Do not infer they are applied remotely from the green local-PG17 CI replay.
+- **Staging/live providers:** Live Gemini voice/audio, actual external scheduler execution, distributed realtime delivery across deployed instances, and full browser E2E against a live staging deployment are not verified by this CI run.
+- **Production:** Remote migration-history repair/push, worker route activation/scheduling, secrets changes, and Vercel deployment remain paused pending a separately approved release window.
