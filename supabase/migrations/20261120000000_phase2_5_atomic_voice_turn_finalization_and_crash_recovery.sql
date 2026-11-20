@@ -1531,6 +1531,21 @@ BEGIN
   SELECT COALESCE(array_agg(x::text), ARRAY[]::TEXT[]) INTO v_ticket_id_texts
     FROM unnest(v_ticket_ids) AS x;
 
+  -- Parent locks block a concurrent session-start wrapper from creating a new
+  -- voice session after deletion has enumerated the customer's sessions.
+  PERFORM 1
+    FROM public.customers c
+   WHERE c.id = v_job.customer_id
+     AND c.tenant_id = v_job.tenant_id
+   FOR UPDATE;
+
+  PERFORM 1
+    FROM public.customer_portal_accounts cpa
+   WHERE cpa.tenant_id = v_job.tenant_id
+     AND cpa.customer_id = v_job.customer_id
+   ORDER BY cpa.id
+   FOR UPDATE;
+
   -- Lock in the same order as voice-turn finalization: voice_sessions first,
   -- then voice_turn_idempotency, and only afterwards conversations/messages.
   -- This prevents a privacy-deletion worker from holding a conversation row while
