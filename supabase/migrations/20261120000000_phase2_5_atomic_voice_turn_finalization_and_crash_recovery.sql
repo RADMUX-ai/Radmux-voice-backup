@@ -1977,6 +1977,10 @@ $$;
 REVOKE ALL ON FUNCTION public.radmux_start_voice_session_idempotent(
   UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
 ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.radmux_start_voice_session_idempotent(
+  UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
+) TO service_role;
+
 -- Preserve the canonical Customer Portal session/conversation/quota RPC while applying
 -- the same deletion-state and identity guard used by the generic voice-session entry point.
 ALTER FUNCTION public.radmux_start_portal_voice_session_idempotent(
