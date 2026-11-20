@@ -667,6 +667,10 @@ DECLARE
   v_lease_2 TEXT;
   v_lease_mid TEXT;
   v_lease_priv TEXT;
+  v_lease_max TEXT;
+  v_max_deadline_before TIMESTAMPTZ;
+  v_max_deadline_after TIMESTAMPTZ;
+  v_recovered_lease_expiry TIMESTAMPTZ;
   v_caught BOOLEAN := false;
   v_msg_count INTEGER;
   v_ticket_count INTEGER;
@@ -800,7 +804,18 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: safe lease yield at ai_completed did not release lease cleanly: %', v_cp;
   END IF;
 
-  -- 5. Recovering worker acquires NEW lease_token + durable ai_result_json; old lease_1 is fenced!
+  -- 5. Recovering worker acquires a new lease without sliding the absolute deadline.
+  --    Force a near-term but still valid max deadline so the old GREATEST(now()+600)
+  --    implementation would incorrectly extend it.
+  RESET ROLE;
+  UPDATE private.voice_turn_idempotency
+     SET max_lease_deadline = now() + interval '120 seconds'
+   WHERE tenant_id = v_tenant_a
+     AND voice_session_id = v_sess_p5
+     AND idempotency_key = 'p05-turn-1'
+  RETURNING max_lease_deadline INTO v_max_deadline_before;
+  SET LOCAL ROLE service_role;
+
   SELECT result_json INTO v_begin
     FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-1', 'p05-hash-1', 60);
   IF v_begin ->> 'outcome' <> 'acquired'
@@ -812,6 +827,20 @@ BEGIN
   v_lease_2 := v_begin ->> 'lease_token';
   IF v_lease_2 = v_lease_1 THEN
     RAISE EXCEPTION 'TEST_FAILURE: recovery did not rotate lease_token';
+  END IF;
+
+  RESET ROLE;
+  SELECT max_lease_deadline, lease_expires_at
+    INTO v_max_deadline_after, v_recovered_lease_expiry
+    FROM private.voice_turn_idempotency
+   WHERE tenant_id = v_tenant_a
+     AND voice_session_id = v_sess_p5
+     AND idempotency_key = 'p05-turn-1';
+  SET LOCAL ROLE service_role;
+  IF v_max_deadline_after IS DISTINCT FROM v_max_deadline_before
+     OR v_recovered_lease_expiry > v_max_deadline_after THEN
+    RAISE EXCEPTION 'TEST_FAILURE: stale recovery slid or exceeded absolute max lease deadline: before=% after=% expiry=%',
+      v_max_deadline_before, v_max_deadline_after, v_recovered_lease_expiry;
   END IF;
 
   -- Old worker (v_lease_1) MUST be fenced on checkpoint AND finalize
@@ -859,6 +888,29 @@ BEGIN
   IF v_begin ->> 'outcome' <> 'needs_reconciliation'
      OR v_begin ->> 'last_error_code' <> 'UNCERTAIN_EXTERNAL_AI_OUTCOME' THEN
     RAISE EXCEPTION 'TEST_FAILURE: expired ai_executing did not fail closed to needs_reconciliation: %', v_begin;
+  END IF;
+
+  -- 6b. Absolute maximum deadline also fences an otherwise still-active AI lease.
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-max-deadline', 'p05-hash-max-deadline', 120);
+  v_lease_max := v_begin ->> 'lease_token';
+  PERFORM public.radmux_checkpoint_voice_turn(
+    v_tenant_a, v_sess_p5, 'p05-turn-max-deadline', v_lease_max, 'ai_executing', 'درخواست با مهلت مطلق'
+  );
+
+  RESET ROLE;
+  UPDATE private.voice_turn_idempotency
+     SET max_lease_deadline = now() - interval '1 second'
+   WHERE tenant_id = v_tenant_a
+     AND voice_session_id = v_sess_p5
+     AND idempotency_key = 'p05-turn-max-deadline';
+  SET LOCAL ROLE service_role;
+
+  SELECT result_json INTO v_begin
+    FROM public.radmux_begin_voice_turn_idempotency(v_tenant_a, v_sess_p5, 'p05-turn-max-deadline', 'p05-hash-max-deadline', 120);
+  IF v_begin ->> 'outcome' <> 'needs_reconciliation'
+     OR v_begin ->> 'last_error_code' <> 'UNCERTAIN_EXTERNAL_AI_OUTCOME' THEN
+    RAISE EXCEPTION 'TEST_FAILURE: absolute deadline did not fence active ai_executing lease: %', v_begin;
   END IF;
 
   -- 7. Single-transaction radmux_finalize_voice_turn_atomic with handoff + ticket + quota settlement
