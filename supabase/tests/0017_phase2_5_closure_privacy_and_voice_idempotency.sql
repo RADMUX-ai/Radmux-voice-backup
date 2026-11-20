@@ -1071,6 +1071,33 @@ BEGIN
     FROM public.radmux_queue_customer_deletion(v_tenant_a, v_req_del_p5, NULL, 'P05 privacy deletion test');
   v_priv_job_id := (v_priv_queue ->> 'job_id')::uuid;
 
+  -- A queued deletion must fence new portal voice sessions before a worker
+  -- performs the final data-erasure transaction.
+  v_caught := false;
+  BEGIN
+    PERFORM public.radmux_start_voice_session_idempotent(
+      v_tenant_a,
+      'p05-start-after-deletion',
+      'p05-start-after-deletion-hash',
+      120,
+      'P05 Voice Customer',
+      '+989125550005',
+      'web_rtc',
+      v_conv_p5,
+      v_cust_p5,
+      v_portal_p5,
+      'fb-p05-unique-uid',
+      'partial_text_relay',
+      '[]'::jsonb,
+      NULL
+    );
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    IF SQLERRM LIKE 'CUSTOMER_DELETION_PENDING%' THEN v_caught := true; END IF;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'TEST_FAILURE: a customer with queued deletion was allowed to start a new voice session';
+  END IF;
+
   SELECT job_json INTO v_priv_claim
     FROM public.radmux_claim_privacy_deletion_job('p05-privacy-worker', 300);
   IF (v_priv_claim ->> 'id')::uuid IS DISTINCT FROM v_priv_job_id THEN
