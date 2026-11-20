@@ -51,6 +51,12 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: radmux_start_portal_voice_session_idempotent must be service_role-only';
   END IF;
 
+  IF has_function_privilege('service_role', 'public.radmux_start_voice_session_idempotent_unchecked(uuid,text,text,integer,text,text,text,uuid,uuid,uuid,text,text,jsonb,uuid)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.radmux_start_portal_voice_session_idempotent_unchecked(uuid,uuid,uuid,text,text,text,integer,text,text,text,text,uuid,text,jsonb,uuid)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'private.radmux_assert_voice_session_customer_eligible(uuid,uuid,uuid,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'TEST_FAILURE: service_role must not directly execute unchecked voice-start delegates or the private eligibility helper';
+  END IF;
+
   IF has_function_privilege('anon', 'public.radmux_begin_voice_turn_idempotency(uuid,uuid,text,text,integer)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.radmux_begin_voice_turn_idempotency(uuid,uuid,text,text,integer)', 'EXECUTE')
      OR NOT has_function_privilege('service_role', 'public.radmux_begin_voice_turn_idempotency(uuid,uuid,text,text,integer)', 'EXECUTE') THEN
