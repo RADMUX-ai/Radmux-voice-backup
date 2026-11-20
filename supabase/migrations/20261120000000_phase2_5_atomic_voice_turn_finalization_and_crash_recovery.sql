@@ -1815,5 +1815,156 @@ REVOKE ALL ON FUNCTION public.radmux_complete_privacy_deletion_job(UUID, TEXT)
 GRANT EXECUTE ON FUNCTION public.radmux_complete_privacy_deletion_job(UUID, TEXT)
   TO service_role;
 
+
+-- ----------------------------------------------------------------------------
+-- 10. Fence new voice-session creation during customer privacy deletion.
+--     The wrapper locks the customer and portal account in the same order used
+--     by privacy completion, checks pending deletion state, then delegates to
+--     the preserved canonical session-start implementation.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION private.radmux_assert_voice_session_customer_eligible(
+  p_tenant_id UUID,
+  p_customer_id UUID,
+  p_portal_account_id UUID,
+  p_firebase_uid TEXT
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $
+DECLARE
+  v_account public.customer_portal_accounts%ROWTYPE;
+BEGIN
+  IF p_tenant_id IS NULL THEN
+    RAISE EXCEPTION 'tenant_id is required for voice session creation' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_customer_id IS NULL THEN
+    IF p_portal_account_id IS NOT NULL THEN
+      RAISE EXCEPTION 'PORTAL_CUSTOMER_BINDING_INVALID' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN;
+  END IF;
+
+  -- Parent-row lock prevents privacy completion from missing a session created
+  -- concurrently after it has enumerated this customer's voice sessions.
+  PERFORM 1
+    FROM public.customers c
+   WHERE c.id = p_customer_id
+     AND c.tenant_id = p_tenant_id
+     AND c.deleted_at IS NULL
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CUSTOMER_NOT_AVAILABLE_FOR_VOICE' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM public.data_privacy_requests dpr
+     WHERE dpr.tenant_id = p_tenant_id
+       AND dpr.customer_id = p_customer_id
+       AND dpr.request_type = 'deletion'
+       AND dpr.status IN ('pending', 'in_review')
+  ) THEN
+    RAISE EXCEPTION 'CUSTOMER_DELETION_PENDING' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_portal_account_id IS NOT NULL THEN
+    SELECT * INTO v_account
+      FROM public.customer_portal_accounts cpa
+     WHERE cpa.id = p_portal_account_id
+       AND cpa.tenant_id = p_tenant_id
+       AND cpa.customer_id = p_customer_id
+     FOR UPDATE;
+
+    IF NOT FOUND OR v_account.status <> 'active' THEN
+      RAISE EXCEPTION 'CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE' USING ERRCODE = 'P0001';
+    END IF;
+
+    IF p_firebase_uid IS NOT NULL AND v_account.firebase_uid IS DISTINCT FROM p_firebase_uid THEN
+      RAISE EXCEPTION 'CUSTOMER_PORTAL_IDENTITY_MISMATCH' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+END;
+$;
+
+ALTER FUNCTION private.radmux_assert_voice_session_customer_eligible(UUID, UUID, UUID, TEXT)
+  OWNER TO postgres;
+REVOKE ALL ON FUNCTION private.radmux_assert_voice_session_customer_eligible(UUID, UUID, UUID, TEXT)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+-- Preserve the existing atomic/quota implementation behind a private-to-the-API wrapper.
+ALTER FUNCTION public.radmux_start_voice_session_idempotent(
+  UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
+) RENAME TO radmux_start_voice_session_idempotent_unchecked;
+
+REVOKE ALL ON FUNCTION public.radmux_start_voice_session_idempotent_unchecked(
+  UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
+) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.radmux_start_voice_session_idempotent(
+  p_tenant_id UUID,
+  p_idempotency_key TEXT,
+  p_request_hash TEXT,
+  p_ttl_seconds INTEGER DEFAULT 180,
+  p_customer_name TEXT DEFAULT 'مشتری تماس صوتی',
+  p_customer_phone TEXT DEFAULT '09120000000',
+  p_direction TEXT DEFAULT 'web_rtc',
+  p_conversation_id UUID DEFAULT NULL,
+  p_customer_id UUID DEFAULT NULL,
+  p_portal_account_id UUID DEFAULT NULL,
+  p_firebase_uid TEXT DEFAULT NULL,
+  p_connection_mode TEXT DEFAULT 'partial_text_relay',
+  p_initial_transcript JSONB DEFAULT '[]'::jsonb,
+  p_session_id UUID DEFAULT NULL
+)
+RETURNS TABLE (result_json JSONB)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $
+BEGIN
+  IF COALESCE(
+       NULLIF(current_setting('request.jwt.claim.role', true), ''),
+       NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role'
+     ) IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'service_role is required to start idempotent voice sessions'
+      USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM private.radmux_assert_voice_session_customer_eligible(
+    p_tenant_id, p_customer_id, p_portal_account_id, p_firebase_uid
+  );
+
+  RETURN QUERY
+  SELECT delegated.result_json
+    FROM public.radmux_start_voice_session_idempotent_unchecked(
+      p_tenant_id,
+      p_idempotency_key,
+      p_request_hash,
+      p_ttl_seconds,
+      p_customer_name,
+      p_customer_phone,
+      p_direction,
+      p_conversation_id,
+      p_customer_id,
+      p_portal_account_id,
+      p_firebase_uid,
+      p_connection_mode,
+      p_initial_transcript,
+      p_session_id
+    ) AS delegated;
+END;
+$;
+
+REVOKE ALL ON FUNCTION public.radmux_start_voice_session_idempotent(
+  UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.radmux_start_voice_session_idempotent(
+  UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
+) TO service_role;
+
 NOTIFY pgrst, 'reload schema';
 COMMIT;
