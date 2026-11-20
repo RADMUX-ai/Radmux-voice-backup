@@ -223,6 +223,27 @@ test('P0.2 Phase 2.5 Voice-minute quota lifecycle: atomic start RPC (no prematur
         { status: 200 },
       );
     }
+    if (url.includes('/rest/v1/rpc/radmux_begin_voice_turn_idempotency')) {
+      rpcCalls.push({ rpc: 'begin_voice_turn', body });
+      return new Response(
+        JSON.stringify([{ result_json: { outcome: 'acquired', lease_token: 'turn-lease-1' } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_complete_voice_turn_idempotency')) {
+      rpcCalls.push({ rpc: 'complete_voice_turn', body });
+      return new Response(
+        JSON.stringify([{ result_json: { status: 'completed', completed_at: new Date().toISOString() } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/rest/v1/rpc/radmux_abort_voice_turn_idempotency')) {
+      rpcCalls.push({ rpc: 'abort_voice_turn', body });
+      return new Response(
+        JSON.stringify([{ result_json: { aborted: true } }]),
+        { status: 200 },
+      );
+    }
     if (url.includes('/rest/v1/rpc/radmux_reserve_tenant_quota')) {
       rpcCalls.push({ rpc: 'reserve', body });
       const resId = body.p_metric === 'voice_minutes' ? 'voice-res-fallback' : `ai-res-${rpcCalls.length}`;

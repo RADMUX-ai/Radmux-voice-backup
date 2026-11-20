@@ -76,8 +76,8 @@ BEGIN
   INSERT INTO public.conversation_notes (id, tenant_id, conversation_id, author_name, body)
   VALUES (v_note_id, v_tenant, v_conv, 'Agent Sara', 'Internal note: Real Customer PII phone +989120000001');
 
-  INSERT INTO public.widget_installations (id, tenant_id, public_key, allowed_origins)
-  VALUES (v_widget_inst, v_tenant, 'wk_privacy_test_001', ARRAY['https://example.test']);
+  INSERT INTO public.widget_installations (id, tenant_id, public_widget_key, allowed_domains)
+  VALUES (v_widget_inst, v_tenant, 'wk_privacy_test_001', ARRAY['example.test']);
 
   INSERT INTO public.widget_sessions (
     id, tenant_id, widget_installation_id, session_token_hash,

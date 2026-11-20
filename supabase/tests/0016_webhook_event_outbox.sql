@@ -75,6 +75,7 @@ BEGIN
   INSERT INTO public.data_privacy_requests (tenant_id, customer_id, firebase_uid, request_type, status)
   VALUES (v_tenant, v_customer, 'fb-wh-01', 'deletion', 'pending');
 
+  RESET ROLE;
   SELECT count(*) INTO v_trigger_count
     FROM private.webhook_outbox_deliveries
    WHERE tenant_id = v_tenant AND webhook_endpoint_id = v_ep_active;
@@ -89,6 +90,7 @@ BEGIN
   IF v_internal_note_count <> 0 THEN
     RAISE EXCEPTION 'TEST_FAILURE: legacy unencrypted endpoint received outbox deliveries';
   END IF;
+  SET LOCAL ROLE service_role;
 
   -- 2. Subtransaction rollback proves outbox atomicity: failed write leaves ZERO outbox row
   BEGIN
@@ -99,9 +101,11 @@ BEGIN
     -- expected subtransaction rollback
   END;
 
+  RESET ROLE;
   SELECT count(*) INTO v_rolled_back_count
     FROM private.webhook_outbox_deliveries
    WHERE tenant_id = v_tenant AND payload_json ->> 'ticketCode' = 'TKT-WH-ROLLBACK';
+  SET LOCAL ROLE service_role;
   IF v_rolled_back_count <> 0 THEN
     RAISE EXCEPTION 'TEST_FAILURE: rolled-back ticket left phantom outbox delivery';
   END IF;

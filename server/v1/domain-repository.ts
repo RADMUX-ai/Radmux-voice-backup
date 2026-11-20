@@ -157,6 +157,64 @@ export function computeVoiceSessionStartRequestHash(input: {
   return computeSha256Hex(JSON.stringify({ metric: 'voice_minutes', amount: 1, fingerprint: canonical }));
 }
 
+/**
+ * Deterministic server-side SHA-256 request fingerprint for startCustomerPortalVoiceSession.
+ * Covers tenant, customer, portal account, optional explicit conversationId, customer metadata,
+ * and connectionMode so identical retries with omitted conversationId converge on the exact
+ * single conversation + voice session created on the first request.
+ */
+export function computePortalVoiceSessionStartRequestHash(input: {
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly portalAccountId: string;
+  readonly conversationId?: string | null;
+  readonly customerName?: string | null;
+  readonly customerPhone?: string | null;
+  readonly firebaseUid?: string | null;
+  readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+}): string {
+  const canonical = {
+    connectionMode: input.connectionMode === 'partial_text_relay' ? 'partial_text_relay' : 'live_webrtc',
+    conversationId: input.conversationId?.trim() || null,
+    customerId: input.customerId.trim(),
+    customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
+    customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
+    firebaseUid: input.firebaseUid?.trim() || null,
+    op: 'startCustomerPortalVoiceSession',
+    portalAccountId: input.portalAccountId.trim(),
+    tenantId: input.tenantId.trim(),
+  };
+  return computeSha256Hex(JSON.stringify({ metric: 'voice_minutes', amount: 1, fingerprint: canonical }));
+}
+
+/**
+ * Deterministic server-side SHA-256 request fingerprint for processVoiceTurn.
+ * Hashes spokenText, audioBase64 digest, audioMimeType, interrupted, and endSession
+ * scoped to (tenantId, sessionId). Never trusts client-supplied hashes.
+ */
+export function computeVoiceTurnRequestHash(input: {
+  readonly tenantId: string;
+  readonly sessionId: string;
+  readonly spokenText?: string | null;
+  readonly audioBase64?: string | null;
+  readonly audioMimeType?: string | null;
+  readonly interrupted?: boolean;
+  readonly endSession?: boolean;
+}): string {
+  const trimmedAudio = (input.audioBase64 ?? '').trim();
+  const canonical = {
+    audioMimeType: trimmedAudio ? (input.audioMimeType?.trim() || 'audio/wav') : null,
+    audioSha256: trimmedAudio ? computeSha256Hex(trimmedAudio) : null,
+    endSession: Boolean(input.endSession),
+    interrupted: Boolean(input.interrupted),
+    op: 'processVoiceTurn',
+    sessionId: input.sessionId.trim(),
+    spokenText: (input.spokenText ?? '').trim(),
+    tenantId: input.tenantId.trim(),
+  };
+  return computeSha256Hex(JSON.stringify({ op: 'processVoiceTurn', fingerprint: canonical }));
+}
+
 const PLAN_CATALOG: Record<
   'starter' | 'growth' | 'enterprise',
   {
@@ -1248,6 +1306,29 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     {
       readonly requestHash: string;
       readonly promise: Promise<V1VoiceSessionRecord>;
+    }
+  >();
+  private readonly voiceTurnIdempotencyBindings = new Map<
+    string,
+    {
+      readonly tenantId: string;
+      readonly sessionId: string;
+      readonly idempotencyKey: string;
+      readonly requestHash: string;
+      readonly result: {
+        readonly session: V1VoiceSessionRecord;
+        readonly aiTurn?: OrchestrateAiTurnOutput;
+      };
+    }
+  >();
+  private readonly voiceTurnInFlight = new Map<
+    string,
+    {
+      readonly requestHash: string;
+      readonly promise: Promise<{
+        readonly session: V1VoiceSessionRecord;
+        readonly aiTurn?: OrchestrateAiTurnOutput;
+      }>;
     }
   >();
   private readonly teamMembers = new Map<string, V1TeamMemberRecord>();
@@ -3565,6 +3646,47 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return count;
   }
 
+  private readonly tenantSubscriptionStatusOverride = new Map<string, string>();
+
+  public setTenantSubscriptionStatusForTest(
+    tenantId: string,
+    status: V1TenantSubscriptionRecord['status'] | 'canceled' | 'suspended',
+  ): void {
+    this.ensureTenantSeeded(tenantId);
+    this.tenantSubscriptionStatusOverride.set(tenantId, status);
+  }
+
+  private assertInMemoryVoiceSubscriptionActive(tenantId: string): void {
+    const sub = this.tenantSubscriptions.get(tenantId);
+    if (!sub) {
+      throw new V1AuthError(
+        402,
+        'SUBSCRIPTION_REQUIRED',
+        'برای مصرف قابلیت‌های عملیاتی، اشتراک معتبر برای این مستأجر لازم است.',
+      );
+    }
+    const effectiveStatus = this.tenantSubscriptionStatusOverride.get(tenantId) ?? sub.status;
+    if (!['active', 'trialing', 'past_due'].includes(effectiveStatus)) {
+      throw new V1AuthError(
+        402,
+        'SUBSCRIPTION_INACTIVE',
+        'وضعیت اشتراک این مستأجر اجازه مصرف سرویس را نمی‌دهد.',
+      );
+    }
+    const periodStartMs = Date.parse(sub.billingCycleStart);
+    const periodEndMs = Date.parse(sub.billingCycleEnd);
+    if (!Number.isFinite(periodStartMs) || !Number.isFinite(periodEndMs) || periodEndMs <= periodStartMs) {
+      throw new V1AuthError(503, 'SUBSCRIPTION_PERIOD_INVALID', 'بازه صورتحساب مستأجر معتبر نیست.');
+    }
+    if (Date.now() >= periodEndMs) {
+      throw new V1AuthError(
+        402,
+        'SUBSCRIPTION_PERIOD_EXPIRED',
+        'دوره اشتراک به پایان رسیده است و باید تمدید شود.',
+      );
+    }
+  }
+
   public async startVoiceSession(
     caller: V1CallerContext,
     input: {
@@ -3581,6 +3703,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
   ): Promise<V1VoiceSessionRecord> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
+
+    // Fail-closed billing governance: subscription state is validated BEFORE
+    // idempotency replay so canceled/expired tenants cannot bypass billing on retry.
+    this.assertInMemoryVoiceSubscriptionActive(caller.tenantId);
 
     const validatedKey = normalizeIdempotencyKeyStrict(input.idempotencyKey, 'voice-start');
     const requestHash = computeVoiceSessionStartRequestHash({
@@ -3738,11 +3864,57 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     readonly aiTurn?: OrchestrateAiTurnOutput;
   }> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
-    const existing = this.voiceSessions.get(sessionId);
-    if (!existing) {
+    const initialExisting = this.voiceSessions.get(sessionId);
+    if (!initialExisting) {
       throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
     }
-    assertTenantBoundary(caller, existing.tenantId);
+    assertTenantBoundary(caller, initialExisting.tenantId);
+
+    const hasExplicitTurnKey = Boolean(input.idempotencyKey && input.idempotencyKey.trim().length > 0);
+    const validatedTurnKey = hasExplicitTurnKey
+      ? normalizeIdempotencyKeyStrict(input.idempotencyKey, 'voice-turn')
+      : null;
+    const turnRequestHash = validatedTurnKey
+      ? computeVoiceTurnRequestHash({
+          tenantId: caller.tenantId,
+          sessionId,
+          spokenText: input.spokenText,
+          audioBase64: input.audioBase64,
+          audioMimeType: input.audioMimeType,
+          interrupted: input.interrupted,
+          endSession: input.endSession,
+        })
+      : null;
+    const turnBindingKey = validatedTurnKey
+      ? `${caller.tenantId}:${sessionId}:${validatedTurnKey}`
+      : null;
+
+    // Replay check MUST execute BEFORE existing.status === 'completed' so lost-response
+    // retries of a committed turn (including endSession: true) return the exact original result.
+    if (turnBindingKey && turnRequestHash) {
+      const committedTurn = this.voiceTurnIdempotencyBindings.get(turnBindingKey);
+      if (committedTurn) {
+        if (committedTurn.requestHash !== turnRequestHash) {
+          throw new V1AuthError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'کلید یکتایی نوبت صوتی (Idempotency-Key) قبلاً با محتوای متفاوتی ثبت شده است.',
+          );
+        }
+        return committedTurn.result;
+      }
+      const inFlightTurn = this.voiceTurnInFlight.get(turnBindingKey);
+      if (inFlightTurn) {
+        if (inFlightTurn.requestHash !== turnRequestHash) {
+          throw new V1AuthError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'کلید یکتایی نوبت صوتی (Idempotency-Key) با محتوای متفاوتی هم‌اکنون در حال پردازش است.',
+          );
+        }
+        return inFlightTurn.promise;
+      }
+    }
 
     const settleInMemoryBinding = (durationSeconds: number) => {
       for (const binding of this.voiceIdempotencyBindings.values()) {
@@ -3753,154 +3925,190 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       }
     };
 
-    if (existing.status === 'completed') {
-      if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
-        settleInMemoryBinding(existing.durationSeconds);
-        return { session: existing };
+    const executeTurn = async (): Promise<{
+      readonly session: V1VoiceSessionRecord;
+      readonly aiTurn?: OrchestrateAiTurnOutput;
+    }> => {
+      const existing = this.voiceSessions.get(sessionId);
+      if (!existing) {
+        throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
       }
-      throw new V1AuthError(
-        409,
-        'VOICE_SESSION_ALREADY_COMPLETED',
-        'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
-      );
-    }
 
-    if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
-      const elapsedSeconds = Math.max(
-        existing.durationSeconds,
-        Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
-      );
-      const ended: V1VoiceSessionRecord = {
-        ...existing,
-        status: 'completed',
-        durationSeconds: elapsedSeconds,
-        endedAt: new Date().toISOString(),
-      };
-      this.voiceSessions.set(sessionId, ended);
-      settleInMemoryBinding(elapsedSeconds);
-      return { session: ended };
-    }
-
-    let spokenText = (input.spokenText ?? '').trim();
-    if (!spokenText && input.audioBase64?.trim()) {
-      const transcribed = await transcribeCustomerAudioBase64(
-        input.audioBase64,
-        input.audioMimeType ?? 'audio/wav',
-      );
-      if (!transcribed) {
+      if (existing.status === 'completed') {
+        if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
+          settleInMemoryBinding(existing.durationSeconds);
+          return { session: existing };
+        }
         throw new V1AuthError(
-          503,
-          'VOICE_TRANSCRIPTION_UNAVAILABLE',
-          'سرویس تبدیل گفتار به متن (Gemini Transcribe) در این محیط فعال نیست یا صوت ارسالی قابل تشخیص نبود. لطفاً کلید GEMINI_API_KEY را پیکربندی کنید یا متن گفتار خود را همراه با پیام ارسال نمایید.',
+          409,
+          'VOICE_SESSION_ALREADY_COMPLETED',
+          'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
         );
       }
-      spokenText = transcribed;
-    }
 
-    if (!spokenText) {
-      throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
-    }
-
-    // Append customer spoken message into the linked conversation so chat & voice share one history
-    if (existing.conversationId) {
-      const conv = this.conversations.get(existing.conversationId);
-      if (conv && conv.tenantId === caller.tenantId) {
-        const nowIso = new Date().toISOString();
-        const custMsg: V1MessageRecord = {
-          id: `msg-v-${Date.now().toString(36)}-c`,
-          tenantId: caller.tenantId,
-          conversationId: conv.id,
-          senderType: 'customer',
-          senderName: existing.customerName,
-          body: spokenText,
-          isInternalNote: false,
-          confidence: null,
-          citations: [],
-          createdAt: nowIso,
+      if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
+        const elapsedSeconds = Math.max(
+          existing.durationSeconds,
+          Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
+        );
+        const ended: V1VoiceSessionRecord = {
+          ...existing,
+          status: 'completed',
+          durationSeconds: elapsedSeconds,
+          endedAt: new Date().toISOString(),
         };
-        this.conversations.set(conv.id, {
-          ...conv,
-          messages: [...conv.messages, custMsg],
-          lastMessagePreview: spokenText.slice(0, 120),
-          lastMessageAt: nowIso,
-          updatedAt: nowIso,
-        });
+        this.voiceSessions.set(sessionId, ended);
+        settleInMemoryBinding(elapsedSeconds);
+        return { session: ended };
       }
-    }
 
-    const aiTurn = await this.runAiAssistantQuery(caller, {
-      queryText: spokenText,
-      conversationId: existing.conversationId,
-      customerName: existing.customerName,
-    });
+      let spokenText = (input.spokenText ?? '').trim();
+      if (!spokenText && input.audioBase64?.trim()) {
+        const transcribed = await transcribeCustomerAudioBase64(
+          input.audioBase64,
+          input.audioMimeType ?? 'audio/wav',
+        );
+        if (!transcribed) {
+          throw new V1AuthError(
+            503,
+            'VOICE_TRANSCRIPTION_UNAVAILABLE',
+            'سرویس تبدیل گفتار به متن (Gemini Transcribe) در این محیط فعال نیست یا صوت ارسالی قابل تشخیص نبود. لطفاً کلید GEMINI_API_KEY را پیکربندی کنید یا متن گفتار خود را همراه با پیام ارسال نمایید.',
+          );
+        }
+        spokenText = transcribed;
+      }
 
-    const speechOut = await synthesizePersianSpeechWavBase64(aiTurn.responseText);
+      if (!spokenText) {
+        throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
+      }
 
-    const timeStr = new Date().toLocaleTimeString('fa-IR', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
+      // Append customer spoken message into the linked conversation so chat & voice share one history
+      if (existing.conversationId) {
+        const conv = this.conversations.get(existing.conversationId);
+        if (conv && conv.tenantId === caller.tenantId) {
+          const nowIso = new Date().toISOString();
+          const custMsg: V1MessageRecord = {
+            id: `msg-v-${Date.now().toString(36)}-c`,
+            tenantId: caller.tenantId,
+            conversationId: conv.id,
+            senderType: 'customer',
+            senderName: existing.customerName,
+            body: spokenText,
+            isInternalNote: false,
+            confidence: null,
+            citations: [],
+            createdAt: nowIso,
+          };
+          this.conversations.set(conv.id, {
+            ...conv,
+            messages: [...conv.messages, custMsg],
+            lastMessagePreview: spokenText.slice(0, 120),
+            lastMessageAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+      }
 
-    const prevTranscript = input.interrupted
-      ? existing.transcript.map((entry, idx) =>
-          idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
-            ? { ...entry, interrupted: true }
-            : entry,
-        )
-      : existing.transcript;
+      const aiTurn = await this.runAiAssistantQuery(caller, {
+        queryText: spokenText,
+        conversationId: existing.conversationId,
+        customerName: existing.customerName,
+      });
 
-    const customerTurn: V1VoiceTurnEntry = {
-      id: `vt-c-${Date.now().toString(36)}`,
-      speaker: 'customer',
-      speakerLabel: existing.customerName,
-      text: spokenText,
-      timestamp: timeStr,
-    };
+      const speechOut = await synthesizePersianSpeechWavBase64(aiTurn.responseText);
 
-    const aiVoiceTurn: V1VoiceTurnEntry = {
-      id: `vt-a-${Date.now().toString(36)}`,
-      speaker: 'ai_voice',
-      speakerLabel:
-        existing.connectionMode === 'live_webrtc'
-          ? 'دستیار صوتی رادموکس'
-          : 'دستیار رادموکس (Text-Relay)',
-      text: aiTurn.responseText,
-      timestamp: timeStr,
-      confidence: aiTurn.confidence,
-      citations: aiTurn.citations,
-      audioBase64Wav: speechOut.audioBase64Wav,
-    };
+      const timeStr = new Date().toLocaleTimeString('fa-IR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
 
-    const updated: V1VoiceSessionRecord = {
-      ...existing,
-      status: input.endSession
-        ? 'completed'
-        : aiTurn.handoffTriggered
-          ? 'handoff_queued'
-          : 'active',
-      turnCount: existing.turnCount + 1,
-      durationSeconds: Math.max(
-        existing.durationSeconds,
-        Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
-      ),
-      transcript: [...prevTranscript, customerTurn, aiVoiceTurn],
-      groundedCitations: [
-        ...existing.groundedCitations,
-        ...aiTurn.citations.filter(
-          (c) => !existing.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
+      const prevTranscript = input.interrupted
+        ? existing.transcript.map((entry, idx) =>
+            idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
+              ? { ...entry, interrupted: true }
+              : entry,
+          )
+        : existing.transcript;
+
+      const customerTurn: V1VoiceTurnEntry = {
+        id: `vt-c-${Date.now().toString(36)}`,
+        speaker: 'customer',
+        speakerLabel: existing.customerName,
+        text: spokenText,
+        timestamp: timeStr,
+      };
+
+      const aiVoiceTurn: V1VoiceTurnEntry = {
+        id: `vt-a-${Date.now().toString(36)}`,
+        speaker: 'ai_voice',
+        speakerLabel:
+          existing.connectionMode === 'live_webrtc'
+            ? 'دستیار صوتی رادموکس'
+            : 'دستیار رادموکس (Text-Relay)',
+        text: aiTurn.responseText,
+        timestamp: timeStr,
+        confidence: aiTurn.confidence,
+        citations: aiTurn.citations,
+        audioBase64Wav: speechOut.audioBase64Wav,
+      };
+
+      const updated: V1VoiceSessionRecord = {
+        ...existing,
+        status: input.endSession
+          ? 'completed'
+          : aiTurn.handoffTriggered
+            ? 'handoff_queued'
+            : 'active',
+        turnCount: existing.turnCount + 1,
+        durationSeconds: Math.max(
+          existing.durationSeconds,
+          Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
         ),
-      ],
-      audioOutputBase64Wav: speechOut.audioBase64Wav,
-      audioMimeType: speechOut.audioMimeType,
-      endedAt: input.endSession ? new Date().toISOString() : existing.endedAt,
+        transcript: [...prevTranscript, customerTurn, aiVoiceTurn],
+        groundedCitations: [
+          ...existing.groundedCitations,
+          ...aiTurn.citations.filter(
+            (c) => !existing.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
+          ),
+        ],
+        audioOutputBase64Wav: speechOut.audioBase64Wav,
+        audioMimeType: speechOut.audioMimeType,
+        endedAt: input.endSession ? new Date().toISOString() : existing.endedAt,
+      };
+
+      this.voiceSessions.set(sessionId, updated);
+      if (input.endSession) {
+        settleInMemoryBinding(updated.durationSeconds);
+      }
+      return { session: updated, aiTurn };
     };
 
-    this.voiceSessions.set(sessionId, updated);
-    if (input.endSession) {
-      settleInMemoryBinding(updated.durationSeconds);
+    if (!turnBindingKey || !turnRequestHash || !validatedTurnKey) {
+      return executeTurn();
     }
-    return { session: updated, aiTurn };
+
+    const turnPromise = (async () => {
+      const result = await executeTurn();
+      this.voiceTurnIdempotencyBindings.set(turnBindingKey, {
+        tenantId: caller.tenantId,
+        sessionId,
+        idempotencyKey: validatedTurnKey,
+        requestHash: turnRequestHash,
+        result,
+      });
+      return result;
+    })();
+
+    this.voiceTurnInFlight.set(turnBindingKey, {
+      requestHash: turnRequestHash,
+      promise: turnPromise,
+    });
+    try {
+      return await turnPromise;
+    } finally {
+      this.voiceTurnInFlight.delete(turnBindingKey);
+    }
   }
 
   public async listTeamMembers(caller: V1CallerContext): Promise<V1TeamMemberRecord[]> {
@@ -4923,15 +5131,20 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<V1VoiceSessionRecord> {
     this.ensureTenantSeeded(portalCaller.tenantId);
-    const sysCaller = this.buildPortalSystemCaller(
-      portalCaller.tenantId,
-      portalCaller.fullName,
-      portalCaller.email,
-    );
 
-    let linkedConversationId = options?.conversationId ?? null;
-    if (linkedConversationId) {
-      const existingConv = this.conversations.get(linkedConversationId);
+    // Fail-closed billing governance BEFORE idempotency replay or conversation creation.
+    this.assertInMemoryVoiceSubscriptionActive(portalCaller.tenantId);
+
+    const validatedKey = normalizeIdempotencyKeyStrict(
+      options?.idempotencyKey,
+      'portal-voice-start',
+    );
+    const normalizedConnectionMode: 'live_webrtc' | 'partial_text_relay' =
+      options?.connectionMode === 'partial_text_relay' ? 'partial_text_relay' : 'live_webrtc';
+    const explicitConversationId = options?.conversationId?.trim() || null;
+
+    if (explicitConversationId) {
+      const existingConv = this.conversations.get(explicitConversationId);
       if (
         !existingConv ||
         existingConv.tenantId !== portalCaller.tenantId ||
@@ -4943,32 +5156,177 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           'گفتگوی انتخاب‌شده متعلق به این مشتری نیست.',
         );
       }
-    } else if (!options?.idempotencyKey?.trim()) {
-      const createdConv = await this.createConversation(sysCaller, {
-        customerId: portalCaller.customerId,
-        customerName: portalCaller.fullName,
-        customerCompany: portalCaller.companyName,
-        customerPhone: portalCaller.phone,
-        subject: 'مکالمه صوتی با دستیار هوشمند',
-        channel: 'voice_live',
-        priority: 'medium',
-        initialMessage: 'شروع مکالمه صوتی زنده با دستیار هوشمند',
-        autoAiReply: false,
-      });
-      linkedConversationId = createdConv.conversation.id;
     }
 
-    return this.startVoiceSession(sysCaller, {
-      customerName: portalCaller.fullName,
-      customerPhone: portalCaller.phone,
-      direction: 'web_rtc',
-      conversationId: linkedConversationId,
+    const requestHash = computePortalVoiceSessionStartRequestHash({
+      tenantId: portalCaller.tenantId,
       customerId: portalCaller.customerId,
       portalAccountId: portalCaller.portalAccountId,
+      conversationId: explicitConversationId,
+      customerName: portalCaller.fullName,
+      customerPhone: portalCaller.phone,
       firebaseUid: portalCaller.firebaseUid,
-      connectionMode: options?.connectionMode ?? 'live_webrtc',
-      idempotencyKey: options?.idempotencyKey,
+      connectionMode: normalizedConnectionMode,
     });
+    const bindingKey = `${portalCaller.tenantId}:voice_minutes:${validatedKey}`;
+
+    const existingBinding = this.voiceIdempotencyBindings.get(bindingKey);
+    if (existingBinding) {
+      if (existingBinding.status === 'reserved' && existingBinding.expiresAtMs <= Date.now()) {
+        existingBinding.status = 'expired';
+      }
+      if (existingBinding.requestHash !== requestHash) {
+        throw new V1AuthError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'کلید یکتایی (Idempotency-Key) قبلاً با مقدار یا محتوای متفاوتی ثبت شده است.',
+        );
+      }
+      if (existingBinding.status === 'expired') {
+        throw new V1AuthError(
+          409,
+          'RESERVATION_EXPIRED',
+          'رزرو سهمیه مرتبط با این کلید یکتایی منقضی شده است و قابل استفاده مجدد نیست.',
+        );
+      }
+      if (existingBinding.status === 'released') {
+        throw new V1AuthError(
+          409,
+          'RESERVATION_INACTIVE',
+          'رزرو سهمیه مرتبط با این کلید یکتایی آزاد یا غیرفعال شده است.',
+        );
+      }
+      const existingSession = this.voiceSessions.get(existingBinding.sessionId);
+      if (!existingSession || existingSession.tenantId !== portalCaller.tenantId) {
+        throw new V1AuthError(
+          409,
+          'RESERVATION_INACTIVE',
+          'نشست صوتی مرتبط با این کلید یکتایی یافت نشد.',
+        );
+      }
+      if (
+        existingSession.customerId !== portalCaller.customerId ||
+        (existingSession.portalAccountId &&
+          existingSession.portalAccountId !== portalCaller.portalAccountId)
+      ) {
+        throw new V1AuthError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'کلید یکتایی (Idempotency-Key) متعلق به مشتری دیگری است.',
+        );
+      }
+      return existingSession;
+    }
+
+    const inFlight = this.voiceStartInFlight.get(bindingKey);
+    if (inFlight) {
+      if (inFlight.requestHash !== requestHash) {
+        throw new V1AuthError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'کلید یکتایی (Idempotency-Key) قبلاً با مقدار یا محتوای متفاوتی در حال پردازش است.',
+        );
+      }
+      return inFlight.promise;
+    }
+
+    const sysCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+
+    const createPromise = (async (): Promise<V1VoiceSessionRecord> => {
+      let linkedConversationId = explicitConversationId;
+      if (!linkedConversationId) {
+        const createdConv = await this.createConversation(sysCaller, {
+          customerId: portalCaller.customerId,
+          customerName: portalCaller.fullName,
+          customerCompany: portalCaller.companyName,
+          customerPhone: portalCaller.phone,
+          subject: 'مکالمه صوتی با دستیار هوشمند',
+          channel: 'voice_live',
+          priority: 'medium',
+          initialMessage: 'شروع مکالمه صوتی زنده با دستیار هوشمند',
+          autoAiReply: false,
+        });
+        linkedConversationId = createdConv.conversation.id;
+      }
+
+      const id = `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const nowIso = new Date().toISOString();
+      const isLiveModeRequested = normalizedConnectionMode === 'live_webrtc';
+      const welcomeText = isLiveModeRequested
+        ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
+        : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. اتصال جریان صوتی دوطرفه میکروفون هنوز فعال نشده است.';
+      const welcomeSpeech = isLiveModeRequested
+        ? await synthesizePersianSpeechWavBase64(welcomeText)
+        : null;
+
+      const record: V1VoiceSessionRecord = {
+        id,
+        tenantId: portalCaller.tenantId,
+        conversationId: linkedConversationId,
+        customerId: portalCaller.customerId,
+        portalAccountId: portalCaller.portalAccountId,
+        firebaseUid: portalCaller.firebaseUid,
+        customerName: (portalCaller.fullName ?? '').trim() || 'مشتری تماس صوتی',
+        customerPhone: (portalCaller.phone ?? '').trim() || '09120000000',
+        direction: 'web_rtc',
+        status: 'active',
+        modelUsed: 'gemini-3.8-live',
+        connectionMode: normalizedConnectionMode,
+        implementationStatus: 'PARTIAL',
+        ephemeralTokenSupported: false,
+        diagnosticReasonFa: isLiveModeRequested
+          ? 'ضبط میکروفون مرورگر و رله نوبتی RAG فعال است؛ استریم دوطرفه WebSocket Gemini Live نیازمند سرور رله پایدار خارجی است.'
+          : 'ارتباط صوتی دوطرفه بلادرنگ (PCM/WebSocket Gemini Live) در این نسخه فعال نیست؛ تنها حالت ثبت رونوشت متنی (Text-Relay) و ارکستراسیون RAG در دسترس است.',
+        turnCount: 0,
+        durationSeconds: 0,
+        transcript: [
+          {
+            id: 'vt-init',
+            speaker: 'ai_voice',
+            speakerLabel: isLiveModeRequested
+              ? 'دستیار صوتی رادموکس'
+              : 'دستیار صوتی رادموکس (حالت متنی آزمایشی)',
+            text: welcomeText,
+            timestamp: new Date().toLocaleTimeString('fa-IR', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+            audioBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+          },
+        ],
+        detectedEntities: [],
+        groundedCitations: [],
+        audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+        audioMimeType: welcomeSpeech?.audioMimeType ?? null,
+        startedAt: nowIso,
+        endedAt: null,
+      };
+
+      this.voiceSessions.set(id, record);
+      this.voiceIdempotencyBindings.set(bindingKey, {
+        tenantId: portalCaller.tenantId,
+        idempotencyKey: validatedKey,
+        requestHash,
+        sessionId: id,
+        status: 'reserved',
+        reservedAmount: 1,
+        settledAmount: null,
+        expiresAtMs: Date.now() + 180_000,
+      });
+      return record;
+    })();
+
+    this.voiceStartInFlight.set(bindingKey, { requestHash, promise: createPromise });
+    try {
+      return await createPromise;
+    } finally {
+      this.voiceStartInFlight.delete(bindingKey);
+    }
   }
 
   public async processCustomerPortalVoiceTurn(
@@ -6154,6 +6512,16 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   private readonly fetchFn: typeof fetch;
   private readonly embedAdapter?: EmbeddingProviderAdapter;
   private readonly modelAdapter?: AiModelProviderAdapter;
+  private readonly voiceTurnInFlight = new Map<
+    string,
+    {
+      readonly requestHash: string;
+      readonly promise: Promise<{
+        readonly session: V1VoiceSessionRecord;
+        readonly aiTurn?: OrchestrateAiTurnOutput;
+      }>;
+    }
+  >();
 
   constructor(options: SupabaseV1RepositoryOptions = {}) {
     this.env = (options.overrideEnv ?? process.env) as ServerEnvironmentMap;
@@ -6219,14 +6587,21 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       body: init.body,
     });
     if (!response.ok) {
+      const errText = await response.text().catch(() => '');
       if (response.status === 401 || response.status === 403) {
+        if (response.status === 403 && errText.includes('CUSTOMER_OWNERSHIP_VIOLATION')) {
+          throw new V1AuthError(
+            403,
+            'CUSTOMER_OWNERSHIP_VIOLATION',
+            'گفتگو یا حساب پورتال انتخاب‌شده متعلق به این مشتری نیست.',
+          );
+        }
         throw new V1AuthError(
           response.status,
           'SUPABASE_RLS_DENIED',
           'دسترسی به منبع درخواستی توسط سیاست‌های امنیتی پایگاه داده رد شد.',
         );
       }
-      const errText = await response.text().catch(() => '');
       if (response.status === 400 && errText) {
         try {
           const parsed = JSON.parse(errText) as { code?: string; message?: string };
@@ -9071,236 +9446,460 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     assertTenantBoundary(caller, existingRow.tenant_id);
     const existing = this.mapVoiceSessionRow(existingRow);
 
-    // P0-03 hardening: completed sessions handle endSession retries idempotently
-    // without re-patching drifted wall-clock duration, and reject new turns.
-    if (existing.status === 'completed') {
-      if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
-        const residualRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
-        if (residualRes) {
-          await this.settleTenantQuota(
-            caller,
-            residualRes.reservationId,
-            Number((existing.durationSeconds / 60).toFixed(3)),
+    const hasExplicitTurnKey = Boolean(input.idempotencyKey && input.idempotencyKey.trim().length > 0);
+    const validatedTurnKey = hasExplicitTurnKey
+      ? this.normalizeQuotaIdempotencyKey(input.idempotencyKey, 'voice-turn')
+      : null;
+    const turnRequestHash = validatedTurnKey
+      ? computeVoiceTurnRequestHash({
+          tenantId: caller.tenantId,
+          sessionId,
+          spokenText: input.spokenText,
+          audioBase64: input.audioBase64,
+          audioMimeType: input.audioMimeType,
+          interrupted: input.interrupted,
+          endSession: input.endSession,
+        })
+      : null;
+    const turnBindingKey = validatedTurnKey
+      ? `${caller.tenantId}:${sessionId}:${validatedTurnKey}`
+      : null;
+
+    if (turnBindingKey && turnRequestHash) {
+      const inFlight = this.voiceTurnInFlight.get(turnBindingKey);
+      if (inFlight) {
+        if (inFlight.requestHash !== turnRequestHash) {
+          throw new V1AuthError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'کلید یکتایی نوبت صوتی (Idempotency-Key) با محتوای متفاوتی هم‌اکنون در حال پردازش است.',
           );
         }
-        return { session: existing };
+        return inFlight.promise;
       }
-      throw new V1AuthError(
-        409,
-        'VOICE_SESSION_ALREADY_COMPLETED',
-        'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
-      );
     }
 
-    const computeElapsedSeconds = (): number =>
-      Math.max(
-        existing.durationSeconds,
-        Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
-      );
+    const executeVoiceTurnOnce = async (): Promise<{
+      readonly session: V1VoiceSessionRecord;
+      readonly aiTurn?: OrchestrateAiTurnOutput;
+    }> => {
+      let leaseToken: string | null = null;
+      let turnCommitted = false;
 
-    // Look up the active reservation bound to this voice session so multi-minute sessions
-    // extend atomically before consuming additional minutes and settle exact elapsed duration on end.
-    let activeRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
-    const elapsedSecondsBeforeTurn = computeElapsedSeconds();
-    const requiredMinutesBeforeTurn = Math.max(1, Math.ceil(elapsedSecondsBeforeTurn / 60));
-
-    if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
-      const actualMinutes = Number((elapsedSecondsBeforeTurn / 60).toFixed(3));
-      const updatedRows = await this.restRequest<any[]>(
-        `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
-        {
-          method: 'PATCH',
-          caller,
-          extraHeaders: { Prefer: 'return=representation' },
-          body: JSON.stringify({
-            status: 'completed',
-            duration_seconds: elapsedSecondsBeforeTurn,
-            ended_at: new Date().toISOString(),
-          }),
-        },
-      );
-      if (activeRes) {
-        await this.settleTenantQuota(caller, activeRes.reservationId, actualMinutes);
-      }
-      return { session: this.mapVoiceSessionRow(updatedRows[0]) };
-    }
-
-    // Ensure voice-minute budget covers current elapsed wall-clock duration BEFORE executing AI/speech.
-    if (activeRes) {
-      const additionalMinutes = Math.max(0, requiredMinutesBeforeTurn - activeRes.reservedAmount);
-      const extKey =
-        input.idempotencyKey ??
-        `voice-ext:${sessionId}:m${requiredMinutesBeforeTurn}:t${existing.turnCount + 1}`;
-      const extended = await this.extendTenantQuota(
-        caller,
-        'voice_minutes',
-        activeRes.reservationId,
-        additionalMinutes,
-        180,
-        extKey,
-      );
-      activeRes = {
-        reservationId: extended.reservationId,
-        reservedAmount: extended.reservedAmount,
-        expiresAt: new Date(Date.now() + 180_000).toISOString(),
-      };
-    } else {
-      // No active reservation (e.g. legacy session or expired lease): reserve incremental budget or block with 402.
-      const fallbackReserve = await this.reserveTenantQuota(
-        caller,
-        'voice_minutes',
-        Math.max(1, requiredMinutesBeforeTurn),
-        input.idempotencyKey ?? `voice-resume:${sessionId}:t${existing.turnCount + 1}`,
-        180,
-        {
-          requestHash: this.computeQuotaRequestHash('voice_minutes', Math.max(1, requiredMinutesBeforeTurn), {
-            op: 'processVoiceTurnResume',
-            sessionId,
-            turn: existing.turnCount + 1,
-          }),
-          resourceId: sessionId,
-        },
-      );
-      if (fallbackReserve.reservationId) {
-        activeRes = {
-          reservationId: fallbackReserve.reservationId,
-          reservedAmount: fallbackReserve.reservedAmount,
-          expiresAt: new Date(Date.now() + 180_000).toISOString(),
+      // Durable DB-backed voice-turn idempotency claim MUST execute BEFORE
+      // existing.status === 'completed' so lost-response retries of a committed
+      // turn (including endSession: true) return the exact original payload.
+      if (validatedTurnKey && turnRequestHash) {
+        const callBeginRpc = async (): Promise<any> => {
+          try {
+            const beginRows = await this.restRequest<any[]>('rpc/radmux_begin_voice_turn_idempotency', {
+              method: 'POST',
+              preferServiceRole: true,
+              body: JSON.stringify({
+                p_tenant_id: caller.tenantId,
+                p_voice_session_id: sessionId,
+                p_idempotency_key: validatedTurnKey,
+                p_request_hash: turnRequestHash,
+                p_lease_seconds: 120,
+              }),
+            });
+            return beginRows[0]?.result_json ?? null;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err ?? '');
+            if (msg.includes('IDEMPOTENCY_CONFLICT')) {
+              throw new V1AuthError(
+                409,
+                'IDEMPOTENCY_CONFLICT',
+                'کلید یکتایی نوبت صوتی (Idempotency-Key) قبلاً با محتوای متفاوتی ثبت شده است.',
+              );
+            }
+            if (msg.includes('VOICE_SESSION_NOT_FOUND')) {
+              throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی مورد نظر یافت نشد.');
+            }
+            throw err;
+          }
         };
-      }
-    }
 
-    let spokenText = (input.spokenText ?? '').trim();
-    if (!spokenText && input.audioBase64?.trim()) {
-      const transcribed = await transcribeCustomerAudioBase64(
-        input.audioBase64,
-        input.audioMimeType ?? 'audio/wav',
-        this.env as Record<string, string | undefined>,
-      );
-      if (!transcribed) {
-        throw new V1AuthError(
-          503,
-          'VOICE_TRANSCRIPTION_UNAVAILABLE',
-          'سرویس تبدیل گفتار به متن (Gemini Transcribe) در این محیط فعال نیست یا صوت ارسالی قابل تشخیص نبود. لطفاً کلید GEMINI_API_KEY را پیکربندی کنید یا متن گفتار خود را همراه با پیام ارسال نمایید.',
+        let beginResult = await callBeginRpc();
+        if (!beginResult || typeof beginResult.outcome !== 'string') {
+          throw new V1AuthError(
+            503,
+            'VOICE_TURN_IDEMPOTENCY_RPC_UNAVAILABLE',
+            'پاسخ RPC یکتایی نوبت صوتی از پایگاه داده معتبر نیست.',
+          );
+        }
+
+        if (beginResult.outcome === 'in_progress') {
+          for (let attempt = 0; attempt < 5 && beginResult.outcome === 'in_progress'; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            beginResult = await callBeginRpc();
+            if (!beginResult || typeof beginResult.outcome !== 'string') {
+              throw new V1AuthError(
+                503,
+                'VOICE_TURN_IDEMPOTENCY_RPC_UNAVAILABLE',
+                'پاسخ RPC یکتایی نوبت صوتی از پایگاه داده معتبر نیست.',
+              );
+            }
+          }
+        }
+
+        if (beginResult.outcome === 'replay') {
+          const cached = beginResult.response_json as
+            | { readonly session: V1VoiceSessionRecord; readonly aiTurn?: OrchestrateAiTurnOutput }
+            | undefined;
+          if (!cached || !cached.session) {
+            throw new V1AuthError(
+              503,
+              'VOICE_TURN_IDEMPOTENCY_RPC_UNAVAILABLE',
+              'پاسخ ذخیره‌شده یکتایی نوبت صوتی معتبر نیست.',
+            );
+          }
+          return cached;
+        }
+
+        if (beginResult.outcome === 'in_progress') {
+          throw new V1AuthError(
+            409,
+            'VOICE_TURN_IN_PROGRESS',
+            'این نوبت صوتی هم‌اکنون در حال پردازش است؛ لطفاً چند لحظه بعد دوباره تلاش کنید.',
+          );
+        }
+
+        if (beginResult.outcome !== 'acquired' || !beginResult.lease_token) {
+          throw new V1AuthError(
+            503,
+            'VOICE_TURN_IDEMPOTENCY_RPC_UNAVAILABLE',
+            'قفل یکتایی نوبت صوتی از پایگاه داده دریافت نشد.',
+          );
+        }
+        leaseToken = String(beginResult.lease_token);
+      }
+
+      const completeTurnIdempotency = async (result: {
+        readonly session: V1VoiceSessionRecord;
+        readonly aiTurn?: OrchestrateAiTurnOutput;
+      }) => {
+        if (!validatedTurnKey || !leaseToken) return;
+        await this.restRequest<any[]>('rpc/radmux_complete_voice_turn_idempotency', {
+          method: 'POST',
+          preferServiceRole: true,
+          body: JSON.stringify({
+            p_tenant_id: caller.tenantId,
+            p_voice_session_id: sessionId,
+            p_idempotency_key: validatedTurnKey,
+            p_lease_token: leaseToken,
+            p_response_json: result,
+          }),
+        });
+        turnCommitted = true;
+      };
+
+      try {
+        // P0-03 hardening: completed sessions handle endSession retries idempotently
+        // without re-patching drifted wall-clock duration, and reject new turns.
+        if (existing.status === 'completed') {
+          if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
+            const residualRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
+            if (residualRes) {
+              await this.settleTenantQuota(
+                caller,
+                residualRes.reservationId,
+                Number((existing.durationSeconds / 60).toFixed(3)),
+              );
+            }
+            const endReplayResult = { session: existing };
+            await completeTurnIdempotency(endReplayResult);
+            return endReplayResult;
+          }
+          throw new V1AuthError(
+            409,
+            'VOICE_SESSION_ALREADY_COMPLETED',
+            'این نشست صوتی قبلاً پایان یافته است و امکان ثبت نوبت جدید وجود ندارد.',
+          );
+        }
+
+        const computeElapsedSeconds = (): number =>
+          Math.max(
+            existing.durationSeconds,
+            Math.max(1, Math.round((Date.now() - Date.parse(existing.startedAt)) / 1000)),
+          );
+
+        // Look up the active reservation bound to this voice session so multi-minute sessions
+        // extend atomically before consuming additional minutes and settle exact elapsed duration on end.
+        let activeRes = await this.findActiveQuotaReservation(caller, 'voice_minutes', sessionId);
+        const elapsedSecondsBeforeTurn = computeElapsedSeconds();
+        const requiredMinutesBeforeTurn = Math.max(1, Math.ceil(elapsedSecondsBeforeTurn / 60));
+
+        if (input.endSession && !input.spokenText?.trim() && !input.audioBase64?.trim()) {
+          const actualMinutes = Number((elapsedSecondsBeforeTurn / 60).toFixed(3));
+          const updatedRows = await this.restRequest<any[]>(
+            `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
+            {
+              method: 'PATCH',
+              caller,
+              extraHeaders: { Prefer: 'return=representation' },
+              body: JSON.stringify({
+                status: 'completed',
+                duration_seconds: elapsedSecondsBeforeTurn,
+                ended_at: new Date().toISOString(),
+              }),
+            },
+          );
+          if (activeRes) {
+            await this.settleTenantQuota(caller, activeRes.reservationId, actualMinutes);
+          }
+          const endResult = { session: this.mapVoiceSessionRow(updatedRows[0]) };
+          await completeTurnIdempotency(endResult);
+          return endResult;
+        }
+
+        // Validate / transcribe spoken input BEFORE extending quota so pre-commit
+        // validation/transcription failures abort cleanly without consuming quota.
+        let spokenText = (input.spokenText ?? '').trim();
+        if (!spokenText && input.audioBase64?.trim()) {
+          const transcribed = await transcribeCustomerAudioBase64(
+            input.audioBase64,
+            input.audioMimeType ?? 'audio/wav',
+            this.env as Record<string, string | undefined>,
+          );
+          if (!transcribed) {
+            throw new V1AuthError(
+              503,
+              'VOICE_TRANSCRIPTION_UNAVAILABLE',
+              'سرویس تبدیل گفتار به متن (Gemini Transcribe) در این محیط فعال نیست یا صوت ارسالی قابل تشخیص نبود. لطفاً کلید GEMINI_API_KEY را پیکربندی کنید یا متن گفتار خود را همراه با پیام ارسال نمایید.',
+            );
+          }
+          spokenText = transcribed;
+        }
+
+        if (!spokenText) {
+          throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
+        }
+
+        // Ensure voice-minute budget covers current elapsed wall-clock duration BEFORE executing AI/speech.
+        if (activeRes) {
+          const additionalMinutes = Math.max(0, requiredMinutesBeforeTurn - activeRes.reservedAmount);
+          const extKey =
+            validatedTurnKey ??
+            `voice-ext:${sessionId}:m${requiredMinutesBeforeTurn}:t${existing.turnCount + 1}`;
+          const extended = await this.extendTenantQuota(
+            caller,
+            'voice_minutes',
+            activeRes.reservationId,
+            additionalMinutes,
+            180,
+            extKey,
+          );
+          activeRes = {
+            reservationId: extended.reservationId,
+            reservedAmount: extended.reservedAmount,
+            expiresAt: new Date(Date.now() + 180_000).toISOString(),
+          };
+        } else {
+          // No active reservation (e.g. legacy session or expired lease): reserve incremental budget or block with 402.
+          const fallbackReserve = await this.reserveTenantQuota(
+            caller,
+            'voice_minutes',
+            Math.max(1, requiredMinutesBeforeTurn),
+            validatedTurnKey
+              ? `${validatedTurnKey}:resume`
+              : `voice-resume:${sessionId}:t${existing.turnCount + 1}`,
+            180,
+            {
+              requestHash: this.computeQuotaRequestHash('voice_minutes', Math.max(1, requiredMinutesBeforeTurn), {
+                op: 'processVoiceTurnResume',
+                sessionId,
+                turn: existing.turnCount + 1,
+              }),
+              resourceId: sessionId,
+            },
+          );
+          if (fallbackReserve.reservationId) {
+            activeRes = {
+              reservationId: fallbackReserve.reservationId,
+              reservedAmount: fallbackReserve.reservedAmount,
+              expiresAt: new Date(Date.now() + 180_000).toISOString(),
+            };
+          }
+        }
+
+        // Persist the customer's spoken turn into the canonical linked conversation
+        // thread (inside the once-only turn idempotency guard so retries never duplicate it).
+        if (existing.conversationId) {
+          const spokenNowIso = new Date().toISOString();
+          await this.restRequest<any[]>('messages', {
+            method: 'POST',
+            caller,
+            body: JSON.stringify({
+              id: randomUUID(),
+              tenant_id: caller.tenantId,
+              conversation_id: existing.conversationId,
+              sender_type: 'customer',
+              sender_name: existing.customerName,
+              body: spokenText,
+              is_internal_note: false,
+              confidence: null,
+              citations: [],
+            }),
+          });
+          await this.restRequest<any[]>(
+            `conversations?id=eq.${encodeURIComponent(existing.conversationId)}&tenant_id=eq.${caller.tenantId}`,
+            {
+              method: 'PATCH',
+              caller,
+              body: JSON.stringify({
+                last_message_preview: spokenText.slice(0, 120),
+                last_message_at: spokenNowIso,
+                updated_at: spokenNowIso,
+              }),
+            },
+          );
+        }
+
+        const aiTurn = await this.runAiAssistantQuery(caller, {
+          queryText: spokenText,
+          conversationId: existing.conversationId,
+          customerName: existing.customerName,
+          idempotencyKey: validatedTurnKey ? `${validatedTurnKey}:ai` : undefined,
+        });
+
+        const speechOut = await synthesizePersianSpeechWavBase64(
+          aiTurn.responseText,
+          this.env as Record<string, string | undefined>,
         );
+
+        const timeStr = new Date().toLocaleTimeString('fa-IR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+
+        const prevTranscript = input.interrupted
+          ? existing.transcript.map((entry, idx) =>
+              idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
+                ? { ...entry, interrupted: true }
+                : entry,
+            )
+          : existing.transcript;
+
+        const newTranscript: V1VoiceTurnEntry[] = [
+          ...prevTranscript,
+          {
+            id: `vt-c-${Date.now().toString(36)}`,
+            speaker: 'customer',
+            speakerLabel: existing.customerName,
+            text: spokenText,
+            timestamp: timeStr,
+          },
+          {
+            id: `vt-a-${Date.now().toString(36)}`,
+            speaker: 'ai_voice',
+            speakerLabel:
+              existing.connectionMode === 'live_webrtc'
+                ? 'دستیار صوتی رادموکس'
+                : 'دستیار رادموکس (Text-Relay)',
+            text: aiTurn.responseText,
+            timestamp: timeStr,
+            confidence: aiTurn.confidence,
+            citations: aiTurn.citations,
+            audioBase64Wav: speechOut.audioBase64Wav,
+          },
+        ];
+
+        const mergedCitations: V1CitationItem[] = [
+          ...existing.groundedCitations,
+          ...aiTurn.citations.filter(
+            (c) => !existing.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
+          ),
+        ];
+
+        const finalElapsedSeconds = computeElapsedSeconds();
+
+        const updatedRows = await this.restRequest<any[]>(
+          `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
+          {
+            method: 'PATCH',
+            caller,
+            extraHeaders: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              status: input.endSession
+                ? 'completed'
+                : aiTurn.handoffTriggered
+                  ? 'handoff_queued'
+                  : 'active',
+              turn_count: existing.turnCount + 1,
+              duration_seconds: finalElapsedSeconds,
+              transcript: newTranscript,
+              grounded_citations: mergedCitations,
+              ended_at: input.endSession ? new Date().toISOString() : existing.endedAt,
+            }),
+          },
+        );
+
+        await this.restRequest<any[]>('usage_records', {
+          method: 'POST',
+          caller,
+          body: JSON.stringify({
+            id: randomUUID(),
+            tenant_id: caller.tenantId,
+            usage_type: 'voice_session_turn',
+            model_name: existing.modelUsed,
+            units_consumed: 1,
+            reference_id: sessionId,
+          }),
+        });
+
+        if (input.endSession && activeRes) {
+          await this.settleTenantQuota(
+            caller,
+            activeRes.reservationId,
+            Number((finalElapsedSeconds / 60).toFixed(3)),
+          );
+        }
+
+        const mapped = this.mapVoiceSessionRow(updatedRows[0]);
+        const finalResult = {
+          session: {
+            ...mapped,
+            audioOutputBase64Wav: speechOut.audioBase64Wav,
+            audioMimeType: speechOut.audioMimeType,
+          },
+          aiTurn,
+        };
+        await completeTurnIdempotency(finalResult);
+        return finalResult;
+      } catch (err) {
+        if (validatedTurnKey && leaseToken && !turnCommitted) {
+          try {
+            await this.restRequest<any[]>('rpc/radmux_abort_voice_turn_idempotency', {
+              method: 'POST',
+              preferServiceRole: true,
+              body: JSON.stringify({
+                p_tenant_id: caller.tenantId,
+                p_voice_session_id: sessionId,
+                p_idempotency_key: validatedTurnKey,
+                p_lease_token: leaseToken,
+              }),
+            });
+          } catch {
+            // Lease expires automatically if abort RPC is unreachable.
+          }
+        }
+        throw err;
       }
-      spokenText = transcribed;
-    }
-
-    if (!spokenText) {
-      throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
-    }
-
-    const aiTurn = await this.runAiAssistantQuery(caller, {
-      queryText: spokenText,
-      conversationId: existing.conversationId,
-      customerName: existing.customerName,
-      idempotencyKey: input.idempotencyKey ? `${input.idempotencyKey}:ai` : undefined,
-    });
-
-    const speechOut = await synthesizePersianSpeechWavBase64(
-      aiTurn.responseText,
-      this.env as Record<string, string | undefined>,
-    );
-
-    const timeStr = new Date().toLocaleTimeString('fa-IR', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-
-    const prevTranscript = input.interrupted
-      ? existing.transcript.map((entry, idx) =>
-          idx === existing.transcript.length - 1 && entry.speaker === 'ai_voice'
-            ? { ...entry, interrupted: true }
-            : entry,
-        )
-      : existing.transcript;
-
-    const newTranscript: V1VoiceTurnEntry[] = [
-      ...prevTranscript,
-      {
-        id: `vt-c-${Date.now().toString(36)}`,
-        speaker: 'customer',
-        speakerLabel: existing.customerName,
-        text: spokenText,
-        timestamp: timeStr,
-      },
-      {
-        id: `vt-a-${Date.now().toString(36)}`,
-        speaker: 'ai_voice',
-        speakerLabel:
-          existing.connectionMode === 'live_webrtc'
-            ? 'دستیار صوتی رادموکس'
-            : 'دستیار رادموکس (Text-Relay)',
-        text: aiTurn.responseText,
-        timestamp: timeStr,
-        confidence: aiTurn.confidence,
-        citations: aiTurn.citations,
-        audioBase64Wav: speechOut.audioBase64Wav,
-      },
-    ];
-
-    const mergedCitations: V1CitationItem[] = [
-      ...existing.groundedCitations,
-      ...aiTurn.citations.filter(
-        (c) => !existing.groundedCitations.some((ec) => ec.sourceCode === c.sourceCode),
-      ),
-    ];
-
-    const finalElapsedSeconds = computeElapsedSeconds();
-
-    const updatedRows = await this.restRequest<any[]>(
-      `voice_sessions?id=eq.${encodeURIComponent(sessionId)}&tenant_id=eq.${caller.tenantId}`,
-      {
-        method: 'PATCH',
-        caller,
-        extraHeaders: { Prefer: 'return=representation' },
-        body: JSON.stringify({
-          status: input.endSession
-            ? 'completed'
-            : aiTurn.handoffTriggered
-              ? 'handoff_queued'
-              : 'active',
-          turn_count: existing.turnCount + 1,
-          duration_seconds: finalElapsedSeconds,
-          transcript: newTranscript,
-          grounded_citations: mergedCitations,
-          ended_at: input.endSession ? new Date().toISOString() : existing.endedAt,
-        }),
-      },
-    );
-
-    await this.restRequest<any[]>('usage_records', {
-      method: 'POST',
-      caller,
-      body: JSON.stringify({
-        id: randomUUID(),
-        tenant_id: caller.tenantId,
-        usage_type: 'voice_session_turn',
-        model_name: existing.modelUsed,
-        units_consumed: 1,
-        reference_id: sessionId,
-      }),
-    });
-
-    if (input.endSession && activeRes) {
-      await this.settleTenantQuota(
-        caller,
-        activeRes.reservationId,
-        Number((finalElapsedSeconds / 60).toFixed(3)),
-      );
-    }
-
-    const mapped = this.mapVoiceSessionRow(updatedRows[0]);
-    return {
-      session: {
-        ...mapped,
-        audioOutputBase64Wav: speechOut.audioBase64Wav,
-        audioMimeType: speechOut.audioMimeType,
-      },
-      aiTurn,
     };
+
+    if (!turnBindingKey || !turnRequestHash) {
+      return executeVoiceTurnOnce();
+    }
+
+    const promise = executeVoiceTurnOnce();
+    this.voiceTurnInFlight.set(turnBindingKey, { requestHash: turnRequestHash, promise });
+    try {
+      return await promise;
+    } finally {
+      this.voiceTurnInFlight.delete(turnBindingKey);
+    }
   }
 
   public async listTeamMembers(caller: V1CallerContext): Promise<V1TeamMemberRecord[]> {
@@ -10369,53 +10968,112 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly idempotencyKey?: string;
     },
   ): Promise<V1VoiceSessionRecord> {
-    const gatewayCaller = this.createInternalPortalGatewayCaller(
-      portalCaller.tenantId,
-      portalCaller.fullName,
-      portalCaller.email,
-      portalCaller.firebaseUid,
+    const validatedKey = this.normalizeQuotaIdempotencyKey(
+      options?.idempotencyKey,
+      'portal-voice-start',
     );
+    const normalizedCustomerName = (portalCaller.fullName ?? '').trim() || 'مشتری تماس صوتی';
+    const normalizedCustomerPhone = (portalCaller.phone ?? '').trim() || '09120000000';
+    const isLiveMode = options?.connectionMode !== 'partial_text_relay';
+    const normalizedConnectionMode: 'live_webrtc' | 'partial_text_relay' = isLiveMode
+      ? 'live_webrtc'
+      : 'partial_text_relay';
+    const explicitConversationId = options?.conversationId?.trim() || null;
 
-    let linkedConversationId = options?.conversationId ?? null;
-    if (linkedConversationId) {
-      const existingConv = await this.getConversationByIdInternal(
-        portalCaller.tenantId,
-        linkedConversationId,
-        gatewayCaller,
-      );
-      if (!existingConv || existingConv.customerId !== portalCaller.customerId) {
+    const portalRequestHash = computePortalVoiceSessionStartRequestHash({
+      tenantId: portalCaller.tenantId,
+      customerId: portalCaller.customerId,
+      portalAccountId: portalCaller.portalAccountId,
+      conversationId: explicitConversationId,
+      customerName: normalizedCustomerName,
+      customerPhone: normalizedCustomerPhone,
+      firebaseUid: portalCaller.firebaseUid,
+      connectionMode: normalizedConnectionMode,
+    });
+
+    const welcomeText = isLiveMode
+      ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
+      : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. جریان صوتی بلادرنگ WebSocket Gemini Live هنوز فعال نشده است.';
+
+    const initialTranscript: V1VoiceTurnEntry[] = [
+      {
+        id: 'vt-init',
+        speaker: 'ai_voice',
+        speakerLabel: isLiveMode
+          ? 'دستیار صوتی رادموکس'
+          : 'دستیار صوتی رادموکس (Text-Relay Fallback)',
+        text: welcomeText,
+        timestamp: new Date().toLocaleTimeString('fa-IR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+        audioBase64Wav: null,
+      },
+    ];
+
+    const candidateSessionId = randomUUID();
+    let rpcRows: any[];
+    try {
+      rpcRows = await this.restRequest<any[]>('rpc/radmux_start_portal_voice_session_idempotent', {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: portalCaller.tenantId,
+          p_customer_id: portalCaller.customerId,
+          p_portal_account_id: portalCaller.portalAccountId,
+          p_firebase_uid: portalCaller.firebaseUid || null,
+          p_idempotency_key: validatedKey,
+          p_request_hash: portalRequestHash,
+          p_ttl_seconds: 180,
+          p_customer_name: normalizedCustomerName,
+          p_customer_company: portalCaller.companyName || null,
+          p_customer_phone: normalizedCustomerPhone,
+          p_customer_email: portalCaller.email || null,
+          p_conversation_id: explicitConversationId,
+          p_connection_mode: normalizedConnectionMode,
+          p_initial_transcript: initialTranscript,
+          p_session_id: candidateSessionId,
+        }),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (msg.includes('CUSTOMER_OWNERSHIP_VIOLATION')) {
         throw new V1AuthError(
           403,
           'CUSTOMER_OWNERSHIP_VIOLATION',
-          'گفتگوی انتخاب‌شده متعلق به این مشتری نیست.',
+          'گفتگو یا حساب پورتال انتخاب‌شده متعلق به این مشتری نیست.',
         );
       }
-    } else if (!options?.idempotencyKey?.trim()) {
-      const createdConv = await this.createConversation(gatewayCaller, {
-        customerId: portalCaller.customerId,
-        customerName: portalCaller.fullName,
-        customerCompany: portalCaller.companyName,
-        customerPhone: portalCaller.phone,
-        subject: 'مکالمه صوتی با دستیار هوشمند',
-        channel: 'voice_live',
-        priority: 'medium',
-        initialMessage: 'شروع مکالمه صوتی زنده با دستیار هوشمند',
-        autoAiReply: false,
-      });
-      linkedConversationId = createdConv.conversation.id;
+      this.mapQuotaRpcError(err, 'voice_minutes');
     }
 
-    return this.startVoiceSession(gatewayCaller, {
-      customerName: portalCaller.fullName,
-      customerPhone: portalCaller.phone || '09120000000',
-      direction: 'web_rtc',
-      conversationId: linkedConversationId,
-      customerId: portalCaller.customerId,
-      portalAccountId: portalCaller.portalAccountId,
-      firebaseUid: portalCaller.firebaseUid,
-      connectionMode: options?.connectionMode ?? 'live_webrtc',
-      idempotencyKey: options?.idempotencyKey,
-    });
+    const resultJson = rpcRows[0]?.result_json;
+    const sessionRow = resultJson?.session;
+    if (!sessionRow) {
+      throw new V1AuthError(
+        503,
+        'VOICE_IDEMPOTENCY_RPC_UNAVAILABLE',
+        'پاسخ RPC اتمی آغاز نشست صوتی پورتال از پایگاه داده معتبر نیست.',
+      );
+    }
+
+    const idempotentReplay = Boolean(resultJson?.idempotent_replay);
+    const mapped = this.mapVoiceSessionRow(sessionRow);
+
+    if (idempotentReplay || !isLiveMode) {
+      return mapped;
+    }
+
+    const welcomeSpeech = await synthesizePersianSpeechWavBase64(
+      welcomeText,
+      this.env as Record<string, string | undefined>,
+    );
+    return {
+      ...mapped,
+      audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+      audioMimeType: welcomeSpeech?.audioMimeType ?? null,
+    };
   }
 
   public async processCustomerPortalVoiceTurn(

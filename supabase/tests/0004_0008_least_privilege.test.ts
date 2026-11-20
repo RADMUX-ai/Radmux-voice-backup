@@ -33,6 +33,7 @@ const EXPECTED_MIGRATIONS = [
   '20261119040000_atomic_subscription_quota_reservations.sql',
   '20261119050000_webhook_event_outbox_dispatcher.sql',
   '20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql',
+  '20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql',
 ];
 
 test('1. Supabase migration files match the live migration version order (U0-1/U0-2 + V1)', () => {
@@ -346,6 +347,40 @@ test('21. Phase 2.5 closure migration scrubs raw firebase_uid on completed jobs,
   assert.match(testSql, /RESERVATION_EXPIRED/i);
   assert.match(testSql, /RESERVATION_INACTIVE/i);
   assert.match(testSql, /unowned_legacy_voice_sessions_flagged/i);
+});
+
+test('22. Phase 2.5 portal voice conversation binding, durable voice-turn idempotency migration, and SQL CI schema/privilege hygiene', () => {
+  const file = '20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql';
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS private\.voice_turn_idempotency/i);
+  assert.match(
+    sql,
+    /REVOKE ALL ON TABLE private\.voice_turn_idempotency FROM PUBLIC, anon, authenticated, service_role/i,
+  );
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_start_portal_voice_session_idempotent/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_begin_voice_turn_idempotency/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_complete_voice_turn_idempotency/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_abort_voice_turn_idempotency/i);
+  assert.match(sql, /DELETE FROM private\.voice_turn_idempotency/i);
+  assert.doesNotMatch(sql, /CREATE TABLE IF NOT EXISTS public\./i);
+
+  // Verify 0014 uses canonical widget_installations columns (public_widget_key, allowed_domains)
+  const test0014 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/tests/0014_privacy_deletion_worker_and_redaction.sql'),
+    'utf8',
+  );
+  assert.match(test0014, /public_widget_key\s*,\s*allowed_domains/i);
+  assert.doesNotMatch(test0014, /\bpublic_key\b|\ballowed_origins\b/i);
+
+  // Verify 0015, 0016, 0017 reset role before direct private.* inspection (respecting service_role REVOKE USAGE ON SCHEMA private)
+  for (const sqlFile of [
+    'supabase/tests/0015_atomic_quota_reservation.sql',
+    'supabase/tests/0016_webhook_event_outbox.sql',
+    'supabase/tests/0017_phase2_5_closure_privacy_and_voice_idempotency.sql',
+  ]) {
+    const content = fs.readFileSync(path.resolve(process.cwd(), sqlFile), 'utf8');
+    assert.match(content, /RESET ROLE;/i, `${sqlFile} must RESET ROLE before direct private.* access`);
+  }
 });
 
 

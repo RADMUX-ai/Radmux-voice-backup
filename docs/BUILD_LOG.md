@@ -484,4 +484,21 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
   - **PASS locally:** Hash locks, `21` migration files, `compile_applet`, `lint_applet`, ADR-0002 / server-boundary / browser bundle secret scans, and full deterministic test suite across 28 test files + `api/health.test.ts`.
   - **BLOCKED / NOT RUN locally:** Git push & live GitHub Actions execution (`.git` absent), local Docker/PG17 clean replay & live execution of SQL suites `0002`–`0017` (`supabase`/`psql`/`docker` absent), remote Supabase CLI history repair & cloud push, live Supabase Realtime Broadcast staging verification, and live worker scheduling.
 
+---
+
+## Entry 027 — Phase 2.5 CI Failure Remediation, Atomic Portal Voice Conversation Binding & Durable Voice-Turn Idempotency (`2026-11-20`)
+
+- **Trigger & Baseline:** Remediated GitHub Actions Run `44693283226` / Job `136143953132` failure on commit `5fac4469151486dcbf826e3cf2e6d5c2616d7879` (`supabase/tests/0014_privacy_deletion_worker_and_redaction.sql`: `column "public_key" of relation "widget_installations" does not exist`) plus Phase 2.5 audit items (portal voice conversation binding regression, durable voice-turn idempotency, and fail-closed subscription ordering).
+- **Governance Preserved:** ADR-0002 (zero Firestore), CI Hash Lock Guard (`package.json` & `bun.lock` untouched), zero edits to all 21 prior sequential migrations, 41-public-table invariant, and Vercel production pause (`vercel.json` untouched).
+- **SQL & Migration Deliverables:**
+  - Fixed `supabase/tests/0014_privacy_deletion_worker_and_redaction.sql` (`public_key, allowed_origins` -> `public_widget_key, allowed_domains`).
+  - Proactively fixed hidden PG17 `service_role` schema-privilege violations across `0015`, `0016`, and `0017` by wrapping test-harness `private.*` inspections/mutations in `RESET ROLE; ... SET LOCAL ROLE service_role;`.
+  - Created additive migration #22 `supabase/migrations/20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` (`private.voice_turn_idempotency`, `public.radmux_start_portal_voice_session_idempotent`, `public.radmux_begin/complete/abort_voice_turn_idempotency`, and updated `public.radmux_complete_privacy_deletion_job` to purge `private.voice_turn_idempotency` on erasure).
+  - Expanded `supabase/tests/0017_phase2_5_closure_privacy_and_voice_idempotency.sql` with least-privilege, legal-hold, idempotent completion replay, canceled-subscription fail-closed replay, atomic portal conversation+session binding, and voice-turn idempotency tests.
+- **Backend & Regression Deliverables:**
+  - `server/v1/domain-repository.ts`: Exported `computePortalVoiceSessionStartRequestHash` & `computeVoiceTurnRequestHash`; repaired `startCustomerPortalVoiceSession` in both `InMemoryV1DomainRepository` and `SupabaseV1DomainRepository` so portal voice starts without `conversationId` atomically create and bind exactly one canonical conversation under idempotency; added end-to-end durable voice-turn idempotency + customer spoken message persistence in `processVoiceTurn`; enforced fail-closed subscription validation before idempotency replay.
+  - Updated `server/v1/voice-idempotency.test.ts`, `server/v1/quota-reservation.test.ts`, `supabase/tests/0004_0008_least_privilege.test.ts` (`22` migrations + Test 22), `server/v1/product-readiness.ts`, `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `docs/operations/WORKER_SCHEDULING_RUNBOOK.md`, and `PROJECT_STATE.md` (Section 18).
+- **Honest Verification Boundaries:** Local build/typecheck/tests/hash-locks/security-scans verified `PASS`; local PG17 clean replay, live SQL execution of `0002`–`0017`, and GitHub `main` push / Actions CI remain `BLOCKED` in this container (`.git`, `supabase`, `docker`, `psql`, `gh` unavailable) — operator push to `main` required to confirm green GitHub Actions Run.
+
+
 

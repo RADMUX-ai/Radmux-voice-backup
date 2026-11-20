@@ -119,10 +119,13 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: released quota capacity could not be reserved by new key';
   END IF;
 
-  -- 7. Expire req-key-3 manually and verify expired key is rejected with RESERVATION_EXPIRED
+  -- 7. Expire req-key-3 manually (via postgres superuser since service_role has zero direct access to private schema)
+  --    and verify expired key is rejected with RESERVATION_EXPIRED
+  RESET ROLE;
   UPDATE private.quota_reservations
      SET expires_at = now() - interval '10 seconds'
    WHERE id = (v_r3 ->> 'reservation_id')::uuid;
+  SET LOCAL ROLE service_role;
 
   v_caught := false;
   BEGIN
