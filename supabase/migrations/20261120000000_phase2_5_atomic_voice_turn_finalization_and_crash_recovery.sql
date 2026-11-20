@@ -1531,6 +1531,34 @@ BEGIN
   SELECT COALESCE(array_agg(x::text), ARRAY[]::TEXT[]) INTO v_ticket_id_texts
     FROM unnest(v_ticket_ids) AS x;
 
+  -- Lock in the same order as voice-turn finalization: voice_sessions first,
+  -- then voice_turn_idempotency, and only afterwards conversations/messages.
+  -- This prevents a privacy-deletion worker from holding a conversation row while
+  -- waiting for a voice session that a finalizer holds while waiting for that
+  -- same conversation row.
+  SELECT COALESCE(array_agg(vs.id ORDER BY vs.id), ARRAY[]::UUID[]) INTO v_voice_ids
+    FROM public.voice_sessions vs
+   WHERE vs.tenant_id = v_job.tenant_id
+     AND (
+       vs.customer_id = v_job.customer_id
+       OR (v_job.portal_account_id IS NOT NULL AND vs.portal_account_id = v_job.portal_account_id)
+       OR (array_length(v_conv_ids, 1) IS NOT NULL AND vs.conversation_id = ANY(v_conv_ids))
+     )
+     AND (vs.customer_id IS NULL OR vs.customer_id = v_job.customer_id);
+
+  IF array_length(v_voice_ids, 1) IS NOT NULL THEN
+    PERFORM 1
+      FROM public.voice_sessions vs
+     WHERE vs.tenant_id = v_job.tenant_id
+       AND vs.id = ANY(v_voice_ids)
+     ORDER BY vs.id
+     FOR UPDATE;
+
+    DELETE FROM private.voice_turn_idempotency
+     WHERE tenant_id = v_job.tenant_id
+       AND voice_session_id = ANY(v_voice_ids);
+  END IF;
+
   -- 1. Redact customer CRM profile
   UPDATE public.customers
      SET full_name = v_redacted_label,
@@ -1652,18 +1680,7 @@ BEGIN
        AND ticket_id = ANY(v_ticket_ids);
   END IF;
 
-  -- 6. Redact ONLY verified customer-owned voice sessions AND purge ALL voice_turn_idempotency
-  --    rows (including in_progress/needs_reconciliation checkpoints holding spoken_text/ai_result_json/tts_result_json).
-  SELECT COALESCE(array_agg(vs.id), ARRAY[]::UUID[]) INTO v_voice_ids
-    FROM public.voice_sessions vs
-   WHERE vs.tenant_id = v_job.tenant_id
-     AND (
-       vs.customer_id = v_job.customer_id
-       OR (v_job.portal_account_id IS NOT NULL AND vs.portal_account_id = v_job.portal_account_id)
-       OR (array_length(v_conv_ids, 1) IS NOT NULL AND vs.conversation_id = ANY(v_conv_ids))
-     )
-     AND (vs.customer_id IS NULL OR vs.customer_id = v_job.customer_id);
-
+  -- 6. Redact the customer-owned voice sessions already locked above.
   IF array_length(v_voice_ids, 1) IS NOT NULL THEN
     UPDATE public.voice_sessions
        SET customer_name = v_redacted_label,
@@ -1676,10 +1693,6 @@ BEGIN
            ended_at = COALESCE(ended_at, now())
      WHERE tenant_id = v_job.tenant_id
        AND id = ANY(v_voice_ids);
-
-    DELETE FROM private.voice_turn_idempotency
-     WHERE tenant_id = v_job.tenant_id
-       AND voice_session_id = ANY(v_voice_ids);
   END IF;
 
   IF v_job.firebase_uid IS NOT NULL THEN
