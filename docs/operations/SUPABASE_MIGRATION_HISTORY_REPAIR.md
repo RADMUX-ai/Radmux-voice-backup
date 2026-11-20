@@ -54,9 +54,19 @@ These **6** Phase 2 / Phase 2.5 / Post-CI Hardening migrations exist locally on 
 | `20261119050000` | `20261119050000_webhook_event_outbox_dispatcher.sql` | Private webhook outbox queue, transactional PostgreSQL triggers on domain tables, lease claim/complete RPCs | **Pending** |
 | `20261119060000` | `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql` | Zero raw `firebase_uid` retention on completed deletion jobs, strict ownership-only `voice_sessions` redaction, `memberships.app_user_id` fix, complete 14-table redaction, and atomic `radmux_start_voice_session_idempotent` RPC | **Pending** |
 | `20261119070000` | `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` | Atomic portal voice conversation+session binding RPC (`radmux_start_portal_voice_session_idempotent`), `private.voice_turn_idempotency` table + begin/complete/abort RPCs, and privacy-deletion purge of cached voice-turn payloads | **Pending** |
-| `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | Durable voice-turn checkpoint state machine (`needs_reconciliation`, `irreversible_started`, bounded lease renewals), `operation_key` uniqueness on domain tables, `radmux_renew_voice_turn_lease`, `radmux_checkpoint_voice_turn`, single-transaction `radmux_finalize_voice_turn_atomic`, and `ai_runs`/checkpoint privacy erasure | **Pending** |
+| `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | Durable voice-turn checkpoints, non-sliding absolute lease deadline, stale-worker fencing, `operation_key` uniqueness, `radmux_renew_voice_turn_lease`, `radmux_checkpoint_voice_turn`, atomic `radmux_finalize_voice_turn_atomic`, customer/portal deletion lock-order and voice-start eligibility guard, plus `ai_runs`/checkpoint privacy erasure | **Pending** |
 
 **Critical rule:** Never pass `20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, or `20261120000000` to `supabase migration repair --status applied`. Marking them applied without executing their SQL would skip creating the Phase 2 / 2.5 / Post-CI Hardening private tables, triggers, constraints, and RPCs.
+
+## Local CI evidence versus cloud status
+
+The code and schema in Migration #23 have been verified through a clean local PostgreSQL 17 replay on GitHub Actions:
+
+- Verified code SHA: `c77f2d8c06978f659cefc10fd2a6bd02985015cc`.
+- [GitHub Actions Run 44767526380](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/44767526380): **SUCCESS, 40/40 steps**.
+- CI applied all 23 local migrations from a clean PostgreSQL 17 database, executed SQL regression suites `0002`–`0017`, and completed `supabase db lint --fail-on error` with `No schema errors found`.
+
+This is **local clean-replay/CI evidence only**. It does not change the remote inventory above: the six migrations `20261119030000`–`20261120000000` remain pending on the cloud project until an authenticated operator runs the separately approved history-reconciliation and migration procedure below. Do not mark any of those six migrations as applied during history repair.
 
 ## Required procedure (authenticated operator shell with Supabase CLI v3)
 
