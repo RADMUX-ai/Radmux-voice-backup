@@ -2011,7 +2011,7 @@ RETURNS TABLE (result_json JSONB)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, private
-AS $
+AS $$
 BEGIN
   IF COALESCE(
        NULLIF(current_setting('request.jwt.claim.role', true), ''),
@@ -2045,7 +2045,7 @@ BEGIN
       p_session_id
     ) AS delegated;
 END;
-$;
+$$;
 
 REVOKE ALL ON FUNCTION public.radmux_start_portal_voice_session_idempotent(
   UUID, UUID, UUID, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, UUID
