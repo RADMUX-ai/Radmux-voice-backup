@@ -862,8 +862,8 @@ BEGIN
   END IF;
 
   -- 7. Single-transaction radmux_finalize_voice_turn_atomic with handoff + ticket + quota settlement
-  SELECT result_json INTO v_res_ai
-    FROM public.radmux_reserve_tenant_quota(v_tenant_a, 'ai_runs', 1, 'p05-ai-res-1', 120, 'p05-ai-res-hash-1', v_sess_p5);
+  SELECT reservation_json INTO v_res_ai
+    FROM public.radmux_reserve_tenant_quota(v_tenant_a, 'ai_runs', 1, 'p05-ai-res-1', 120, 'p05-ai-res-hash-1', v_sess_p5::text);
   v_ai_res_id := (v_res_ai ->> 'reservation_id')::uuid;
 
   SELECT result_json INTO v_fin1
