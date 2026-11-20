@@ -621,6 +621,7 @@ test('P0-02.4 SupabaseV1DomainRepository.startCustomerPortalVoiceSession uses at
   const voiceSessions = new Map<string, any>();
   const reservations = new Map<string, any>();
   let subscriptionStatus = 'active';
+  let customerDeletionPending = false;
   let rpcCount = 0;
 
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -629,6 +630,11 @@ test('P0-02.4 SupabaseV1DomainRepository.startCustomerPortalVoiceSession uses at
 
     if (url.includes('/rest/v1/rpc/radmux_start_portal_voice_session_idempotent')) {
       rpcCount += 1;
+      if (customerDeletionPending) {
+        return new Response(JSON.stringify({ code: 'P0001', message: 'CUSTOMER_DELETION_PENDING' }), {
+          status: 400,
+        });
+      }
       if (subscriptionStatus !== 'active') {
         return new Response(JSON.stringify({ code: 'P0001', message: 'SUBSCRIPTION_INACTIVE' }), {
           status: 400,
@@ -806,6 +812,20 @@ test('P0-02.4 SupabaseV1DomainRepository.startCustomerPortalVoiceSession uses at
       }),
     (err: any) => err?.statusCode === 402 && err?.errorCode === 'SUBSCRIPTION_INACTIVE',
   );
+
+  // A queued privacy deletion must surface as an explicit HTTP-domain conflict,
+  // not be misreported as a quota or generic repository error.
+  subscriptionStatus = 'active';
+  customerDeletionPending = true;
+  await assert.rejects(
+    () =>
+      repo.startCustomerPortalVoiceSession(portalCaller, {
+        connectionMode: 'partial_text_relay',
+        idempotencyKey: 'supa-portal-idem-3',
+      }),
+    (err: any) => err?.statusCode === 409 && err?.errorCode === 'CUSTOMER_DELETION_PENDING',
+  );
+  assert.equal(conversations.size, 1, 'A rejected deletion-pending start must not create another conversation');
 });
 
 test('P0-02.5 Fail-closed subscription validation runs BEFORE idempotency replay in InMemoryV1DomainRepository', async () => {
