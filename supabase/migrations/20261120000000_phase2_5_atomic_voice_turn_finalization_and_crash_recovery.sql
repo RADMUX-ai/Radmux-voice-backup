@@ -179,6 +179,39 @@ BEGIN
       RETURN;
     END IF;
 
+    -- Enforce the original absolute execution deadline before either returning an
+    -- active lease or recovering a stale one. Recovery must never slide this deadline.
+    IF v_existing.max_lease_deadline IS NOT NULL
+       AND v_existing.max_lease_deadline <= now() THEN
+      UPDATE private.voice_turn_idempotency
+         SET status = 'needs_reconciliation',
+             stage = 'needs_reconciliation',
+             irreversible_started = irreversible_started OR stage <> 'validating',
+             lease_token = NULL,
+             lease_expires_at = NULL,
+             last_error_code = CASE
+               WHEN v_existing.stage = 'ai_executing' THEN 'UNCERTAIN_EXTERNAL_AI_OUTCOME'
+               ELSE 'VOICE_TURN_MAX_EXECUTION_EXCEEDED'
+             END,
+             last_error_message = CASE
+               WHEN v_existing.stage = 'ai_executing'
+                 THEN 'The absolute voice-turn deadline elapsed while external AI execution may have been in flight; manual reconciliation is required.'
+               ELSE 'The absolute voice-turn execution deadline elapsed; manual reconciliation is required before retrying.'
+             END,
+             updated_at = now()
+       WHERE id = v_existing.id
+       RETURNING * INTO v_existing;
+
+      RETURN QUERY SELECT jsonb_build_object(
+        'outcome', 'needs_reconciliation',
+        'stage', v_existing.stage,
+        'last_error_code', v_existing.last_error_code,
+        'last_error_message', v_existing.last_error_message,
+        'provider_attempt_count', v_existing.provider_attempt_count
+      );
+      RETURN;
+    END IF;
+
     IF v_existing.lease_expires_at IS NOT NULL AND v_existing.lease_expires_at > now() THEN
       RETURN QUERY SELECT jsonb_build_object(
         'outcome', 'in_progress',
@@ -220,8 +253,7 @@ BEGIN
     -- so the recovering worker resumes without re-running completed external AI/TTS stages.
     UPDATE private.voice_turn_idempotency
        SET lease_token = v_lease_token,
-           lease_expires_at = v_lease_exp,
-           max_lease_deadline = GREATEST(max_lease_deadline, v_max_deadline),
+           lease_expires_at = LEAST(v_existing.max_lease_deadline, v_lease_exp),
            updated_at = now()
      WHERE id = v_existing.id
      RETURNING * INTO v_existing;
