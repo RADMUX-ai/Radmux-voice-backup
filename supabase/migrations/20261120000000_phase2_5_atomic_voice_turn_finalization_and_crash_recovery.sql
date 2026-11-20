@@ -1977,8 +1977,81 @@ $$;
 REVOKE ALL ON FUNCTION public.radmux_start_voice_session_idempotent(
   UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
 ) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.radmux_start_voice_session_idempotent(
-  UUID, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, UUID, UUID, UUID, TEXT, TEXT, JSONB, UUID
+-- Preserve the canonical Customer Portal session/conversation/quota RPC while applying
+-- the same deletion-state and identity guard used by the generic voice-session entry point.
+ALTER FUNCTION public.radmux_start_portal_voice_session_idempotent(
+  UUID, UUID, UUID, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, UUID
+) RENAME TO radmux_start_portal_voice_session_idempotent_unchecked;
+
+ALTER FUNCTION public.radmux_start_portal_voice_session_idempotent_unchecked(
+  UUID, UUID, UUID, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, UUID
+) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.radmux_start_portal_voice_session_idempotent_unchecked(
+  UUID, UUID, UUID, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, UUID
+) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.radmux_start_portal_voice_session_idempotent(
+  p_tenant_id UUID,
+  p_customer_id UUID,
+  p_portal_account_id UUID,
+  p_firebase_uid TEXT,
+  p_idempotency_key TEXT,
+  p_request_hash TEXT,
+  p_ttl_seconds INTEGER DEFAULT 180,
+  p_customer_name TEXT DEFAULT 'مشتری تماس صوتی',
+  p_customer_company TEXT DEFAULT NULL,
+  p_customer_phone TEXT DEFAULT '09120000000',
+  p_customer_email TEXT DEFAULT NULL,
+  p_conversation_id UUID DEFAULT NULL,
+  p_connection_mode TEXT DEFAULT 'live_webrtc',
+  p_initial_transcript JSONB DEFAULT '[]'::jsonb,
+  p_session_id UUID DEFAULT NULL
+)
+RETURNS TABLE (result_json JSONB)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, private
+AS $
+BEGIN
+  IF COALESCE(
+       NULLIF(current_setting('request.jwt.claim.role', true), ''),
+       NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role'
+     ) IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'service_role is required to start idempotent portal voice sessions'
+      USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM private.radmux_assert_voice_session_customer_eligible(
+    p_tenant_id, p_customer_id, p_portal_account_id, p_firebase_uid
+  );
+
+  RETURN QUERY
+  SELECT delegated.result_json
+    FROM public.radmux_start_portal_voice_session_idempotent_unchecked(
+      p_tenant_id,
+      p_customer_id,
+      p_portal_account_id,
+      p_firebase_uid,
+      p_idempotency_key,
+      p_request_hash,
+      p_ttl_seconds,
+      p_customer_name,
+      p_customer_company,
+      p_customer_phone,
+      p_customer_email,
+      p_conversation_id,
+      p_connection_mode,
+      p_initial_transcript,
+      p_session_id
+    ) AS delegated;
+END;
+$;
+
+REVOKE ALL ON FUNCTION public.radmux_start_portal_voice_session_idempotent(
+  UUID, UUID, UUID, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, UUID
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.radmux_start_portal_voice_session_idempotent(
+  UUID, UUID, UUID, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, UUID
 ) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
