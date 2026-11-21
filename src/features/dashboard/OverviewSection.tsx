@@ -34,6 +34,7 @@ import {
   SurfacePanel,
   StatusDotText,
 } from '../../design-system/components/Primitives.tsx';
+import { BusinessOnboardingWizard } from '../onboarding/BusinessOnboardingWizard.tsx';
 
 const DATE_RANGE_OPTIONS: readonly { id: DateRangePreset; label: string }[] = [
   { id: 'today', label: 'امروز' },
@@ -471,6 +472,14 @@ export function OverviewSection(props: {
 
       {/* KPI Strip — Strictly Real Backend Values */}
       <MetricStrip items={kpiItems} />
+
+      {/* Guided Business Onboarding Checklist & Wizard */}
+      <BusinessOnboardingWizard
+        idToken={idToken}
+        activeTenantSlug={activeTenantSlug}
+        onNavigate={onNavigate}
+        onWorkspaceUpdated={() => void loadOverviewData()}
+      />
 
       {/* Operational Attention Queue + Live Resolution Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

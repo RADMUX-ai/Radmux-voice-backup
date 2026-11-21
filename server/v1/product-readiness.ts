@@ -1,5 +1,5 @@
 /**
- * RADMUX V1 Product Health & Development Progress Center Evaluator
+ * RADMUX V1 Product Health & Engineering Readiness Center Evaluator
  *
  * Computes an honest, evidence-backed readiness matrix across:
  *   - Application A: Business Admin & Operator Workspace (`business_admin`)
@@ -9,8 +9,10 @@
 
 import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 import type {
+  V1CapabilityLayerState,
   V1ConversationRecord,
   V1KnowledgeDocumentRecord,
+  V1ProductCapabilityEvidence,
   V1ProductCapabilityStatus,
   V1ProductHealthCapabilityItem,
   V1ProductHealthReadinessMatrix,
@@ -51,6 +53,7 @@ function makeCapabilityItem(input: {
   readonly verificationEvidence: string;
   readonly missingDependency: string | null;
   readonly nextActionFa: string;
+  readonly evidence: V1ProductCapabilityEvidence;
 }): V1ProductHealthCapabilityItem {
   return {
     id: input.id,
@@ -70,6 +73,7 @@ function makeCapabilityItem(input: {
     verificationEvidence: input.verificationEvidence,
     missingDependency: input.missingDependency,
     nextEngineeringActionFa: input.nextActionFa,
+    evidence: input.evidence,
   };
 }
 
@@ -121,6 +125,13 @@ export function buildProductHealthReadinessMatrix(params: {
       !geminiKey.startsWith('YOUR_') &&
       env.RADMUX_FORCE_DETERMINISTIC_AI !== 'true',
   );
+  const isLiveDb = runtimeMode === 'live_supabase' && hasSupabaseConfig;
+  const dbLayer: V1CapabilityLayerState = isLiveDb ? 'PARTIAL' : 'SANDBOX_ONLY';
+  const authLayer: V1CapabilityLayerState =
+    hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey
+      ? 'PARTIAL'
+      : 'BLOCKED';
+  const deployLayer: V1CapabilityLayerState = 'BLOCKED';
 
   const capabilities: V1ProductHealthCapabilityItem[] = [
     makeCapabilityItem({
@@ -130,7 +141,10 @@ export function buildProductHealthReadinessMatrix(params: {
       nameFa: 'احراز هویت Firebase + جدول عضویت Supabase + سیاست‌های RLS',
       nameEn: 'Firebase Auth + Supabase Memberships + 41-Table RLS',
       application: 'shared_platform',
-      status: hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey ? 'PARTIAL' : 'BLOCKED',
+      status:
+        hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey
+          ? 'PARTIAL'
+          : 'BLOCKED',
       completionPercent: 0,
       summaryFa:
         'قراردادهای احراز هویت، عضویت و RBAC در کد موجود است؛ LIVE فقط پس از آزمون زنده Firebase JWT، عضویت واقعی، RLS و اثبات عدم fallback ثبت می‌شود.',
@@ -140,7 +154,38 @@ export function buildProductHealthReadinessMatrix(params: {
         hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey
           ? null
           : 'FIREBASE_PRIVATE_KEY / SUPABASE_SERVICE_ROLE_KEY / SUPABASE_PUBLISHABLE_KEY در محیط اجرایی',
-      nextActionFa: 'پایش مستمر لاگ‌های ممیزی و چرخش دوره‌ای کلیدهای سرویس',
+      nextActionFa:
+        'اجرای آزمون زنده Firebase JWT با حساب‌های واقعی و تایید سیاست‌های RLS روی پروژه Supabase',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: hasFirebaseAdminConfig ? 'PARTIAL' : 'BLOCKED',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest:
+          'server/v1/auth-and-membership.test.ts + server/v1/v1-release-workflows-and-security.test.ts',
+        knownLimitationsFa: [
+          'در محیط سندباکس محلی، ورود بدون کلید Firebase Admin زنده تنها در حالت توسعه مجاز است.',
+        ],
+        blockersFa:
+          hasFirebaseAdminConfig && hasSupabaseConfig && hasPublishableKey
+            ? ['نیاز به اجرای تایید زنده JWT و عضویت روی پروژه Supabase']
+            : [
+                'نبود متغیرهای FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY و SUPABASE_* در این محیط',
+              ],
+        relatedFiles: [
+          'server/auth/firebase-admin.ts',
+          'server/tenancy/resolve-tenant-context.ts',
+          'server/v1/api-router.ts',
+        ],
+        relatedTests: [
+          'server/v1/auth-and-membership.test.ts',
+          'supabase/tests/0004_0008_least_privilege.test.ts',
+        ],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-rag-pipeline',
@@ -158,7 +203,34 @@ export function buildProductHealthReadinessMatrix(params: {
         runtimeMode === 'live_supabase'
           ? null
           : 'باکت خصوصی storage.buckets (knowledge-documents) در محیط عملیاتی Supabase',
-      nextActionFa: 'افزایش پوشش کاتالوگ‌های فنی جدید و پایش دقت بازیابی در پنل مدیریت دانش',
+      nextActionFa:
+        'تست آپلود و بازیابی فایل باینری روی باکت خصوصی Supabase Storage در محیط Staging',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: isLiveDb ? 'PARTIAL' : 'BLOCKED',
+        providerStatus: hasLiveGeminiKey ? 'PARTIAL' : 'SANDBOX_ONLY',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest: 'server/v1/rag-files-and-ai.test.ts',
+        knownLimitationsFa: [
+          'بدون کلید زنده Gemini Embedding، جستجوی برداری محلی از امبدینگ قطعی (Deterministic Hash) استفاده می‌کند.',
+        ],
+        blockersFa: isLiveDb
+          ? ['تایید زنده باکت خصوصی knowledge-documents روی Storage']
+          : ['عدم اتصال به باکت خصوصی Supabase Storage و نبود GEMINI_API_KEY زنده'],
+        relatedFiles: [
+          'server/v1/knowledge-ingestion.ts',
+          'server/v1/domain-repository.ts',
+          'src/features/knowledge/KnowledgeBaseSection.tsx',
+        ],
+        relatedTests: [
+          'server/v1/rag-files-and-ai.test.ts',
+          'server/v1/v1-release-workflows-and-security.test.ts',
+        ],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-ai-orchestrator',
@@ -175,7 +247,27 @@ export function buildProductHealthReadinessMatrix(params: {
       verificationEvidence:
         'server/v1/ai-orchestrator.ts + server/v1/rag-files-and-ai.test.ts (citation & price guardrail verified)',
       missingDependency: hasLiveGeminiKey ? null : 'GEMINI_API_KEY معتبر در محیط سرور',
-      nextActionFa: 'پایش توکن‌های مصرفی در جدول usage_records',
+      nextActionFa: 'پیکربندی GEMINI_API_KEY زنده در سرور و راستی‌آزمایی پاسخ‌های مستند',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: hasLiveGeminiKey ? 'PARTIAL' : 'BLOCKED',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest:
+          'server/v1/rag-files-and-ai.test.ts + server/v1/v1-release-workflows-and-security.test.ts',
+        knownLimitationsFa: [
+          'در غیاب GEMINI_API_KEY زنده، پاسخ‌دهی از موتور قطعی مستند به پایگاه دانش انجام می‌شود.',
+        ],
+        blockersFa: hasLiveGeminiKey
+          ? ['تایید زنده نرخ خطا و تاخیر Gemini API در Staging']
+          : ['متغیر GEMINI_API_KEY در محیط سرور تنظیم نشده است'],
+        relatedFiles: ['server/v1/ai-orchestrator.ts', 'server/v1/api-router.ts'],
+        relatedTests: ['server/v1/rag-files-and-ai.test.ts'],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-admin-inbox',
@@ -190,23 +282,63 @@ export function buildProductHealthReadinessMatrix(params: {
       verificationEvidence:
         'GET/POST/PATCH /api/v1/conversations + server/v1/workflows-a-to-h.test.ts (Workflow C)',
       missingDependency: null,
-      nextActionFa: 'تعریف قواعد SLA سفارشی به ازای هر دپارتمان فروش و خدمات پس از فروش',
+      nextActionFa: 'تایید پایداری گفتگو و همگام‌سازی زنده پس از اتصال به پایگاه داده Supabase',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: 'NOT_APPLICABLE',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest: 'server/v1/workflows-a-to-h.test.ts (Workflow C)',
+        knownLimitationsFa: [
+          'همگام‌سازی زنده بین چند نمونه سرور به پل Distributed Realtime در Staging وابسته است.',
+        ],
+        blockersFa: isLiveDb ? [] : ['در حالت حافظه سندباکس محلی اجرا می‌شود (بدون PostgreSQL زنده)'],
+        relatedFiles: [
+          'src/features/conversations/ConversationsInboxSection.tsx',
+          'server/v1/api-router.ts',
+        ],
+        relatedTests: ['server/v1/workflows-a-to-h.test.ts'],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-admin-crm',
       domain: 'admin_workspace',
       domainLabelFa: 'محیط کار اپراتور (App A)',
-      nameFa: 'پرونده مشتریان (CRM 360) و حافظه ساخت‌یافته مشتری',
-      nameEn: 'Customer 360 CRM & Structured Customer Memory',
+      nameFa: 'پرونده مشتریان (CRM 360)، حافظه مشتری و ورود/خروج CSV',
+      nameEn: 'Customer 360 CRM, Customer Memory & CSV Import/Export',
       application: 'business_admin',
       status: runtimeMode === 'live_supabase' ? 'PARTIAL' : 'DEMO',
       completionPercent: 0,
       summaryFa:
-        'ثبت و ویرایش پرونده مشتریان ناوگانی و نمایشگاهی، تگ‌گذاری، مرحله سرنخ فروش و حافظه ماندگار مشتری.',
+        'ثبت و ویرایش پرونده مشتریان ناوگانی و نمایشگاهی، تگ‌گذاری، مرحله سرنخ فروش، حافظه ماندگار مشتری، ورود دسته‌ای CSV با پیش‌نمایش و خروجی CSV.',
       verificationEvidence:
-        'GET/POST/PATCH /api/v1/customers + server/v1/e2e-v1-workflow.test.ts',
+        'GET/POST/PATCH /api/v1/customers + CSV import/export + server/v1/e2e-v1-workflow.test.ts',
       missingDependency: null,
-      nextActionFa: 'افزودن خروجی CSV/Excel برای گزارش‌های فروش سازمانی',
+      nextActionFa: 'تایید ماندگاری پرونده مشتریان روی PostgreSQL زنده در محیط Staging',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: 'NOT_APPLICABLE',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest: 'server/v1/e2e-v1-workflow.test.ts',
+        knownLimitationsFa: [
+          'ورود CSV به صورت ردیف‌به‌ردیف از طریق POST /api/v1/customers ذخیره می‌شود و برای فایل‌های بسیار حجیم (بیش از ۱۰۰۰ ردیف) صف پس‌زمینه ندارد.',
+        ],
+        blockersFa: isLiveDb ? [] : ['اجرا در حالت Sandbox Memory بدون اتصال زنده به Supabase'],
+        relatedFiles: [
+          'src/features/customers/CustomersCrmSection.tsx',
+          'server/v1/domain-repository.ts',
+        ],
+        relatedTests: ['server/v1/e2e-v1-workflow.test.ts'],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-admin-tickets',
@@ -221,7 +353,27 @@ export function buildProductHealthReadinessMatrix(params: {
       verificationEvidence:
         'GET/POST/PATCH /api/v1/tickets + server/v1/workflows-a-to-h.test.ts (Workflow D)',
       missingDependency: null,
-      nextActionFa: 'هشدار خودکار نقض SLA در مرکز اعلان‌های اپراتور',
+      nextActionFa: 'تایید زنده ایزولاسیون کامنت داخلی در محیط Staging',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: 'NOT_APPLICABLE',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest: 'server/v1/workflows-a-to-h.test.ts (Workflow D)',
+        knownLimitationsFa: [
+          'اعلان ایمیل یا پیامک خارجی برای نقض SLA به ارائه‌دهنده پیام‌رسانی خارجی متصل نیست.',
+        ],
+        blockersFa: isLiveDb ? [] : ['عدم اتصال به پایگاه داده Supabase زنده'],
+        relatedFiles: [
+          'src/features/tickets/TicketsManagementSection.tsx',
+          'server/v1/product-readiness.ts',
+        ],
+        relatedTests: ['server/v1/workflows-a-to-h.test.ts'],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-assistant-control',
@@ -237,7 +389,27 @@ export function buildProductHealthReadinessMatrix(params: {
       verificationEvidence:
         'GET/PUT /api/v1/assistant/config + /api/v1/assistant/versions/rollback (Workflow G)',
       missingDependency: null,
-      nextActionFa: 'افزودن مقایسه A/B میان دو نسخه پرامپت در ترافیک ویجت',
+      nextActionFa: 'آزمون بازگشت نسخه پرامپت روی جدول assistant_prompt_versions در Supabase',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: hasLiveGeminiKey ? 'PARTIAL' : 'SANDBOX_ONLY',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest: 'server/v1/workflows-a-to-h.test.ts (Workflow G)',
+        knownLimitationsFa: [
+          'تست زنده Playground در نبود GEMINI_API_KEY از موتور مستند قطعی پاسخ می‌دهد.',
+        ],
+        blockersFa: isLiveDb ? [] : ['عدم اتصال به Supabase زنده'],
+        relatedFiles: [
+          'src/features/assistant/AiAssistantSection.tsx',
+          'server/v1/api-router.ts',
+        ],
+        relatedTests: ['server/v1/workflows-a-to-h.test.ts'],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-widget',
@@ -251,25 +423,85 @@ export function buildProductHealthReadinessMatrix(params: {
       summaryFa:
         'اسکریپت مستقل قابل جاسازی در سایت‌های خارجی، بررسی دامنه مجاز (Origin Allowlist)، پاسخ به OPTIONS Preflight، هش توکن نشست (SHA-256) و ابطال فوری نشست.',
       verificationEvidence:
-        'public/widget/radmux-loader.js + /api/v1/public/widget/* + Workflow E verification',
+        'public/widget/radmux-loader.js + public/widget-external-test.html + /api/v1/public/widget/* + Workflow E',
       missingDependency: null,
-      nextActionFa: 'افزودن آمار نرخ تبدیل بازدیدکننده به سرنخ فروش به ازای هر دامنه',
+      nextActionFa: 'تایید embed زنده روی دامنه واقعی در محیط Staging با TLS معتبر',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: 'VERIFIED',
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: hasLiveGeminiKey ? 'PARTIAL' : 'SANDBOX_ONLY',
+        workerStatus: 'NOT_APPLICABLE',
+        deploymentStatus: deployLayer,
+        lastVerificationTest:
+          'server/v1/workflows-a-to-h.test.ts (Workflow E) + Chromium /widget-external-test.html',
+        knownLimitationsFa: [
+          'تایید مرورگری فعلی روی localhost انجام شده و تست روی دامنه خارجی واقعی منوط به استقرار Staging است.',
+        ],
+        blockersFa: isLiveDb ? ['نبود دامنه Staging فعال'] : ['اجرا در حالت Sandbox محلی'],
+        relatedFiles: [
+          'public/widget/radmux-loader.js',
+          'public/widget-external-test.html',
+          'src/features/channels/ChannelsSection.tsx',
+        ],
+        relatedTests: [
+          'server/v1/workflows-a-to-h.test.ts',
+          'server/v1/v1-release-workflows-and-security.test.ts',
+        ],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-customer-portal',
       domain: 'customer_portal',
       domainLabelFa: 'پرتال مشتریان (App B)',
-      nameFa: 'پرتال اختصاصی مشتریان (داشبورد، چت هوشمند، گفتگوها، تیکت‌ها و حریم خصوصی)',
-      nameEn: 'Customer Portal (Home, AI Support, My Conversations, My Tickets, Profile)',
+      nameFa: 'پرتال اختصاصی مشتریان (خانه، پشتیبانی هوشمند، گفتگوها، تیکت‌ها، اعلان‌ها و حریم خصوصی)',
+      nameEn: 'Customer Portal (Home, AI Support, Conversations, Tickets, Notifications, Profile)',
       application: 'customer_portal',
-      status: hasFirebaseAdminConfig && hasSupabaseConfig && runtimeMode === 'live_supabase' ? 'PARTIAL' : 'BLOCKED',
+      status:
+        hasFirebaseAdminConfig && hasSupabaseConfig && runtimeMode === 'live_supabase'
+          ? 'PARTIAL'
+          : 'BLOCKED',
       completionPercent: 0,
       summaryFa:
-        'درگاه مستقل مشتری با ایزولاسیون کامل مالکیت (Customer Ownership Isolation)، گفتگو با هوش مصنوعی، ثبت و پیگیری تیکت، حذف خودکار یادداشت‌های داخلی اپراتور و مدیریت رضایت‌نامه‌ها.',
+        'درگاه مستقل مشتری با طراحی روشن و متمایز از پنل ادمین، ایزولاسیون کامل مالکیت، پشتیبانی هوشمند، پیگیری تیکت، حذف خودکار یادداشت داخلی اپراتور و مدیریت رضایت‌نامه و حذف داده.',
       verificationEvidence:
         '/api/v1/portal/* endpoints + server/v1/workflows-a-to-h.test.ts (Workflows C, D, H)',
-      missingDependency: null,
-      nextActionFa: 'اتصال درگاه پیامکی (SMS OTP) برای تأیید شماره همراه مشتریان جدید',
+      missingDependency:
+        hasFirebaseAdminConfig && hasSupabaseConfig
+          ? null
+          : 'پیکربندی زنده Firebase Auth و Supabase برای ورود مشتریان واقعی',
+      nextActionFa: 'اجرای آزمون ورود واقعی مشتری با Firebase و لینک دعوت (Claim Token) در Staging',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: isLiveDb ? 'PARTIAL' : 'BLOCKED',
+        providerStatus: hasFirebaseAdminConfig ? 'PARTIAL' : 'BLOCKED',
+        workerStatus: 'PARTIAL',
+        deploymentStatus: deployLayer,
+        lastVerificationTest:
+          'server/v1/workflows-a-to-h.test.ts + server/v1/privacy-deletion-worker.test.ts',
+        knownLimitationsFa: [
+          'کارگر زمان‌بندی‌شده پاک‌سازی حریم خصوصی (privacy-deletion-worker) نیازمند Cron خارجی در محیط استقرار است.',
+        ],
+        blockersFa:
+          hasFirebaseAdminConfig && hasSupabaseConfig
+            ? ['نیاز به تایید زنده در محیط Staging']
+            : ['عدم وجود متغیرهای Firebase و Supabase در این محیط'],
+        relatedFiles: [
+          'src/features/customer-portal/CustomerPortalView.tsx',
+          'src/features/customer-portal/CustomerHomePanel.tsx',
+          'src/features/customer-portal/CustomerNotificationsPanel.tsx',
+          'src/features/auth/CustomerLoginPage.tsx',
+        ],
+        relatedTests: [
+          'server/v1/workflows-a-to-h.test.ts',
+          'server/v1/privacy-deletion-worker.test.ts',
+        ],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-voice',
@@ -281,13 +513,40 @@ export function buildProductHealthReadinessMatrix(params: {
       status: 'PARTIAL',
       completionPercent: 75,
       summaryFa:
-        'نشست صوتی تحت وب، ضبط صوت مرورگر (Web Audio) و پردازش نوبت‌های صوتی با استناد به پایگاه دانش فعال است؛ استریم دوطرفه WebSocket Gemini Live نیازمند سرور رله پایدار خارج از توابع Serverless کوتاه‌مدت است.',
+        'نشست صوتی تحت وب، ضبط صوت مرورگر (Web Audio) و پردازش نوبت‌های صوتی با کلید یکتایی (Idempotency) و سهمیه اتمی فعال است؛ استریم دوطرفه WebSocket Gemini Live نیازمند سرور رله پایدار خارج از Serverless کوتاه‌مدت است.',
       verificationEvidence:
-        'POST /api/v1/voice/sessions + POST /api/v1/portal/voice/sessions (Workflow F verified)',
+        'POST /api/v1/voice/sessions + POST /api/v1/portal/voice/sessions + voice-turn-idempotency tests',
       missingDependency:
         'سرور WebSocket دائمی یا توکن Ephemeral برای استریم صوتی دوطرفه Gemini Live و گیت‌وی تلفنی SIP/PSTN',
       nextActionFa:
         'راه‌اندازی Worker اختصاصی WebSocket برای انتقال جریان PCM دوطرفه Gemini Live',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: dbLayer,
+        authRlsStatus: authLayer,
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus: hasLiveGeminiKey ? 'PARTIAL' : 'BLOCKED',
+        workerStatus: 'BLOCKED',
+        deploymentStatus: deployLayer,
+        lastVerificationTest:
+          'server/v1/voice-turn-idempotency.test.ts + server/v1/voice-quota-atomicity.test.ts',
+        knownLimitationsFa: [
+          'استریم دوطرفه بلادرنگ WebSocket Gemini Live و تلفن SIP/PSTN پیاده‌سازی نشده و به صورت صادقانه غیرفعال/نیمه‌کامل گزارش می‌شود.',
+        ],
+        blockersFa: [
+          'نبود سرور WebSocket دائمی برای رله صوتی دوطرفه Gemini Live',
+          ...(hasLiveGeminiKey ? [] : ['نبود GEMINI_API_KEY زنده']),
+        ],
+        relatedFiles: [
+          'src/features/customer-portal/CustomerLiveVoicePage.tsx',
+          'server/v1/domain-repository.ts',
+        ],
+        relatedTests: [
+          'server/v1/voice-turn-idempotency.test.ts',
+          'server/v1/voice-quota-atomicity.test.ts',
+        ],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-db-security',
@@ -299,14 +558,45 @@ export function buildProductHealthReadinessMatrix(params: {
       status: runtimeMode === 'live_supabase' && hasSupabaseConfig ? 'PARTIAL' : 'BLOCKED',
       completionPercent: 0,
       summaryFa:
-        'پوشش ۴۱ جدول عمومی با RLS اجباری، حذف کامل دسترسی DELETE از authenticated، و خطای صریح ۵۰۲/۵۰۳ در صورت عدم دسترسی به Storage یا هدر کاربری.',
+        'پوشش ۴۱ جدول عمومی با RLS اجباری، ۶ مهاجرت در انتظار اعمال روی پروژه Supabase (`elsnfkftiyxutdcsswee`)، و جداسازی اسکیمای `private` با مالکیت `postgres` و عدم افشا در PostgREST.',
       verificationEvidence:
-        'supabase/tests/0004_0008_least_privilege.test.ts + server/v1/workflows-a-to-h.test.ts (Workflows B & H)',
+        'docs/operations/MIGRATION_RECONCILIATION_MATRIX.md + docs/operations/CLOUD_READINESS_REPORT.md + supabase/tests/0004_0008_least_privilege.test.ts',
       missingDependency:
         runtimeMode === 'live_supabase' && hasSupabaseConfig
           ? null
-          : 'متغیرهای عملیاتی SUPABASE_URL و SUPABASE_SERVICE_ROLE_KEY در محیط اجرایی',
-      nextActionFa: 'اجرای خودکار تست‌های pgTAP روی پایگاه داده Staging در خط لوله CI',
+          : 'اعمال ۶ مهاجرت در انتظار و تطبیق تاریخچه روی پروژه Supabase (elsnfkftiyxutdcsswee)',
+      nextActionFa:
+        'اجرای پروتکل تطبیق تاریخچه و اعمال ۶ مهاجرت پس از تهیه بکاپ کامل از پروژه Supabase',
+      evidence: {
+        uiStatus: 'NOT_APPLICABLE',
+        apiStatus: 'VERIFIED',
+        databaseStatus: isLiveDb ? 'PARTIAL' : 'BLOCKED',
+        authRlsStatus: isLiveDb ? 'PARTIAL' : 'BLOCKED',
+        storageStatus: isLiveDb ? 'PARTIAL' : 'BLOCKED',
+        providerStatus: isLiveDb ? 'PARTIAL' : 'BLOCKED',
+        workerStatus: 'PARTIAL',
+        deploymentStatus: deployLayer,
+        lastVerificationTest:
+          'supabase/tests/0004_0008_least_privilege.test.ts + server/v1/webhook-delivery-worker.test.ts',
+        knownLimitationsFa: [
+          'جدول private.privacy_deletion_jobs در اسکیمای غیرعمومی private است؛ فعال‌سازی RLS بدون FORCE به عنوان لایه دفاع مضاعف پیشنهاد شده است.',
+        ],
+        blockersFa: [
+          '۶ مهاجرت محلی (20261119030000 تا 20261120000000) هنوز روی Supabase Cloud اعمال و راستی‌آزمایی نشده‌اند',
+          'عدم دسترسی محیط فعلی به اعتبارنامه‌های Supabase Cloud و PostgreSQL',
+        ],
+        relatedFiles: [
+          'docs/operations/MIGRATION_RECONCILIATION_MATRIX.md',
+          'docs/operations/CLOUD_READINESS_REPORT.md',
+          'server/v1/privacy-deletion-worker.ts',
+          'server/v1/webhook-delivery-worker.ts',
+        ],
+        relatedTests: [
+          'supabase/tests/0004_0008_least_privilege.test.ts',
+          'server/v1/privacy-deletion-worker.test.ts',
+          'server/v1/webhook-delivery-worker.test.ts',
+        ],
+      },
     }),
     makeCapabilityItem({
       id: 'mod-realtime-transport',
@@ -329,6 +619,28 @@ export function buildProductHealthReadinessMatrix(params: {
           : 'پیکربندی RADMUX_REALTIME_TRANSPORT=supabase_broadcast و کارگزار اشتراک پایدار در محیط چندنمونه‌ای',
       nextActionFa:
         'اتصال پل اشتراک پایدار و تأیید زنده تحویل رویداد بین دو نمونه مستقل روی Supabase Realtime Broadcast در محیط Staging',
+      evidence: {
+        uiStatus: 'VERIFIED',
+        apiStatus: 'VERIFIED',
+        databaseStatus: 'NOT_APPLICABLE',
+        authRlsStatus: 'VERIFIED',
+        storageStatus: 'NOT_APPLICABLE',
+        providerStatus:
+          env.RADMUX_REALTIME_TRANSPORT === 'supabase_broadcast' && hasSupabaseConfig
+            ? 'PARTIAL'
+            : 'SANDBOX_ONLY',
+        workerStatus: 'BLOCKED',
+        deploymentStatus: deployLayer,
+        lastVerificationTest: 'server/v1/realtime-distributed.test.ts',
+        knownLimitationsFa: [
+          'پخش رویداد تک‌فرآیندی در حالت Serverless چندنمونه‌ای همگام‌سازی بین دو نمونه مستقل را تضمین نمی‌کند.',
+        ],
+        blockersFa: [
+          'عدم اجرای آزمون دو نمونه مستقل روی Supabase Realtime Broadcast در محیط Staging',
+        ],
+        relatedFiles: ['server/v1/realtime-bus.ts', 'api/v1/events/stream.ts'],
+        relatedTests: ['server/v1/realtime-distributed.test.ts'],
+      },
     }),
   ];
 

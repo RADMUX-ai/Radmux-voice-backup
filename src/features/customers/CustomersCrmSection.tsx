@@ -11,6 +11,7 @@ import {
   TicketCheck,
   Plus,
   Download,
+  Upload,
   CopyCheck,
 } from 'lucide-react';
 import type {
@@ -173,6 +174,11 @@ export function CustomersCrmSection(props: {
     null,
   );
   const [scanningDuplicates, setScanningDuplicates] = useState<boolean>(false);
+
+  // CSV Import modal state
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [csvRawText, setCsvRawText] = useState<string>('');
+  const [importingCsv, setImportingCsv] = useState<boolean>(false);
 
   const refreshCustomers = useCallback(async () => {
     try {
@@ -347,6 +353,124 @@ export function CustomersCrmSection(props: {
     URL.revokeObjectURL(url);
   };
 
+  const parsedCsvPreview = useMemo(() => {
+    const raw = csvRawText.replace(/^\uFEFF/, '').trim();
+    if (!raw) return [];
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) return [];
+
+    const parseLine = (line: string): string[] => {
+      const cells: string[] = [];
+      let current = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            current += '"';
+            i += 1;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === ',' && !inQuotes) {
+          cells.push(current.trim());
+          current = '';
+        } else {
+          current += ch;
+        }
+      }
+      cells.push(current.trim());
+      return cells;
+    };
+
+    const headers = parseLine(lines[0]).map((h) => h.toLowerCase().trim());
+    const findCol = (aliases: readonly string[]) =>
+      headers.findIndex((h) => aliases.some((a) => h.includes(a)));
+
+    const nameIdx = findCol(['نام', 'name', 'fullname']);
+    const companyIdx = findCol(['شرکت', 'سازمان', 'company']);
+    const phoneIdx = findCol(['تلفن', 'موبایل', 'phone', 'mobile']);
+    const emailIdx = findCol(['ایمیل', 'پست', 'email']);
+    const cityIdx = findCol(['شهر', 'city']);
+    const productIdx = findCol(['محصول', 'خودرو', 'product']);
+
+    const existingPhones = new Set(
+      combinedCustomers.map((c) => c.phone.replace(/\s+/g, '').toLowerCase()).filter(Boolean),
+    );
+    const existingEmails = new Set(
+      combinedCustomers.map((c) => c.email.trim().toLowerCase()).filter((e) => e && e !== 'ثبت نشده'),
+    );
+
+    return lines.slice(1, 201).map((line, idx) => {
+      const cols = parseLine(line);
+      const fullName = nameIdx >= 0 ? cols[nameIdx] ?? '' : cols[0] ?? '';
+      const companyName = companyIdx >= 0 ? cols[companyIdx] ?? '' : cols[1] ?? '';
+      const phone = phoneIdx >= 0 ? cols[phoneIdx] ?? '' : cols[2] ?? '';
+      const email = emailIdx >= 0 ? cols[emailIdx] ?? '' : cols[3] ?? '';
+      const city = cityIdx >= 0 ? cols[cityIdx] ?? '' : cols[4] ?? 'تهران';
+      const interestedProduct = productIdx >= 0 ? cols[productIdx] ?? '' : cols[5] ?? '';
+
+      const normalizedPhone = phone.replace(/\s+/g, '').toLowerCase();
+      const normalizedEmail = email.trim().toLowerCase();
+      const isDuplicate =
+        (normalizedPhone.length > 4 && existingPhones.has(normalizedPhone)) ||
+        (normalizedEmail.includes('@') && existingEmails.has(normalizedEmail));
+      const isValid = fullName.trim().length >= 2 && phone.trim().length >= 5;
+
+      return {
+        rowNumber: idx + 2,
+        fullName: fullName.trim(),
+        companyName: companyName.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        city: city.trim() || 'تهران',
+        interestedProduct: interestedProduct.trim() || 'کامیونت کاما ۶ تن',
+        isDuplicate,
+        isValid,
+      };
+    });
+  }, [csvRawText, combinedCustomers]);
+
+  const handleConfirmCsvImport = async () => {
+    const validRows = parsedCsvPreview.filter((r) => r.isValid && !r.isDuplicate);
+    if (validRows.length === 0 || importingCsv) return;
+    setImportingCsv(true);
+    setFeedback(null);
+    let createdCount = 0;
+    let failedCount = 0;
+    try {
+      for (const row of validRows) {
+        try {
+          await createV1CustomerApi(
+            {
+              fullName: row.fullName,
+              companyName: row.companyName || 'مشتری تجاری',
+              phone: row.phone,
+              email: row.email || undefined,
+              city: row.city,
+              interestedProduct: row.interestedProduct,
+            },
+            idToken,
+          );
+          createdCount += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+      await refreshCustomers();
+      setImportModalOpen(false);
+      setCsvRawText('');
+      setFeedback({
+        tone: failedCount > 0 ? 'warning' : 'success',
+        message: `ورود CSV تکمیل شد: ${createdCount} مشتری جدید ثبت شد${
+          failedCount > 0 ? ` (${failedCount} ردیف با خطا مواجه شد)` : ''
+        }.`,
+      });
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
   if (!demoFixturesEnabled && liveCustomers.length === 0) {
     return (
       <div className="space-y-6" data-testid="customers-crm-section">
@@ -397,6 +521,15 @@ export function CustomersCrmSection(props: {
             >
               <CopyCheck className="w-3.5 h-3.5 text-[#60A5FA]" />
               <span>{scanningDuplicates ? 'در حال اسکن...' : 'اسکن تکراری‌ها'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="crm-import-csv-btn"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.10] bg-[#171A20] hover:bg-[#1D2128] text-[#F5F6F8] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span>ورود CSV</span>
             </button>
             <button
               type="button"
@@ -887,6 +1020,124 @@ export function CustomersCrmSection(props: {
             </button>
           </div>
         </form>
+      </ModalDialog>
+
+      {/* Modal: Import Customers CSV */}
+      <ModalDialog
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        title="ورود دسته‌ای مشتریان از فایل CSV"
+        subtitle="فایل CSV را بارگذاری یا متن آن را جای‌گذاری کنید؛ موارد تکراری قبل از ثبت شناسایی می‌شوند."
+      >
+        <div className="space-y-4 text-xs" data-testid="crm-import-csv-modal">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#101216] hover:bg-[#1D2128] text-[#F5F6F8] cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span>انتخاب فایل .csv</span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => setCsvRawText(String(reader.result ?? ''));
+                  reader.readAsText(file, 'utf-8');
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                setCsvRawText(
+                  'نام,شرکت,تلفن,ایمیل,شهر,محصول\nرضا نادری,لجستیک کارون,09125550199,r.naderi@karoon.ir,اهواز,کشنده شاکمن X5000',
+                )
+              }
+              className="text-[11px] text-[#60A5FA] hover:underline cursor-pointer"
+            >
+              درج نمونه CSV استاندارد
+            </button>
+          </div>
+
+          <textarea
+            rows={4}
+            data-testid="crm-import-csv-textarea"
+            value={csvRawText}
+            onChange={(e) => setCsvRawText(e.target.value)}
+            placeholder="نام,شرکت,تلفن,ایمیل,شهر,محصول"
+            className="w-full rounded-lg border border-white/[0.12] bg-[#101216] p-3 font-mono text-[11px] text-[#F5F6F8] placeholder:text-[#737A87]"
+          />
+
+          {parsedCsvPreview.length > 0 ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-[#A2A7B2]">
+                <span>پیش‌نمایش ({parsedCsvPreview.length} ردیف)</span>
+                <span>
+                  قابل ثبت: {parsedCsvPreview.filter((r) => r.isValid && !r.isDuplicate).length} ·
+                  تکراری: {parsedCsvPreview.filter((r) => r.isDuplicate).length} · نامعتبر:{' '}
+                  {parsedCsvPreview.filter((r) => !r.isValid).length}
+                </span>
+              </div>
+              <div className="max-h-48 overflow-y-auto rounded-lg border border-white/[0.08]">
+                <table className="w-full text-right text-[11px]">
+                  <thead className="bg-[#101216] text-[#8B92A0]">
+                    <tr>
+                      <th className="px-2.5 py-2">ردیف</th>
+                      <th className="px-2.5 py-2">نام</th>
+                      <th className="px-2.5 py-2">تلفن</th>
+                      <th className="px-2.5 py-2">وضعیت</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.07]">
+                    {parsedCsvPreview.map((row) => (
+                      <tr key={row.rowNumber}>
+                        <td className="px-2.5 py-1.5 font-mono text-[#737A87]">{row.rowNumber}</td>
+                        <td className="px-2.5 py-1.5 text-[#F5F6F8]">{row.fullName || '—'}</td>
+                        <td className="px-2.5 py-1.5 font-mono text-[#A2A7B2]" dir="ltr">
+                          {row.phone || '—'}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          {!row.isValid ? (
+                            <span className="text-rose-400">نامعتبر</span>
+                          ) : row.isDuplicate ? (
+                            <span className="text-amber-300">تکراری (رد می‌شود)</span>
+                          ) : (
+                            <span className="text-emerald-400">آماده ثبت</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(false)}
+              className="px-4 py-2 rounded-lg border border-white/[0.10] bg-[#1D2128] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
+            >
+              انصراف
+            </button>
+            <button
+              type="button"
+              data-testid="crm-confirm-import-csv-btn"
+              disabled={
+                importingCsv ||
+                parsedCsvPreview.filter((r) => r.isValid && !r.isDuplicate).length === 0
+              }
+              onClick={() => void handleConfirmCsvImport()}
+              className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              {importingCsv
+                ? 'در حال ثبت در سرور...'
+                : `ثبت ${parsedCsvPreview.filter((r) => r.isValid && !r.isDuplicate).length} مشتری جدید`}
+            </button>
+          </div>
+        </div>
       </ModalDialog>
     </div>
   );

@@ -321,10 +321,10 @@ export function BusinessLoginPage(props: {
           <span>بازگشت به صفحه انتخاب محیط</span>
         </button>
 
-        <div className="flex items-center gap-2 text-xs font-mono text-[#737A87]" dir="ltr">
-          <span>RADMUX AI</span>
+        <div className="flex items-center gap-2 text-xs text-[#737A87]">
+          <span className="font-semibold text-[#A2A7B2]">RADMUX AI</span>
           <span>·</span>
-          <span>/admin/login</span>
+          <span>پنل مدیریت کسب‌وکار</span>
         </div>
       </header>
 

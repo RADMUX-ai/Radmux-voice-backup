@@ -46,11 +46,6 @@ import {
   type SupabaseRlsProbeResult,
 } from './lib/supabase/client.ts';
 import type { OperatorNavKey } from './types/workspace.ts';
-import {
-  SAMPLE_CONVERSATIONS,
-  SAMPLE_KNOWLEDGE_DOCUMENTS,
-  SAMPLE_TICKETS,
-} from './features/fixtures/arasb-sample-data.ts';
 import { OverviewSection } from './features/dashboard/OverviewSection.tsx';
 import { ConversationsInboxSection } from './features/conversations/ConversationsInboxSection.tsx';
 import { CustomersCrmSection } from './features/customers/CustomersCrmSection.tsx';
@@ -80,7 +75,11 @@ import {
   useAppRouter,
 } from './app/routing/useAppRouter.ts';
 import {
+  fetchV1Conversations,
+  fetchV1Customers,
+  fetchV1KnowledgeDocuments,
   fetchV1OperatorNotifications,
+  fetchV1Tickets,
   markV1OperatorNotificationReadApi,
   setActiveV1TenantContext,
   subscribeV1RealtimeStream,
@@ -272,6 +271,15 @@ export default function App() {
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const [operatorNotifications, setOperatorNotifications] = useState<
     readonly V1NotificationDto[]
+  >([]);
+  const [liveSearchIndex, setLiveSearchIndex] = useState<
+    readonly {
+      readonly id: string;
+      readonly code: string;
+      readonly labelFa: string;
+      readonly targetNav: OperatorNavKey;
+      readonly categoryFa: string;
+    }[]
   >([]);
 
   const firebasePublicConfig = useMemo(() => resolvePublicFirebaseWebConfig(), []);
@@ -524,11 +532,56 @@ export default function App() {
     businessSessionRef.current = businessSession;
   }, [businessSession]);
 
+  const loadLiveSearchIndex = useCallback(async (token?: string | null) => {
+    try {
+      const [convs, custs, tickets, docs] = await Promise.all([
+        fetchV1Conversations(token).catch(() => []),
+        fetchV1Customers(token).catch(() => []),
+        fetchV1Tickets(token).catch(() => []),
+        fetchV1KnowledgeDocuments(token).catch(() => []),
+      ]);
+      const items = [
+        ...convs.map((c) => ({
+          id: `conv-${c.id}`,
+          code: String(c.code ?? ''),
+          labelFa: `${c.customerName ?? ''} — ${c.subject ?? ''}`.trim(),
+          targetNav: 'conversations' as OperatorNavKey,
+          categoryFa: 'گفتگو',
+        })),
+        ...custs.map((cu) => ({
+          id: `cust-${cu.id}`,
+          code: String(cu.phone ?? ''),
+          labelFa: `${cu.fullName ?? ''}${cu.companyName ? ` (${cu.companyName})` : ''}`.trim(),
+          targetNav: 'customers' as OperatorNavKey,
+          categoryFa: 'مشتری',
+        })),
+        ...tickets.map((t) => ({
+          id: `tck-${t.id}`,
+          code: String(t.ticketCode ?? ''),
+          labelFa: `${t.title ?? ''} — ${t.customerName ?? ''}`.trim(),
+          targetNav: 'tickets' as OperatorNavKey,
+          categoryFa: 'تیکت',
+        })),
+        ...docs.map((d) => ({
+          id: `doc-${d.id}`,
+          code: String(d.code ?? ''),
+          labelFa: String(d.title ?? ''),
+          targetNav: 'knowledge' as OperatorNavKey,
+          categoryFa: 'سند دانش',
+        })),
+      ];
+      setLiveSearchIndex(items);
+    } catch {
+      // ignore search index fetch failures
+    }
+  }, []);
+
   useEffect(() => {
     if (route.kind === 'admin_workspace') {
       void checkHealthEndpoint();
       if (activeIdToken || businessSession) {
         void loadOperatorNotifications(activeIdToken);
+        void loadLiveSearchIndex(activeIdToken);
       }
       if (firebaseUser && !handshakeResult && !handshakeLoading) {
         void runServerHandshakeForUser(firebaseUser);
@@ -544,6 +597,7 @@ export default function App() {
     handshakeLoading,
     checkHealthEndpoint,
     loadOperatorNotifications,
+    loadLiveSearchIndex,
     runServerHandshakeForUser,
   ]);
 
@@ -681,48 +735,48 @@ export default function App() {
     };
   }, [activeOperatorNav]);
 
+  const resolvedRoleSlug: string =
+    meSnapshot?.activeTenant?.role_slug ??
+    businessSession?.roleSlug ??
+    'viewer';
+
+  const canAccessProductHealth =
+    resolvedRoleSlug === 'super_admin' ||
+    resolvedRoleSlug === 'tenant_owner' ||
+    resolvedRoleSlug === 'tenant_admin' ||
+    resolvedRoleSlug === 'operations_manager';
+
+  const visibleNavigationGroups = useMemo(() => {
+    if (!canAccessProductHealth) return NAVIGATION_GROUPS;
+    return NAVIGATION_GROUPS.map((group) =>
+      group.groupTitleFa === 'مدیریت'
+        ? {
+            ...group,
+            items: [
+              ...group.items,
+              {
+                key: 'health' as OperatorNavKey,
+                labelFa: 'سلامت محصول',
+                icon: ShieldCheck,
+              },
+            ],
+          }
+        : group,
+    );
+  }, [canAccessProductHealth]);
+
   const quickSearchResults = useMemo(() => {
     const q = globalSearchQuery.trim().toLowerCase();
     if (!q) return [];
-    const convMatches = SAMPLE_CONVERSATIONS.filter(
-      (c) =>
-        c.code.toLowerCase().includes(q) ||
-        c.customerNameFa.toLowerCase().includes(q) ||
-        c.subjectFa.toLowerCase().includes(q),
-    ).map((c) => ({
-      id: `conv-${c.id}`,
-      code: c.code,
-      labelFa: `${c.customerNameFa} — ${c.subjectFa}`,
-      targetNav: 'conversations' as OperatorNavKey,
-      categoryFa: 'گفتگو',
-    }));
-
-    const ticketMatches = SAMPLE_TICKETS.filter(
-      (t) =>
-        t.code.toLowerCase().includes(q) ||
-        t.titleFa.toLowerCase().includes(q) ||
-        t.customerNameFa.toLowerCase().includes(q),
-    ).map((t) => ({
-      id: `tck-${t.id}`,
-      code: t.code,
-      labelFa: t.titleFa,
-      targetNav: 'tickets' as OperatorNavKey,
-      categoryFa: 'تیکت',
-    }));
-
-    const docMatches = SAMPLE_KNOWLEDGE_DOCUMENTS.filter(
-      (d) =>
-        d.sourceId.toLowerCase().includes(q) || d.titleFa.toLowerCase().includes(q),
-    ).map((d) => ({
-      id: `doc-${d.id}`,
-      code: d.sourceId,
-      labelFa: d.titleFa,
-      targetNav: 'knowledge' as OperatorNavKey,
-      categoryFa: 'سند دانش',
-    }));
-
-    return [...convMatches, ...ticketMatches, ...docMatches].slice(0, 6);
-  }, [globalSearchQuery]);
+    return liveSearchIndex
+      .filter(
+        (item) =>
+          String(item.labelFa ?? '').toLowerCase().includes(q) ||
+          String(item.code ?? '').toLowerCase().includes(q) ||
+          String(item.categoryFa ?? '').toLowerCase().includes(q),
+      )
+      .slice(0, 8);
+  }, [globalSearchQuery, liveSearchIndex]);
 
   const unreadNotificationsCount = useMemo(
     () => operatorNotifications.filter((n) => !n.isRead).length,
@@ -928,9 +982,9 @@ export default function App() {
           </button>
         </div>
 
-        {/* Consolidated Navigation Groups (10 items across 3 groups) */}
+        {/* Consolidated Navigation Groups */}
         <div className="flex-1 overflow-y-auto py-4 px-2.5 space-y-5">
-          {NAVIGATION_GROUPS.map((group) => (
+          {visibleNavigationGroups.map((group) => (
             <div key={group.groupTitleFa} className="space-y-1">
               {!sidebarCollapsed ? (
                 <div className="px-2.5 pb-1 text-[11px] font-medium text-[#737A87]">
@@ -1042,7 +1096,7 @@ export default function App() {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-3 space-y-4">
-              {NAVIGATION_GROUPS.map((group) => (
+              {visibleNavigationGroups.map((group) => (
                 <div key={group.groupTitleFa} className="space-y-1">
                   <div className="px-2 text-[11px] font-medium text-[#737A87]">
                     {group.groupTitleFa}
@@ -1122,6 +1176,7 @@ export default function App() {
                 id="workspace-global-search"
                 type="search"
                 value={globalSearchQuery}
+                onFocus={() => void loadLiveSearchIndex(activeIdToken)}
                 onChange={(e) => setGlobalSearchQuery(e.target.value)}
                 placeholder="جستجوی سریع گفتگو، مشتری، تیکت یا سند..."
                 className="w-full rounded-xl border border-white/[0.09] bg-[#171A20] pr-8 pl-3 py-1.5 text-xs text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none transition-all"
@@ -1371,7 +1426,17 @@ export default function App() {
             ) : null}
 
             {activeOperatorNav === 'health' ? (
-              <ProductHealthCenterSection idToken={activeIdToken} />
+              canAccessProductHealth ? (
+                <ProductHealthCenterSection idToken={activeIdToken} />
+              ) : (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-6 text-xs text-rose-200"
+                >
+                  دسترسی غیرمجاز (HTTP 403): مشاهده مرکز سلامت محصول فقط برای نقش‌های مالک، مدیر
+                  سازمان یا مدیر عملیات مجاز است.
+                </div>
+              )
             ) : null}
 
             {activeOperatorNav === 'identity' ? (

@@ -26,6 +26,7 @@ import {
   Trash2,
   MailCheck,
   ShieldAlert,
+  Home,
 } from 'lucide-react';
 import type { PortalSubRoute } from '../../app/routing/useAppRouter.ts';
 import type { AuthorizedCustomerSession } from '../auth/CustomerLoginPage.tsx';
@@ -54,10 +55,11 @@ import {
 } from '../../lib/api/v1-client.ts';
 import {
   InlineFeedbackBanner,
-  ModalDialog,
   StatusDotText,
 } from '../../design-system/components/Primitives.tsx';
 import { CustomerLiveVoicePage } from './CustomerLiveVoicePage.tsx';
+import { CustomerHomePanel } from './CustomerHomePanel.tsx';
+import { CustomerNotificationsPanel } from './CustomerNotificationsPanel.tsx';
 
 const ARASB_KNOWLEDGE_SUGGESTIONS: readonly {
   readonly id: string;
@@ -710,25 +712,25 @@ export function CustomerPortalView(props: {
   }, [activeConversation]);
 
   const renderSidebarContent = (isMobile = false) => (
-    <div className="flex flex-col h-full bg-[#101216] text-[#F5F6F8]">
+    <div className="flex flex-col h-full bg-white text-slate-900">
       {/* Brand Header */}
-      <div className="h-14 px-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+      <div className="h-14 px-3.5 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         {!sidebarCollapsed || isMobile ? (
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center font-bold text-xs shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-[#0F766E] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-xs">
               R
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F5F6F8] truncate">
+              <div className="text-xs font-bold text-slate-900 truncate">
                 {tenantBrandName}
               </div>
-              <div className="text-[10px] text-[#737A87] truncate">
-                دستیار هوشمند مشتریان
+              <div className="text-[10px] text-slate-500 truncate">
+                پرتال مشتریان و دستیار هوشمند
               </div>
             </div>
           </div>
         ) : (
-          <div className="w-8 h-8 rounded-xl bg-[#2563EB] text-white flex items-center justify-center font-bold text-xs mx-auto">
+          <div className="w-8 h-8 rounded-xl bg-[#0F766E] text-white flex items-center justify-center font-bold text-xs mx-auto shadow-xs">
             R
           </div>
         )}
@@ -736,8 +738,9 @@ export function CustomerPortalView(props: {
         {isMobile ? (
           <button
             type="button"
+            aria-label="بستن منو"
             onClick={() => setMobileDrawerOpen(false)}
-            className="p-1.5 rounded-lg text-[#737A87] hover:text-[#F5F6F8]"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -746,7 +749,7 @@ export function CustomerPortalView(props: {
             type="button"
             onClick={() => setSidebarCollapsed((v) => !v)}
             aria-label={sidebarCollapsed ? 'باز کردن منو' : 'جمع کردن منو'}
-            className="p-1.5 rounded-lg text-[#737A87] hover:text-[#F5F6F8] hover:bg-white/[0.05] cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
           >
             {sidebarCollapsed ? (
               <PanelRightOpen className="w-4 h-4" />
@@ -768,7 +771,7 @@ export function CustomerPortalView(props: {
             onNavigate(`/portal/${effectiveSlug}/chat`);
             if (isMobile) setMobileDrawerOpen(false);
           }}
-          className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium transition-colors cursor-pointer ${
+          className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer shadow-xs ${
             sidebarCollapsed && !isMobile ? 'px-0' : ''
           }`}
         >
@@ -777,9 +780,15 @@ export function CustomerPortalView(props: {
         </button>
       </div>
 
-      {/* Primary Navigation (4 Clean Items including Live Voice) */}
+      {/* Primary Navigation */}
       <nav aria-label="منوی اصلی دستیار مشتری" className="px-2.5 space-y-1 shrink-0">
         {[
+          {
+            id: 'home' as const,
+            labelFa: 'خانه',
+            icon: Home,
+            path: `/portal/${effectiveSlug}/home`,
+          },
           {
             id: 'chat' as const,
             labelFa: 'دستیار هوشمند',
@@ -806,6 +815,13 @@ export function CustomerPortalView(props: {
             path: `/portal/${effectiveSlug}/tickets`,
             badge: tickets.length,
           },
+          {
+            id: 'notifications' as const,
+            labelFa: 'اعلان‌ها',
+            icon: Bell,
+            path: `/portal/${effectiveSlug}/notifications`,
+            badge: unreadCount > 0 ? unreadCount : undefined,
+          },
         ].map((navItem) => {
           const Icon = navItem.icon;
           const isActive = subRoute === navItem.id;
@@ -818,10 +834,10 @@ export function CustomerPortalView(props: {
                 onNavigate(navItem.path);
                 if (isMobile) setMobileDrawerOpen(false);
               }}
-              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                 isActive
-                  ? 'bg-[#1D2128] text-[#F5F6F8] border border-white/[0.08]'
-                  : 'text-[#A2A7B2] hover:bg-[#171A20] hover:text-[#F5F6F8]'
+                  ? 'bg-teal-50 text-[#0F766E] border border-teal-200 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
               }`}
             >
               <span
@@ -831,7 +847,7 @@ export function CustomerPortalView(props: {
               >
                 <Icon
                   className={`w-4 h-4 shrink-0 ${
-                    isActive ? 'text-[#60A5FA]' : 'text-[#737A87]'
+                    isActive ? 'text-[#0F766E]' : 'text-slate-400'
                   }`}
                 />
                 {!sidebarCollapsed || isMobile ? (
@@ -839,7 +855,13 @@ export function CustomerPortalView(props: {
                 ) : null}
               </span>
               {(!sidebarCollapsed || isMobile) && typeof navItem.badge === 'number' ? (
-                <span className="text-[11px] text-[#737A87] tabular-nums">{navItem.badge}</span>
+                <span
+                  className={`text-[11px] tabular-nums font-medium ${
+                    isActive ? 'text-[#0F766E]' : 'text-slate-500'
+                  }`}
+                >
+                  {navItem.badge}
+                </span>
               ) : null}
             </button>
           );
@@ -848,15 +870,15 @@ export function CustomerPortalView(props: {
 
       {/* Recent Conversation History in Sidebar (Today / Yesterday / Older) */}
       {!sidebarCollapsed || isMobile ? (
-        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-4 border-t border-white/[0.06] mt-3">
+        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-4 border-t border-slate-200 mt-3">
           <div className="relative flex items-center">
-            <Search className="w-3.5 h-3.5 text-[#737A87] absolute right-2.5 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 pointer-events-none" />
             <input
               type="search"
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
               placeholder="جستجو در گفتگوها..."
-              className="w-full rounded-lg border border-white/[0.08] bg-[#090A0D] pr-8 pl-2.5 py-1.5 text-[11px] text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 pr-8 pl-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-[#0F766E] focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -867,7 +889,7 @@ export function CustomerPortalView(props: {
           ].map((group) =>
             group.items.length > 0 ? (
               <div key={group.label} className="space-y-1">
-                <div className="px-2 text-[10px] font-medium text-[#737A87]">
+                <div className="px-2 text-[10px] font-semibold text-slate-400">
                   {group.label}
                 </div>
                 <ul className="space-y-0.5">
@@ -884,14 +906,14 @@ export function CustomerPortalView(props: {
                           }}
                           className={`w-full text-right px-2.5 py-2 rounded-lg text-xs transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                             isSelected
-                              ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
-                              : 'text-[#A2A7B2] hover:bg-[#171A20]/60 hover:text-[#F5F6F8]'
+                              ? 'bg-teal-50 text-[#0F766E] border border-teal-200 font-medium'
+                              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                           }`}
                         >
                           <span className="truncate">{c.subject}</span>
                           {c.status === 'needs_human' ? (
                             <span
-                              className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                              className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
                               title="در انتظار کارشناس"
                             />
                           ) : null}
@@ -909,7 +931,7 @@ export function CustomerPortalView(props: {
       )}
 
       {/* Bottom Account & Sign-Out Controls */}
-      <div className="p-3 border-t border-white/[0.08] space-y-1.5 shrink-0">
+      <div className="p-3 border-t border-slate-200 space-y-1.5 shrink-0 bg-slate-50/70">
         <button
           type="button"
           data-testid="portal-nav-profile"
@@ -919,20 +941,20 @@ export function CustomerPortalView(props: {
           }}
           className={`w-full flex items-center justify-between gap-2 p-2 rounded-xl transition-colors cursor-pointer ${
             subRoute === 'profile'
-              ? 'bg-[#1D2128] text-[#F5F6F8]'
-              : 'hover:bg-[#171A20] text-[#A2A7B2]'
+              ? 'bg-teal-50 text-[#0F766E] border border-teal-200'
+              : 'hover:bg-slate-100 text-slate-700'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-full bg-[#1D2128] border border-white/[0.10] flex items-center justify-center text-xs font-semibold text-[#F5F6F8] shrink-0">
-              <User className="w-3.5 h-3.5 text-[#60A5FA]" />
+            <div className="w-8 h-8 rounded-full bg-teal-50 border border-teal-200 flex items-center justify-center text-xs font-semibold text-[#0F766E] shrink-0">
+              <User className="w-3.5 h-3.5" />
             </div>
             {!sidebarCollapsed || isMobile ? (
               <div className="min-w-0 text-right">
-                <div className="text-xs font-semibold text-[#F5F6F8] truncate">
+                <div className="text-xs font-semibold text-slate-900 truncate">
                   {overview?.account.fullName || customerSession?.fullName || 'مشتری درگاه آنلاین'}
                 </div>
-                <div className="text-[10px] text-[#737A87] truncate">
+                <div className="text-[10px] text-slate-500 truncate">
                   پروفایل و تنظیمات حساب
                 </div>
               </div>
@@ -945,7 +967,7 @@ export function CustomerPortalView(props: {
             type="button"
             data-testid="portal-signout-btn"
             onClick={onSignOutCustomer}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] text-[#737A87] hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>خروج از حساب کاربری</span>
@@ -958,12 +980,12 @@ export function CustomerPortalView(props: {
   return (
     <div
       data-testid="customer-portal-application"
-      className="min-h-screen bg-[#090A0D] text-[#F5F6F8] flex"
+      className="rmx-customer-portal min-h-screen bg-[#F8FAFC] text-[#0F172A] flex"
     >
       {/* Desktop Right-Hand RTL Sidebar */}
       <aside
         aria-label="منوی دستیار هوشمند مشتری"
-        className={`hidden lg:flex flex-col border-l border-white/[0.08] shrink-0 transition-all duration-200 sticky top-0 h-screen z-30 ${
+        className={`hidden lg:flex flex-col border-l border-slate-200 bg-white shrink-0 transition-all duration-200 sticky top-0 h-screen z-30 ${
           sidebarCollapsed ? 'w-[68px]' : 'w-72'
         }`}
       >
@@ -975,60 +997,66 @@ export function CustomerPortalView(props: {
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
             onClick={() => setMobileDrawerOpen(false)}
-            className="fixed inset-0 bg-black/70 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-slate-900/45 backdrop-blur-[2px]"
           />
-          <aside className="relative z-10 w-72 h-full border-l border-white/[0.09] shadow-2xl">
+          <aside className="relative z-10 w-72 h-full border-l border-slate-200 bg-white shadow-2xl">
             {renderSidebarContent(true)}
           </aside>
         </div>
       ) : null}
 
       {/* Primary Workspace */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-        {/* Top Minimal Conversation Bar (NO operator/customer mode switcher!) */}
-        <header className="h-14 rmx-glass-header sticky top-0 z-20 px-4 sm:px-6 flex items-center justify-between gap-3">
+      <div className="flex-1 flex flex-col min-w-0 min-h-screen pb-20 lg:pb-0">
+        {/* Top Minimal Warm Light Header (NO operator/customer mode switcher!) */}
+        <header className="h-14 bg-white/90 backdrop-blur-md border-b border-slate-200 sticky top-0 z-20 px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               aria-label="باز کردن منوی موبایل"
-              className="lg:hidden p-1.5 rounded-lg border border-white/[0.10] bg-[#171A20] text-[#F5F6F8] cursor-pointer"
+              className="lg:hidden p-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>
 
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-semibold text-[#F5F6F8] truncate">
-                {subRoute === 'chat'
-                  ? activeConversation
-                    ? activeConversation.subject
-                    : `دستیار هوشمند ${tenantBrandName}`
-                  : subRoute === 'voice'
-                    ? 'مکالمه صوتی زنده با دستیار هوشمند'
-                    : subRoute === 'conversations'
-                      ? 'تاریخچه گفتگوهای من'
-                      : subRoute === 'tickets'
-                        ? 'مرکز درخواست‌های پشتیبانی'
-                        : 'پروفایل و تنظیمات حساب'}
+              <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                {subRoute === 'home'
+                  ? `پرتال مشتریان ${tenantBrandName}`
+                  : subRoute === 'chat'
+                    ? activeConversation
+                      ? activeConversation.subject
+                      : `دستیار هوشمند ${tenantBrandName}`
+                    : subRoute === 'voice'
+                      ? 'مکالمه صوتی زنده با دستیار هوشمند'
+                      : subRoute === 'conversations'
+                        ? 'تاریخچه گفتگوهای من'
+                        : subRoute === 'tickets'
+                          ? 'مرکز درخواست‌های پشتیبانی'
+                          : subRoute === 'notifications'
+                            ? 'اعلان‌ها و بروزرسانی‌ها'
+                            : 'پروفایل و تنظیمات حساب'}
               </span>
               {subRoute === 'chat' && handoffStatusLabel ? (
-                <StatusDotText
-                  label={handoffStatusLabel.label}
-                  tone={handoffStatusLabel.tone}
-                />
+                <span className="hidden sm:inline-flex shrink-0 whitespace-nowrap">
+                  <StatusDotText
+                    label={handoffStatusLabel.label}
+                    tone={handoffStatusLabel.tone}
+                  />
+                </span>
               ) : null}
             </div>
           </div>
 
-          {/* Right Header Controls: Voice Trigger, Human Specialist Request, Notifications */}
+          {/* Left Header Controls (RTL): Voice Trigger, Human Specialist Request, Notifications */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               data-testid="portal-header-voice-btn"
               onClick={() => onNavigate(`/portal/${effectiveSlug}/voice`)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-medium text-emerald-300 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-xs font-semibold text-[#0F766E] transition-colors cursor-pointer"
             >
-              <Mic className="w-3.5 h-3.5 text-emerald-400" />
+              <Mic className="w-3.5 h-3.5 text-[#0F766E]" />
               <span className="hidden sm:inline">مکالمه زنده با دستیار هوشمند</span>
             </button>
 
@@ -1038,10 +1066,10 @@ export function CustomerPortalView(props: {
                 data-testid="portal-request-handoff-btn"
                 disabled={busy || activeConversation.status === 'needs_human'}
                 onClick={() => void handleRequestHandoff()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer disabled:opacity-55"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 transition-colors cursor-pointer disabled:opacity-55"
               >
-                <Headphones className="w-3.5 h-3.5 text-[#60A5FA]" />
-                <span>
+                <Headphones className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span className="hidden sm:inline">
                   {activeConversation.status === 'needs_human'
                     ? 'در انتظار کارشناس'
                     : 'درخواست ارتباط با کارشناس'}
@@ -1055,20 +1083,20 @@ export function CustomerPortalView(props: {
                 type="button"
                 aria-label="اعلان‌های مشتری"
                 onClick={() => setNotificationsOpen((v) => !v)}
-                className="relative p-2 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
+                className="relative p-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 hover:text-slate-900 cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 {unreadCount > 0 ? (
-                  <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-[#2563EB] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-[#0F766E] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {unreadCount}
                   </span>
                 ) : null}
               </button>
 
               {notificationsOpen ? (
-                <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:left-0 sm:top-auto sm:mt-2 sm:w-80 bg-[#171A20] border border-white/[0.12] rounded-2xl shadow-2xl z-40 overflow-hidden text-xs">
-                  <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between bg-[#101216]">
-                    <span className="font-semibold text-[#F5F6F8]">اعلان‌های شما</span>
+                <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:left-0 sm:top-auto sm:mt-2 sm:w-80 bg-white border border-slate-200 rounded-2xl shadow-xl z-40 overflow-hidden text-xs">
+                  <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                    <span className="font-bold text-slate-900">اعلان‌های شما</span>
                     <div className="flex items-center gap-2">
                       {unreadCount > 0 ? (
                         <button
@@ -1077,33 +1105,44 @@ export function CustomerPortalView(props: {
                             await markV1CustomerPortalNotificationRead('all', callerOptions());
                             await refreshPortalData();
                           }}
-                          className="text-[11px] text-[#60A5FA] hover:underline cursor-pointer"
+                          className="text-[11px] font-medium text-[#0F766E] hover:underline cursor-pointer"
                         >
                           خواندن همه
                         </button>
                       ) : null}
                       <button
                         type="button"
+                        onClick={() => {
+                          setNotificationsOpen(false);
+                          onNavigate(`/portal/${effectiveSlug}/notifications`);
+                        }}
+                        className="text-[11px] text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        مشاهده همه
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="بستن اعلان‌ها"
                         onClick={() => setNotificationsOpen(false)}
-                        className="text-[#737A87] hover:text-[#F5F6F8]"
+                        className="text-slate-400 hover:text-slate-800 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                  <ul className="divide-y divide-white/[0.08] max-h-72 overflow-y-auto">
+                  <ul className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
                     {notifications.length === 0 ? (
-                      <li className="p-5 text-center text-[#737A87]">اعلانی وجود ندارد.</li>
+                      <li className="p-5 text-center text-slate-500">اعلانی وجود ندارد.</li>
                     ) : (
                       notifications.map((n) => (
                         <li
                           key={n.id}
                           className={`p-3.5 space-y-1 ${
-                            n.isRead ? '' : 'bg-[#2563EB]/10'
+                            n.isRead ? 'bg-white' : 'bg-teal-50/50'
                           }`}
                         >
-                          <div className="font-semibold text-[#F5F6F8]">{n.title}</div>
-                          <p className="text-[#A2A7B2] leading-relaxed">{n.body}</p>
+                          <div className="font-semibold text-slate-900">{n.title}</div>
+                          <p className="text-slate-600 leading-relaxed">{n.body}</p>
                         </li>
                       ))
                     )}
@@ -1119,9 +1158,9 @@ export function CustomerPortalView(props: {
             data-testid="portal-verify-email-banner"
             className="max-w-4xl w-full mx-auto px-4 sm:px-6 pt-4"
           >
-            <div className="rounded-xl border border-amber-500/35 bg-amber-500/12 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-amber-200">
-                <MailCheck className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-amber-900">
+                <MailCheck className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>
                   نشانی ایمیل شما ({firebaseUserEmail}) هنوز تایید نشده است. برای امنیت کامل حساب، لطفاً ایمیل خود را تایید کنید.
                 </span>
@@ -1131,7 +1170,7 @@ export function CustomerPortalView(props: {
                   type="button"
                   disabled={sendingVerification}
                   onClick={() => void handleResendVerificationEmail()}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#090A0D] font-semibold cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
                 >
                   {sendingVerification ? 'در حال ارسال...' : 'ارسال مجدد ایمیل تایید'}
                 </button>
@@ -1139,7 +1178,7 @@ export function CustomerPortalView(props: {
                   type="button"
                   aria-label="بستن اعلان تایید ایمیل"
                   onClick={() => setVerifyBannerDismissed(true)}
-                  className="p-1 text-amber-200/70 hover:text-amber-100 cursor-pointer"
+                  className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1158,6 +1197,38 @@ export function CustomerPortalView(props: {
           </div>
         ) : null}
 
+        {/* ROUTE 0: CUSTOMER HOME OVERVIEW (/portal/:tenantSlug/home) */}
+        {subRoute === 'home' ? (
+          <CustomerHomePanel
+            customerName={
+              overview?.account.fullName || customerSession?.fullName || 'مشتری گرامی'
+            }
+            tenantBrandName={tenantBrandName}
+            tenantWorkingHours={tenantWorkingHours}
+            tenantSupportPhone={tenantSupportPhone}
+            conversations={conversations}
+            tickets={tickets}
+            notifications={notifications}
+            onStartNewChat={() => {
+              setSelectedConvId(null);
+              setComposerText('');
+              onNavigate(`/portal/${effectiveSlug}/chat`);
+            }}
+            onOpenVoice={() => onNavigate(`/portal/${effectiveSlug}/voice`)}
+            onOpenNewTicket={() => {
+              setTicketTitle('');
+              setTicketDescription('');
+              setTicketModalOpen(true);
+            }}
+            onOpenConversation={(convId) => {
+              setSelectedConvId(convId);
+              onNavigate(`/portal/${effectiveSlug}/chat`);
+            }}
+            onOpenTickets={() => onNavigate(`/portal/${effectiveSlug}/tickets`)}
+            onOpenNotifications={() => onNavigate(`/portal/${effectiveSlug}/notifications`)}
+          />
+        ) : null}
+
         {/* ROUTE 1: PRIMARY CONVERSATION-FIRST AI WORKSPACE (/portal/:tenantSlug/chat) */}
         {subRoute === 'chat' ? (
           <div
@@ -1165,16 +1236,16 @@ export function CustomerPortalView(props: {
             className="flex-1 flex flex-col justify-between max-w-4xl w-full mx-auto px-4 sm:px-6 py-6"
           >
             {!activeConversation ? (
-              /* Empty / New Chat Greeting & Grounded Prompts (xAI / Grok Style) */
-              <div className="flex-1 flex flex-col items-center justify-center py-8 space-y-8">
+              /* Empty / New Chat Greeting & Grounded Prompts */
+              <div className="flex-1 flex flex-col items-center justify-center py-6 space-y-8">
                 <div className="text-center space-y-3 max-w-xl">
-                  <div className="w-12 h-12 rounded-2xl bg-[#171A20] border border-white/[0.10] flex items-center justify-center mx-auto text-[#3B82F6] shadow-md">
+                  <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center mx-auto text-[#0F766E] shadow-xs">
                     <Sparkles className="w-6 h-6" />
                   </div>
-                  <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F5F6F8]">
-                    سلام! چطور میتونم کمکتون کنم؟
+                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+                    سلام! چطور می‌تونم کمکتون کنم؟
                   </h1>
-                  <p className="text-xs sm:text-sm text-[#A2A7B2] leading-relaxed">
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                     دستیار هوشمند {tenantBrandName} آماده پاسخگویی مستند به پایگاه دانش رسمی این مجموعه است.
                     {tenantWorkingHours ? ` (${tenantWorkingHours})` : ''}
                   </p>
@@ -1190,15 +1261,15 @@ export function CustomerPortalView(props: {
                       onClick={() => {
                         setComposerText(item.promptFa);
                       }}
-                      className="text-right p-4 rounded-2xl bg-[#101216] hover:bg-[#171A20] border border-white/[0.08] hover:border-white/[0.16] transition-all cursor-pointer space-y-1.5"
+                      className="text-right p-4 rounded-2xl bg-white hover:bg-teal-50/40 border border-slate-200 hover:border-teal-300 transition-all cursor-pointer space-y-1.5 shadow-xs"
                     >
-                      <div className="text-[11px] font-medium text-[#60A5FA]">
+                      <div className="text-[11px] font-semibold text-[#0F766E]">
                         {item.categoryFa}
                       </div>
-                      <div className="text-xs sm:text-sm font-semibold text-[#F5F6F8]">
+                      <div className="text-xs sm:text-sm font-bold text-slate-900">
                         {item.titleFa}
                       </div>
-                      <p className="text-xs text-[#737A87] line-clamp-2 leading-relaxed">
+                      <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
                         {item.promptFa}
                       </p>
                     </button>
@@ -1207,13 +1278,13 @@ export function CustomerPortalView(props: {
 
                 {/* Recent Active Conversations Quick Resume */}
                 {conversations.length > 0 ? (
-                  <div className="w-full max-w-3xl space-y-2">
-                    <div className="flex items-center justify-between text-xs text-[#737A87] px-1">
-                      <span>ادامه گفتگوهای اخیر شما</span>
+                  <div className="w-full max-w-3xl space-y-2.5">
+                    <div className="flex items-center justify-between text-xs text-slate-500 px-1">
+                      <span className="font-medium">ادامه گفتگوهای اخیر شما</span>
                       <button
                         type="button"
                         onClick={() => onNavigate(`/portal/${effectiveSlug}/conversations`)}
-                        className="text-[#60A5FA] hover:underline cursor-pointer"
+                        className="text-[#0F766E] font-medium hover:underline cursor-pointer"
                       >
                         مشاهده تمام گفتگوها
                       </button>
@@ -1225,13 +1296,13 @@ export function CustomerPortalView(props: {
                           type="button"
                           data-testid={`portal-resume-conv-${c.id}`}
                           onClick={() => setSelectedConvId(c.id)}
-                          className="p-3.5 rounded-xl bg-[#171A20]/80 hover:bg-[#1D2128] border border-white/[0.08] text-right flex items-center justify-between gap-3 cursor-pointer"
+                          className="p-3.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-right flex items-center justify-between gap-3 cursor-pointer shadow-xs"
                         >
                           <div className="min-w-0 space-y-0.5">
-                            <div className="text-xs font-semibold text-[#F5F6F8] truncate">
+                            <div className="text-xs font-bold text-slate-900 truncate">
                               {c.subject}
                             </div>
-                            <div className="text-[11px] text-[#737A87] truncate">
+                            <div className="text-[11px] text-slate-500 truncate">
                               {c.lastMessagePreview}
                             </div>
                           </div>
@@ -1254,17 +1325,17 @@ export function CustomerPortalView(props: {
                 className="flex-1 overflow-y-auto space-y-5 py-2"
               >
                 {/* Conversation Context & Escalation Bar */}
-                <div className="rounded-2xl bg-[#101216] border border-white/[0.08] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <code dir="ltr" className="font-mono text-[11px] text-[#737A87]">
+                      <code dir="ltr" className="font-mono text-[11px] text-slate-500">
                         {activeConversation.code}
                       </code>
-                      <span className="font-semibold text-[#F5F6F8]">
+                      <span className="font-bold text-slate-900">
                         {activeConversation.subject}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[#737A87]">
+                    <p className="text-[11px] text-slate-500">
                       پاسخ‌ها مستند به پایگاه دانش رسمی {tenantBrandName} هستند.
                     </p>
                   </div>
@@ -1274,7 +1345,7 @@ export function CustomerPortalView(props: {
                       type="button"
                       data-testid="portal-download-transcript-btn"
                       onClick={() => handleDownloadTranscript(activeConversation)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-[#A2A7B2] hover:text-[#F5F6F8] font-medium cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>دانلود متن گفتگو</span>
@@ -1282,7 +1353,7 @@ export function CustomerPortalView(props: {
                     <button
                       type="button"
                       onClick={handleOpenContextualTicketModal}
-                      className="px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-[#A2A7B2] hover:text-[#F5F6F8] font-medium cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer"
                     >
                       ثبت درخواست پشتیبانی از این گفتگو
                     </button>
@@ -1290,7 +1361,7 @@ export function CustomerPortalView(props: {
                       type="button"
                       disabled={busy || activeConversation.status === 'needs_human'}
                       onClick={() => void handleRequestHandoff()}
-                      className="px-3 py-1.5 rounded-xl bg-[#2563EB]/15 hover:bg-[#2563EB]/25 border border-[#3B82F6]/30 text-[#60A5FA] font-medium cursor-pointer disabled:opacity-50"
+                      className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] font-semibold cursor-pointer disabled:opacity-50"
                     >
                       {activeConversation.status === 'needs_human'
                         ? 'در انتظار کارشناس'
@@ -1311,15 +1382,19 @@ export function CustomerPortalView(props: {
                       return (
                         <article
                           key={msg.id}
-                          className={`rounded-2xl p-4 sm:p-5 space-y-2.5 text-xs sm:text-sm ${
+                          className={`rounded-2xl p-4 sm:p-5 space-y-2.5 text-xs sm:text-sm shadow-xs ${
                             isCustomer
-                              ? 'bg-[#2563EB] text-white mr-6 sm:mr-14'
+                              ? 'bg-[#0F766E] text-white mr-6 sm:mr-14'
                               : isAi
-                                ? 'bg-[#171A20] border border-white/[0.09] text-[#F5F6F8] ml-6 sm:ml-14'
-                                : 'bg-emerald-500/12 border border-emerald-500/30 text-[#F5F6F8] ml-6 sm:ml-14'
+                                ? 'bg-white border border-slate-200 text-slate-900 ml-6 sm:ml-14'
+                                : 'bg-emerald-50 border border-emerald-200 text-slate-900 ml-6 sm:ml-14'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-[11px] opacity-80 tabular-nums">
+                          <div
+                            className={`flex items-center justify-between text-[11px] tabular-nums ${
+                              isCustomer ? 'text-teal-100' : 'text-slate-500'
+                            }`}
+                          >
                             <span className="font-semibold">
                               {isCustomer
                                 ? 'شما'
@@ -1338,7 +1413,7 @@ export function CustomerPortalView(props: {
                           <p className="leading-relaxed whitespace-pre-line">{msg.body}</p>
 
                           {msg.citations && msg.citations.length > 0 ? (
-                            <div className="pt-2 border-t border-white/[0.08]">
+                            <div className="pt-2 border-t border-slate-200">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1347,7 +1422,7 @@ export function CustomerPortalView(props: {
                                     [msg.id]: !prev[msg.id],
                                   }))
                                 }
-                                className="inline-flex items-center gap-1.5 text-[11px] text-[#60A5FA] hover:underline cursor-pointer"
+                                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
                               >
                                 <BookOpen className="w-3.5 h-3.5" />
                                 <span>
@@ -1361,13 +1436,13 @@ export function CustomerPortalView(props: {
                               </button>
 
                               {isExpanded ? (
-                                <div className="mt-2 space-y-1.5 rounded-xl bg-[#101216] border border-white/[0.07] p-3 text-[11px] text-[#A2A7B2]">
+                                <div className="mt-2 space-y-1.5 rounded-xl bg-slate-50 border border-slate-200 p-3 text-[11px] text-slate-600">
                                   {msg.citations.map((cit, i) => (
                                     <div key={`${cit.sourceCode}-${i}`} className="space-y-0.5">
-                                      <div className="font-semibold text-[#F5F6F8]">
+                                      <div className="font-semibold text-slate-900">
                                         {cit.sourceTitle} ({cit.sourceCode})
                                       </div>
-                                      <p className="text-[#737A87]">{cit.excerpt}</p>
+                                      <p className="text-slate-600">{cit.excerpt}</p>
                                     </div>
                                   ))}
                                 </div>
@@ -1381,20 +1456,20 @@ export function CustomerPortalView(props: {
               </div>
             )}
 
-            {/* Bottom Prominent Conversational Composer (Section 5.3) */}
-            <div className="pt-4 sticky bottom-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D] to-transparent">
+            {/* Bottom Prominent Conversational Composer */}
+            <div className="pt-4 sticky bottom-16 lg:bottom-0 bg-gradient-to-t from-[#F8FAFC] via-[#F8FAFC] to-transparent">
               <form
                 onSubmit={(e) => void handleSendFromComposer(e)}
-                className="rounded-2xl bg-[#171A20] border border-white/[0.11] focus-within:border-[#3B82F6] p-3 shadow-2xl space-y-2.5 transition-colors"
+                className="rounded-2xl bg-white border border-slate-300 focus-within:border-[#0F766E] focus-within:ring-2 focus-within:ring-teal-500/15 p-3 shadow-md space-y-2.5 transition-all"
               >
                 {attachedFileName ? (
-                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#101216] border border-white/[0.08] text-[11px] text-[#A2A7B2]">
-                    <Paperclip className="w-3 h-3 text-[#60A5FA]" />
+                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-700">
+                    <Paperclip className="w-3 h-3 text-[#0F766E]" />
                     <span>{attachedFileName}</span>
                     <button
                       type="button"
                       onClick={() => setAttachedFileName(null)}
-                      className="text-[#737A87] hover:text-[#F5F6F8]"
+                      className="text-slate-400 hover:text-slate-800"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -1409,10 +1484,10 @@ export function CustomerPortalView(props: {
                   onChange={(e) => setComposerText(e.target.value)}
                   onKeyDown={handleComposerKeyDown}
                   placeholder="پرسش خود را بنویسید... (ارسال با Enter، خط جدید با Shift+Enter)"
-                  className="w-full bg-transparent border-0 text-xs sm:text-sm text-[#F5F6F8] placeholder:text-[#737A87] resize-none focus:outline-none leading-relaxed px-1"
+                  className="w-full bg-transparent border-0 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 resize-none focus:outline-none leading-relaxed px-1"
                 />
 
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -1422,7 +1497,7 @@ export function CustomerPortalView(props: {
                         )
                       }
                       title="پیوست مدرک یا تصویر"
-                      className="p-2 rounded-xl text-[#A2A7B2] hover:text-[#F5F6F8] hover:bg-[#1D2128] transition-colors cursor-pointer"
+                      className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
                     >
                       <Paperclip className="w-4 h-4" />
                     </button>
@@ -1432,9 +1507,9 @@ export function CustomerPortalView(props: {
                       data-testid="portal-composer-voice-btn"
                       onClick={() => void handleOpenVoiceAssistant()}
                       title="شروع مکالمه صوتی"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs text-[#A2A7B2] hover:text-[#F5F6F8] hover:bg-[#1D2128] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:text-[#0F766E] hover:bg-teal-50 transition-colors cursor-pointer"
                     >
-                      <Mic className="w-4 h-4 text-emerald-400" />
+                      <Mic className="w-4 h-4 text-[#0F766E]" />
                       <span className="hidden sm:inline">مکالمه صوتی</span>
                     </button>
 
@@ -1443,9 +1518,9 @@ export function CustomerPortalView(props: {
                         type="button"
                         onClick={() => void handleRequestHandoff()}
                         disabled={busy || activeConversation.status === 'needs_human'}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs text-[#A2A7B2] hover:text-[#F5F6F8] hover:bg-[#1D2128] transition-colors cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        <Headphones className="w-3.5 h-3.5 text-[#60A5FA]" />
+                        <Headphones className="w-3.5 h-3.5 text-[#0F766E]" />
                         <span className="hidden md:inline">درخواست ارتباط با کارشناس</span>
                       </button>
                     ) : null}
@@ -1455,7 +1530,7 @@ export function CustomerPortalView(props: {
                     type="submit"
                     data-testid="portal-composer-send-btn"
                     disabled={busy || !composerText.trim()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45"
                   >
                     <span>{busy ? 'در حال پردازش...' : 'ارسال پیام'}</span>
                     <Send className="w-3.5 h-3.5" />
@@ -1504,22 +1579,22 @@ export function CustomerPortalView(props: {
             data-testid="portal-conversations-section"
             className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6"
           >
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-white/[0.08]">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
               <div>
-                <h1 className="text-xl font-semibold text-[#F5F6F8]">گفتگوهای من</h1>
-                <p className="text-xs text-[#A2A7B2] mt-0.5">
+                <h1 className="text-xl font-bold text-slate-900">گفتگوهای من</h1>
+                <p className="text-xs text-slate-600 mt-0.5">
                   آرشیو کامل گفتگوهای شما با دستیار هوشمند و کارشناسان فروش
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <div className="relative flex items-center">
-                  <Search className="w-3.5 h-3.5 text-[#737A87] absolute right-3 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 pointer-events-none" />
                   <input
                     type="search"
                     value={historySearch}
                     onChange={(e) => setHistorySearch(e.target.value)}
                     placeholder="جستجو در موضوع یا متن..."
-                    className="rounded-xl border border-white/[0.10] bg-[#171A20] pr-8 pl-3 py-2 text-xs text-[#F5F6F8]"
+                    className="rounded-xl border border-slate-200 bg-white pr-8 pl-3 py-2 text-xs text-slate-900 placeholder:text-slate-400"
                   />
                 </div>
                 <button
@@ -1528,7 +1603,7 @@ export function CustomerPortalView(props: {
                     setSelectedConvId(null);
                     onNavigate(`/portal/${effectiveSlug}/chat`);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>گفتگوی جدید</span>
@@ -1543,18 +1618,18 @@ export function CustomerPortalView(props: {
             ].map((section) =>
               section.list.length > 0 ? (
                 <div key={section.title} className="space-y-2.5">
-                  <h2 className="text-xs font-semibold text-[#737A87] px-1">
+                  <h2 className="text-xs font-semibold text-slate-500 px-1">
                     {section.title}
                   </h2>
                   <div className="grid grid-cols-1 gap-3">
                     {section.list.map((conv) => (
                       <div
                         key={conv.id}
-                        className="rounded-2xl bg-[#171A20] border border-white/[0.09] p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                        className="rounded-2xl bg-white border border-slate-200 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-xs"
                       >
                         <div className="space-y-1.5 min-w-0">
                           <div className="flex items-center gap-2.5 text-xs">
-                            <code dir="ltr" className="font-mono text-[#737A87]">
+                            <code dir="ltr" className="font-mono text-slate-500">
                               {conv.code}
                             </code>
                             <StatusDotText
@@ -1574,10 +1649,10 @@ export function CustomerPortalView(props: {
                               }
                             />
                           </div>
-                          <h3 className="text-sm font-semibold text-[#F5F6F8]">
+                          <h3 className="text-sm font-bold text-slate-900">
                             {conv.subject}
                           </h3>
-                          <p className="text-xs text-[#A2A7B2] line-clamp-2">
+                          <p className="text-xs text-slate-600 line-clamp-2">
                             {conv.lastMessagePreview}
                           </p>
                         </div>
@@ -1589,7 +1664,7 @@ export function CustomerPortalView(props: {
                               setSelectedConvId(conv.id);
                               onNavigate(`/portal/${effectiveSlug}/chat`);
                             }}
-                            className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium cursor-pointer"
+                            className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
                           >
                             مشاهده و ادامه گفتگو
                           </button>
@@ -1597,7 +1672,7 @@ export function CustomerPortalView(props: {
                             <button
                               type="button"
                               onClick={() => void handleRequestHandoff(conv.id)}
-                              className="px-3 py-2 rounded-xl bg-[#1D2128] hover:bg-[#262B35] border border-white/[0.09] text-xs text-[#F5F6F8] cursor-pointer"
+                              className="px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700 cursor-pointer"
                             >
                               ارجاع به کارشناس
                             </button>
@@ -1618,12 +1693,12 @@ export function CustomerPortalView(props: {
             data-testid="portal-tickets-section"
             className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6"
           >
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-white/[0.08]">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
               <div>
-                <h1 className="text-xl font-semibold text-[#F5F6F8]">
+                <h1 className="text-xl font-bold text-slate-900">
                   درخواست‌های پشتیبانی من
                 </h1>
-                <p className="text-xs text-[#A2A7B2] mt-0.5">
+                <p className="text-xs text-slate-600 mt-0.5">
                   پیگیری پرونده‌های فروش، پیش‌فاکتورها و درخواست‌های خدمات پس از فروش
                 </p>
               </div>
@@ -1635,7 +1710,7 @@ export function CustomerPortalView(props: {
                   setTicketDescription('');
                   setTicketModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer shrink-0 shadow-xs"
               >
                 <Plus className="w-4 h-4" />
                 <span>ثبت درخواست پشتیبانی جدید</span>
@@ -1644,16 +1719,16 @@ export function CustomerPortalView(props: {
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               {/* Ticket List */}
-              <div className="lg:col-span-5 bg-[#171A20] border border-white/[0.09] rounded-2xl overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-white/[0.08] text-xs font-semibold text-[#F5F6F8]">
+              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+                <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 text-xs font-bold text-slate-900">
                   فهرست درخواست‌ها ({tickets.length})
                 </div>
                 {tickets.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-[#737A87]">
+                  <div className="p-8 text-center text-xs text-slate-500">
                     هنوز درخواست پشتیبانی ثبت نشده است.
                   </div>
                 ) : (
-                  <ul className="divide-y divide-white/[0.08] text-xs">
+                  <ul className="divide-y divide-slate-100 text-xs">
                     {tickets.map((t) => {
                       const isSelected = activeTicket?.id === t.id;
                       return (
@@ -1662,11 +1737,11 @@ export function CustomerPortalView(props: {
                             type="button"
                             onClick={() => setSelectedTicketId(t.id)}
                             className={`w-full text-right p-4 transition-colors cursor-pointer space-y-1.5 ${
-                              isSelected ? 'bg-[#1D2128]' : 'hover:bg-[#1D2128]/50'
+                              isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
                             }`}
                           >
                             <div className="flex items-center justify-between">
-                              <code dir="ltr" className="font-mono text-[11px] text-[#737A87]">
+                              <code dir="ltr" className="font-mono text-[11px] text-slate-500">
                                 {t.ticketCode}
                               </code>
                               <StatusDotText
@@ -1676,8 +1751,8 @@ export function CustomerPortalView(props: {
                                 tone={t.status === 'resolved' ? 'success' : 'brand'}
                               />
                             </div>
-                            <div className="font-semibold text-[#F5F6F8]">{t.title}</div>
-                            <p className="text-[#A2A7B2] line-clamp-1">{t.description}</p>
+                            <div className="font-bold text-slate-900">{t.title}</div>
+                            <p className="text-slate-600 line-clamp-1">{t.description}</p>
                           </button>
                         </li>
                       );
@@ -1687,21 +1762,21 @@ export function CustomerPortalView(props: {
               </div>
 
               {/* Ticket Detail & Reply */}
-              <div className="lg:col-span-7 bg-[#171A20] border border-white/[0.09] rounded-2xl p-6 space-y-5">
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-xs">
                 {activeTicket ? (
                   <>
-                    <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-white/[0.08]">
+                    <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 text-xs">
-                          <code dir="ltr" className="font-mono text-[#60A5FA]">
+                          <code dir="ltr" className="font-mono font-semibold text-[#0F766E]">
                             {activeTicket.ticketCode}
                           </code>
-                          <span className="text-[#737A87]">·</span>
-                          <span className="text-[#A2A7B2]">
+                          <span className="text-slate-300">·</span>
+                          <span className="text-slate-600">
                             مسئول پیگیری: {activeTicket.assigneeName || 'واحد فروش و پشتیبانی'}
                           </span>
                         </div>
-                        <h2 className="text-base font-semibold text-[#F5F6F8]">
+                        <h2 className="text-base font-bold text-slate-900">
                           {activeTicket.title}
                         </h2>
                       </div>
@@ -1715,13 +1790,13 @@ export function CustomerPortalView(props: {
                       />
                     </div>
 
-                    <div className="rounded-xl bg-[#101216] border border-white/[0.07] p-4 text-xs text-[#F5F6F8] leading-relaxed whitespace-pre-line">
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-800 leading-relaxed whitespace-pre-line">
                       {activeTicket.description}
                     </div>
 
                     {/* Ticket History */}
                     <div className="space-y-2.5">
-                      <h3 className="text-xs font-semibold text-[#A2A7B2]">
+                      <h3 className="text-xs font-bold text-slate-700">
                         تاریخچه پاسخ‌ها و اقدامات
                       </h3>
                       <ul className="space-y-2 text-xs">
@@ -1730,10 +1805,10 @@ export function CustomerPortalView(props: {
                           .map((u) => (
                             <li
                               key={u.id}
-                              className="rounded-xl bg-[#101216] border border-white/[0.07] p-3.5 space-y-1"
+                              className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1"
                             >
-                              <div className="flex items-center justify-between text-[11px] text-[#737A87]">
-                                <span className="font-semibold text-[#F5F6F8]">
+                              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                                <span className="font-semibold text-slate-900">
                                   {u.actorName}
                                 </span>
                                 <span className="inline-flex items-center gap-1">
@@ -1744,7 +1819,7 @@ export function CustomerPortalView(props: {
                                   })}
                                 </span>
                               </div>
-                              <p className="text-[#A2A7B2] leading-relaxed">
+                              <p className="text-slate-700 leading-relaxed">
                                 {u.commentBody || `تغییر وضعیت: ${u.eventType}`}
                               </p>
                             </li>
@@ -1759,13 +1834,13 @@ export function CustomerPortalView(props: {
                         value={ticketReplyText}
                         onChange={(e) => setTicketReplyText(e.target.value)}
                         placeholder="توضیحات تکمیلی یا پاسخ خود را برای کارشناس بنویسید..."
-                        className="w-full rounded-xl border border-white/[0.10] bg-[#101216] p-3.5 text-xs text-[#F5F6F8]"
+                        className="w-full rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-900"
                       />
                       <div className="flex justify-end">
                         <button
                           type="submit"
                           disabled={busy || !ticketReplyText.trim()}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span>ارسال پاسخ در پرونده</span>
@@ -1775,17 +1850,17 @@ export function CustomerPortalView(props: {
                   </>
                 ) : (
                   <div className="py-12 text-center space-y-3">
-                    <TicketCheck className="w-8 h-8 text-[#60A5FA] mx-auto" />
-                    <div className="text-sm font-semibold text-[#F5F6F8]">
+                    <TicketCheck className="w-8 h-8 text-[#0F766E] mx-auto" />
+                    <div className="text-sm font-bold text-slate-900">
                       هیچ درخواست پشتیبانی انتخاب نشده است
                     </div>
-                    <p className="text-xs text-[#A2A7B2] max-w-md mx-auto leading-relaxed">
+                    <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
                       برای استعلام پیش‌فاکتور رسمی، پیگیری تحویل خودرو یا خدمات گارانتی می‌توانید یک درخواست جدید ثبت کنید.
                     </p>
                     <button
                       type="button"
                       onClick={() => setTicketModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>ثبت درخواست پشتیبانی جدید</span>
@@ -1797,25 +1872,43 @@ export function CustomerPortalView(props: {
           </div>
         ) : null}
 
+        {/* ROUTE 3B: NOTIFICATIONS CENTER (/portal/:tenantSlug/notifications) */}
+        {subRoute === 'notifications' ? (
+          <CustomerNotificationsPanel
+            notifications={notifications}
+            onMarkRead={async (id) => {
+              await markV1CustomerPortalNotificationRead(id, callerOptions());
+              await refreshPortalData();
+            }}
+            onOpenReference={(notif) => {
+              if (notif.referenceType === 'ticket') {
+                onNavigate(`/portal/${effectiveSlug}/tickets`);
+              } else {
+                onNavigate(`/portal/${effectiveSlug}/conversations`);
+              }
+            }}
+          />
+        ) : null}
+
         {/* ROUTE 4: CUSTOMER PROFILE & PRIVACY (/portal/:tenantSlug/profile) */}
         {subRoute === 'profile' ? (
           <div
             data-testid="portal-profile-section"
             className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6"
           >
-            <div className="pb-4 border-b border-white/[0.08] flex items-center justify-between">
+            <div className="pb-4 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
-                <h1 className="text-xl font-semibold text-[#F5F6F8]">
+                <h1 className="text-xl font-bold text-slate-900">
                   پروفایل و حریم خصوصی مشتری
                 </h1>
-                <p className="text-xs text-[#A2A7B2] mt-0.5">
+                <p className="text-xs text-slate-600 mt-0.5">
                   مدیریت مشخصات تماس، اعلان‌ها و مجوزهای ذخیره‌سازی گفتگوهای هوشمند
                 </p>
               </div>
               <button
                 type="button"
                 onClick={onSignOutCustomer}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold cursor-pointer shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>خروج از حساب</span>
@@ -1824,13 +1917,13 @@ export function CustomerPortalView(props: {
 
             <form
               onSubmit={(e) => void handleSaveProfile(e)}
-              className="bg-[#171A20] border border-white/[0.09] rounded-2xl p-6 space-y-6 text-xs"
+              className="bg-white border border-slate-200 rounded-2xl p-6 space-y-6 text-xs shadow-xs"
             >
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label
                     htmlFor="portal-profile-name"
-                    className="block font-medium text-[#A2A7B2] mb-1.5"
+                    className="block font-semibold text-slate-700 mb-1.5"
                   >
                     نام و نام خانوادگی
                   </label>
@@ -1839,13 +1932,13 @@ export function CustomerPortalView(props: {
                     type="text"
                     value={profileFullName}
                     onChange={(e) => setProfileFullName(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3.5 py-2.5 text-[#F5F6F8]"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-slate-900"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="portal-profile-company"
-                    className="block font-medium text-[#A2A7B2] mb-1.5"
+                    className="block font-semibold text-slate-700 mb-1.5"
                   >
                     شرکت یا سازمان
                   </label>
@@ -1854,13 +1947,13 @@ export function CustomerPortalView(props: {
                     type="text"
                     value={profileCompany}
                     onChange={(e) => setProfileCompany(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3.5 py-2.5 text-[#F5F6F8]"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-slate-900"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="portal-profile-phone"
-                    className="block font-medium text-[#A2A7B2] mb-1.5"
+                    className="block font-semibold text-slate-700 mb-1.5"
                   >
                     شماره تماس
                   </label>
@@ -1870,13 +1963,13 @@ export function CustomerPortalView(props: {
                     dir="ltr"
                     value={profilePhone}
                     onChange={(e) => setProfilePhone(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3.5 py-2.5 text-[#F5F6F8]"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-slate-900"
                   />
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-white/[0.08] space-y-3">
-                <h2 className="text-sm font-semibold text-[#F5F6F8]">تنظیمات اطلاع‌رسانی</h2>
+              <div className="pt-4 border-t border-slate-200 space-y-3">
+                <h2 className="text-sm font-bold text-slate-900">تنظیمات اطلاع‌رسانی</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {[
                     {
@@ -1897,25 +1990,25 @@ export function CustomerPortalView(props: {
                   ].map((pref) => (
                     <label
                       key={pref.label}
-                      className="flex items-center gap-2.5 p-3 rounded-xl bg-[#101216] border border-white/[0.07] cursor-pointer"
+                      className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer"
                     >
                       <input
                         type="checkbox"
                         checked={pref.checked}
                         onChange={(e) => pref.onChange(e.target.checked)}
-                        className="rounded border-white/20"
+                        className="rounded border-slate-300 accent-[#0F766E]"
                       />
-                      <span className="text-[#F5F6F8]">{pref.label}</span>
+                      <span className="text-slate-800">{pref.label}</span>
                     </label>
                   ))}
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-white/[0.08] space-y-3">
-                <h2 className="text-sm font-semibold text-[#F5F6F8]">
+              <div className="pt-4 border-t border-slate-200 space-y-3">
+                <h2 className="text-sm font-bold text-slate-900">
                   حریم خصوصی و حافظه دستیار هوشمند
                 </h2>
-                  <div className="space-y-2">
+                <div className="space-y-2">
                   {[
                     {
                       label: 'ذخیره تاریخچه گفتگوهای متنی جهت شخصی‌سازی پاسخ‌های بعدی',
@@ -1940,15 +2033,15 @@ export function CustomerPortalView(props: {
                   ].map((item) => (
                     <label
                       key={item.label}
-                      className="flex items-center gap-2.5 p-3 rounded-xl bg-[#101216] border border-white/[0.07] cursor-pointer"
+                      className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer"
                     >
                       <input
                         type="checkbox"
                         checked={item.checked}
                         onChange={(e) => item.onChange(e.target.checked)}
-                        className="rounded border-white/20"
+                        className="rounded border-slate-300 accent-[#0F766E]"
                       />
-                      <span className="text-[#F5F6F8]">{item.label}</span>
+                      <span className="text-slate-800">{item.label}</span>
                     </label>
                   ))}
                 </div>
@@ -1959,7 +2052,7 @@ export function CustomerPortalView(props: {
                   type="submit"
                   disabled={busy}
                   data-testid="portal-save-profile-btn"
-                  className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer"
+                  className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold cursor-pointer"
                 >
                   ذخیره تغییرات پروفایل
                 </button>
@@ -1967,13 +2060,13 @@ export function CustomerPortalView(props: {
             </form>
 
             {/* Personal Data Export & Account Deletion (GDPR) */}
-            <div className="bg-[#171A20] border border-white/[0.09] rounded-2xl p-6 space-y-4 text-xs">
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 text-xs shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-semibold text-[#F5F6F8]">
+                  <h2 className="text-sm font-bold text-slate-900">
                     مالکیت داده‌ها، دریافت آرشیو و حذف حساب کاربری
                   </h2>
-                  <p className="text-[#A2A7B2] mt-0.5">
+                  <p className="text-slate-600 mt-0.5">
                     تماس با پشتیبانی {tenantBrandName}
                     {tenantSupportPhone ? `: ${tenantSupportPhone}` : ''}
                   </p>
@@ -1990,9 +2083,9 @@ export function CustomerPortalView(props: {
                   data-testid="portal-export-my-data-btn"
                   disabled={exportingData}
                   onClick={() => void handleExportPersonalData()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#101216] hover:bg-[#1D2128] border border-white/[0.12] text-[#F5F6F8] font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 font-semibold cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5 text-[#60A5FA]" />
+                  <Download className="w-3.5 h-3.5 text-[#0F766E]" />
                   <span>{exportingData ? 'در حال آماده‌سازی...' : 'دریافت خروجی داده‌های شخصی (JSON)'}</span>
                 </button>
 
@@ -2005,7 +2098,7 @@ export function CustomerPortalView(props: {
                     Boolean(overview?.account.deletionRequestedAt)
                   }
                   onClick={() => setDeletionModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 font-medium cursor-pointer disabled:opacity-45"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-semibold cursor-pointer disabled:opacity-45"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>درخواست حذف حساب و پاکسازی داده‌ها</span>
@@ -2014,171 +2107,273 @@ export function CustomerPortalView(props: {
             </div>
           </div>
         ) : null}
+
+        {/* Mobile Bottom Tab Bar (App B Customer Portal Mobile-First) */}
+        <nav
+          aria-label="ناوبری پایین موبایل پرتال مشتری"
+          data-testid="portal-mobile-bottom-nav"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 flex items-center justify-around shadow-lg"
+        >
+          {[
+            {
+              id: 'home' as const,
+              labelFa: 'خانه',
+              icon: Home,
+              path: `/portal/${effectiveSlug}/home`,
+            },
+            {
+              id: 'chat' as const,
+              labelFa: 'گفتگو',
+              icon: Sparkles,
+              path: `/portal/${effectiveSlug}/chat`,
+            },
+            {
+              id: 'voice' as const,
+              labelFa: 'صوتی',
+              icon: Radio,
+              path: `/portal/${effectiveSlug}/voice`,
+            },
+            {
+              id: 'tickets' as const,
+              labelFa: 'تیکت‌ها',
+              icon: TicketCheck,
+              path: `/portal/${effectiveSlug}/tickets`,
+            },
+            {
+              id: 'profile' as const,
+              labelFa: 'پروفایل',
+              icon: User,
+              path: `/portal/${effectiveSlug}/profile`,
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = subRoute === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-testid={`portal-mobile-tab-${tab.id}`}
+                onClick={() => onNavigate(tab.path)}
+                className={`flex flex-col items-center justify-center gap-1 min-w-[56px] min-h-[48px] px-2 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
+                  isActive ? 'text-[#0F766E] bg-teal-50' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.labelFa}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
-      {/* Account Deletion Request Modal */}
-      <ModalDialog
-        open={deletionModalOpen}
-        onClose={() => setDeletionModalOpen(false)}
-        title="ثبت درخواست حذف حساب و پاکسازی داده‌ها"
-        subtitle="درخواست شما برای بررسی مدیر امنیت اطلاعات سازمان ارسال می‌شود"
-      >
-        <form onSubmit={(e) => void handleSubmitDeletionRequest(e)} className="space-y-4 text-xs">
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 p-3.5 flex items-start gap-2.5 text-rose-200 leading-relaxed">
-            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-            <span>
-              پس از تایید مدیر سازمان، اطلاعات هویتی و سوابق تماس شما مطابق سیاست حفاظت از داده‌ها ناشناس یا حذف خواهد شد.
-            </span>
-          </div>
-          <div>
-            <label
-              htmlFor="portal-deletion-reason"
-              className="block font-medium text-[#A2A7B2] mb-1.5"
-            >
-              علت درخواست حذف حساب
-            </label>
-            <textarea
-              id="portal-deletion-reason"
-              data-testid="portal-deletion-reason-input"
-              rows={3}
-              required
-              value={deletionReason}
-              onChange={(e) => setDeletionReason(e.target.value)}
-              placeholder="لطفاً دلیل درخواست حذف حساب خود را بنویسید..."
-              className="w-full rounded-xl border border-white/[0.10] bg-[#101216] p-3 text-[#F5F6F8]"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setDeletionModalOpen(false)}
-              className="px-4 py-2 rounded-xl bg-[#101216] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
-            >
-              انصراف
-            </button>
-            <button
-              type="submit"
-              data-testid="portal-submit-deletion-btn"
-              disabled={busy || !deletionReason.trim()}
-              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-medium cursor-pointer disabled:opacity-50"
-            >
-              ثبت نهایی درخواست حذف
-            </button>
-          </div>
-        </form>
-      </ModalDialog>
-
-      {/* New Ticket Modal */}
-      <ModalDialog
-        open={ticketModalOpen}
-        onClose={() => setTicketModalOpen(false)}
-        title="ثبت درخواست پشتیبانی جدید"
-        subtitle="درخواست شما مستقیماً در صف کارشناسان فروش و خدمات پس از فروش ثبت می‌شود"
-      >
-        <form onSubmit={(e) => void handleCreateTicket(e)} className="space-y-4 text-xs">
-          <div>
-            <label
-              htmlFor="portal-ticket-title"
-              className="block font-medium text-[#A2A7B2] mb-1.5"
-            >
-              عنوان درخواست
-            </label>
-            <input
-              id="portal-ticket-title"
-              data-testid="portal-ticket-title-input"
-              type="text"
-              required
-              value={ticketTitle}
-              onChange={(e) => setTicketTitle(e.target.value)}
-              placeholder="مثال: درخواست استعلام یا پیگیری پشتیبانی"
-              className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3.5 py-2.5 text-[#F5F6F8]"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="portal-ticket-category"
-                className="block font-medium text-[#A2A7B2] mb-1.5"
+      {/* Account Deletion Request Modal (Light Theme) */}
+      {deletionModalOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ثبت درخواست حذف حساب و پاکسازی داده‌ها"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-900">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 bg-slate-50">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  ثبت درخواست حذف حساب و پاکسازی داده‌ها
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  درخواست شما برای بررسی مدیر امنیت اطلاعات سازمان ارسال می‌شود
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="بستن"
+                onClick={() => setDeletionModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-200/60 cursor-pointer"
               >
-                واحد مربوطه
-              </label>
-              <select
-                id="portal-ticket-category"
-                value={ticketCategory}
-                onChange={(e) => setTicketCategory(e.target.value)}
-                className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3 py-2.5 text-[#F5F6F8]"
-              >
-                <option value="price_inquiry">فروش و استعلام پیش‌فاکتور</option>
-                <option value="fleet_sales">فروش سازمانی</option>
-                <option value="warranty_service">گارانتی و خدمات پس از فروش</option>
-                <option value="spare_parts">تأمین قطعات و خدمات</option>
-              </select>
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div>
-              <label
-                htmlFor="portal-ticket-priority"
-                className="block font-medium text-[#A2A7B2] mb-1.5"
+            <form
+              onSubmit={(e) => void handleSubmitDeletionRequest(e)}
+              className="p-6 space-y-4 text-xs"
+            >
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex items-start gap-2.5 text-rose-900 leading-relaxed">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>
+                  پس از تایید مدیر سازمان، اطلاعات هویتی و سوابق تماس شما مطابق سیاست حفاظت از داده‌ها ناشناس یا حذف خواهد شد.
+                </span>
+              </div>
+              <div>
+                <label
+                  htmlFor="portal-deletion-reason"
+                  className="block font-semibold text-slate-700 mb-1.5"
+                >
+                  علت درخواست حذف حساب
+                </label>
+                <textarea
+                  id="portal-deletion-reason"
+                  data-testid="portal-deletion-reason-input"
+                  rows={3}
+                  required
+                  value={deletionReason}
+                  onChange={(e) => setDeletionReason(e.target.value)}
+                  placeholder="لطفاً دلیل درخواست حذف حساب خود را بنویسید..."
+                  className="w-full rounded-xl border border-slate-200 bg-white p-3 text-slate-900"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeletionModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  data-testid="portal-submit-deletion-btn"
+                  disabled={busy || !deletionReason.trim()}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  ثبت نهایی درخواست حذف
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* New Ticket Modal (Light Theme) */}
+      {ticketModalOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ثبت درخواست پشتیبانی جدید"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden text-slate-900">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 bg-slate-50">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">ثبت درخواست پشتیبانی جدید</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  درخواست شما مستقیماً در صف کارشناسان فروش و خدمات پس از فروش ثبت می‌شود
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="بستن"
+                onClick={() => setTicketModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-200/60 cursor-pointer"
               >
-                اولویت
-              </label>
-              <select
-                id="portal-ticket-priority"
-                value={ticketPriority}
-                onChange={(e) =>
-                  setTicketPriority(
-                    e.target.value as 'low' | 'medium' | 'high' | 'critical',
-                  )
-                }
-                className="w-full rounded-xl border border-white/[0.10] bg-[#101216] px-3 py-2.5 text-[#F5F6F8]"
-              >
-                <option value="low">عادی</option>
-                <option value="medium">متوسط</option>
-                <option value="high">فوری</option>
-                <option value="critical">بحرانی</option>
-              </select>
+                <X className="w-4 h-4" />
+              </button>
             </div>
-          </div>
+            <form onSubmit={(e) => void handleCreateTicket(e)} className="p-6 space-y-4 text-xs">
+              <div>
+                <label
+                  htmlFor="portal-ticket-title"
+                  className="block font-semibold text-slate-700 mb-1.5"
+                >
+                  عنوان درخواست
+                </label>
+                <input
+                  id="portal-ticket-title"
+                  data-testid="portal-ticket-title-input"
+                  type="text"
+                  required
+                  value={ticketTitle}
+                  onChange={(e) => setTicketTitle(e.target.value)}
+                  placeholder="مثال: درخواست استعلام یا پیگیری پشتیبانی"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-slate-900"
+                />
+              </div>
 
-          <div>
-            <label
-              htmlFor="portal-ticket-desc"
-              className="block font-medium text-[#A2A7B2] mb-1.5"
-            >
-              شرح کامل درخواست
-            </label>
-            <textarea
-              id="portal-ticket-desc"
-              data-testid="portal-ticket-desc-input"
-              rows={4}
-              required
-              value={ticketDescription}
-              onChange={(e) => setTicketDescription(e.target.value)}
-              placeholder="جزئیات درخواست یا شماره پیگیری خود را بنویسید..."
-              className="w-full rounded-xl border border-white/[0.10] bg-[#101216] p-3.5 text-[#F5F6F8]"
-            />
-          </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="portal-ticket-category"
+                    className="block font-semibold text-slate-700 mb-1.5"
+                  >
+                    واحد مربوطه
+                  </label>
+                  <select
+                    id="portal-ticket-category"
+                    value={ticketCategory}
+                    onChange={(e) => setTicketCategory(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900"
+                  >
+                    <option value="price_inquiry">فروش و استعلام پیش‌فاکتور</option>
+                    <option value="fleet_sales">فروش سازمانی</option>
+                    <option value="warranty_service">گارانتی و خدمات پس از فروش</option>
+                    <option value="spare_parts">تأمین قطعات و خدمات</option>
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="portal-ticket-priority"
+                    className="block font-semibold text-slate-700 mb-1.5"
+                  >
+                    اولویت
+                  </label>
+                  <select
+                    id="portal-ticket-priority"
+                    value={ticketPriority}
+                    onChange={(e) =>
+                      setTicketPriority(
+                        e.target.value as 'low' | 'medium' | 'high' | 'critical',
+                      )
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900"
+                  >
+                    <option value="low">عادی</option>
+                    <option value="medium">متوسط</option>
+                    <option value="high">فوری</option>
+                    <option value="critical">بحرانی</option>
+                  </select>
+                </div>
+              </div>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setTicketModalOpen(false)}
-              className="px-4 py-2 rounded-xl bg-[#101216] text-[#A2A7B2] hover:text-[#F5F6F8] cursor-pointer"
-            >
-              انصراف
-            </button>
-            <button
-              type="submit"
-              data-testid="portal-submit-ticket-btn"
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>ثبت درخواست پشتیبانی</span>
-            </button>
+              <div>
+                <label
+                  htmlFor="portal-ticket-desc"
+                  className="block font-semibold text-slate-700 mb-1.5"
+                >
+                  شرح کامل درخواست
+                </label>
+                <textarea
+                  id="portal-ticket-desc"
+                  data-testid="portal-ticket-desc-input"
+                  rows={4}
+                  required
+                  value={ticketDescription}
+                  onChange={(e) => setTicketDescription(e.target.value)}
+                  placeholder="جزئیات درخواست یا شماره پیگیری خود را بنویسید..."
+                  className="w-full rounded-xl border border-slate-200 bg-white p-3.5 text-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setTicketModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  data-testid="portal-submit-ticket-btn"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>ثبت درخواست پشتیبانی</span>
+                </button>
+              </div>
+            </form>
           </div>
-        </form>
-      </ModalDialog>
+        </div>
+      ) : null}
     </div>
   );
 }

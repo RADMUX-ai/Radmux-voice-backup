@@ -1402,6 +1402,26 @@ export async function evaluateV1ApiRequest(
     }
 
     if (pathname === '/api/v1/health/product-readiness' && method === 'GET') {
+      const allowedHealthRoles = new Set([
+        'super_admin',
+        'tenant_owner',
+        'tenant_admin',
+        'operations_manager',
+      ]);
+      if (!allowedHealthRoles.has(caller.roleName)) {
+        return {
+          statusCode: 403,
+          headers: DEFAULT_JSON_HEADERS,
+          body: {
+            ok: false,
+            error: {
+              code: 'PRODUCT_HEALTH_FORBIDDEN',
+              message:
+                'دسترسی به مرکز سلامت محصول فقط برای نقش‌های مدیریتی و مهندسی مجاز است.',
+            },
+          },
+        };
+      }
       const readiness = await repo.getProductHealthReadinessMatrix(caller);
       return {
         statusCode: 200,

@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { OperatorNavKey } from '../../types/workspace.ts';
 
-export type PortalSubRoute = 'chat' | 'voice' | 'conversations' | 'tickets' | 'profile';
+export type PortalSubRoute =
+  | 'home'
+  | 'chat'
+  | 'voice'
+  | 'conversations'
+  | 'tickets'
+  | 'notifications'
+  | 'profile';
 
 export type ParsedAppRoute =
   | { readonly kind: 'gateway'; readonly pathname: string }
@@ -42,10 +49,12 @@ const ADMIN_SLUG_TO_NAV: Record<string, OperatorNavKey> = {
 };
 
 const PORTAL_SLUG_TO_SUBROUTE: Record<string, PortalSubRoute> = {
+  home: 'home',
   chat: 'chat',
   voice: 'voice',
   conversations: 'conversations',
   tickets: 'tickets',
+  notifications: 'notifications',
   profile: 'profile',
 };
 

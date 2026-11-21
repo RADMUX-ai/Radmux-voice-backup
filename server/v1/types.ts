@@ -655,6 +655,29 @@ export type V1ProductCapabilityStatus =
   | 'BLOCKED'
   | 'NOT_BUILT';
 
+export type V1CapabilityLayerState =
+  | 'VERIFIED'
+  | 'SANDBOX_ONLY'
+  | 'PARTIAL'
+  | 'BLOCKED'
+  | 'NOT_APPLICABLE';
+
+export interface V1ProductCapabilityEvidence {
+  readonly uiStatus: V1CapabilityLayerState;
+  readonly apiStatus: V1CapabilityLayerState;
+  readonly databaseStatus: V1CapabilityLayerState;
+  readonly authRlsStatus: V1CapabilityLayerState;
+  readonly storageStatus: V1CapabilityLayerState;
+  readonly providerStatus: V1CapabilityLayerState;
+  readonly workerStatus: V1CapabilityLayerState;
+  readonly deploymentStatus: V1CapabilityLayerState;
+  readonly lastVerificationTest: string;
+  readonly knownLimitationsFa: readonly string[];
+  readonly blockersFa: readonly string[];
+  readonly relatedFiles: readonly string[];
+  readonly relatedTests: readonly string[];
+}
+
 export interface V1ProductHealthCapabilityItem {
   readonly id: string;
   readonly capabilityId: string;
@@ -679,6 +702,7 @@ export interface V1ProductHealthCapabilityItem {
   readonly verificationEvidence: string;
   readonly missingDependency: string | null;
   readonly nextEngineeringActionFa: string;
+  readonly evidence: V1ProductCapabilityEvidence;
 }
 
 export interface V1ProductHealthReadinessMatrix {

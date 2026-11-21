@@ -7,6 +7,8 @@ import {
   MessageSquare,
   Mic,
   BookOpen,
+  Phone,
+  Clock,
 } from 'lucide-react';
 import {
   fetchPublicTenantBranding,
@@ -55,30 +57,30 @@ export function RoleGatewayPage(props: {
   return (
     <div
       data-testid="role-gateway-page"
-      className="min-h-screen bg-[#090A0D] text-[#F5F6F8] flex flex-col justify-between relative overflow-hidden"
+      className="min-h-screen bg-[#0B0E14] text-[#F5F6F8] flex flex-col justify-between relative overflow-hidden"
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[780px] h-[340px] rounded-full bg-[#3B82F6]/[0.07] blur-[110px]"
+        className="pointer-events-none absolute -top-48 left-1/2 -translate-x-1/2 w-[840px] h-[340px] rounded-full bg-[#3B82F6]/[0.08] blur-[120px]"
       />
 
       <header className="relative z-10 max-w-6xl w-full mx-auto px-6 py-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-[#171A20] border border-white/[0.12] flex items-center justify-center font-mono font-bold text-sm text-[#F5F6F8] shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-[#171B24] border border-white/[0.12] flex items-center justify-center font-mono font-bold text-sm text-[#F5F6F8] shrink-0">
             R
           </div>
-          <span className="text-sm font-semibold tracking-tight text-[#F5F6F8] whitespace-nowrap shrink-0">
-            RADMUX AI
-          </span>
+          <div>
+            <div className="text-sm font-semibold tracking-tight text-[#F5F6F8] whitespace-nowrap">
+              RADMUX AI
+            </div>
+            <div className="text-[11px] text-[#8B92A0]">{tenantDisplayName}</div>
+          </div>
         </div>
 
         <form onSubmit={handleSlugSubmit} className="flex items-center gap-2 text-xs">
           <label htmlFor="gateway-tenant-slug" className="text-[#A2A7B2] whitespace-nowrap">
-            سازمان فعال: {tenantDisplayName}
+            انتخاب سازمان
           </label>
-          <span aria-hidden="true" className="text-[#737A87]">
-            ·
-          </span>
           <input
             id="gateway-tenant-slug"
             data-testid="gateway-tenant-slug-input"
@@ -86,35 +88,27 @@ export function RoleGatewayPage(props: {
             dir="ltr"
             value={slugInput}
             onChange={(e) => setSlugInput(e.target.value)}
-            aria-label="شناسه سازمان (Tenant Slug)"
-            className="w-32 rounded-lg border border-white/[0.10] bg-[#101216] px-2.5 py-1 text-xs font-mono text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
+            aria-label="شناسه سازمان"
+            className="w-36 rounded-lg border border-white/[0.12] bg-[#12161F] px-2.5 py-1.5 text-xs font-mono text-[#F5F6F8] focus:border-[#3B82F6] focus:outline-none"
           />
           <button
             type="submit"
-            className="px-2.5 py-1 rounded-lg bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs text-[#F5F6F8] whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-[#1A202C] hover:bg-[#232B3A] border border-white/[0.12] text-xs font-medium text-[#F5F6F8] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
-            تغییر
+            اعمال
           </button>
         </form>
       </header>
 
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 py-10">
-        <div className="max-w-4xl w-full mx-auto space-y-10">
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 py-8">
+        <div className="max-w-5xl w-full mx-auto space-y-10">
           <div className="text-center space-y-3 max-w-2xl mx-auto">
-            <div className="flex items-center justify-center gap-2 text-xs text-[#A2A7B2]">
-              <span>RADMUX AI</span>
-              <span aria-hidden="true">·</span>
-              <span>سیستم عامل پشتیبانی و فروش</span>
-              <span aria-hidden="true">·</span>
-              <span>{tenantDisplayName}</span>
-            </div>
-
-            <h1 className="text-2xl sm:text-4xl font-semibold tracking-tight text-[#F5F6F8] leading-tight text-balance">
-              هوش مصنوعی، ارتباط بهتر با مشتریان
+            <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F5F6F8] leading-tight text-balance">
+              پلتفرم یکپارچه پشتیبانی و فروش هوشمند {tenantDisplayName}
             </h1>
 
             <p className="text-sm sm:text-base text-[#A2A7B2] leading-relaxed">
-              به محیط مناسب خود وارد شوید.
+              محیط اختصاصی تیم‌های کسب‌وکار و درگاه خدمات مشتریان به صورت مستقل و ایمن از یکدیگر جدا شده‌اند.
             </p>
 
             {brandingError ? (
@@ -125,98 +119,100 @@ export function RoleGatewayPage(props: {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+            {/* Application A — Business Admin & Operator Workspace (Dark Executive Card) */}
             <section
               data-testid="gateway-business-card"
-              className="group bg-[#101216] hover:bg-[#171A20] border border-white/[0.09] hover:border-white/[0.18] rounded-2xl p-7 sm:p-8 flex flex-col justify-between transition-colors duration-200"
+              className="group bg-[#12161F] hover:bg-[#161B26] border border-white/[0.10] hover:border-[#3B82F6]/40 rounded-2xl p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 shadow-lg"
             >
               <div className="space-y-5">
                 <div className="flex items-center justify-between">
-                  <div className="w-11 h-11 rounded-xl bg-[#171A20] group-hover:bg-[#1D2128] border border-white/[0.09] flex items-center justify-center text-[#3B82F6] transition-colors">
+                  <div className="w-11 h-11 rounded-xl bg-[#1C2333] border border-[#3B82F6]/30 flex items-center justify-center text-[#60A5FA]">
                     <Building2 className="w-5 h-5" />
                   </div>
-                  <span className="text-[11px] font-mono text-[#737A87]" dir="ltr">
-                    /admin/login
+                  <span className="text-[11px] font-medium text-[#8B92A0]">
+                    محیط مدیریت و عملیات
                   </span>
                 </div>
 
                 <div className="space-y-2.5">
-                  <h2 className="text-lg sm:text-xl font-semibold text-[#F5F6F8]">
-                    ورود کارفرما و مدیران
+                  <h2 className="text-lg sm:text-xl font-bold text-[#F5F6F8]">
+                    پنل مدیران و کارشناسان کسب‌وکار
                   </h2>
                   <p className="text-xs sm:text-sm text-[#A2A7B2] leading-relaxed">
-                    مدیریت کسب‌وکار، تنظیم دستیار هوشمند، پایگاه دانش، مشتریان، گفتگوها و درخواست‌های پشتیبانی.
+                    مدیریت صندوق گفتگوها، پرونده مشتریان (CRM)، تیکت‌های پشتیبانی، پایگاه دانش، تنظیمات دستیار هوشمند و کانال‌های ارتباطی.
                   </p>
                 </div>
 
-                <div className="pt-2 border-t border-white/[0.06] grid grid-cols-2 gap-2.5 text-[11px] text-[#737A87]">
+                <div className="pt-3 border-t border-white/[0.08] grid grid-cols-2 gap-3 text-xs text-[#A2A7B2]">
                   <span className="inline-flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-[#A2A7B2]" />
-                    <span>پایگاه دانش و اسناد</span>
+                    <BookOpen className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+                    <span>پایگاه دانش و کنترل AI</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#A2A7B2]" />
-                    <span>صندوق گفتگو و تیکت‌ها</span>
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+                    <span>صندوق گفتگو، CRM و تیکت</span>
                   </span>
                 </div>
               </div>
 
-              <div className="pt-7">
+              <div className="pt-8">
                 <button
                   type="button"
                   data-testid="gateway-business-login-btn"
                   onClick={() => onNavigate('/admin/login')}
-                  className="w-full inline-flex items-center justify-between px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                  className="w-full min-h-[44px] inline-flex items-center justify-between px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <span>ورود به پنل مدیریت</span>
+                  <span>ورود به پنل کسب‌وکار</span>
                   <ArrowLeft className="w-4 h-4 shrink-0" />
                 </button>
               </div>
             </section>
 
+            {/* Application B — Customer Portal (Warm Light Welcoming Card) */}
             <section
               data-testid="gateway-customer-card"
-              className="group bg-[#101216] hover:bg-[#171A20] border border-white/[0.09] hover:border-white/[0.18] rounded-2xl p-7 sm:p-8 flex flex-col justify-between transition-colors duration-200"
+              className="group bg-[#F8FAFC] hover:bg-white text-[#0F172A] border border-slate-200 hover:border-teal-500/50 rounded-2xl p-7 sm:p-8 flex flex-col justify-between transition-all duration-200 shadow-lg"
             >
               <div className="space-y-5">
                 <div className="flex items-center justify-between">
-                  <div className="w-11 h-11 rounded-xl bg-[#171A20] group-hover:bg-[#1D2128] border border-white/[0.09] flex items-center justify-center text-emerald-400 transition-colors">
+                  <div className="w-11 h-11 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-700">
                     <Sparkles className="w-5 h-5" />
                   </div>
-                  <span className="text-[11px] font-mono text-[#737A87]" dir="ltr">
-                    /portal/{effectiveSlug}/login
+                  <span className="text-[11px] font-medium text-teal-700">
+                    درگاه خدمات مشتریان
                   </span>
                 </div>
 
                 <div className="space-y-2.5">
-                  <h2 className="text-lg sm:text-xl font-semibold text-[#F5F6F8]">
-                    ورود مشتریان
+                  <h2 className="text-lg sm:text-xl font-bold text-[#0F172A]">
+                    پرتال اختصاصی مشتریان
                   </h2>
-                  <p className="text-xs sm:text-sm text-[#A2A7B2] leading-relaxed">
-                    گفتگو با دستیار هوشمند، مکالمه صوتی، مشاهده تاریخچه و پیگیری درخواست‌های پشتیبانی.
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    پاسخگویی سریع و مستند با دستیار هوشمند، مکالمه صوتی، پیگیری لحظه‌ای درخواست‌های پشتیبانی و مدیریت سوابق شخصی.
                   </p>
                 </div>
 
-                <div className="pt-2 border-t border-white/[0.06] grid grid-cols-2 gap-2.5 text-[11px] text-[#737A87]">
+                <div className="pt-3 border-t border-slate-200 grid grid-cols-2 gap-3 text-xs text-slate-600">
                   <span className="inline-flex items-center gap-1.5">
-                    <MessageSquare className="w-3.5 h-3.5 text-[#A2A7B2]" />
-                    <span>پاسخگویی مستند ۲۴ ساعته</span>
+                    <MessageSquare className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    <span>پشتیبانی هوشمند ۲۴ ساعته</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <Mic className="w-3.5 h-3.5 text-[#A2A7B2]" />
-                    <span>مکالمه صوتی و ارجاع به کارشناس</span>
+                    <Mic className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    <span>تماس صوتی و پیگیری تیکت</span>
                   </span>
                 </div>
               </div>
 
-              <div className="pt-7">
+              <div className="pt-8">
                 <button
                   type="button"
                   data-testid="gateway-customer-login-btn"
                   onClick={() => onNavigate(`/portal/${effectiveSlug}/login`)}
-                  className="w-full inline-flex items-center justify-between px-5 py-3 rounded-xl bg-[#1D2128] hover:bg-[#262B35] border border-white/[0.12] text-[#F5F6F8] text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+                  className="w-full min-h-[44px] inline-flex items-center justify-between px-5 py-3 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <span>ورود به دستیار هوشمند</span>
-                  <ArrowLeft className="w-4 h-4 text-[#A2A7B2] shrink-0" />
+                  <span>ورود به پرتال مشتریان</span>
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
                 </button>
               </div>
             </section>
@@ -224,11 +220,22 @@ export function RoleGatewayPage(props: {
         </div>
       </main>
 
-      <footer className="relative z-10 max-w-6xl w-full mx-auto px-6 py-5 border-t border-white/[0.06] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#737A87]">
-        <span>RADMUX AI — معماری چندمستأجری ایمن با تفکیک کامل محیط کارفرما و مشتری</span>
-        <span dir="ltr" className="font-mono text-[11px]">
-          Tenant: {effectiveSlug}
-        </span>
+      <footer className="relative z-10 max-w-6xl w-full mx-auto px-6 py-5 border-t border-white/[0.08] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#8B92A0]">
+        <span>RADMUX AI — تفکیک کامل و ایمن محیط کارفرما و درگاه مشتریان</span>
+        <div className="flex flex-wrap items-center gap-4">
+          {branding?.supportPhone ? (
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Phone className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span dir="ltr">{branding.supportPhone}</span>
+            </span>
+          ) : null}
+          {branding?.workingHoursFa ? (
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span>{branding.workingHoursFa}</span>
+            </span>
+          ) : null}
+        </div>
       </footer>
     </div>
   );

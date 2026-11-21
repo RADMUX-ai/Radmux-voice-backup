@@ -546,3 +546,23 @@ Live Firebase Auth/IAM, Supabase Firebase Third-Party Auth Dashboard configurati
 - **Governance:** 23 local sequential migrations, Migration #23 additive, 41 public tables preserved, no new public tables, historical migration files unchanged, `package.json` / `bun.lock` unchanged, ADR-0002 zero-Firestore scan passed, and `vercel.json` remains deployment-paused.
 - **Provider semantics:** DB-owned turn effects are atomic/idempotent. Gemini transcription/TTS external calls have no provider idempotency key; ambiguous crash windows can repeat provider work/cost. An uncertain mid-AI execution fails closed rather than silently repeating generation. No provider-level exactly-once claim is made.
 - **Still gated:** This CI does not apply the six pending migrations to Supabase Cloud, validate live Gemini audio, prove deployed multi-instance behavior, activate worker routing/scheduling, change secrets, or deploy Vercel. Those operations remain paused and require a separate release authorization.
+
+---
+
+## Entry 031 — V1 Completion, Dual-App Visual Redesign, External Widget Fix, Security Suite & Release QA (`2026-11-21`)
+
+- **Trigger:** `RADMUX AI — V1 COMPLETION & COMMERCIAL RELEASE EXECUTION DIRECTIVE` (building atop verified CI baseline `194af077ca7126c8c004346b15236bd7ab480556`).
+- **Governance Preserved:** ADR-0002 (zero Firestore), CI Hash Lock Guard (`package.json` & `bun.lock` untouched), all 23 files in `supabase/migrations/` untouched, and `vercel.json` production pause untouched.
+- **Key Implementation Deliverables:**
+  - **Operations & Release Docs:** Created `docs/operations/CLOUD_READINESS_REPORT.md`, `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`, `docs/qa/UI_ACCEPTANCE_REPORT.md`, `docs/qa/E2E_REPORT.md`, `docs/qa/SECURITY_REPORT.md`, and `docs/releases/V1_RELEASE_READINESS.md`.
+  - **Product Health Center (Section 7):** Upgraded `server/v1/product-readiness.ts`, `server/v1/api-router.ts`, `src/lib/api/v1-client.ts`, and `src/features/health/ProductHealthCenterSection.tsx` with 8-layer evidence per capability, RBAC enforcement (`403 PRODUCT_HEALTH_FORBIDDEN` for non-admin/ops roles), and zero percentages/progress bars.
+  - **App A Enhancements:** Added `src/features/onboarding/BusinessOnboardingWizard.tsx` (mounted in `OverviewSection.tsx`), real CRM CSV Import modal (`CustomersCrmSection.tsx`), null-safe live backend global search (`src/App.tsx`), split dark-vs-light `RoleGatewayPage.tsx`, and removed raw `/admin/login` route badge from `BusinessLoginPage.tsx`.
+  - **App B Warm Light-First Redesign:** Added `.rmx-customer-portal` theme scope (`src/index.css`), created `CustomerHomePanel.tsx` and `CustomerNotificationsPanel.tsx`, restyled `CustomerLoginPage.tsx`, `CustomerPortalView.tsx`, and `CustomerLiveVoicePage.tsx` into `#F8FAFC` / `#0F766E` customer-first UI with 5-tab mobile bottom nav (`portal-mobile-bottom-nav`) and fixed 390px header wrapping.
+  - **External HTML Widget Verification & Fix:** Created `/public/widget-external-test.html` (zero React) and fixed `normalizeInstallation()` in `public/widget/radmux-loader.js` to map canonical V1 config fields (`widgetTitle`, `welcomeMessage`, `primaryColor`) so launcher label, grounded chat, and ticket tab work end-to-end.
+  - **Security Regression Suite:** Added `server/v1/v1-release-workflows-and-security.test.ts` (all 10 mandatory Section 8 security tests passing).
+- **Verification Results:**
+  - `compile_applet` & `lint_applet`: **PASS**
+  - `bun test`: **136 pass, 1 skipped (live cloud Supabase env), 0 fail** across 23 files
+  - Real Headless Chromium QA (`playwright-cli` on `1440×900` & `390×844`): **PASS** across Gateway, App A Overview/Onboarding, App A CRM CSV Import + Live Search + Product Health Center, App B Desktop Home, App B Mobile Chat, and External HTML Widget (`0` console errors; 6 captures saved in `.aistudio/artifacts/computer_use/qa_*.png`).
+  - **Still Gated (`ENVIRONMENT_UNVERIFIED` / `BLOCKED`):** Live Supabase cloud migration push (6 pending), live Firebase Auth, live Gemini API/audio, private Storage bucket ACLs, multi-instance Staging Realtime, external Cron workers, and Vercel Staging/Production deployment.
+

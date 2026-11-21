@@ -746,43 +746,43 @@ export function CustomerLiveVoicePage(props: {
   return (
     <div
       data-testid="customer-live-voice-page"
-      className="flex-1 flex flex-col justify-between bg-[#090A0D] text-[#F5F6F8] p-4 sm:p-8 min-h-[calc(100vh-4rem)]"
+      className="flex-1 flex flex-col justify-between bg-[#F8FAFC] text-[#0F172A] p-4 sm:p-8 min-h-[calc(100vh-4rem)]"
     >
       {/* Top Status & Context Header */}
-      <div className="max-w-3xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+      <div className="max-w-3xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/12 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+          <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-[#0F766E]">
             <Radio className="w-4 h-4" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold text-[#F5F6F8]">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-sm font-bold text-slate-900">
                 مکالمه صوتی زنده با دستیار هوشمند {tenantNameFa}
               </h1>
               <span
                 data-testid="live-voice-state-badge"
-                className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
+                className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold border ${
                   voiceState === 'speaking'
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                     : voiceState === 'listening' || voiceState === 'connected'
-                      ? 'bg-[#2563EB]/15 text-sky-300 border-[#3B82F6]/30'
+                      ? 'bg-teal-50 text-[#0F766E] border-teal-200'
                       : voiceState === 'processing' || voiceState === 'connecting'
-                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
                         : voiceState === 'interrupted'
-                          ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
-                          : 'bg-[#171A20] text-[#A2A7B2] border-white/[0.08]'
+                          ? 'bg-purple-50 text-purple-800 border-purple-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200'
                 }`}
               >
                 {LIVE_VOICE_STATE_LABELS_FA[voiceState]}
               </span>
             </div>
-            <p className="text-[11px] text-[#737A87] mt-0.5">
+            <p className="text-[11px] text-slate-500 mt-0.5">
               حساب مشتری: {customerName} · زمان مکالمه:{' '}
-              <span className="font-mono tabular-nums" dir="ltr">
+              <span className="font-mono tabular-nums text-slate-700" dir="ltr">
                 {formattedDuration}
               </span>
               {liveTokenInfo ? (
-                <span className="mr-2 text-[#60A5FA]" dir="ltr">
+                <span className="mr-2 text-[#0F766E] font-medium" dir="ltr">
                   · {liveTokenInfo.mode === 'gemini_live_ephemeral' ? 'Gemini Live Ephemeral' : 'Server Relay 16kHz'}
                 </span>
               ) : null}
@@ -797,9 +797,9 @@ export function CustomerLiveVoicePage(props: {
             onClick={() =>
               onSwitchToTextChat(activeSession?.conversationId ?? activeConversationId)
             }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-xs text-[#F5F6F8] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 transition-colors cursor-pointer"
           >
-            <MessageSquare className="w-3.5 h-3.5 text-[#3B82F6]" />
+            <MessageSquare className="w-3.5 h-3.5 text-[#0F766E]" />
             <span>ادامه در گفتگوی متنی</span>
           </button>
 
@@ -809,9 +809,9 @@ export function CustomerLiveVoicePage(props: {
             onClick={() =>
               onRequestHumanSupport(activeSession?.conversationId ?? activeConversationId)
             }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.09] text-xs text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 hover:text-slate-900 transition-colors cursor-pointer"
           >
-            <UserCheck className="w-3.5 h-3.5 text-amber-400" />
+            <UserCheck className="w-3.5 h-3.5 text-amber-600" />
             <span>اتصال به کارشناس انسانی</span>
           </button>
         </div>
@@ -823,9 +823,9 @@ export function CustomerLiveVoicePage(props: {
           <div
             role="alert"
             data-testid="live-voice-error-banner"
-            className="w-full rounded-xl border border-amber-500/30 bg-amber-500/12 p-3.5 text-xs text-amber-200 flex items-start gap-2.5 text-right"
+            className="w-full rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 flex items-start gap-2.5 text-right"
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
             <span>{errorBanner}</span>
           </div>
         ) : null}
@@ -833,10 +833,10 @@ export function CustomerLiveVoicePage(props: {
         {liveTokenInfo ? (
           <div
             data-testid="live-voice-transport-banner"
-            className="w-full rounded-xl border border-white/[0.08] bg-[#101216] px-4 py-2.5 text-[11px] text-[#A2A7B2] flex flex-wrap items-center justify-between gap-2 text-right"
+            className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2 text-right shadow-xs"
           >
             <span>{liveTokenInfo.diagnosticReasonFa}</span>
-            <span dir="ltr" className="font-mono text-[#60A5FA]">
+            <span dir="ltr" className="font-mono font-medium text-[#0F766E]">
               {captureEngine === 'audioworklet'
                 ? 'AudioWorklet 16kHz PCM'
                 : captureEngine === 'scriptprocessor'
@@ -852,27 +852,27 @@ export function CustomerLiveVoicePage(props: {
             style={{
               transform: `scale(${1 + Math.min(0.45, audioLevel * 1.4)})`,
             }}
-            className={`w-36 h-36 rounded-full flex items-center justify-center transition-transform duration-150 border ${
+            className={`w-36 h-36 rounded-full flex items-center justify-center transition-transform duration-150 border-2 ${
               voiceState === 'speaking'
-                ? 'bg-emerald-500/15 border-emerald-400/50 shadow-[0_0_60px_rgba(16,185,129,0.28)]'
+                ? 'bg-emerald-50 border-emerald-400 shadow-[0_0_48px_rgba(16,185,129,0.22)]'
                 : voiceState === 'listening'
-                  ? 'bg-[#2563EB]/15 border-[#3B82F6]/50 shadow-[0_0_50px_rgba(59,130,246,0.22)]'
+                  ? 'bg-teal-50 border-[#0F766E] shadow-[0_0_44px_rgba(15,118,110,0.20)]'
                   : voiceState === 'processing'
-                    ? 'bg-amber-500/15 border-amber-400/50'
-                    : 'bg-[#101216] border-white/[0.10]'
+                    ? 'bg-amber-50 border-amber-400'
+                    : 'bg-white border-slate-200 shadow-sm'
             }`}
           >
-            <div className="w-24 h-24 rounded-full bg-[#171A20] border border-white/[0.12] flex flex-col items-center justify-center gap-1">
+            <div className="w-24 h-24 rounded-full bg-white border border-slate-200 shadow-xs flex flex-col items-center justify-center gap-1">
               {voiceState === 'speaking' ? (
-                <Volume2 className="w-8 h-8 text-emerald-400" />
+                <Volume2 className="w-8 h-8 text-emerald-600" />
               ) : isCallActive && !isMuted ? (
-                <Mic className="w-8 h-8 text-[#3B82F6]" />
+                <Mic className="w-8 h-8 text-[#0F766E]" />
               ) : isMuted ? (
-                <MicOff className="w-8 h-8 text-rose-400" />
+                <MicOff className="w-8 h-8 text-rose-600" />
               ) : (
-                <Sparkles className="w-8 h-8 text-[#A2A7B2]" />
+                <Sparkles className="w-8 h-8 text-[#0F766E]" />
               )}
-              <span className="text-[10px] font-mono text-[#A2A7B2]" dir="ltr">
+              <span className="text-[10px] font-mono font-semibold text-slate-500" dir="ltr">
                 {micPermission === 'granted' ? 'MIC LIVE' : 'VOICE OS'}
               </span>
             </div>
@@ -880,10 +880,10 @@ export function CustomerLiveVoicePage(props: {
         </div>
 
         <div className="space-y-1.5">
-          <h2 className="text-base font-semibold text-[#F5F6F8]">
+          <h2 className="text-base font-bold text-slate-900">
             {LIVE_VOICE_STATE_LABELS_FA[voiceState]}
           </h2>
-          <p className="text-xs text-[#A2A7B2] max-w-md mx-auto leading-relaxed">
+          <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
             {!isCallActive
               ? 'با فشردن دکمه «شروع مکالمه صوتی»، میکروفن شما با موتور AudioWorklet فعال شده و می‌توانید به صورت زنده و طبیعی به زبان فارسی با دستیار هوشمند گفتگو کنید.'
               : voiceState === 'speaking'
@@ -899,7 +899,7 @@ export function CustomerLiveVoicePage(props: {
               type="button"
               data-testid="start-live-voice-call-btn"
               onClick={() => void handleStartLiveVoiceCall()}
-              className="px-6 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-[#090A0D] font-semibold text-xs transition-colors cursor-pointer flex items-center gap-2 shadow-lg"
+              className="px-6 py-3 min-h-[44px] rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-xs transition-colors cursor-pointer flex items-center gap-2 shadow-sm"
             >
               <Mic className="w-4 h-4" />
               <span>شروع مکالمه صوتی</span>
@@ -912,13 +912,13 @@ export function CustomerLiveVoicePage(props: {
                 type="button"
                 data-testid="voice-mute-toggle-btn"
                 onClick={handleToggleMute}
-                className={`px-4 py-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer flex items-center gap-2 ${
+                className={`px-4 py-2.5 min-h-[44px] rounded-xl border text-xs font-medium transition-colors cursor-pointer flex items-center gap-2 ${
                   isMuted
-                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                    : 'bg-[#171A20] hover:bg-[#1D2128] border-white/[0.10] text-[#F5F6F8]'
+                    ? 'bg-rose-50 border-rose-300 text-rose-700'
+                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800'
                 }`}
               >
-                {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4 text-[#0F766E]" />}
                 <span>{isMuted ? 'لغو بی‌صدا (Unmute)' : 'بی‌صدا کردن میکروفن'}</span>
               </button>
 
@@ -927,7 +927,7 @@ export function CustomerLiveVoicePage(props: {
                   type="button"
                   data-testid="voice-interrupt-barge-in-btn"
                   onClick={() => stopActiveAiAudioPlayback(true)}
-                  className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-medium transition-colors cursor-pointer flex items-center gap-2"
+                  className="px-4 py-2.5 min-h-[44px] rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 text-xs font-medium transition-colors cursor-pointer flex items-center gap-2"
                 >
                   <Hand className="w-4 h-4" />
                   <span>قطع صحبت دستیار (Barge-In)</span>
@@ -942,12 +942,12 @@ export function CustomerLiveVoicePage(props: {
                   setSpeakerEnabled(next);
                   if (!next) stopActiveAiAudioPlayback(false);
                 }}
-                className="px-3.5 py-2.5 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer flex items-center gap-1.5"
+                className="px-3.5 py-2.5 min-h-[44px] rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs text-slate-700 hover:text-slate-900 transition-colors cursor-pointer flex items-center gap-1.5"
               >
                 {speakerEnabled ? (
-                  <Volume2 className="w-4 h-4 text-emerald-400" />
+                  <Volume2 className="w-4 h-4 text-emerald-600" />
                 ) : (
-                  <VolumeX className="w-4 h-4 text-[#737A87]" />
+                  <VolumeX className="w-4 h-4 text-slate-400" />
                 )}
                 <span>{speakerEnabled ? 'خروجی صوتی فعال' : 'خروجی صوتی خاموش'}</span>
               </button>
@@ -956,10 +956,10 @@ export function CustomerLiveVoicePage(props: {
                 type="button"
                 data-testid="voice-vad-toggle-btn"
                 onClick={() => setVadAutoSend((v) => !v)}
-                className={`px-3 py-2.5 rounded-xl border text-xs transition-colors cursor-pointer ${
+                className={`px-3 py-2.5 min-h-[44px] rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
                   vadAutoSend
-                    ? 'bg-[#2563EB]/20 border-[#3B82F6]/40 text-sky-300'
-                    : 'bg-[#171A20] border-white/[0.10] text-[#A2A7B2]'
+                    ? 'bg-teal-50 border-teal-300 text-[#0F766E]'
+                    : 'bg-white border-slate-200 text-slate-600'
                 }`}
               >
                 {vadAutoSend ? 'ارسال خودکار با سکوت: روشن' : 'ارسال دستی / سکوت: خاموش'}
@@ -969,7 +969,7 @@ export function CustomerLiveVoicePage(props: {
                 type="button"
                 data-testid="end-live-voice-call-btn"
                 onClick={() => void handleEndCall()}
-                className="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-medium transition-colors cursor-pointer flex items-center gap-2"
+                className="px-4 py-2.5 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium transition-colors cursor-pointer flex items-center gap-2"
               >
                 <PhoneOff className="w-4 h-4" />
                 <span>پایان مکالمه صوتی</span>
@@ -977,7 +977,7 @@ export function CustomerLiveVoicePage(props: {
             </div>
 
             {capturedSampleCount > 0 ? (
-              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-300 tabular-nums">
+              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 tabular-nums">
                 <span>
                   صوت دریافتی میکروفن آماده ارسال ({(capturedSampleCount / 16000).toFixed(1)} ثانیه، ۱۶kHz PCM)
                 </span>
@@ -987,7 +987,7 @@ export function CustomerLiveVoicePage(props: {
                     capturedSamplesRef.current = [];
                     setCapturedSampleCount(0);
                   }}
-                  className="text-emerald-200 hover:underline cursor-pointer"
+                  className="text-emerald-700 font-medium hover:underline cursor-pointer"
                 >
                   پاک کردن بافر صوتی
                 </button>
@@ -995,7 +995,7 @@ export function CustomerLiveVoicePage(props: {
             ) : null}
             <form
               onSubmit={(e) => void handleSendVoiceUtterance(e)}
-              className="flex items-center gap-2 bg-[#101216] border border-white/[0.10] rounded-2xl p-2"
+              className="flex items-center gap-2 bg-white border border-slate-200 rounded-2xl p-2 shadow-xs"
             >
               <input
                 type="text"
@@ -1006,7 +1006,7 @@ export function CustomerLiveVoicePage(props: {
                   setSpokenDraft(e.target.value);
                 }}
                 placeholder="جمله صوتی شما (یا تایپ مستقیم برای ارسال در مکالمه زنده)..."
-                className="flex-1 bg-transparent px-3 py-2 text-xs text-[#F5F6F8] placeholder:text-[#737A87] focus:outline-none"
+                className="flex-1 bg-transparent px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
               />
               <button
                 type="submit"
@@ -1019,7 +1019,7 @@ export function CustomerLiveVoicePage(props: {
                     capturedSampleCount > 0
                   )
                 }
-                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>ارسال نوبت صوتی</span>
@@ -1030,28 +1030,28 @@ export function CustomerLiveVoicePage(props: {
       </div>
 
       {/* Collapsible Live Transcript Drawer */}
-      <div className="max-w-3xl w-full mx-auto bg-[#101216] border border-white/[0.08] rounded-2xl overflow-hidden">
+      <div className="max-w-3xl w-full mx-auto bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
         <button
           type="button"
           data-testid="toggle-voice-transcript-btn"
           onClick={() => setShowTranscriptDrawer((v) => !v)}
-          className="w-full px-4 py-3 flex items-center justify-between text-xs font-medium text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+          className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-700 hover:text-slate-900 transition-colors cursor-pointer"
         >
           <span>متن زنده مکالمه صوتی ({activeSession?.transcript.length ?? 0} نوبت)</span>
           {showTranscriptDrawer ? (
-            <ChevronDown className="w-4 h-4" />
+            <ChevronDown className="w-4 h-4 text-slate-500" />
           ) : (
-            <ChevronUp className="w-4 h-4" />
+            <ChevronUp className="w-4 h-4 text-slate-500" />
           )}
         </button>
 
         {showTranscriptDrawer ? (
           <div
             data-testid="live-voice-transcript-list"
-            className="px-4 pb-4 max-h-56 overflow-y-auto space-y-2 border-t border-white/[0.06] pt-3"
+            className="px-4 pb-4 max-h-56 overflow-y-auto space-y-2 border-t border-slate-200 pt-3 bg-[#F8FAFC]"
           >
             {!activeSession || activeSession.transcript.length === 0 ? (
-              <p className="text-xs text-[#737A87] text-center py-4">
+              <p className="text-xs text-slate-500 text-center py-4">
                 هنوز نوبتی در این تماس صوتی ثبت نشده است.
               </p>
             ) : (
@@ -1060,14 +1060,20 @@ export function CustomerLiveVoicePage(props: {
                   key={turn.id}
                   className={`p-3 rounded-xl text-xs leading-relaxed ${
                     turn.speaker === 'customer'
-                      ? 'bg-[#2563EB]/15 border border-[#3B82F6]/30 text-[#F5F6F8] mr-auto max-w-[85%]'
-                      : 'bg-[#171A20] border border-white/[0.07] text-[#F5F6F8] ml-auto max-w-[90%]'
+                      ? 'bg-[#0F766E] text-white mr-auto max-w-[85%]'
+                      : 'bg-white border border-slate-200 text-slate-800 ml-auto max-w-[90%]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-[#737A87] mb-1">
-                    <span className="font-semibold text-[#A2A7B2]">{turn.speakerLabel}</span>
+                  <div
+                    className={`flex items-center justify-between gap-2 text-[10px] mb-1 ${
+                      turn.speaker === 'customer' ? 'text-teal-100' : 'text-slate-500'
+                    }`}
+                  >
+                    <span className="font-semibold">{turn.speakerLabel}</span>
                     {turn.interrupted ? (
-                      <span className="text-amber-300">قطع‌شده با صحبت مشتری</span>
+                      <span className={turn.speaker === 'customer' ? 'text-amber-200' : 'text-amber-700'}>
+                        قطع‌شده با صحبت مشتری
+                      </span>
                     ) : null}
                   </div>
                   <p>{turn.text}</p>

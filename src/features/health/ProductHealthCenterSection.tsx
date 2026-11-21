@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  FileCode2,
   Filter,
+  FlaskConical,
   Layers,
   RefreshCw,
   Search,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   fetchV1ProductReadinessMatrix,
+  type V1CapabilityLayerStateDto,
   type V1ProductCapabilityStatus,
   type V1ProductHealthCapabilityItemDto,
   type V1ProductHealthReadinessMatrixDto,
@@ -23,44 +26,70 @@ interface ProductHealthCenterSectionProps {
   readonly idToken?: string | null;
 }
 
-const STATUS_BADGE_MAP: Record<
+const STATUS_META: Record<
   V1ProductCapabilityStatus,
   {
     readonly labelFa: string;
+    readonly shortFa: string;
     readonly badgeClass: string;
     readonly dotClass: string;
-    readonly barClass: string;
   }
 > = {
   LIVE: {
     labelFa: 'LIVE — عملیاتی و راستی‌آزمایی‌شده',
+    shortFa: 'LIVE',
     badgeClass: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
     dotClass: 'bg-emerald-400',
-    barClass: 'bg-emerald-500',
   },
   PARTIAL: {
-    labelFa: 'PARTIAL — نیازمند تکمیل وابستگی یا راستی‌آزمایی زنده',
+    labelFa: 'PARTIAL — نیمه‌کامل / نیازمند تایید زنده',
+    shortFa: 'PARTIAL',
     badgeClass: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
     dotClass: 'bg-amber-400',
-    barClass: 'bg-amber-500',
   },
   DEMO: {
-    labelFa: 'DEMO — شبیه‌ساز توسعه (Sandbox)',
+    labelFa: 'DEMO — سندباکس توسعه محلی',
+    shortFa: 'DEMO',
     badgeClass: 'bg-sky-500/10 text-sky-300 border-sky-500/30',
     dotClass: 'bg-sky-400',
-    barClass: 'bg-sky-500',
   },
   BLOCKED: {
-    labelFa: 'BLOCKED — مسدود در زیرساخت',
+    labelFa: 'BLOCKED — مسدود در زیرساخت/اعتبارنامه',
+    shortFa: 'BLOCKED',
     badgeClass: 'bg-rose-500/10 text-rose-300 border-rose-500/30',
     dotClass: 'bg-rose-400',
-    barClass: 'bg-rose-500',
   },
   NOT_BUILT: {
     labelFa: 'NOT_BUILT — پیاده‌سازی‌نشده',
+    shortFa: 'NOT_BUILT',
     badgeClass: 'bg-white/[0.05] text-[#A2A7B2] border-white/[0.12]',
     dotClass: 'bg-[#737A87]',
-    barClass: 'bg-[#737A87]',
+  },
+};
+
+const LAYER_STATE_META: Record<
+  V1CapabilityLayerStateDto,
+  { readonly label: string; readonly className: string }
+> = {
+  VERIFIED: {
+    label: 'تاییدشده',
+    className: 'text-emerald-300 border-emerald-500/25 bg-emerald-500/10',
+  },
+  SANDBOX_ONLY: {
+    label: 'سندباکس',
+    className: 'text-sky-300 border-sky-500/25 bg-sky-500/10',
+  },
+  PARTIAL: {
+    label: 'نیمه‌کامل',
+    className: 'text-amber-300 border-amber-500/25 bg-amber-500/10',
+  },
+  BLOCKED: {
+    label: 'مسدود',
+    className: 'text-rose-300 border-rose-500/25 bg-rose-500/10',
+  },
+  NOT_APPLICABLE: {
+    label: 'غیرمرتبط',
+    className: 'text-[#737A87] border-white/[0.08] bg-[#101216]',
   },
 };
 
@@ -68,12 +97,12 @@ const DOMAIN_BASE_OPTIONS: readonly {
   readonly key: 'all' | V1ProductHealthCapabilityItemDto['domain'];
   readonly labelFa: string;
 }[] = [
-  { key: 'all', labelFa: 'همه حوزه‌های معماری' },
-  { key: 'auth_tenancy', labelFa: 'احراز هویت، مستأجر و RBAC' },
-  { key: 'admin_workspace', labelFa: 'محیط کار اپراتور (App A)' },
-  { key: 'customer_portal', labelFa: 'پرتال مشتریان (App B)' },
+  { key: 'all', labelFa: 'همه حوزه‌ها' },
+  { key: 'auth_tenancy', labelFa: 'احراز هویت و RBAC' },
+  { key: 'admin_workspace', labelFa: 'پنل اپراتور (App A)' },
+  { key: 'customer_portal', labelFa: 'پرتال مشتری (App B)' },
   { key: 'ai_rag_voice', labelFa: 'هوش مصنوعی، RAG و صوت' },
-  { key: 'widget_channels', labelFa: 'ویجت وب‌سایت و کانال‌ها' },
+  { key: 'widget_channels', labelFa: 'ویجت و کانال‌ها' },
   { key: 'database_ops', labelFa: 'پایگاه داده و عملیات' },
 ];
 
@@ -120,45 +149,49 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
         item.nameEn.toLowerCase().includes(q) ||
         item.verificationEvidence.toLowerCase().includes(q) ||
         (item.summaryFa ?? '').toLowerCase().includes(q) ||
-        item.domainLabelFa.toLowerCase().includes(q)
+        item.domainLabelFa.toLowerCase().includes(q) ||
+        (item.evidence?.relatedFiles ?? []).some((f) => f.toLowerCase().includes(q)) ||
+        (item.evidence?.relatedTests ?? []).some((t) => t.toLowerCase().includes(q))
       );
     });
   }, [matrix, domainFilter, statusFilter, searchQuery]);
 
   const runtimeLabelFa =
     matrix?.runtimeMode === 'live_supabase'
-      ? 'حالت اتصال زنده به Supabase PostgreSQL'
-      : 'حالت شبیه‌ساز توسعه (Sandbox Memory — بدون ادعای LIVE)';
+      ? 'اتصال به Supabase PostgreSQL (بدون ادعای LIVE خودکار)'
+      : 'حالت شبیه‌ساز توسعه (Sandbox Memory — صفر قابلیت LIVE)';
 
   return (
     <div className="space-y-6" dir="rtl" data-testid="product-health-center">
-      {/* Header Banner */}
+      {/* Header Banner — Zero arbitrary percentages */}
       <div className="rounded-xl border border-white/[0.08] bg-[#14171D] p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-400">
               <ShieldCheck className="h-4 w-4" />
-              <span>مرکز سلامت محصول و شفافیت مهندسی (Evidence-Gated Readiness)</span>
+              <span>مرکز سلامت مهندسی و شواهد راستی‌آزمایی</span>
               {matrix && (
-                <span className="rounded-md border border-white/[0.10] bg-[#101216] px-2 py-0.5 text-[11px] font-medium text-[#A2A7B2]">
+                <span className="rounded-md border border-white/[0.10] bg-[#101216] px-2.5 py-0.5 text-[11px] font-medium text-[#A2A7B2]">
                   {runtimeLabelFa}
                 </span>
               )}
             </div>
             <h2 className="mt-1.5 text-lg font-bold text-[#F5F6F8]">
-              ماتریس وضعیت قابلیت‌های پلتفرم دوگانه رادموکس (App A + App B + Widget)
+              ماتریس وضعیت واقعی ماژول‌ها (App A + App B + Widget + Infrastructure)
             </h2>
-            <p className="mt-1 text-xs leading-relaxed text-[#A2A7B2]">
-              وضعیت LIVE صرفاً پس از راستی‌آزمایی مستقل سمت سرور صادر می‌شود؛ وجود کد، کلید محیطی یا
-              داده آزمایشی هرگز به‌تنهایی وضعیت LIVE ایجاد نمی‌کند.
+            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-[#A2A7B2]">
+              این مرکز بدون درصدهای نمایشی یا تخمینی، وضعیت واقعی هر قابلیت را در لایه‌های UI،
+              API، پایگاه داده، احراز هویت/RLS، فضای ذخیره‌سازی، ارائه‌دهنده خارجی، کارگر پس‌زمینه و
+              استقرار نمایش می‌دهد. وضعیت LIVE فقط با شواهد راستی‌آزمایی زنده سمت سرور صادر می‌شود.
             </p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
             {matrix && (
-              <div className="rounded-lg border border-white/[0.10] bg-[#101216] px-4 py-2 text-left">
-                <div className="text-[11px] font-medium text-[#A2A7B2]">شاخص راستی‌آزمایی زنده</div>
+              <div className="rounded-lg border border-white/[0.10] bg-[#101216] px-4 py-2 text-right">
+                <div className="text-[11px] font-medium text-[#A2A7B2]">کل قابلیت‌های رصدشده</div>
                 <div className="text-xl font-black text-[#F5F6F8] tabular-nums">
-                  {matrix.overallReadinessPercent}%
+                  {matrix.counts.total}{' '}
+                  <span className="text-xs font-medium text-[#737A87]">ماژول</span>
                 </div>
               </div>
             )}
@@ -166,7 +199,7 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
               type="button"
               onClick={() => void loadMatrix()}
               disabled={loading}
-              className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-[#1A1E26] px-3.5 py-2 text-xs font-semibold text-[#F5F6F8] hover:bg-[#232833] disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-[#1A1E26] px-3.5 py-2.5 text-xs font-semibold text-[#F5F6F8] hover:bg-[#232833] disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>بروزرسانی شواهد</span>
@@ -174,103 +207,97 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
           </div>
         </div>
 
-        {/* Summary Counters */}
+        {/* Honest Status Counters */}
         {matrix && (
           <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
-            <button
-              type="button"
-              onClick={() => setStatusFilter(statusFilter === 'LIVE' ? 'all' : 'LIVE')}
-              className={`rounded-lg border p-3 text-right transition cursor-pointer ${
-                statusFilter === 'LIVE'
-                  ? 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400/30'
-                  : 'border-white/[0.08] bg-[#101216] hover:border-emerald-500/40'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-emerald-300">LIVE (عملیاتی)</span>
-                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-              </div>
-              <div className="mt-1 text-2xl font-black text-[#F5F6F8] tabular-nums">
-                {matrix.counts.live}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#737A87]">راستی‌آزمایی مستقل زنده</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter(statusFilter === 'PARTIAL' ? 'all' : 'PARTIAL')}
-              className={`rounded-lg border p-3 text-right transition cursor-pointer ${
-                statusFilter === 'PARTIAL'
-                  ? 'border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/30'
-                  : 'border-white/[0.08] bg-[#101216] hover:border-amber-500/40'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-300">PARTIAL (نیمه‌کامل)</span>
-                <Clock className="h-4 w-4 text-amber-400" />
-              </div>
-              <div className="mt-1 text-2xl font-black text-[#F5F6F8] tabular-nums">
-                {matrix.counts.partial}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#737A87]">نیازمند کلید یا تایید زنده</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter(statusFilter === 'DEMO' ? 'all' : 'DEMO')}
-              className={`rounded-lg border p-3 text-right transition cursor-pointer ${
-                statusFilter === 'DEMO'
-                  ? 'border-sky-400 bg-sky-500/15 ring-1 ring-sky-400/30'
-                  : 'border-white/[0.08] bg-[#101216] hover:border-sky-500/40'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-sky-300">DEMO (آزمایشی)</span>
-                <Sparkles className="h-4 w-4 text-sky-400" />
-              </div>
-              <div className="mt-1 text-2xl font-black text-[#F5F6F8] tabular-nums">
-                {matrix.counts.demo}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#737A87]">حافظه سندباکس توسعه</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter(statusFilter === 'BLOCKED' ? 'all' : 'BLOCKED')}
-              className={`rounded-lg border p-3 text-right transition cursor-pointer ${
-                statusFilter === 'BLOCKED'
-                  ? 'border-rose-400 bg-rose-500/15 ring-1 ring-rose-400/30'
-                  : 'border-white/[0.08] bg-[#101216] hover:border-rose-500/40'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-rose-300">BLOCKED (مسدود)</span>
-                <AlertTriangle className="h-4 w-4 text-rose-400" />
-              </div>
-              <div className="mt-1 text-2xl font-black text-[#F5F6F8] tabular-nums">
-                {matrix.counts.blocked}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#737A87]">مانع زیرساختی</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter(statusFilter === 'NOT_BUILT' ? 'all' : 'NOT_BUILT')}
-              className={`rounded-lg border p-3 text-right transition cursor-pointer ${
-                statusFilter === 'NOT_BUILT'
-                  ? 'border-white/30 bg-white/[0.08] ring-1 ring-white/20'
-                  : 'border-white/[0.08] bg-[#101216] hover:border-white/20'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#A2A7B2]">NOT_BUILT</span>
-                <Layers className="h-4 w-4 text-[#737A87]" />
-              </div>
-              <div className="mt-1 text-2xl font-black text-[#F5F6F8] tabular-nums">
-                {matrix.counts.notBuilt}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#737A87]">خارج از اسکوپ فعلی</div>
-            </button>
+            {(
+              [
+                {
+                  key: 'LIVE' as const,
+                  title: 'LIVE (عملیاتی)',
+                  hint: 'تایید زنده سمت سرور',
+                  count: matrix.counts.live,
+                  icon: CheckCircle2,
+                  color: 'emerald',
+                },
+                {
+                  key: 'PARTIAL' as const,
+                  title: 'PARTIAL (نیمه‌کامل)',
+                  hint: 'وابستگی یا تایید زنده باقی‌مانده',
+                  count: matrix.counts.partial,
+                  icon: Clock,
+                  color: 'amber',
+                },
+                {
+                  key: 'DEMO' as const,
+                  title: 'DEMO (سندباکس)',
+                  hint: 'حافظه توسعه محلی',
+                  count: matrix.counts.demo,
+                  icon: Sparkles,
+                  color: 'sky',
+                },
+                {
+                  key: 'BLOCKED' as const,
+                  title: 'BLOCKED (مسدود)',
+                  hint: 'نیاز به اعتبارنامه یا زیرساخت',
+                  count: matrix.counts.blocked,
+                  icon: AlertTriangle,
+                  color: 'rose',
+                },
+                {
+                  key: 'NOT_BUILT' as const,
+                  title: 'NOT_BUILT',
+                  hint: 'خارج از پیاده‌سازی فعلی',
+                  count: matrix.counts.notBuilt,
+                  icon: Layers,
+                  color: 'slate',
+                },
+              ] as const
+            ).map((card) => {
+              const Icon = card.icon;
+              const isSelected = statusFilter === card.key;
+              const activeStyles =
+                card.color === 'emerald'
+                  ? 'border-emerald-400 bg-emerald-500/15'
+                  : card.color === 'amber'
+                    ? 'border-amber-400 bg-amber-500/15'
+                    : card.color === 'sky'
+                      ? 'border-sky-400 bg-sky-500/15'
+                      : card.color === 'rose'
+                        ? 'border-rose-400 bg-rose-500/15'
+                        : 'border-white/30 bg-white/[0.08]';
+              const titleColor =
+                card.color === 'emerald'
+                  ? 'text-emerald-300'
+                  : card.color === 'amber'
+                    ? 'text-amber-300'
+                    : card.color === 'sky'
+                      ? 'text-sky-300'
+                      : card.color === 'rose'
+                        ? 'text-rose-300'
+                        : 'text-[#A2A7B2]';
+              return (
+                <button
+                  key={card.key}
+                  type="button"
+                  onClick={() => setStatusFilter(isSelected ? 'all' : card.key)}
+                  className={`rounded-lg border p-3 text-right transition cursor-pointer ${
+                    isSelected
+                      ? activeStyles
+                      : 'border-white/[0.08] bg-[#101216] hover:border-white/[0.20]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className={`text-xs font-bold ${titleColor}`}>{card.title}</span>
+                    <Icon className={`h-4 w-4 ${titleColor}`} />
+                  </div>
+                  <div className="mt-1 text-2xl font-black text-[#F5F6F8] tabular-nums">
+                    {card.count}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#737A87]">{card.hint}</div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -304,7 +331,7 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="جستجو در قابلیت‌ها یا شواهد..."
+              placeholder="جستجو در ماژول، فایل یا تست..."
               className="w-full rounded-lg border border-white/[0.12] bg-[#101216] py-2 pr-9 pl-3 text-xs text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
             />
           </div>
@@ -317,18 +344,34 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
         </div>
       )}
 
-      {/* Capability Cards Grid */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* Capability Engineering Evidence Matrix */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {filteredCapabilities.map((cap) => {
-          const badge = STATUS_BADGE_MAP[cap.status];
+          const badge = STATUS_META[cap.status];
+          const ev = cap.evidence;
+          const layerRows: readonly { readonly label: string; readonly state: V1CapabilityLayerStateDto }[] =
+            ev
+              ? [
+                  { label: 'UI', state: ev.uiStatus },
+                  { label: 'API', state: ev.apiStatus },
+                  { label: 'Database', state: ev.databaseStatus },
+                  { label: 'Auth / RLS', state: ev.authRlsStatus },
+                  { label: 'Storage', state: ev.storageStatus },
+                  { label: 'Provider', state: ev.providerStatus },
+                  { label: 'Worker', state: ev.workerStatus },
+                  { label: 'Deploy', state: ev.deploymentStatus },
+                ]
+              : [];
+
           return (
             <div
               key={cap.id}
+              data-testid={`health-capability-${cap.id}`}
               className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#14171D] p-5 transition hover:border-white/[0.16]"
             >
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="rounded-md border border-white/[0.08] bg-[#101216] px-2.5 py-1 text-[11px] font-semibold text-[#A2A7B2]">
+                  <span className="text-[11px] font-semibold text-[#A2A7B2]">
                     {cap.domainLabelFa}
                   </span>
                   <span
@@ -339,7 +382,7 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
                   </span>
                 </div>
 
-                <h3 className="mt-3 text-sm font-bold text-[#F5F6F8]">{cap.nameFa}</h3>
+                <h3 className="mt-2.5 text-sm font-bold text-[#F5F6F8]">{cap.nameFa}</h3>
                 <div className="mt-0.5 font-mono text-[11px] text-[#737A87]" dir="ltr">
                   {cap.nameEn}
                 </div>
@@ -347,37 +390,89 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
                   <p className="mt-2 text-xs leading-relaxed text-[#A2A7B2]">{cap.summaryFa}</p>
                 )}
 
-                {/* Progress Bar */}
-                <div className="mt-3">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-[#A2A7B2]">
-                    <span>درصد راستی‌آزمایی زنده</span>
-                    <span className="tabular-nums text-[#F5F6F8]">{cap.completionPercent}%</span>
+                {/* 8-Layer Verification Matrix */}
+                {layerRows.length > 0 && (
+                  <div className="mt-4 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {layerRows.map((layer) => {
+                      const meta = LAYER_STATE_META[layer.state];
+                      return (
+                        <div
+                          key={layer.label}
+                          className="flex items-center justify-between rounded-md border border-white/[0.07] bg-[#101216] px-2.5 py-1.5"
+                        >
+                          <span className="font-mono text-[10px] text-[#8B92A0]" dir="ltr">
+                            {layer.label}
+                          </span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.className}`}
+                          >
+                            {meta.label}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                    <div
-                      className={`h-full rounded-full transition-all ${badge.barClass}`}
-                      style={{ width: `${cap.completionPercent}%` }}
-                    />
-                  </div>
-                </div>
+                )}
 
-                {/* Verification Evidence */}
-                <div className="mt-4 rounded-lg border border-white/[0.07] bg-[#101216] p-3">
+                {/* Verification Evidence & Last Test */}
+                <div className="mt-4 space-y-2 rounded-lg border border-white/[0.07] bg-[#101216] p-3">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#F5F6F8]">
                     <Database className="h-3.5 w-3.5 text-teal-400" />
-                    <span>شواهد مهندسی و وضعیت راستی‌آزمایی:</span>
+                    <span>شواهد مهندسی و آخرین آزمون:</span>
                   </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[#A2A7B2]">
+                  <p className="text-xs leading-relaxed text-[#A2A7B2]">
                     {cap.verificationEvidence}
                   </p>
+                  {ev?.lastVerificationTest && (
+                    <div className="flex items-start gap-1.5 pt-1 text-[11px] text-[#8B92A0]">
+                      <FlaskConical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
+                      <span className="font-mono break-all" dir="ltr">
+                        {ev.lastVerificationTest}
+                      </span>
+                    </div>
+                  )}
                 </div>
+
+                {/* Known Limitations & Blockers */}
+                {ev && (ev.blockersFa.length > 0 || ev.knownLimitationsFa.length > 0) && (
+                  <div className="mt-3 space-y-1.5 text-xs">
+                    {ev.blockersFa.map((blocker) => (
+                      <div
+                        key={blocker}
+                        className="flex items-start gap-2 rounded-md border border-rose-500/20 bg-rose-500/5 px-2.5 py-1.5 text-rose-200"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                        <span>
+                          <strong className="font-semibold">مانع فعلی: </strong>
+                          {blocker}
+                        </span>
+                      </div>
+                    ))}
+                    {ev.knownLimitationsFa.map((limitation) => (
+                      <div
+                        key={limitation}
+                        className="text-[11px] leading-relaxed text-[#8B92A0]"
+                      >
+                        • محدودیت شناخته‌شده: {limitation}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {/* Dependencies & Next Action */}
+              {/* Files, Tests & Next Action */}
               <div className="mt-4 space-y-2 border-t border-white/[0.07] pt-3">
+                {ev && ev.relatedFiles.length > 0 && (
+                  <div className="flex items-start gap-1.5 text-[11px] text-[#8B92A0]">
+                    <FileCode2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#737A87]" />
+                    <span className="font-mono break-all" dir="ltr">
+                      {ev.relatedFiles.join(' · ')}
+                    </span>
+                  </div>
+                )}
                 {cap.missingDependencies.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-bold text-amber-300">وابستگی‌های محیطی:</span>
+                    <span className="text-[11px] font-bold text-amber-300">وابستگی محیطی:</span>
                     {cap.missingDependencies.map((dep) => (
                       <code
                         key={dep}
@@ -392,7 +487,7 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
                 <div className="flex items-start gap-1.5 text-xs text-[#A2A7B2]">
                   <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#737A87]" />
                   <span>
-                    <strong className="font-semibold text-[#F5F6F8]">گام بعدی: </strong>
+                    <strong className="font-semibold text-[#F5F6F8]">گام بعدی مهندسی: </strong>
                     {cap.nextActionFa}
                   </span>
                 </div>

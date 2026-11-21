@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>وب‌سایت رسمی آراسب دیزل — صفحه آزمون ویجت عمومی RADMUX</title>
+    <style>
+      :root {
+        --bg: #f4f6f8;
+        --surface: #ffffff;
+        --ink: #0f172a;
+        --muted: #475569;
+        --accent: #0f766e;
+        --border: #e2e8f0;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: Vazirmatn, Tahoma, -apple-system, BlinkMacSystemFont, sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        line-height: 1.7;
+      }
+      header {
+        background: #0f172a;
+        color: #f8fafc;
+        padding: 16px 24px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      .wrap {
+        max-width: 1080px;
+        margin: 0 auto;
+      }
+      .nav-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      .brand {
+        font-weight: 700;
+        font-size: 16px;
+      }
+      .nav-meta {
+        font-size: 12px;
+        color: #cbd5e1;
+      }
+      main {
+        padding: 40px 24px 96px;
+      }
+      .hero {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 36px;
+        margin-bottom: 24px;
+      }
+      .hero h1 {
+        margin: 0 0 12px;
+        font-size: 26px;
+        line-height: 1.35;
+      }
+      .hero p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+        max-width: 680px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 20px;
+      }
+      .card h2 {
+        margin: 0 0 8px;
+        font-size: 16px;
+        color: var(--ink);
+      }
+      .card p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .badge {
+        display: inline-block;
+        margin-bottom: 12px;
+        padding: 4px 10px;
+        border-radius: 8px;
+        background: #ccfbf1;
+        color: #115e59;
+        font-size: 12px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav-bar">
+        <div class="brand">آراسب دیزل — وب‌سایت میزبان مستقل</div>
+        <div class="nav-meta">تماس مستقیم فروش و پشتیبانی: ۰۲۱-۴۸۲۱۰۰۰۰</div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="hero">
+        <span class="badge">صفحه HTML مستقل بدون باندل React</span>
+        <h1>ناوگان تجاری کاما ۶ تن و ۹ تن با گارانتی رسمی و تامین قطعات</h1>
+        <p>
+          این صفحه یک وب‌سایت میزبان مستقل است که تنها از طریق اسکریپت عمومی
+          <code dir="ltr">/widget/radmux-loader.js</code>
+          به سامانه پشتیبانی و فروش RADMUX متصل شده است. برای تست گفتگوی آنلاین یا ثبت تیکت، روی دکمه شناور گوشه پایین صفحه کلیک کنید.
+        </p>
+      </section>
+
+      <section class="grid">
+        <article class="card">
+          <h2>کامیونت کاما ۶ تن</h2>
+          <p>مناسب حمل‌ونقل شهری و بین‌شهری با موتور پرقدرت، ترمز بادی استاندارد و گارانتی ۲ سال یا ۲۰۰ هزار کیلومتر.</p>
+        </article>
+        <article class="card">
+          <h2>کامیونت کاما ۹ تن</h2>
+          <p>ظرفیت باربری بالا، شاسی تقویت‌شده و دسترسی کامل به شبکه نمایندگی‌های خدمات پس از فروش سراسر کشور.</p>
+        </article>
+        <article class="card">
+          <h2>فروش سازمانی و لیزینگ</h2>
+          <p>ارائه شرایط اقساطی ویژه شرکت‌های پخش و ناوگان‌ها؛ برای استعلام قیمت قطعی روز از طریق ویجت گفتگو پیام دهید.</p>
+        </article>
+      </section>
+    </main>
+
+    <!-- Real embeddable RADMUX Public Website Widget -->
+    <script
+      src="/widget/radmux-loader.js"
+      data-radmux-key="wdg_arasb_live_v1"
+      defer
+    ></script>
+  </body>
+</html>

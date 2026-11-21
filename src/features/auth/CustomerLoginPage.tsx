@@ -341,41 +341,39 @@ export function CustomerLoginPage(props: {
   return (
     <div
       data-testid="customer-login-page"
-      className="min-h-screen bg-[#090A0D] text-[#F5F6F8] flex flex-col justify-between p-6"
+      className="rmx-customer-portal min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col justify-between p-4 sm:p-6"
     >
       <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
         <button
           type="button"
           data-testid="customer-back-to-gateway-btn"
           onClick={() => onNavigate('/')}
-          className="inline-flex items-center gap-2 text-xs text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer shrink-0"
+          className="min-h-[40px] inline-flex items-center gap-2 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer shrink-0"
         >
           <ArrowRight className="w-4 h-4 shrink-0" />
-          <span>بازگشت به انتخاب محیط</span>
+          <span>بازگشت به صفحه اصلی</span>
         </button>
 
-        <div className="flex items-center gap-2 text-xs font-mono text-[#737A87] shrink-0" dir="ltr">
-          <span>RADMUX AI</span>
-          <span className="hidden sm:inline">·</span>
-          <span className="hidden sm:inline">/portal/{effectiveSlug}/login</span>
+        <div className="flex items-center gap-2 text-xs font-semibold text-teal-800 shrink-0">
+          <span>{tenantTitle}</span>
         </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center py-8">
-        <div className="max-w-md w-full bg-[#101216] border border-white/[0.09] rounded-2xl p-7 sm:p-8 space-y-6 shadow-2xl">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm">
           <div className="space-y-2">
-            <div className="w-10 h-10 rounded-xl bg-[#171A20] border border-white/[0.10] flex items-center justify-center text-emerald-400">
+            <div className="w-11 h-11 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-700">
               <Sparkles className="w-5 h-5" />
             </div>
-            <h1 className="text-xl font-semibold text-[#F5F6F8]">
+            <h1 className="text-xl font-bold text-slate-900">
               {mode === 'register'
                 ? `ایجاد حساب مشتری — ${tenantTitle}`
                 : mode === 'reset'
                   ? `بازیابی رمز عبور — ${tenantTitle}`
-                  : `ورود مشتریان — ${tenantTitle}`}
+                  : `پرتال مشتریان ${tenantTitle}`}
             </h1>
-            <p className="text-xs text-[#A2A7B2] leading-relaxed">
-              برای گفتگو با دستیار هوشمند، مکالمه صوتی زنده، مشاهده تاریخچه گفتگوهای شخصی و پیگیری درخواست‌های پشتیبانی وارد حساب کاربری اختصاصی خود شوید.
+            <p className="text-xs text-slate-600 leading-relaxed">
+              برای گفتگو با دستیار هوشمند، تماس صوتی و پیگیری درخواست‌های پشتیبانی وارد حساب اختصاصی خود شوید.
             </p>
           </div>
 
@@ -383,9 +381,9 @@ export function CustomerLoginPage(props: {
             <div
               role="alert"
               data-testid="portal-access-denied-banner"
-              className="rounded-xl border border-rose-500/30 bg-rose-500/12 p-3.5 text-xs text-rose-300 flex items-start gap-2.5"
+              className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 flex items-start gap-2.5"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
               <span>{accessDeniedNotice}</span>
             </div>
           ) : null}
@@ -394,9 +392,9 @@ export function CustomerLoginPage(props: {
             <div
               role="alert"
               data-testid="customer-auth-error-banner"
-              className="rounded-xl border border-rose-500/30 bg-rose-500/12 p-3.5 text-xs text-rose-300 flex items-start gap-2.5"
+              className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 flex items-start gap-2.5"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
               <span>{errorMsg}</span>
             </div>
           ) : null}
@@ -404,9 +402,9 @@ export function CustomerLoginPage(props: {
           {statusNotice ? (
             <div
               role="status"
-              className="rounded-xl border border-sky-500/30 bg-sky-500/12 p-3.5 text-xs text-sky-300 flex items-start gap-2.5"
+              className="rounded-xl border border-teal-200 bg-teal-50 p-3.5 text-xs text-teal-900 flex items-start gap-2.5"
             >
-              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-teal-700" />
               <span>{statusNotice}</span>
             </div>
           ) : null}
@@ -417,7 +415,7 @@ export function CustomerLoginPage(props: {
               data-testid="customer-google-auth-btn"
               disabled={busy || googleBusy}
               onClick={() => void handleGoogleAuth()}
-              className="w-full py-3 px-4 rounded-xl bg-[#F5F6F8] hover:bg-white text-[#090A0D] font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2.5 shadow-sm"
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2.5 shadow-xs"
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -442,14 +440,14 @@ export function CustomerLoginPage(props: {
               </span>
             </button>
 
-            <div className="flex items-center gap-3 text-[11px] text-[#737A87]">
-              <div className="h-px flex-1 bg-white/[0.08]" />
+            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+              <div className="h-px flex-1 bg-slate-200" />
               <span>یا با ایمیل و رمز عبور</span>
-              <div className="h-px flex-1 bg-white/[0.08]" />
+              <div className="h-px flex-1 bg-slate-200" />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#090A0D] border border-white/[0.08] text-xs">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs">
             <button
               type="button"
               data-testid="customer-mode-login-btn"
@@ -458,10 +456,10 @@ export function CustomerLoginPage(props: {
                 setErrorMsg(null);
                 setStatusNotice(null);
               }}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'login'
-                  ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
-                  : 'text-[#737A87] hover:text-[#A2A7B2]'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               ورود با ایمیل
@@ -474,10 +472,10 @@ export function CustomerLoginPage(props: {
                 setErrorMsg(null);
                 setStatusNotice(null);
               }}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'register'
-                  ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
-                  : 'text-[#737A87] hover:text-[#A2A7B2]'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               ثبت‌نام جدید
@@ -490,10 +488,10 @@ export function CustomerLoginPage(props: {
                 setErrorMsg(null);
                 setStatusNotice(null);
               }}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'reset'
-                  ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
-                  : 'text-[#737A87] hover:text-[#A2A7B2]'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               بازیابی رمز
@@ -506,12 +504,12 @@ export function CustomerLoginPage(props: {
                 <div>
                   <label
                     htmlFor="customer-register-name"
-                    className="block font-medium text-[#A2A7B2] mb-1.5"
+                    className="block font-medium text-slate-700 mb-1.5"
                   >
                     نام و نام خانوادگی
                   </label>
                   <div className="relative flex items-center">
-                    <User className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                    <User className="w-4 h-4 text-slate-400 absolute right-3.5 pointer-events-none" />
                     <input
                       id="customer-register-name"
                       data-testid="customer-register-name"
@@ -520,7 +518,7 @@ export function CustomerLoginPage(props: {
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="نام و نام خانوادگی خود را وارد کنید"
-                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pr-10 pl-3.5 py-2.5 text-slate-900 placeholder:text-slate-400"
                     />
                   </div>
                 </div>
@@ -528,12 +526,12 @@ export function CustomerLoginPage(props: {
                   <div>
                     <label
                       htmlFor="customer-register-phone"
-                      className="block font-medium text-[#A2A7B2] mb-1.5"
+                      className="block font-medium text-slate-700 mb-1.5"
                     >
                       شماره همراه (اختیاری)
                     </label>
                     <div className="relative flex items-center">
-                      <Phone className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                      <Phone className="w-4 h-4 text-slate-400 absolute right-3.5 pointer-events-none" />
                       <input
                         id="customer-register-phone"
                         data-testid="customer-register-phone"
@@ -542,19 +540,19 @@ export function CustomerLoginPage(props: {
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
                         placeholder="09120000000"
-                        className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pr-10 pl-3.5 py-2.5 text-slate-900 placeholder:text-slate-400"
                       />
                     </div>
                   </div>
                   <div>
                     <label
                       htmlFor="customer-register-company"
-                      className="block font-medium text-[#A2A7B2] mb-1.5"
+                      className="block font-medium text-slate-700 mb-1.5"
                     >
                       نام شرکت یا سازمان (اختیاری)
                     </label>
                     <div className="relative flex items-center">
-                      <Building2 className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                      <Building2 className="w-4 h-4 text-slate-400 absolute right-3.5 pointer-events-none" />
                       <input
                         id="customer-register-company"
                         data-testid="customer-register-company"
@@ -562,7 +560,7 @@ export function CustomerLoginPage(props: {
                         value={companyName}
                         onChange={(e) => setCompanyName(e.target.value)}
                         placeholder="نام مجموعه"
-                        className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pr-10 pl-3.5 py-2.5 text-slate-900 placeholder:text-slate-400"
                       />
                     </div>
                   </div>
@@ -573,12 +571,12 @@ export function CustomerLoginPage(props: {
             <div>
               <label
                 htmlFor="customer-login-email"
-                className="block font-medium text-[#A2A7B2] mb-1.5"
+                className="block font-medium text-slate-700 mb-1.5"
               >
                 نشانی ایمیل
               </label>
               <div className="relative flex items-center">
-                <Mail className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 pointer-events-none" />
                 <input
                   id="customer-login-email"
                   data-testid="customer-login-email"
@@ -588,7 +586,7 @@ export function CustomerLoginPage(props: {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pr-10 pl-3.5 py-2.5 text-slate-900 placeholder:text-slate-400"
                 />
               </div>
             </div>
@@ -597,12 +595,12 @@ export function CustomerLoginPage(props: {
               <div>
                 <label
                   htmlFor="customer-login-password"
-                  className="block font-medium text-[#A2A7B2] mb-1.5"
+                  className="block font-medium text-slate-700 mb-1.5"
                 >
                   رمز عبور
                 </label>
                 <div className="relative flex items-center">
-                  <Lock className="w-4 h-4 text-[#737A87] absolute right-3.5 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 pointer-events-none" />
                   <input
                     id="customer-login-password"
                     data-testid="customer-login-password"
@@ -612,21 +610,21 @@ export function CustomerLoginPage(props: {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white pr-10 pl-3.5 py-2.5 text-slate-900 placeholder:text-slate-400"
                   />
                 </div>
               </div>
             ) : null}
 
             {mode === 'register' ? (
-              <div className="space-y-2.5 pt-1 border-t border-white/[0.06] text-[11px] text-[#A2A7B2]">
+              <div className="space-y-2.5 pt-2 border-t border-slate-100 text-[11px] text-slate-600">
                 <label className="flex items-start gap-2 cursor-pointer">
                   <input
                     type="checkbox"
                     data-testid="consent-privacy-checkbox"
                     checked={privacyConsent}
                     onChange={(e) => setPrivacyConsent(e.target.checked)}
-                    className="mt-0.5 rounded border-white/20 bg-[#171A20]"
+                    className="mt-0.5 rounded border-slate-300"
                   />
                   <span>با شرایط پردازش داده‌ها و حریم خصوصی برای ارائه خدمات پشتیبانی موافقم.</span>
                 </label>
@@ -636,7 +634,7 @@ export function CustomerLoginPage(props: {
                     data-testid="consent-ai-storage-checkbox"
                     checked={aiConversationStorage}
                     onChange={(e) => setAiConversationStorage(e.target.checked)}
-                    className="mt-0.5 rounded border-white/20 bg-[#171A20]"
+                    className="mt-0.5 rounded border-slate-300"
                   />
                   <span>اجازه ذخیره تاریخچه گفتگو با دستیار هوشمند را در حساب شخصی خود می‌دهم.</span>
                 </label>
@@ -646,7 +644,7 @@ export function CustomerLoginPage(props: {
                     data-testid="consent-recording-checkbox"
                     checked={recordingConsent}
                     onChange={(e) => setRecordingConsent(e.target.checked)}
-                    className="mt-0.5 rounded border-white/20 bg-[#171A20]"
+                    className="mt-0.5 rounded border-slate-300"
                   />
                   <span>اجازه ذخیره رونوشت مکالمات صوتی را برای پیگیری بعدی می‌دهم.</span>
                 </label>
@@ -659,9 +657,9 @@ export function CustomerLoginPage(props: {
                   type="button"
                   data-testid="toggle-claim-token-btn"
                   onClick={() => setShowClaimInput((v) => !v)}
-                  className="inline-flex items-center gap-1.5 text-[11px] text-[#A2A7B2] hover:text-[#F5F6F8] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-teal-700 hover:text-teal-900 transition-colors cursor-pointer"
                 >
-                  <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
+                  <KeyRound className="w-3.5 h-3.5" />
                   <span>
                     {showClaimInput
                       ? 'بستن بخش کد دعوت پرونده فروش'
@@ -679,9 +677,9 @@ export function CustomerLoginPage(props: {
                       value={claimToken}
                       onChange={(e) => setClaimToken(e.target.value)}
                       placeholder="claim_..."
-                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3.5 py-2 text-[#F5F6F8] font-mono text-xs placeholder:text-[#737A87] focus:border-emerald-500 focus:outline-none"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-slate-900 font-mono text-xs placeholder:text-slate-400"
                     />
-                    <p className="mt-1 text-[10px] text-[#737A87]">
+                    <p className="mt-1 text-[10px] text-slate-500">
                       اتصال به پرونده‌های موجود در واحد فروش صرفاً با کد دعوت یک‌بارمصرف صادرشده توسط سازمان انجام می‌شود.
                     </p>
                   </div>
@@ -693,7 +691,7 @@ export function CustomerLoginPage(props: {
               type="submit"
               data-testid="customer-login-submit-btn"
               disabled={busy || googleBusy}
-              className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {mode === 'register' ? <UserPlus className="w-4 h-4" /> : null}
               <span>
@@ -703,7 +701,7 @@ export function CustomerLoginPage(props: {
                     ? 'ایجاد حساب اختصاصی و ورود'
                     : mode === 'reset'
                       ? 'ارسال لینک بازیابی رمز عبور'
-                      : 'ورود به دستیار هوشمند'}
+                      : 'ورود به پرتال مشتریان'}
               </span>
             </button>
 
@@ -743,23 +741,23 @@ export function CustomerLoginPage(props: {
                     setBusy(false);
                   }
                 }}
-                className="w-full py-2 px-4 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/30 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer disabled:opacity-50"
+                className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-900 transition-colors cursor-pointer disabled:opacity-50"
               >
                 ورود سریع محیط توسعه (Dev Sandbox)
               </button>
             ) : null}
           </form>
 
-          <div className="pt-3 border-t border-white/[0.08] flex items-start gap-2.5 text-[11px] text-[#A2A7B2]">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          <div className="pt-3 border-t border-slate-100 flex items-start gap-2.5 text-[11px] text-slate-600">
+            <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
             <span>
-              حریم خصوصی شما تضمین شده است؛ هر حساب کاربری دارای شناسه اختصاصی بوده و گفتگوها، تماس‌های صوتی و تیکت‌های شما کاملاً مستقل و محرمانه نگهداری می‌شوند.
+              حریم خصوصی شما تضمین شده است؛ گفتگوها، تماس‌های صوتی و تیکت‌های شما کاملاً مستقل و محرمانه نگهداری می‌شوند.
             </span>
           </div>
         </div>
       </main>
 
-      <footer className="max-w-5xl w-full mx-auto text-center text-[11px] text-[#737A87]">
+      <footer className="max-w-5xl w-full mx-auto text-center text-[11px] text-slate-500">
         درگاه اختصاصی مشتریان — تمامی گفتگوها و درخواست‌های شما به صورت خصوصی در حساب کاربریتان ذخیره می‌شود.
       </footer>
     </div>

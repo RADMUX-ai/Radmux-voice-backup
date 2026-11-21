@@ -307,6 +307,34 @@
       }
     }
 
+    function normalizeInstallation(raw) {
+      var prev = state.installation || {};
+      var src = raw && typeof raw === 'object' ? raw : {};
+      var normalizedPosition = src.position === 'bottom-right' ? 'bottom-right' : 'bottom-left';
+      return {
+        launcherTextFa:
+          src.launcherTextFa ||
+          src.widgetTitle ||
+          prev.launcherTextFa ||
+          'پشتیبانی و فروش آنلاین',
+        welcomeMessageFa:
+          src.welcomeMessageFa ||
+          src.welcomeMessage ||
+          prev.welcomeMessageFa ||
+          'سلام! من دستیار هوشمند رادموکس هستم. سوال یا درخواست پشتیبانی دارید؟',
+        primaryColorHex:
+          src.primaryColorHex ||
+          src.primaryColor ||
+          prev.primaryColorHex ||
+          '#0f766e',
+        position: normalizedPosition,
+        offlineTicketFallback:
+          src.offlineTicketFallback !== undefined
+            ? Boolean(src.offlineTicketFallback)
+            : true,
+      };
+    }
+
     function fetchConfig() {
       fetch(
         apiBaseUrl +
@@ -323,8 +351,8 @@
           return res.json();
         })
         .then(function (data) {
-          if (data && data.ok && data.installation) {
-            state.installation = data.installation;
+          if (data && data.ok && (data.installation || data.widget)) {
+            state.installation = normalizeInstallation(data.installation || data.widget);
             render();
           }
         })
@@ -357,8 +385,8 @@
               );
             }
             state.sessionToken = body.session.sessionToken;
-            if (body.installation) {
-              state.installation = body.installation;
+            if (body.installation || body.widget) {
+              state.installation = normalizeInstallation(body.installation || body.widget);
             }
             if (body.conversation && Array.isArray(body.conversation.messages)) {
               state.messages = body.conversation.messages;

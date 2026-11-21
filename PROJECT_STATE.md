@@ -1,5 +1,5 @@
 # RADMUX AI Support & Sales OS — Current Project State
-**Operational snapshot:** 2026-11-14 (Section 12 is authoritative; Sections 1–11 are retained as historical snapshots)  
+**Operational snapshot:** 2026-11-21 (Section 20 is authoritative; Sections 1–19 are retained as historical snapshots)  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
 **Current implementation baseline on `main` before this documentation reconciliation:** `b06ba1b5d8cfa225ae77f60a190033dad5f15239`  
 **AI Studio synchronization policy:** Project owner explicitly selected direct updates on `main`; no Firebase feature branch is required for this workflow.  
@@ -692,3 +692,32 @@ This section records the post-CI green final hardening pass built on verified gr
 - **Supabase Cloud:** The six migrations `20261119030000` through `20261120000000` remain pending according to the migration-history runbook. Do not infer they are applied remotely from the green local-PG17 CI replay.
 - **Staging/live providers:** Live Gemini voice/audio, actual external scheduler execution, distributed realtime delivery across deployed instances, and full browser E2E against a live staging deployment are not verified by this CI run.
 - **Production:** Remote migration-history repair/push, worker route activation/scheduling, secrets changes, and Vercel deployment remain paused pending a separately approved release window.
+
+---
+
+## 20. V1 COMMERCIAL RELEASE COMPLETION, DUAL-APP UX, EXTERNAL WIDGET & QA CERTIFICATION — 2026-11-21
+
+This section is the authoritative current operational snapshot built atop verified CI baseline `194af077ca7126c8c004346b15236bd7ab480556` while preserving **ADR-0002** (zero Firestore), the **CI Hash Lock Guard** (`package.json` & `bun.lock` untouched), **zero edits to all 23 sequential migrations**, the **41-public-table invariant**, and the **Vercel production pause** (`vercel.json` untouched).
+
+### 20.1 Completed V1 Application & Product Deliverables
+1. **Gate 1 Cloud & Migration Audits:** Created `docs/operations/CLOUD_READINESS_REPORT.md` (documenting `ENVIRONMENT_UNVERIFIED`, static SQL audit of `private.privacy_deletion_jobs`, PITR, and paused Vercel posture) and `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md` (complete 23-migration reconciliation matrix: 17 applied / 6 pending + preflight SQL).
+2. **Section 7 Product Health Center (8-Layer Evidence, RBAC, Zero Percentages):** Upgraded `server/v1/product-readiness.ts`, `server/v1/api-router.ts`, `src/lib/api/v1-client.ts`, and `src/features/health/ProductHealthCenterSection.tsx` to expose 12 capabilities across 8 explicit operational layers (`ui`, `api`, `database`, `authRls`, `storage`, `provider`, `worker`, `deployment`), restricted `/api/v1/health/product-readiness` to `super_admin | tenant_owner | tenant_admin | operations_manager` (`403 PRODUCT_HEALTH_FORBIDDEN` for lower roles), and removed all percentages and progress bars from the UI.
+3. **App A — Business Admin & Operator Workspace (`/admin/*`):**
+   - Visually distinct Dark Obsidian executive workspace with zero raw route leaks (`BusinessLoginPage.tsx` header updated; `RoleGatewayPage.tsx` split dark App A vs warm light App B).
+   - Built & mounted 4-step Guided Business Onboarding Wizard (`src/features/onboarding/BusinessOnboardingWizard.tsx` in `OverviewSection.tsx`).
+   - Replaced static global search in `src/App.tsx` with null-safe live backend search across conversations, customers, tickets, and KB documents.
+   - Added real CRM CSV Import modal (`CustomersCrmSection.tsx`) with file upload/paste, preview table, duplicate detection, and `POST /api/v1/customers` persistence.
+4. **App B — Customer Portal (`/portal/:tenantSlug/*`):**
+   - Complete warm light-first redesign (`.rmx-customer-portal`, `#F8FAFC` canvas, `#FFFFFF` cards, `#0F766E` deep teal accents) across `CustomerLoginPage.tsx`, `CustomerPortalView.tsx`, `CustomerLiveVoicePage.tsx`, plus new `CustomerHomePanel.tsx` and `CustomerNotificationsPanel.tsx`.
+   - Added responsive 5-tab fixed mobile bottom navigation bar (`data-testid="portal-mobile-bottom-nav"`) and fixed narrow mobile header badge wrapping (`390×844`).
+5. **External Non-React HTML Website Widget (`/widget/radmux-loader.js`):**
+   - Created standalone zero-React host test page `/public/widget-external-test.html` embedding `/widget/radmux-loader.js` (`wdg_arasb_live_v1`).
+   - Fixed canonical V1 config field normalization (`widgetTitle`, `welcomeMessage`, `primaryColor`) inside `public/widget/radmux-loader.js` so dynamic launcher copy, welcome message, chat, and ticket tab all hydrate and execute cleanly.
+6. **Section 8 Mandatory 10-Point Security Suite & Section 12 Release Documentation:**
+   - Added `server/v1/v1-release-workflows-and-security.test.ts` (10/10 pass covering 401 unauth, 403 RBAC, cross-tenant denial, cross-customer isolation, zero internal note/comment leakage, draft KB isolation, widget origin CORS allowlist, prompt injection + `SRC-SHA-061` price guardrail, fail-closed binary upload rejection, and privacy export + erasure request).
+   - Produced `docs/qa/UI_ACCEPTANCE_REPORT.md`, `docs/qa/E2E_REPORT.md`, `docs/qa/SECURITY_REPORT.md`, and `docs/releases/V1_RELEASE_READINESS.md`.
+
+### 20.2 Verified Local Evidence vs. Blocked Cloud Gates
+- **VERIFIED locally:** `compile_applet` + `lint_applet` pass, `bun test` (**136 pass, 1 live-env skipped, 0 fail** across 23 files), ADR-0002 zero-Firestore scan, `dist/` browser secret scan, `package.json` & `bun.lock` SHA-256 lockfile invariants, and 6 real headless Chromium desktop/mobile/external-widget QA captures (`.aistudio/artifacts/computer_use/qa_*.png`) with 0 console errors.
+- **ENVIRONMENT_UNVERIFIED / BLOCKED (Release Decision: GO for Staging / NO-GO for Commercial Production):** Live Supabase migration push (`elsnfkftiyxutdcsswee`, 6 pending migrations), live Firebase Auth verification, live `GEMINI_API_KEY` / Gemini Live audio streaming, private Cloud Storage bucket ACLs, multi-instance Staging Realtime, external Cron worker deployment, and Vercel Staging/Production unpause (`vercel.json` remains paused). Also note `.git` / `git` binary is absent in this container, so changes exist in the workspace ready for synchronization to `main`.
+
