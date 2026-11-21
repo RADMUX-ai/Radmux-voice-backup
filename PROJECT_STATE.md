@@ -1,5 +1,5 @@
 # RADMUX AI Support & Sales OS — Current Project State
-**Operational snapshot:** 2026-11-21 (Section 20 is authoritative; Sections 1–19 are retained as historical snapshots)  
+**Operational snapshot:** 2026-11-21 (Section 21 is authoritative; Sections 1–20 are retained as historical snapshots)  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
 **Current implementation baseline on `main` before this documentation reconciliation:** `b06ba1b5d8cfa225ae77f60a190033dad5f15239`  
 **AI Studio synchronization policy:** Project owner explicitly selected direct updates on `main`; no Firebase feature branch is required for this workflow.  
@@ -720,4 +720,39 @@ This section is the authoritative current operational snapshot built atop verifi
 ### 20.2 Verified Local Evidence vs. Blocked Cloud Gates
 - **VERIFIED locally:** `compile_applet` + `lint_applet` pass, `bun test` (**136 pass, 1 live-env skipped, 0 fail** across 23 files), ADR-0002 zero-Firestore scan, `dist/` browser secret scan, `package.json` & `bun.lock` SHA-256 lockfile invariants, and 6 real headless Chromium desktop/mobile/external-widget QA captures (`.aistudio/artifacts/computer_use/qa_*.png`) with 0 console errors.
 - **ENVIRONMENT_UNVERIFIED / BLOCKED (Release Decision: GO for Staging / NO-GO for Commercial Production):** Live Supabase migration push (`elsnfkftiyxutdcsswee`, 6 pending migrations), live Firebase Auth verification, live `GEMINI_API_KEY` / Gemini Live audio streaming, private Cloud Storage bucket ACLs, multi-instance Staging Realtime, external Cron worker deployment, and Vercel Staging/Production unpause (`vercel.json` remains paused). Also note `.git` / `git` binary is absent in this container, so changes exist in the workspace ready for synchronization to `main`.
+
+---
+
+## 21. POST-HANDOFF ENGINEERING HARDENING, PRODUCTION ASSET HYGIENE & STAGING EXECUTION — 2026-11-21
+
+This section is the **authoritative current operational snapshot**, continuing from verified GitHub `main` handoff baseline `38ea1289874c448b21d94af27396bb7189ecde93` while preserving **ADR-0002** (zero Firestore), the **CI Hash Lock Guard** (`package.json` & `bun.lock` untouched), **zero edits to all 23 sequential migrations**, the **41-public-table invariant**, and the **Vercel production pause** (`vercel.json` untouched).
+
+### 21.1 Completed Post-Handoff Hardening (Priorities 0–7)
+1. **Priority 0 — Baseline & CI Workflow Wiring:**
+   - **Honest Baseline / CI Status:** Live GitHub remote `main` (`38ea1289874c448b21d94af27396bb7189ecde93`) and GitHub Actions run status **cannot be queried from inside this container** (`.git/` metadata and `gh` CLI are absent). Therefore, current-commit GitHub Actions CI status is explicitly `PENDING_SYNC_TO_MAIN`.
+   - Hardened `.github/workflows/u0-2-remediation.yml` to enforce production `dist/` asset hygiene (`test ! -e dist/widget-external-test.html` and `test -f dist/widget/radmux-loader.js`) and execute the newly hardened suites (`server/v1/v1-release-workflows-and-security.test.ts`, `server/v1/live-supabase-staging-rls.test.ts`, and `server/v1/first-owner-bootstrap-lifecycle.test.ts`) inside the `verify` job.
+2. **Priority 1 — Release-Blocking Production Asset Exposure Removed:**
+   - Deleted `/public/widget-external-test.html` so it can never be emitted into `dist/` or deployed publicly.
+   - Created neutral non-customer dev/test fixture `/tests/fixtures/widget-external-host.html` (outside `public/`, accepts `?key=`) and mounted it in `vite.config.ts` strictly inside `configureServer` when `process.env.NODE_ENV !== 'production'` at `/__dev__/widget-external-test.html` (`Cache-Control: no-store`, never mounted in preview/production).
+   - Updated `server/v1/product-readiness.ts` widget evidence metadata to point to `tests/fixtures/widget-external-host.html` / `/__dev__/widget-external-test.html`.
+   - Verified production build output: `dist/widget-external-test.html` is **ABSENT**, while `dist/widget/radmux-loader.js` (`20,987` bytes) remains **PRESENT**.
+   - Audited `wdg_arasb_live_v1`: exists ONLY in local `InMemoryV1DomainRepository` sandbox seeds (`server/v1/domain-repository.ts`) and test suites (`0` occurrences in `supabase/migrations/`). Live remote `public.widget_installations` is `ENVIRONMENT_UNVERIFIED` — no remote key was blindly rotated/revoked. Flagged 3 pre-existing Phase 0 `.zip` archive files in `public/` (`RADMUX_PHASE0_*.zip`, `RADMUX_U0_1_REMEDIATION_HANDOFF.zip`) for pre-production operator cleanup.
+3. **Priority 2 — Migration Release Documentation Reconciled:**
+   - Reconciled all authoritative docs (`docs/releases/V1_RELEASE_READINESS.md`, `docs/qa/SECURITY_REPORT.md`, `docs/operations/CLOUD_READINESS_REPORT.md`, `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`, `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `PROJECT_STATE.md`) to one consistent fact set: **23 local migrations**, **17 previously recorded remote entries** (`8` timestamp-aligned + `9` MCP timestamp drift), **exact 6 genuinely pending migrations** (`20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, `20261120000000`), history **NOT YET REPAIRED**, and mandatory dry-run gate (`supabase db push --dry-run` must propose **ONLY** those 6). Zero stale `20261118000000` references remain.
+4. **Priority 3 — Strict Evidence Tiering & Staging-Gated Live RLS Suite:**
+   - Relabeled `server/v1/v1-release-workflows-and-security.test.ts` explicitly as `[Local Sandbox API]` (`LOCAL_SANDBOX_API_REGRESSION`) — never conflated with live PostgreSQL RLS.
+   - Added `server/v1/live-supabase-staging-rls.test.ts`: enforces fail-closed Production target refusal (`PRODUCTION_TARGET_FORBIDDEN` when `RADMUX_STAGING_TARGET_ENV=production`, `NODE_ENV=production`, or `VERCEL_ENV=production`), rejects duplicate tenant/customer test fixtures, skips cleanly without false pass when Staging credentials are absent (`STAGING_CREDENTIALS_UNAVAILABLE`), and verifies live PostgREST cross-tenant SELECT/INSERT/UPDATE/DELETE, cross-customer isolation, `service_role`-only RPC denial, private Storage bucket isolation, and internal-note API checks against Staging.
+5. **Priority 4 — First Owner Bootstrap 10-Point RS256 Lifecycle Contract:**
+   - Added `server/v1/first-owner-bootstrap-lifecycle.test.ts` exercising real WebCrypto RS256 JWT signing + `StaticJwksProvider` + `evaluateBootstrapRequest` + `evaluateIdentityMeRequest` + `evaluateV1ApiRequest` (`RADMUX_ENABLE_V1_SANDBOX=false`) across all 10 scenarios (invalid `aud` `401`, interrupted claim provision `503` + retry `409 AUTH_CLAIMS_REFRESH_REQUIRED`, browser privilege spoofing `403 CLIENT_IDENTITY_SPOOFING_REJECTED`, idempotent `app_users` upsert with 0 memberships -> `403 ACCESS_PENDING`, privileged `tenant_owner` membership + permissions, session recovery, logout `401` + re-login, and foreign-tenant `403 TENANT_ACCESS_DENIED`). Live Firebase/Supabase execution remains `BLOCKED`.
+6. **Priority 5 — Expanded Current-Build Headless Chromium QA:**
+   - Executed fresh real headless Chromium QA (`playwright-cli`) against the hardened build across Desktop `1440×900` and Mobile `390×844` (`0` console errors, `0` horizontal overflow), inspecting and saving accessible screenshots under `.aistudio/artifacts/computer_use/qa_p5_*.png`: Admin Overview + 4-step Onboarding, 3-Pane Admin Inbox + reply, CRM CSV Import (`مهدی شریفی`) + Live Global Search, Product Health Center (`0` `%` signs, `0` progress bars), Dev-Only Widget Fixture `/__dev__/widget-external-test.html`, Portal Tickets empty + populated Ticket Detail (`TKT-1405-339`), Notifications, Profile & Privacy, and Mobile `390×844` Chat & 5-tab bottom nav.
+7. **Priorities 6 & 7 — Staging Blueprint & Executable Acceptance Sequence (A–S):**
+   - Documented complete Staging Environment Blueprint (isolated Staging Supabase + Firebase + Vercel Preview/Staging + private Storage + non-prod Gemini + cron workers + secret matrix) and step-by-step executable Staging Release Acceptance Sequence (Steps A–S with exact commands, pass conditions, and abort criteria) inside `docs/releases/V1_RELEASE_READINESS.md`.
+
+### 21.2 Release Decision & Remaining Cloud Blockers
+- **Local Verification:** `compile_applet`, `lint_applet`, full `bun test` suite (25 files), `dist/` asset hygiene, lockfile SHA-256 invariance, ADR-0002 zero-Firestore scan, and expanded headless Chromium QA — **PASS (Local)**.
+- **GitHub Actions CI (Current Workspace Changes):** **PENDING_SYNC_TO_MAIN** (must be pushed to `main` and verified green in `U0-2 identity and schema remediation` before Staging deploy).
+- **Staging / Live Cloud Gates:** **BLOCKED / ENVIRONMENT_UNVERIFIED** until an isolated Staging environment is provisioned and Steps A–S in `docs/releases/V1_RELEASE_READINESS.md` pass cleanly.
+- **Commercial Production Verdict:** **NO-GO** until CI is green on the resulting commit SHA, Staging Steps A–S pass 100%, and a separately approved Production release window executes migration history repair, dry-run verification (exact 6 pending), migration push, worker activation, and Vercel unpause.
+
 

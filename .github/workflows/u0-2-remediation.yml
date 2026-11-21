@@ -95,6 +95,14 @@ jobs:
             echo "::error::ADR-0002 violation: firebase/firestore import detected."
             exit 1
           fi
+          if [ -e dist/widget-external-test.html ]; then
+            echo "::error::Dev/test widget fixture must not be present in production dist/ output."
+            exit 1
+          fi
+          if [ ! -f dist/widget/radmux-loader.js ]; then
+            echo "::error::Public widget loader dist/widget/radmux-loader.js is missing from production build."
+            exit 1
+          fi
       - name: Foundation U0-1 static contract tests
         run: bun test supabase/tests/0001_phase0_foundation_rbac_events.test.ts
       - name: Timestamped migration and least-privilege SQL contract tests
@@ -133,6 +141,8 @@ jobs:
         run: bun test server/v1/customer-privacy-isolation.test.ts server/v1/multitenancy-and-privacy-adversarial.test.ts
       - name: V1 AI evaluation & end-to-end workflows A-H tests
         run: bun test server/v1/ai-evaluation-suite.test.ts server/v1/workflows-a-to-h.test.ts
+      - name: V1 sandbox security regression, staging RLS safety guards & first-owner bootstrap contract tests
+        run: bun test server/v1/v1-release-workflows-and-security.test.ts server/v1/live-supabase-staging-rls.test.ts server/v1/first-owner-bootstrap-lifecycle.test.ts
       - name: Frontend routing and workspace domain unit tests
         run: bun test src/app/routing/useAppRouter.test.ts src/utils/workspace-domain.test.ts
       - name: API liveness test

@@ -80,6 +80,26 @@ function radmuxLocalApiHealthPlugin(): Plugin {
       ) {
         process.env.RADMUX_ENABLE_V1_SANDBOX = 'true';
       }
+      if (process.env.NODE_ENV !== 'production') {
+        const fixturesDir = path.resolve(import.meta.dirname, 'tests', 'fixtures');
+        const widgetFixturePath = path.resolve(fixturesDir, 'widget-external-host.html');
+        server.middlewares.use((req, res, next) => {
+          const requestPath = (req.url ?? '').split('?')[0];
+          if (
+            requestPath === '/__dev__/widget-external-test.html' &&
+            widgetFixturePath.startsWith(fixturesDir + path.sep) &&
+            fs.existsSync(widgetFixturePath)
+          ) {
+            const html = fs.readFileSync(widgetFixturePath, 'utf-8');
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(html);
+            return;
+          }
+          next();
+        });
+      }
       attachMiddleware(server.middlewares);
     },
     configurePreviewServer(previewServer) {
@@ -98,11 +118,19 @@ export default defineConfig(() => {
       },
     },
     server: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+    preview: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
     },
   };
 });

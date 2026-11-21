@@ -1,54 +1,102 @@
-# RADMUX AI — V1 Commercial Release Readiness & Go/No-Go Matrix
+# RADMUX AI — V1 Commercial Release Readiness, Staging Preparation & Go/No-Go Matrix
 
-**Assessment Date:** 2026-11-21
-**Target Cloud Supabase Project:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL 17.11)
-**Deployment Guard:** `vercel.json` production deployment remains intentionally paused until all blocked cloud gates below are cleared.
+**Assessment Date:** 2026-11-21 (Post-Handoff Hardening Pass)
+**Verified GitHub Baseline Reference:** `38ea1289874c448b21d94af27396bb7189ecde93` (local workspace container has no `.git` / `gh` access; live GitHub Actions evidence for this workspace's subsequent commit requires pushing to `main` so `.github/workflows/u0-2-remediation.yml` executes)
+**Connected Supabase Project Ref:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`) — **`ENVIRONMENT_UNVERIFIED`** (do **not** assume Staging or Production until confirmed by owner)
+**Deployment Guard:** `vercel.json` remains untouched (`"git": { "deploymentEnabled": false }`). Production deployment remains **PAUSED**.
 
 ---
 
 ## 1. Executive Release Verdict
 
-| Release Scope | Decision | Rationale |
+| Release Scope | Decision | Evidence Category & Rationale |
 | :--- | :--- | :--- |
-| **Application Codebase, Dual-App UX, API Contracts, Security Controls & Local QA** | **GO (Ready for Staging Deployment)** | Build, lint, 136 automated unit/integration/security tests, and 6 real headless Chromium desktop/mobile/external-widget QA captures all pass with 0 failures and 0 console errors. |
-| **Commercial Production Launch (Live Customer Traffic)** | **NO-GO (Blocked on Cloud/Infra Execution)** | Live Supabase migration reconciliation (6 pending migrations), live Firebase Auth, live Gemini API, private Storage ACL verification, multi-instance Staging Realtime, external Cron worker deployment, and Vercel Staging soak test are `ENVIRONMENT_UNVERIFIED` / `BLOCKED` in this isolated container. |
+| **Application Codebase, Asset Hygiene, Local Security/Bootstrap Contracts & Browser QA** | **GO (Ready for Authorized Staging Setup)** | Production build excludes dev widget fixture (`dist/widget-external-test.html` absent; `dist/widget/radmux-loader.js` present), TypeScript lint passes (`0` errors), local automated suite passes (`0` failures), and fresh current-build Chromium QA captures pass across Admin, Portal (Desktop & Mobile), and Dev Widget Harness with `0` console errors. |
+| **Staging Verification** | **PENDING INFRASTRUCTURE & CREDENTIALS** | Requires an explicitly authorized Staging Supabase project (or confirmed Staging classification + backup of `elsnfkftiyxutdcsswee`), Staging Firebase config, Staging Vercel Preview env vars, and execution of the A–S Staging Acceptance Sequence below. |
+| **Commercial Production Launch** | **NO-GO (Hard Blocked)** | Blocked until: (1) current commit passes GitHub Actions CI on `main`, (2) migration history reconciliation & dry-run prove **only** the 6 pending migrations, (3) all A–S Staging acceptance checks pass LIVE, and (4) owner approves unpausing `vercel.json`. |
 
 ---
 
-## 2. Gate-by-Gate Evidence Matrix
+## 2. Canonical Migration Inventory & Reconciliation Status (Priority 2)
 
-### A. Verified Gates (Local Code, Build, Security & Real Browser)
+All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`, `docs/operations/CLOUD_READINESS_REPORT.md`, `docs/qa/SECURITY_REPORT.md`) are reconciled to the exact verified inventory:
 
-| Gate | Status | Evidence |
-| :--- | :--- | :--- |
-| **Dual-App Visual Distinction (App A Dark vs App B Warm Light)** | **VERIFIED** | `docs/qa/UI_ACCEPTANCE_REPORT.md` + 6 screenshots in `.aistudio/artifacts/computer_use/` |
-| **App A Onboarding Wizard, CRM CSV Import & Live Global Search** | **VERIFIED** | Real Chromium Rounds 1A & 2A + `src/features/onboarding/BusinessOnboardingWizard.tsx`, `CustomersCrmSection.tsx`, `src/App.tsx` |
-| **App B Customer Portal (Home, Chat, Voice UI, Tickets, Notifications, Profile, Mobile Bottom Nav)** | **VERIFIED** | Real Chromium Desktop (`1440×900`) & Mobile (`390×844`) Rounds 2B & 2C |
-| **External Non-React HTML Website Widget (`/widget/radmux-loader.js`)** | **VERIFIED** | Real Chromium Round 2C on `/widget-external-test.html` (config hydration, AI reply, `TKT-...` creation) |
-| **Section 7 Product Health Center (8-Layer Evidence, RBAC, Zero Percentages)** | **VERIFIED** | `server/v1/product-readiness.ts`, `ProductHealthCenterSection.tsx`, Chromium Round 2A (`hasPercentSign: false`, `hasProgressBar: false`, `cardCount: 12`) |
-| **10-Point Section 8 Security & Isolation Suite** | **VERIFIED** | `server/v1/v1-release-workflows-and-security.test.ts` (10/10 pass) |
-| **Full Automated Regression Suite** | **VERIFIED** | `bun test`: **136 pass, 1 skipped (live cloud env), 0 fail** |
-| **Production Build & TypeScript/Lint Checks** | **VERIFIED** | `compile_applet` + `lint_applet` pass cleanly |
-| **ADR-0002 Zero-Firestore & Bundle Secret Hygiene** | **VERIFIED** | Static scan: 0 Firestore imports, 0 server secrets in `dist/` |
-| **CI Lockfile & Immutable Migrations Integrity** | **VERIFIED** | `package.json`, `bun.lock`, `vercel.json`, and all 23 files in `supabase/migrations/` untouched |
-
-### B. Blocked / Environment-Unverified Gates (Must Be Executed Outside Sandbox)
-
-| Gate | Status | Required Operator Action |
-| :--- | :--- | :--- |
-| **Supabase Live Schema Reconciliation (`elsnfkftiyxutdcsswee`)** | **ENVIRONMENT_UNVERIFIED (6 Pending Migrations)** | Run preflight SQL & apply pending migrations `20261118000000`–`20261120000000` per `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md` |
-| **Supabase Backup / PITR & RLS Live Audit** | **ENVIRONMENT_UNVERIFIED** | Verify PITR enabled and run SQL tests `0002–0017` against staging clone (`docs/operations/CLOUD_READINESS_REPORT.md`) |
-| **Live Firebase Auth (Google + Email/Password)** | **ENVIRONMENT_UNVERIFIED** | Configure Firebase Admin credentials in Staging; disable dev sandbox auth; verify real ID token verification & role claims |
-| **Live Gemini 2.5 Flash & Gemini Live Voice Streaming** | **ENVIRONMENT_UNVERIFIED** | Provision `GEMINI_API_KEY` on server; test live voice session reservation, barge-in, and real audio round-trip |
-| **Private Cloud Storage Attachments & Deletion Worker** | **ENVIRONMENT_UNVERIFIED** | Verify private bucket policies, signed URLs, and run `privacy-deletion-worker` against staging bucket |
-| **Multi-Instance Distributed Realtime & Cron Workers** | **BLOCKED** | Deploy privacy deletion + webhook outbox cron schedules and test cross-instance realtime fanout on Staging |
-| **Vercel Staging Deployment & Production Unpause** | **BLOCKED** | Deploy Preview/Staging first, run live smoke tests, then remove pause guard in `vercel.json` only after sign-off |
+- **23 local sequential migration files** in `supabase/migrations/` (`20261108222538` through `20261120000000`) — zero edits to historical files.
+- **17 previously recorded remote entries** on `elsnfkftiyxutdcsswee`:
+  - **8 aligned foundation migrations** (`20261108222538`–`20261109082544`).
+  - **9 historical timestamp differences** (`20261115000000`–`20261119020000` local vs MCP-generated remote `20261118225317`–`20261118225413`; SQL already applied).
+- **6 genuinely pending migrations** (NOT applied, NOT marked applied):
+  1. `20261119030000` — `20261119030000_privacy_deletion_worker_rpcs.sql`
+  2. `20261119040000` — `20261119040000_atomic_subscription_quota_reservations.sql`
+  3. `20261119050000` — `20261119050000_webhook_event_outbox_dispatcher.sql`
+  4. `20261119060000` — `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
+  5. `20261119070000` — `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`
+  6. `20261120000000` — `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`
+- **History Reconciliation Status:** **NOT YET REPAIRED / NOT EXECUTED.**
+- **Dry-Run Acceptance Condition:** After repairing ONLY the 9 local/MCP historical pairs per `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `supabase db push --dry-run --remote` MUST propose **EXACTLY AND ONLY** the 6 pending migrations above (`20261119030000` through `20261120000000`). If any other migration is proposed or omitted, STOP immediately.
 
 ---
 
-## 3. Recommended Sequencing to Achieve Production GO
+## 3. Gate-by-Gate Evidence Classification Matrix
 
-1. **Step 1 (Database):** Snapshot `elsnfkftiyxutdcsswee`, run preflight checks in `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`, and apply the 6 pending migrations cleanly.
-2. **Step 2 (Staging Secrets & Workers):** Deploy to a Vercel Preview/Staging environment with live Supabase, Firebase Admin, Gemini API, and webhook/privacy worker cron schedules (`RADMUX_ENABLE_DEV_SANDBOX_AUTH=false`).
-3. **Step 3 (Live Staging Verification):** Execute `live-supabase-v1.test.ts` plus manual voice/microphone and multi-tenant isolation checks on Staging.
-4. **Step 4 (Commercial Go-Live):** Once all Staging gates move from `ENVIRONMENT_UNVERIFIED`/`BLOCKED` to `VERIFIED`, lift the deployment pause in `vercel.json` and enable production monitoring alerts.
+| Gate | Evidence Category | Status | Concrete Evidence |
+| :--- | :--- | :--- | :--- |
+| **Production Build & Asset Surface Hygiene** | Local Build + CI Guard | **VERIFIED (Local)** | `dist/widget-external-test.html` absent; `dist/widget/radmux-loader.js` present; `0` secrets in `dist/assets/*.js`; CI check added to `.github/workflows/u0-2-remediation.yml` |
+| **Dual-App UI & Responsive Acceptance** | Local Chromium Visual QA | **VERIFIED (Local)** | `docs/qa/UI_ACCEPTANCE_REPORT.md` + current-build captures in `.aistudio/artifacts/computer_use/qa_p5_*.png` |
+| **Application Auth, RBAC, Isolation & Guardrails** | Local Sandbox / In-Memory API | **VERIFIED (Local)** | `server/v1/v1-release-workflows-and-security.test.ts` (10/10 pass; explicitly labeled non-RLS) |
+| **First-Owner Bootstrap 10-Point Lifecycle** | Local RS256 Crypto Contract | **VERIFIED (Local Contract)** / **Live BLOCKED** | `server/v1/first-owner-bootstrap-lifecycle.test.ts` (RS256 JWKS, 409 refresh, spoofing rejection, idempotency, owner provisioning, recovery, logout/re-login, foreign tenant 403, interrupted retry) |
+| **Live Staging RLS Safety Guards** | Local Unit Guard | **VERIFIED (Local)** | `server/v1/live-supabase-staging-rls.test.ts` refuses Production targets (`PRODUCTION_TARGET_FORBIDDEN`) and fails safely when staging creds are absent |
+| **Clean PG17 Replay + SQL Suites `0002`–`0017`** | GitHub Actions PG17 CI | **PRIOR BASELINE ONLY (`194af077...`)** | Pending fresh CI run on post-handoff commit pushed to `main` |
+| **Live Staging Supabase RLS, Storage & Migrations** | Live Staging Database | **`ENVIRONMENT_UNVERIFIED` / BLOCKED** | Requires authorized Staging Supabase target + running `live-supabase-staging-rls.test.ts` with `RADMUX_LIVE_STAGING_RLS_TEST=true` and `RADMUX_STAGING_TARGET_ENV=staging` |
+| **Live Firebase Auth, Gemini API, Cron Workers & Multi-Instance Realtime** | Live Staging Providers & Runtime | **BLOCKED** | Requires Staging secrets & Vercel Preview/Staging deployment (no paid infra provisioned without owner approval) |
+
+---
+
+## 4. Priority 6 — Staging Environment Blueprint (No Production Changes)
+
+> **Infrastructure Approval Gate:** Because `elsnfkftiyxutdcsswee` (`radmux-platform`) is currently **`ENVIRONMENT_UNVERIFIED`**, do NOT assume it is Staging and do NOT provision paid infrastructure without explicit owner approval. Before provisioning, the owner must choose either: (Option 1) Provision a dedicated **Staging Supabase project** (separate project ref) + dedicated **Staging Firebase project** (or isolated Staging authorized domains) + linked **Vercel Preview/Staging** project, OR (Option 2) Explicitly classify `elsnfkftiyxutdcsswee` as Staging after capturing a verified backup/snapshot.
+
+| Component | Required Staging Configuration (Env Vars / Settings) | Production Safety Rule |
+| :--- | :--- | :--- |
+| **Staging Supabase Target** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_*` only); all 23 migrations applied; `41` `public` tables (RLS + FORCE RLS) + `4` `private` tables; Third-Party Auth linked to Staging Firebase project ID | Never share Production DB credentials or run `live-supabase-staging-rls.test.ts` against Production |
+| **Staging Firebase Auth** | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` (server-only; service account limited to `firebaseauth.users.get` + `firebaseauth.users.update`); Email/Password & Google providers enabled; Staging Vercel domain in Authorized Domains; `FIREBASE_APP_CHECK_ENFORCED=false` initially | Never expose private key in `VITE_*`; keep `RADMUX_ENABLE_V1_SANDBOX=false` in Staging |
+| **Staging Vercel Project** | Dedicated Vite/Serverless Preview/Staging project (not `radmux-office`); `NODE_ENV=production` on server, `RADMUX_ENABLE_V1_SANDBOX=false`; `vercel.json` remains unchanged (`deploymentEnabled: false` for Production Git auto-deploy) | Do not edit `vercel.json` or enable Production auto-deploy |
+| **Server-Side Gemini AI** | `GEMINI_API_KEY` (server-only), optional model overrides (`GEMINI_TEXT_MODEL`, `GEMINI_LIVE_MODEL`) | Never expose `GEMINI_API_KEY` to browser (`VITE_*`) |
+| **Worker & Cron Secrets** | `RADMUX_WORKER_SECRET` (32+ random bytes) or `CRON_SECRET` verified in constant time on `/api/v1/internal/workers/privacy-deletions` and `/api/v1/internal/workers/webhooks` | Do not activate workers against unverified DB or before Migration #18–#23 are applied |
+| **Webhook Encryption** | `RADMUX_WEBHOOK_ENCRYPTION_KEY` (32-byte hex/base64 AES-256-GCM key for encrypting `webhook_endpoints.signing_secret_encrypted`) | Dedicated Staging key, separate from Production |
+| **Private Storage Buckets** | Private buckets `knowledge-documents` & `portal-attachments` (`public = false`) with path-scoped RLS (`<tenantId>/...`) | Block anonymous direct object URLs; serve short-lived signed URLs only |
+| **Cron Scheduler (Staging)** | External scheduler (GitHub Actions cron / Upstash QStash / Vercel Staging Cron) calling `POST /api/v1/internal/workers/webhooks` (every 1 min) and `POST /api/v1/internal/workers/privacy-deletions` (every 5 min) with `Authorization: Bearer $RADMUX_WORKER_SECRET` | Lease-locked via `private.*` tables; safe under concurrent triggers |
+| **Cross-Instance Realtime** | `RADMUX_REALTIME_TRANSPORT=supabase_broadcast` + two independent Staging worker/browser instances subscribing to the same tenant channel | Verify `publishReady` and `subscribeReady` across 2 separate instances before promoting beyond `PARTIAL` |
+
+### Staging Pre-Production Asset Hygiene Note
+- `public/widget-external-test.html` has been **removed** from the production asset surface and moved to dev-only `tests/fixtures/widget-external-host.html`.
+- Three historical Phase 0 archive files remain in `public/` (`RADMUX_PHASE0_FINAL_AUDIT.zip`, `RADMUX_PHASE0_GOVERNANCE_UPDATED_SNAPSHOT.zip`, `RADMUX_U0_1_REMEDIATION_HANDOFF.zip`) along with `public/assets/aistudio/` docs from earlier commits. They were left untouched per scope discipline, and should be relocated out of `public/` in a separately authorized cleanup commit before opening public production traffic.
+- Widget key `wdg_arasb_live_v1` exists in `InMemoryV1DomainRepository` sandbox seeds locally; live `public.widget_installations` in `elsnfkftiyxutdcsswee` is `ENVIRONMENT_UNVERIFIED` and must be checked by the owner before any rotation (do **not** revoke/rotate an active customer key blindly).
+
+---
+
+## 5. Priority 7 — Executable Staging Release Acceptance Sequence (A–S)
+
+A workflow is classified **`LIVE`** ONLY after executing and passing against authorized Staging services (never inferred from local sandbox tests or local screenshots):
+
+| Step | Staging Acceptance Test | Execution Method / Endpoint / Command | Pass Criterion |
+| :--- | :--- | :--- | :--- |
+| **A** | **Owner Login & Tenant Bootstrap** | Sign in via real Firebase on Staging `/admin/login` -> `POST /api/v1/identity/bootstrap` (expect `409 AUTH_CLAIMS_REFRESH_REQUIRED` -> `getIdToken(true)` -> `200`) -> run controlled SQL `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` -> `GET /api/v1/identity/me` | Single `app_users` row, `tenant_owner` active membership, audit log written, reload & logout/re-login recover session |
+| **B** | **Customer Registration / Verified Invitation** | Register new customer on Staging `/portal/:slug/login` (Firebase Email/Google + consent flags) or redeem claim invitation | `customer_portal_accounts` row created scoped to tenant & customer |
+| **C** | **CRM Creation & Persistence** | Create customer manually & via CSV Import on `/admin/customers`, hard-reload page | Persisted in Staging PostgreSQL `public.customers` and discoverable via Global Search |
+| **D** | **Customer Conversation Creation** | Start conversation in Staging `/portal/:slug/chat` | Persisted in `public.conversations` & `public.messages` |
+| **E** | **AI Response with Approved Tenant Knowledge** | Ask question covered by a `published` KB doc AND test a `draft` KB doc | Live Gemini response cites published doc; zero draft content leaked; `SRC-SHA-061` price guardrail enforced |
+| **F** | **Same Conversation in Admin Inbox** | Open Staging `/admin/inbox` as owner/agent | Identical conversation & message history visible immediately |
+| **G** | **Operator Reply Visible to Correct Customer** | Send public reply from Admin Inbox | Customer A sees reply in Portal; Customer B never sees it |
+| **H** | **Internal Notes Remain Private** | Post `isInternalNote: true` message & `internal_comment` ticket note | Visible in Admin Inbox; **zero** occurrence in Customer Portal API payload or DOM |
+| **I** | **Ticket Creation & Lifecycle** | Create ticket in Portal -> triage/assign/reply/resolve in Admin -> customer reopens | All status transitions & timeline events persisted in `public.tickets` & `public.ticket_events` |
+| **J** | **External Website Widget Installation** | Embed `<script src="https://<staging>/widget/radmux-loader.js" data-radmux-key="<staging-key>">` on an allowlisted external staging origin AND a disallowed origin | Allowlisted origin creates session (`201`), chats & submits ticket; disallowed origin gets `403` |
+| **K** | **Private Document Upload & RAG Retrieval** | Upload real PDF/DOCX/MD via `/api/v1/knowledge/ingest` | Stored in private `knowledge-documents` bucket (anon URL denied), chunked, retrieved on publish |
+| **L** | **Real Browser Voice Round-Trip** | Open Staging `/portal/:slug/voice` in real browser with microphone | Real audio capture -> Gemini Live/transcription -> grounded spoken reply -> transcript & messages saved atomically |
+| **M** | **Quota Reservation & Accounting** | Run voice turns & AI runs and inspect `private.quota_reservations`, `public.usage_records`, and `radmux_get_tenant_usage` | Atomic reservation, settlement, and idempotent retry without double-charging |
+| **N** | **Privacy Deletion Lifecycle** | Submit customer deletion request -> trigger `POST /api/v1/internal/workers/privacy-deletions` | Paginated storage cleanup verified empty -> 14-table PII redaction -> `firebase_uid` scrubbed -> voice start blocked (`409 CUSTOMER_DELETION_PENDING`) |
+| **O** | **Webhook Outbox Processing** | Register Staging webhook endpoint -> trigger domain event -> run `POST /api/v1/internal/workers/webhooks` | Encrypted secret decrypted, valid HMAC-SHA256 signature received, internal notes suppressed |
+| **P** | **Worker Lease & Retry Behavior** | Simulate 5xx webhook target & concurrent worker invocations | Exponential backoff scheduled; lease prevents duplicate concurrent delivery |
+| **Q** | **Multi-Instance Realtime Delivery** | Open two distinct Staging server/browser instances on same tenant | Event published on Instance A arrives live on Instance B without leaking to Tenant B or exposing internal notes |
+| **R** | **Two-Tenant Security Isolation (LIVE RLS)** | Run `RADMUX_LIVE_STAGING_RLS_TEST=true RADMUX_STAGING_TARGET_ENV=staging bun test server/v1/live-supabase-staging-rls.test.ts` | All live cross-tenant SELECT/INSERT/UPDATE/DELETE, cross-customer, privileged RPC, Storage & internal-note assertions pass |
+| **S** | **Customer Data Export & Deletion** | Call `GET /api/v1/portal/account/export` and `POST /api/v1/portal/account/deletion-request` as Staging Customer B | Valid JSON export downloaded; deletion job completes cleanly without affecting Customer A |

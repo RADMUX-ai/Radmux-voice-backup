@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>وب‌سایت رسمی آراسب دیزل — صفحه آزمون ویجت عمومی RADMUX</title>
+    <title>RADMUX Dev/Test Fixture — External Non-React Widget Host</title>
     <style>
       :root {
         --bg: #f4f6f8;
@@ -42,7 +42,7 @@
       }
       .brand {
         font-weight: 700;
-        font-size: 16px;
+        font-size: 15px;
       }
       .nav-meta {
         font-size: 12px;
@@ -55,19 +55,29 @@
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 20px;
-        padding: 36px;
+        padding: 32px;
         margin-bottom: 24px;
       }
       .hero h1 {
         margin: 0 0 12px;
-        font-size: 26px;
+        font-size: 24px;
         line-height: 1.35;
       }
       .hero p {
         margin: 0;
         color: var(--muted);
         font-size: 14px;
-        max-width: 680px;
+        max-width: 720px;
+      }
+      .badge {
+        display: inline-block;
+        margin-bottom: 12px;
+        padding: 4px 10px;
+        border-radius: 8px;
+        background: #ccfbf1;
+        color: #115e59;
+        font-size: 12px;
+        font-weight: 600;
       }
       .grid {
         display: grid;
@@ -82,7 +92,7 @@
       }
       .card h2 {
         margin: 0 0 8px;
-        font-size: 16px;
+        font-size: 15px;
         color: var(--ink);
       }
       .card p {
@@ -90,58 +100,56 @@
         font-size: 13px;
         color: var(--muted);
       }
-      .badge {
-        display: inline-block;
-        margin-bottom: 12px;
-        padding: 4px 10px;
-        border-radius: 8px;
-        background: #ccfbf1;
-        color: #115e59;
-        font-size: 12px;
-        font-weight: 600;
-      }
     </style>
   </head>
   <body>
     <header>
       <div class="wrap nav-bar">
-        <div class="brand">آراسب دیزل — وب‌سایت میزبان مستقل</div>
-        <div class="nav-meta">تماس مستقیم فروش و پشتیبانی: ۰۲۱-۴۸۲۱۰۰۰۰</div>
+        <div class="brand">RADMUX Dev/Test Harness — میزبان مستقل ویجت عمومی</div>
+        <div class="nav-meta">محیط آزمون توسعه (خارج از باندل تولید)</div>
       </div>
     </header>
 
     <main class="wrap">
       <section class="hero">
-        <span class="badge">صفحه HTML مستقل بدون باندل React</span>
-        <h1>ناوگان تجاری کاما ۶ تن و ۹ تن با گارانتی رسمی و تامین قطعات</h1>
+        <span class="badge">فیکسچر آزمون غیر-React (فقط در محیط توسعه)</span>
+        <h1>صفحه آزمون مستقل برای بررسی اسکریپت عمومی RADMUX Widget</h1>
         <p>
-          این صفحه یک وب‌سایت میزبان مستقل است که تنها از طریق اسکریپت عمومی
+          این فایل خارج از پوشه <code dir="ltr">public/</code> نگهداری می‌شود و در خروجی تولید
+          (<code dir="ltr">dist/</code>) کپی نمی‌شود. اسکریپت
           <code dir="ltr">/widget/radmux-loader.js</code>
-          به سامانه پشتیبانی و فروش RADMUX متصل شده است. برای تست گفتگوی آنلاین یا ثبت تیکت، روی دکمه شناور گوشه پایین صفحه کلیک کنید.
+          به‌صورت پویا بارگذاری می‌شود و می‌توان کلید ویجت آزمایشی را با پارامتر
+          <code dir="ltr">?key=...</code>
+          تنظیم کرد.
         </p>
       </section>
 
       <section class="grid">
         <article class="card">
-          <h2>کامیونت کاما ۶ تن</h2>
-          <p>مناسب حمل‌ونقل شهری و بین‌شهری با موتور پرقدرت، ترمز بادی استاندارد و گارانتی ۲ سال یا ۲۰۰ هزار کیلومتر.</p>
+          <h2>بررسی پیکربندی عمومی</h2>
+          <p>دریافت تنظیمات نمایشی و عنوان دکمه شناور از مسیر عمومی ویجت بدون بارگذاری React.</p>
         </article>
         <article class="card">
-          <h2>کامیونت کاما ۹ تن</h2>
-          <p>ظرفیت باربری بالا، شاسی تقویت‌شده و دسترسی کامل به شبکه نمایندگی‌های خدمات پس از فروش سراسر کشور.</p>
+          <h2>بررسی گفتگوی هوشمند</h2>
+          <p>ایجاد نشست بازدیدکننده، ارسال پیام و دریافت پاسخ مستند از پایگاه دانش فعال سازمان.</p>
         </article>
         <article class="card">
-          <h2>فروش سازمانی و لیزینگ</h2>
-          <p>ارائه شرایط اقساطی ویژه شرکت‌های پخش و ناوگان‌ها؛ برای استعلام قیمت قطعی روز از طریق ویجت گفتگو پیام دهید.</p>
+          <h2>بررسی ثبت تیکت آفلاین</h2>
+          <p>ثبت درخواست پشتیبانی از تب تیکت ویجت و دریافت کد پیگیری معتبر سامانه.</p>
         </article>
       </section>
     </main>
 
-    <!-- Real embeddable RADMUX Public Website Widget -->
-    <script
-      src="/widget/radmux-loader.js"
-      data-radmux-key="wdg_arasb_live_v1"
-      defer
-    ></script>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var requestedKey = (params.get('key') || 'wdg_arasb_live_v1').trim();
+        var script = document.createElement('script');
+        script.src = '/widget/radmux-loader.js';
+        script.defer = true;
+        script.setAttribute('data-radmux-key', requestedKey);
+        document.body.appendChild(script);
+      })();
+    </script>
   </body>
 </html>

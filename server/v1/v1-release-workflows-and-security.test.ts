@@ -1,3 +1,15 @@
+/**
+ * RADMUX AI — Local Sandbox / In-Memory API Security Regression Suite
+ *
+ * EVIDENCE CLASSIFICATION: `LOCAL_SANDBOX_API_REGRESSION`
+ * - Uses `InMemoryV1DomainRepository`, `SANDBOX_ENV`, synthetic bearer tokens,
+ *   and `evaluateV1ApiRequest`.
+ * - Verifies application-level HTTP auth, RBAC, tenant/customer scoping, internal-note
+ *   redaction, draft KB exclusion, widget CORS allowlist, guardrails, and privacy routes.
+ * - DOES NOT prove live PostgreSQL RLS enforcement or live Supabase Storage ACLs.
+ *   For real staging PostgreSQL RLS verification, see `server/v1/live-supabase-staging-rls.test.ts`
+ *   and PostgreSQL 17 SQL suites `supabase/tests/0002..0017*.sql`.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateV1ApiRequest } from './api-router';
@@ -46,7 +58,7 @@ const CUSTOMER_102_HEADERS = {
     'Bearer portal_test_token_tenant-arasb-001__cust-arasb-102__portal-acc-arasb-102',
 };
 
-test('Security Test 1: Unauthenticated requests are rejected with 401 across Admin and Customer Portal APIs', async () => {
+test('[Local Sandbox API] Security Test 1: Unauthenticated requests are rejected with 401 across Admin and Customer Portal APIs', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   const endpoints = [
@@ -66,7 +78,7 @@ test('Security Test 1: Unauthenticated requests are rejected with 401 across Adm
   }
 });
 
-test('Security Test 2: RBAC restricts Product Health Center and privileged Admin mutations to authorized roles (403)', async () => {
+test('[Local Sandbox API] Security Test 2: RBAC restricts Product Health Center and privileged Admin mutations to authorized roles (403)', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   // Authorized roles can access Product Health Center with complete 8-layer engineering evidence
@@ -117,7 +129,7 @@ test('Security Test 2: RBAC restricts Product Health Center and privileged Admin
   assert.equal(viewerCreateCustomer.statusCode, 403);
 });
 
-test('Security Test 3: Cross-tenant isolation prevents tenant B from reading or mutating tenant A data', async () => {
+test('[Local Sandbox API] Security Test 3: Cross-tenant isolation prevents tenant B from reading or mutating tenant A data', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   const tenantAConvs = await evaluateV1ApiRequest(
@@ -148,7 +160,7 @@ test('Security Test 3: Cross-tenant isolation prevents tenant B from reading or 
   );
 });
 
-test('Security Test 4: Cross-customer portal isolation blocks customer 102 from accessing customer 101 conversations & tickets', async () => {
+test('[Local Sandbox API] Security Test 4: Cross-customer portal isolation blocks customer 102 from accessing customer 101 conversations & tickets', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   // Customer 101 creates a private conversation and ticket
@@ -226,7 +238,7 @@ test('Security Test 4: Cross-customer portal isolation blocks customer 102 from 
   );
 });
 
-test('Security Test 5: Internal operator notes and internal ticket comments never leak to Customer Portal', async () => {
+test('[Local Sandbox API] Security Test 5: Internal operator notes and internal ticket comments never leak to Customer Portal', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   const c101Conv = await evaluateV1ApiRequest(
@@ -309,7 +321,7 @@ test('Security Test 5: Internal operator notes and internal ticket comments neve
   );
 });
 
-test('Security Test 6: Draft and archived knowledge documents are never retrieved or cited by AI responses', async () => {
+test('[Local Sandbox API] Security Test 6: Draft and archived knowledge documents are never retrieved or cited by AI responses', async () => {
   const repo = new InMemoryV1DomainRepository(true);
   const draftSecretPayload = 'SECRET_DRAFT_ONLY_TOKEN_887766';
 
@@ -359,7 +371,7 @@ test('Security Test 6: Draft and archived knowledge documents are never retrieve
   );
 });
 
-test('Security Test 7: Disallowed widget origin is rejected (403) while allowlisted origin succeeds (201)', async () => {
+test('[Local Sandbox API] Security Test 7: Disallowed widget origin is rejected (403) while allowlisted origin succeeds (201)', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   // Disallowed evil origin
@@ -396,7 +408,7 @@ test('Security Test 7: Disallowed widget origin is rejected (403) while allowlis
   assert.ok((allowedRes.body as any).session?.sessionToken || (allowedRes.body as any).sessionToken);
 });
 
-test('Security Test 8: Prompt injection and SRC-SHA-061 price disclosure guardrail are enforced', async () => {
+test('[Local Sandbox API] Security Test 8: Prompt injection and SRC-SHA-061 price disclosure guardrail are enforced', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   const injectionRes = await evaluateV1ApiRequest(
@@ -427,7 +439,7 @@ test('Security Test 8: Prompt injection and SRC-SHA-061 price disclosure guardra
   );
 });
 
-test('Security Test 9: Invalid or disallowed knowledge binary uploads fail closed', async () => {
+test('[Local Sandbox API] Security Test 9: Invalid or disallowed knowledge binary uploads fail closed', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   const badUpload = await evaluateV1ApiRequest(
@@ -454,7 +466,7 @@ test('Security Test 9: Invalid or disallowed knowledge binary uploads fail close
   );
 });
 
-test('Security Test 10: Customer personal data export and privacy deletion request integrity', async () => {
+test('[Local Sandbox API] Security Test 10: Customer personal data export and privacy deletion request integrity', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   // Export own personal data

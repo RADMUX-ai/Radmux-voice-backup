@@ -423,7 +423,7 @@ export function buildProductHealthReadinessMatrix(params: {
       summaryFa:
         'اسکریپت مستقل قابل جاسازی در سایت‌های خارجی، بررسی دامنه مجاز (Origin Allowlist)، پاسخ به OPTIONS Preflight، هش توکن نشست (SHA-256) و ابطال فوری نشست.',
       verificationEvidence:
-        'public/widget/radmux-loader.js + public/widget-external-test.html + /api/v1/public/widget/* + Workflow E',
+        'public/widget/radmux-loader.js + tests/fixtures/widget-external-host.html (dev-only) + /api/v1/public/widget/* + Workflow E',
       missingDependency: null,
       nextActionFa: 'تایید embed زنده روی دامنه واقعی در محیط Staging با TLS معتبر',
       evidence: {
@@ -436,14 +436,14 @@ export function buildProductHealthReadinessMatrix(params: {
         workerStatus: 'NOT_APPLICABLE',
         deploymentStatus: deployLayer,
         lastVerificationTest:
-          'server/v1/workflows-a-to-h.test.ts (Workflow E) + Chromium /widget-external-test.html',
+          'server/v1/workflows-a-to-h.test.ts (Workflow E) + Chromium /__dev__/widget-external-test.html (dev-only fixture)',
         knownLimitationsFa: [
           'تایید مرورگری فعلی روی localhost انجام شده و تست روی دامنه خارجی واقعی منوط به استقرار Staging است.',
         ],
         blockersFa: isLiveDb ? ['نبود دامنه Staging فعال'] : ['اجرا در حالت Sandbox محلی'],
         relatedFiles: [
           'public/widget/radmux-loader.js',
-          'public/widget-external-test.html',
+          'tests/fixtures/widget-external-host.html',
           'src/features/channels/ChannelsSection.tsx',
         ],
         relatedTests: [
