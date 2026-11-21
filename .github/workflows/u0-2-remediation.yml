@@ -103,6 +103,10 @@ jobs:
             echo "::error::Public widget loader dist/widget/radmux-loader.js is missing from production build."
             exit 1
           fi
+          if grep -En "allowedHosts\s*:\s*true\b" vite.config.ts; then
+            echo "::error::vite.config.ts must never enable unrestricted allowedHosts: true."
+            exit 1
+          fi
       - name: Foundation U0-1 static contract tests
         run: bun test supabase/tests/0001_phase0_foundation_rbac_events.test.ts
       - name: Timestamped migration and least-privilege SQL contract tests
@@ -141,9 +145,66 @@ jobs:
         run: bun test server/v1/customer-privacy-isolation.test.ts server/v1/multitenancy-and-privacy-adversarial.test.ts
       - name: V1 AI evaluation & end-to-end workflows A-H tests
         run: bun test server/v1/ai-evaluation-suite.test.ts server/v1/workflows-a-to-h.test.ts
-      - name: V1 sandbox security regression, staging RLS safety guards & first-owner bootstrap contract tests
-        run: bun test server/v1/v1-release-workflows-and-security.test.ts server/v1/live-supabase-staging-rls.test.ts server/v1/first-owner-bootstrap-lifecycle.test.ts
+      - name: V1 sandbox security regression, staging RLS safety guards, Vite allowed-hosts & first-owner bootstrap contract tests
+        run: bun test server/dev/vite-allowed-hosts.test.ts server/v1/v1-release-workflows-and-security.test.ts server/v1/live-supabase-staging-rls.test.ts server/v1/first-owner-bootstrap-lifecycle.test.ts
       - name: Frontend routing and workspace domain unit tests
         run: bun test src/app/routing/useAppRouter.test.ts src/utils/workspace-domain.test.ts
       - name: API liveness test
         run: bun run api/health.test.ts
+
+  ui-acceptance-artifacts:
+    name: Local UI acceptance & screenshot artifact retention
+    runs-on: ubuntu-latest
+    needs: verify
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install and verify pinned Bun runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global bun@1.4.4 @playwright/cli@0.1.22
+          bun_bin="$(npm prefix --global)/bin"
+          echo "$bun_bin" >> "$GITHUB_PATH"
+          export PATH="$bun_bin:$PATH"
+          test "$(bun --version)" = "1.4.4"
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium for headless UI acceptance
+        run: npx --yes playwright@1.51.1 install chromium --with-deps
+      - name: Capture local UI acceptance screenshots & SHA-256 manifest
+        shell: bash
+        env:
+          RADMUX_UI_ARTIFACT_DIR: artifacts/ui-acceptance
+          RADMUX_VERIFIED_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          bun run dev >/tmp/radmux_ci_dev.log 2>&1 &
+          DEV_PID=$!
+          trap 'kill $DEV_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -sSf http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sSf http://127.0.0.1:3000/api/health
+          # Verify strict Host enforcement on live CI dev server
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: localhost:3000' http://127.0.0.1:3000/)" = "200"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: evil-attacker.run.app' http://127.0.0.1:3000/)" = "403"
+          node scripts/verify-ui-acceptance.mjs
+          test -f artifacts/ui-acceptance/ui-acceptance-manifest.json
+      - name: Upload durable UI acceptance screenshots & manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: radmux-ui-acceptance-${{ github.sha }}
+          path: artifacts/ui-acceptance/
+          retention-days: 90
+          if-no-files-found: error

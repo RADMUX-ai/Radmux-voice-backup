@@ -1,0 +1,74 @@
+name: Staging Live RLS & Acceptance Gate (Protected Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      approved_staging_project_ref:
+        description: 'Explicitly approved isolated Staging Supabase Project Ref (NEVER elsnfkftiyxutdcsswee or Production)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  staging-live-rls-and-storage:
+    name: Live Staging Supabase RLS, Customer Ownership, Storage & RPC Gate
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Node & pinned Bun
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install pinned Bun 1.4.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global bun@1.4.4
+          bun_bin="$(npm prefix --global)/bin"
+          echo "$bun_bin" >> "$GITHUB_PATH"
+          export PATH="$bun_bin:$PATH"
+          test "$(bun --version)" = "1.4.4"
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Fail-closed preflight — refuse unverified or Production targets
+        shell: bash
+        env:
+          INPUT_REF: ${{ inputs.approved_staging_project_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_REF" = "elsnfkftiyxutdcsswee" ]; then
+            echo "::error::PROHIBITED: elsnfkftiyxutdcsswee is ENVIRONMENT_UNVERIFIED and forbidden as a live Staging test target."
+            exit 1
+          fi
+          if echo "$INPUT_REF" | grep -iqE "prod"; then
+            echo "::error::PROHIBITED: Production project refs are strictly forbidden in Staging verification."
+            exit 1
+          fi
+      - name: Execute required live Staging RLS & Storage positive/negative suite (cannot pass if skipped)
+        env:
+          RADMUX_REQUIRE_LIVE_STAGING_RLS: "true"
+          RADMUX_LIVE_STAGING_RLS_TEST: "true"
+          RADMUX_STAGING_TARGET_ENV: "staging"
+          RADMUX_STAGING_PROTECTED_ENV: "true"
+          STAGING_APPROVED_PROJECT_REF: ${{ inputs.approved_staging_project_ref }}
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+          STAGING_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          STAGING_API_BASE_URL: ${{ vars.STAGING_API_BASE_URL }}
+          STAGING_STORAGE_BUCKET: ${{ vars.STAGING_STORAGE_BUCKET }}
+          STAGING_TENANT_A_ID: ${{ secrets.STAGING_TENANT_A_ID }}
+          STAGING_TENANT_B_ID: ${{ secrets.STAGING_TENANT_B_ID }}
+          STAGING_TENANT_A_JWT: ${{ secrets.STAGING_TENANT_A_JWT }}
+          STAGING_TENANT_B_JWT: ${{ secrets.STAGING_TENANT_B_JWT }}
+          STAGING_CUSTOMER_A_ID: ${{ secrets.STAGING_CUSTOMER_A_ID }}
+          STAGING_CUSTOMER_B_ID: ${{ secrets.STAGING_CUSTOMER_B_ID }}
+          STAGING_CUSTOMER_A_JWT: ${{ secrets.STAGING_CUSTOMER_A_JWT }}
+          STAGING_CUSTOMER_B_JWT: ${{ secrets.STAGING_CUSTOMER_B_JWT }}
+        run: bun test server/v1/live-supabase-staging-rls.test.ts

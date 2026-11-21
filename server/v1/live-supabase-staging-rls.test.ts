@@ -2,25 +2,42 @@
  * RADMUX AI — Dedicated Live Staging Supabase PostgreSQL RLS & Storage Isolation Suite
  *
  * EVIDENCE CLASSIFICATION:
- * - Guard & validation tests: `LOCAL_UNIT_GUARD` (always executed; proves fail-closed safety).
- * - Live RLS & Storage tests: `LIVE_STAGING_SUPABASE_RLS` (executes ONLY when explicitly enabled
- *   against a verified non-production Staging target with two independent tenants and two
- *   independent customer identities).
+ * - Safety Guard & Gate Contract tests: `LOCAL_VERIFIED` (always executed locally and in CI).
+ * - Live Staging RLS, Customer Ownership, Storage & RPC tests: `STAGING_VERIFIED` ONLY when
+ *   actually executed against an explicitly approved, isolated non-production Staging Supabase
+ *   project (never `elsnfkftiyxutdcsswee` while ENVIRONMENT_UNVERIFIED, never Production).
  *
- * HARD SAFETY INVARIANT:
- * - Strictly REFUSES to execute against any target classified as Production
- *   (`RADMUX_STAGING_TARGET_ENV=production`, `NODE_ENV=production`, or production URL markers).
- * - Fails safely (skipped with explicit diagnostic code) when staging credentials are absent.
+ * CRITICAL VALIDITY GUARANTEES:
+ * 1. Positive controls run BEFORE every negative isolation assertion (proving both Tenant A &
+ *    Tenant B JWTs are valid, real records exist, real Storage object exists, and required RPCs
+ *    exist — never counting missing resources or 404s as security passes).
+ * 2. Every mutation attack asserts BOTH the HTTP/PostgREST authorization response AND the final
+ *    stored database state via `service_role`.
+ * 3. Every test-created record and Storage object is cleaned up; any cleanup error fails the test.
+ * 4. When `RADMUX_REQUIRE_LIVE_STAGING_RLS=true` (protected Staging workflow), missing credentials
+ *    or refused targets FAIL the gate rather than skipping silently.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+/**
+ * Unverified / connected project references strictly prohibited as live Staging targets until
+ * their environment identity is independently verified and cleared by the project owner.
+ */
+export const FORBIDDEN_UNVERIFIED_PROJECT_REFS: ReadonlySet<string> = new Set([
+  'elsnfkftiyxutdcsswee',
+]);
+
+const SUPABASE_PROJECT_REF_REGEX = /^[a-z0-9]{12,32}$/;
+
 export interface LiveStagingRlsConfig {
+  readonly approvedProjectRef: string;
   readonly supabaseUrl: string;
   readonly publishableKey: string;
   readonly serviceRoleKey: string;
   readonly stagingApiBaseUrl?: string;
+  readonly storageBucket: string;
   readonly tenantAId: string;
   readonly tenantBId: string;
   readonly tenantAJwt: string;
@@ -29,8 +46,18 @@ export interface LiveStagingRlsConfig {
   readonly customerBId: string;
   readonly customerAJwt: string;
   readonly customerBJwt: string;
-  readonly storageObjectPathTenantA?: string;
 }
+
+export type LiveStagingFailureReasonCode =
+  | 'PRODUCTION_TARGET_FORBIDDEN'
+  | 'UNVERIFIED_PROJECT_FORBIDDEN'
+  | 'STAGING_TEST_DISABLED'
+  | 'STAGING_TARGET_UNVERIFIED'
+  | 'STAGING_PROTECTED_ENV_REQUIRED'
+  | 'STAGING_PROJECT_REF_REQUIRED'
+  | 'STAGING_PROJECT_REF_MISMATCH'
+  | 'STAGING_CREDENTIALS_UNAVAILABLE'
+  | 'STAGING_FIXTURE_ISOLATION_INVALID';
 
 export type LiveStagingConfigValidationResult =
   | {
@@ -39,45 +66,86 @@ export type LiveStagingConfigValidationResult =
     }
   | {
       readonly ready: false;
-      readonly reasonCode:
-        | 'PRODUCTION_TARGET_FORBIDDEN'
-        | 'STAGING_TEST_DISABLED'
-        | 'STAGING_TARGET_UNVERIFIED'
-        | 'STAGING_CREDENTIALS_UNAVAILABLE'
-        | 'STAGING_FIXTURE_ISOLATION_INVALID';
+      readonly reasonCode: LiveStagingFailureReasonCode;
       readonly message: string;
     };
+
+export type LiveStagingGateDecision =
+  | { readonly action: 'run'; readonly config: LiveStagingRlsConfig }
+  | { readonly action: 'skip'; readonly reasonCode: LiveStagingFailureReasonCode; readonly message: string }
+  | { readonly action: 'fail'; readonly reasonCode: LiveStagingFailureReasonCode; readonly message: string };
 
 export function validateLiveStagingRlsConfig(
   env: Readonly<Record<string, string | undefined>>,
 ): LiveStagingConfigValidationResult {
   const targetEnv = (env.RADMUX_STAGING_TARGET_ENV ?? '').trim().toLowerCase();
   const nodeEnv = (env.NODE_ENV ?? '').trim().toLowerCase();
+  const vercelEnv = (env.VERCEL_ENV ?? '').trim().toLowerCase();
+  const approvedProjectRef = (env.STAGING_APPROVED_PROJECT_REF ?? '').trim().toLowerCase();
   const supabaseUrl = (env.STAGING_SUPABASE_URL ?? '').trim();
 
+  // 1. Refuse Production environments unconditionally
   if (
     targetEnv === 'production' ||
     targetEnv === 'prod' ||
     nodeEnv === 'production' ||
-    env.VERCEL_ENV === 'production'
+    vercelEnv === 'production'
   ) {
     return {
       ready: false,
       reasonCode: 'PRODUCTION_TARGET_FORBIDDEN',
       message:
-        'Live Supabase RLS test suite strictly refuses to execute against Production targets.',
+        'Live Supabase RLS test suite strictly refuses to execute against Production environments.',
     };
   }
 
+  // 2. Refuse unverified connected project ref even if target label claims "staging"
+  if (approvedProjectRef && FORBIDDEN_UNVERIFIED_PROJECT_REFS.has(approvedProjectRef)) {
+    return {
+      ready: false,
+      reasonCode: 'UNVERIFIED_PROJECT_FORBIDDEN',
+      message: `Project ref "${approvedProjectRef}" is classified ENVIRONMENT_UNVERIFIED and is strictly prohibited as a live Staging test target.`,
+    };
+  }
+
+  if (supabaseUrl) {
+    try {
+      const parsed = new URL(supabaseUrl);
+      const hostPrefix = parsed.hostname.split('.')[0]?.toLowerCase() ?? '';
+      if (FORBIDDEN_UNVERIFIED_PROJECT_REFS.has(hostPrefix)) {
+        return {
+          ready: false,
+          reasonCode: 'UNVERIFIED_PROJECT_FORBIDDEN',
+          message: `Supabase host "${parsed.hostname}" points to ENVIRONMENT_UNVERIFIED project "${hostPrefix}" and is strictly prohibited.`,
+        };
+      }
+      if (/(^|[.-])prod(uction)?([.-]|$)/i.test(parsed.hostname)) {
+        return {
+          ready: false,
+          reasonCode: 'PRODUCTION_TARGET_FORBIDDEN',
+          message: `Supabase host "${parsed.hostname}" appears to be a Production target and is strictly prohibited.`,
+        };
+      }
+    } catch {
+      return {
+        ready: false,
+        reasonCode: 'STAGING_CREDENTIALS_UNAVAILABLE',
+        message: 'STAGING_SUPABASE_URL is not a valid HTTPS URL.',
+      };
+    }
+  }
+
+  // 3. Explicit live test enablement
   if (env.RADMUX_LIVE_STAGING_RLS_TEST !== 'true') {
     return {
       ready: false,
       reasonCode: 'STAGING_TEST_DISABLED',
       message:
-        'Set RADMUX_LIVE_STAGING_RLS_TEST=true and RADMUX_STAGING_TARGET_ENV=staging to run live Staging RLS checks.',
+        'Set RADMUX_LIVE_STAGING_RLS_TEST=true in an approved Staging environment to run live Staging RLS checks.',
     };
   }
 
+  // 4. Supplementary environment label check
   if (targetEnv !== 'staging') {
     return {
       ready: false,
@@ -87,18 +155,49 @@ export function validateLiveStagingRlsConfig(
     };
   }
 
-  if (
-    !supabaseUrl ||
-    !supabaseUrl.startsWith('https://') ||
-    /(^|[.-])prod(uction)?([.-]|$)/i.test(new URL(supabaseUrl).hostname)
-  ) {
+  // 5. Protected Staging execution environment assertion
+  if (env.RADMUX_STAGING_PROTECTED_ENV !== 'true') {
     return {
       ready: false,
-      reasonCode:
-        supabaseUrl && /(^|[.-])prod(uction)?([.-]|$)/i.test(supabaseUrl)
-          ? 'PRODUCTION_TARGET_FORBIDDEN'
-          : 'STAGING_CREDENTIALS_UNAVAILABLE',
-      message: 'Valid non-production HTTPS STAGING_SUPABASE_URL is required.',
+      reasonCode: 'STAGING_PROTECTED_ENV_REQUIRED',
+      message:
+        'RADMUX_STAGING_PROTECTED_ENV=true is required to prove execution inside a protected Staging runner.',
+    };
+  }
+
+  // 6. Explicitly approved Staging Project Ref & exact hostname match
+  if (!approvedProjectRef || !SUPABASE_PROJECT_REF_REGEX.test(approvedProjectRef)) {
+    return {
+      ready: false,
+      reasonCode: 'STAGING_PROJECT_REF_REQUIRED',
+      message:
+        'STAGING_APPROVED_PROJECT_REF must specify an explicitly approved Staging Supabase project reference.',
+    };
+  }
+
+  if (/(^|[.-])prod(uction)?([.-]|$)/i.test(approvedProjectRef)) {
+    return {
+      ready: false,
+      reasonCode: 'PRODUCTION_TARGET_FORBIDDEN',
+      message: 'STAGING_APPROVED_PROJECT_REF must not reference a Production project.',
+    };
+  }
+
+  if (!supabaseUrl || !supabaseUrl.startsWith('https://')) {
+    return {
+      ready: false,
+      reasonCode: 'STAGING_CREDENTIALS_UNAVAILABLE',
+      message: 'Valid HTTPS STAGING_SUPABASE_URL is required.',
+    };
+  }
+
+  const parsedSupabaseUrl = new URL(supabaseUrl);
+  const expectedHostname = `${approvedProjectRef}.supabase.co`;
+  if (parsedSupabaseUrl.hostname.toLowerCase() !== expectedHostname) {
+    return {
+      ready: false,
+      reasonCode: 'STAGING_PROJECT_REF_MISMATCH',
+      message: `STAGING_SUPABASE_URL hostname "${parsedSupabaseUrl.hostname}" does not exactly match approved project ref hostname "${expectedHostname}".`,
     };
   }
 
@@ -112,6 +211,7 @@ export function validateLiveStagingRlsConfig(
   const customerBId = (env.STAGING_CUSTOMER_B_ID ?? '').trim();
   const customerAJwt = (env.STAGING_CUSTOMER_A_JWT ?? '').trim();
   const customerBJwt = (env.STAGING_CUSTOMER_B_JWT ?? '').trim();
+  const storageBucket = (env.STAGING_STORAGE_BUCKET ?? 'knowledge-documents').trim();
 
   const missing: string[] = [];
   if (!publishableKey) missing.push('STAGING_SUPABASE_PUBLISHABLE_KEY');
@@ -124,6 +224,7 @@ export function validateLiveStagingRlsConfig(
   if (!customerBId) missing.push('STAGING_CUSTOMER_B_ID');
   if (!customerAJwt) missing.push('STAGING_CUSTOMER_A_JWT');
   if (!customerBJwt) missing.push('STAGING_CUSTOMER_B_JWT');
+  if (!storageBucket) missing.push('STAGING_STORAGE_BUCKET');
 
   if (missing.length > 0) {
     return {
@@ -137,23 +238,27 @@ export function validateLiveStagingRlsConfig(
     tenantAId === tenantBId ||
     tenantAJwt === tenantBJwt ||
     customerAId === customerBId ||
-    customerAJwt === customerBJwt
+    customerAJwt === customerBJwt ||
+    tenantAJwt === customerAJwt ||
+    tenantBJwt === customerBJwt
   ) {
     return {
       ready: false,
       reasonCode: 'STAGING_FIXTURE_ISOLATION_INVALID',
       message:
-        'Live Staging RLS tests require two distinct tenants and two distinct customer identities.',
+        'Live Staging RLS tests require distinct Tenant A / Tenant B and distinct Customer A / Customer B identities and JWTs.',
     };
   }
 
   return {
     ready: true,
     config: {
-      supabaseUrl: supabaseUrl.replace(/\/+$/, ''),
+      approvedProjectRef,
+      supabaseUrl: parsedSupabaseUrl.origin,
       publishableKey,
       serviceRoleKey,
       stagingApiBaseUrl: env.STAGING_API_BASE_URL?.trim().replace(/\/+$/, '') || undefined,
+      storageBucket,
       tenantAId,
       tenantBId,
       tenantAJwt,
@@ -162,70 +267,127 @@ export function validateLiveStagingRlsConfig(
       customerBId,
       customerAJwt,
       customerBJwt,
-      storageObjectPathTenantA: env.STAGING_STORAGE_OBJECT_PATH_TENANT_A?.trim() || undefined,
     },
   };
 }
 
-// ============================================================================
-// 1. LOCAL FAIL-CLOSED SAFETY GUARD TESTS (ALWAYS EXECUTED)
-// ============================================================================
-
-test('[Local Safety Guard] Live Staging RLS suite strictly refuses Production targets', () => {
-  const prodByTarget = validateLiveStagingRlsConfig({
-    RADMUX_LIVE_STAGING_RLS_TEST: 'true',
-    RADMUX_STAGING_TARGET_ENV: 'production',
-    STAGING_SUPABASE_URL: 'https://example.supabase.co',
-  });
-  assert.equal(prodByTarget.ready, false);
-  if (!prodByTarget.ready) {
-    assert.equal(prodByTarget.reasonCode, 'PRODUCTION_TARGET_FORBIDDEN');
+/**
+ * Evaluates whether the live Staging RLS test should run, skip (local dev / standard CI),
+ * or FAIL HARD (protected Staging workflow where `RADMUX_REQUIRE_LIVE_STAGING_RLS=true`).
+ */
+export function evaluateLiveStagingGate(
+  env: Readonly<Record<string, string | undefined>>,
+): LiveStagingGateDecision {
+  const result = validateLiveStagingRlsConfig(env);
+  if (result.ready) {
+    return { action: 'run', config: result.config };
   }
+  if (env.RADMUX_REQUIRE_LIVE_STAGING_RLS === 'true') {
+    return {
+      action: 'fail',
+      reasonCode: result.reasonCode,
+      message: `REQUIRED_STAGING_GATE_FAILED (${result.reasonCode}): ${result.message}`,
+    };
+  }
+  return {
+    action: 'skip',
+    reasonCode: result.reasonCode,
+    message: result.message,
+  };
+}
 
-  const prodByNodeEnv = validateLiveStagingRlsConfig({
-    NODE_ENV: 'production',
+// ============================================================================
+// 1. LOCAL FAIL-CLOSED SAFETY GUARD TESTS (ALWAYS EXECUTED — `LOCAL_VERIFIED`)
+// ============================================================================
+
+test('[Local Safety Guard] Live Staging RLS suite strictly refuses Production targets and ENVIRONMENT_UNVERIFIED project elsnfkftiyxutdcsswee', () => {
+  const unverifiedConnected = validateLiveStagingRlsConfig({
     RADMUX_LIVE_STAGING_RLS_TEST: 'true',
     RADMUX_STAGING_TARGET_ENV: 'staging',
-    STAGING_SUPABASE_URL: 'https://example.supabase.co',
+    RADMUX_STAGING_PROTECTED_ENV: 'true',
+    STAGING_APPROVED_PROJECT_REF: 'elsnfkftiyxutdcsswee',
+    STAGING_SUPABASE_URL: 'https://elsnfkftiyxutdcsswee.supabase.co',
   });
-  assert.equal(prodByNodeEnv.ready, false);
-  if (!prodByNodeEnv.ready) {
-    assert.equal(prodByNodeEnv.reasonCode, 'PRODUCTION_TARGET_FORBIDDEN');
+  assert.equal(unverifiedConnected.ready, false);
+  if (!unverifiedConnected.ready) {
+    assert.equal(unverifiedConnected.reasonCode, 'UNVERIFIED_PROJECT_FORBIDDEN');
   }
 
-  const prodByVercelEnv = validateLiveStagingRlsConfig({
-    VERCEL_ENV: 'production',
+  const unverifiedUrlBypass = validateLiveStagingRlsConfig({
     RADMUX_LIVE_STAGING_RLS_TEST: 'true',
     RADMUX_STAGING_TARGET_ENV: 'staging',
-    STAGING_SUPABASE_URL: 'https://example.supabase.co',
+    RADMUX_STAGING_PROTECTED_ENV: 'true',
+    STAGING_APPROVED_PROJECT_REF: 'abcdefghijklmnopqrst',
+    STAGING_SUPABASE_URL: 'https://elsnfkftiyxutdcsswee.supabase.co',
   });
-  assert.equal(prodByVercelEnv.ready, false);
-  if (!prodByVercelEnv.ready) {
-    assert.equal(prodByVercelEnv.reasonCode, 'PRODUCTION_TARGET_FORBIDDEN');
+  assert.equal(unverifiedUrlBypass.ready, false);
+  if (!unverifiedUrlBypass.ready) {
+    assert.equal(unverifiedUrlBypass.reasonCode, 'UNVERIFIED_PROJECT_FORBIDDEN');
+  }
+
+  for (const prodEnv of [
+    {
+      RADMUX_LIVE_STAGING_RLS_TEST: 'true',
+      RADMUX_STAGING_TARGET_ENV: 'production',
+      RADMUX_STAGING_PROTECTED_ENV: 'true',
+      STAGING_APPROVED_PROJECT_REF: 'abcdefghijklmnopqrst',
+      STAGING_SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co',
+    },
+    {
+      NODE_ENV: 'production',
+      RADMUX_LIVE_STAGING_RLS_TEST: 'true',
+      RADMUX_STAGING_TARGET_ENV: 'staging',
+      RADMUX_STAGING_PROTECTED_ENV: 'true',
+      STAGING_APPROVED_PROJECT_REF: 'abcdefghijklmnopqrst',
+      STAGING_SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co',
+    },
+    {
+      VERCEL_ENV: 'production',
+      RADMUX_LIVE_STAGING_RLS_TEST: 'true',
+      RADMUX_STAGING_TARGET_ENV: 'staging',
+      RADMUX_STAGING_PROTECTED_ENV: 'true',
+      STAGING_APPROVED_PROJECT_REF: 'abcdefghijklmnopqrst',
+      STAGING_SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co',
+    },
+  ]) {
+    const res = validateLiveStagingRlsConfig(prodEnv);
+    assert.equal(res.ready, false);
+    if (!res.ready) {
+      assert.equal(res.reasonCode, 'PRODUCTION_TARGET_FORBIDDEN');
+    }
   }
 });
 
-test('[Local Safety Guard] Live Staging RLS suite fails safely when credentials are unavailable or tenants/customers are not distinct', () => {
-  const disabled = validateLiveStagingRlsConfig({});
-  assert.equal(disabled.ready, false);
-  if (!disabled.ready) {
-    assert.equal(disabled.reasonCode, 'STAGING_TEST_DISABLED');
-  }
-
-  const missingCreds = validateLiveStagingRlsConfig({
+test('[Local Safety Guard] Live Staging RLS suite enforces exact Project-Ref hostname pinning, protected Staging env, and distinct identities', () => {
+  const missingProtected = validateLiveStagingRlsConfig({
     RADMUX_LIVE_STAGING_RLS_TEST: 'true',
     RADMUX_STAGING_TARGET_ENV: 'staging',
-    STAGING_SUPABASE_URL: 'https://staging-project.supabase.co',
+    STAGING_APPROVED_PROJECT_REF: 'stagingref1234567890',
+    STAGING_SUPABASE_URL: 'https://stagingref1234567890.supabase.co',
   });
-  assert.equal(missingCreds.ready, false);
-  if (!missingCreds.ready) {
-    assert.equal(missingCreds.reasonCode, 'STAGING_CREDENTIALS_UNAVAILABLE');
+  assert.equal(missingProtected.ready, false);
+  if (!missingProtected.ready) {
+    assert.equal(missingProtected.reasonCode, 'STAGING_PROTECTED_ENV_REQUIRED');
+  }
+
+  const mismatchedHost = validateLiveStagingRlsConfig({
+    RADMUX_LIVE_STAGING_RLS_TEST: 'true',
+    RADMUX_STAGING_TARGET_ENV: 'staging',
+    RADMUX_STAGING_PROTECTED_ENV: 'true',
+    STAGING_APPROVED_PROJECT_REF: 'stagingref1234567890',
+    STAGING_SUPABASE_URL: 'https://otherref123456789012.supabase.co',
+  });
+  assert.equal(mismatchedHost.ready, false);
+  if (!mismatchedHost.ready) {
+    assert.equal(mismatchedHost.reasonCode, 'STAGING_PROJECT_REF_MISMATCH');
   }
 
   const duplicateTenants = validateLiveStagingRlsConfig({
     RADMUX_LIVE_STAGING_RLS_TEST: 'true',
     RADMUX_STAGING_TARGET_ENV: 'staging',
-    STAGING_SUPABASE_URL: 'https://staging-project.supabase.co',
+    RADMUX_STAGING_PROTECTED_ENV: 'true',
+    STAGING_APPROVED_PROJECT_REF: 'stagingref1234567890',
+    STAGING_SUPABASE_URL: 'https://stagingref1234567890.supabase.co',
     STAGING_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
     STAGING_SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test',
     STAGING_TENANT_A_ID: '00000000-0000-4000-8000-000000000001',
@@ -243,12 +405,32 @@ test('[Local Safety Guard] Live Staging RLS suite fails safely when credentials 
   }
 });
 
+test('[Local Safety Guard] Required Staging gate fails hard instead of skipping when RADMUX_REQUIRE_LIVE_STAGING_RLS=true', () => {
+  const localSkip = evaluateLiveStagingGate({});
+  assert.equal(localSkip.action, 'skip');
+
+  const stagingMustFail = evaluateLiveStagingGate({
+    RADMUX_REQUIRE_LIVE_STAGING_RLS: 'true',
+  });
+  assert.equal(stagingMustFail.action, 'fail');
+  if (stagingMustFail.action === 'fail') {
+    assert.equal(stagingMustFail.reasonCode, 'STAGING_TEST_DISABLED');
+    assert.ok(stagingMustFail.message.includes('REQUIRED_STAGING_GATE_FAILED'));
+  }
+});
+
 // ============================================================================
-// 2. LIVE STAGING SUPABASE POSTGRESQL RLS & STORAGE ISOLATION TESTS
-//    (GATED BY EXPLICIT STAGING-ONLY ENV VARIABLES)
+// 2. LIVE STAGING SUPABASE POSTGRESQL RLS, CUSTOMER, STORAGE & RPC SUITE
+//    (POSITIVE & NEGATIVE CONTROLS — NEVER COUNTS MISSING RESOURCES AS PASS)
 // ============================================================================
 
-const liveCheck = validateLiveStagingRlsConfig(process.env);
+const gateDecision = evaluateLiveStagingGate(process.env);
+
+interface PostgrestResult {
+  status: number;
+  json: unknown;
+  text: string;
+}
 
 async function postgrestRequest(
   cfg: LiveStagingRlsConfig,
@@ -260,7 +442,7 @@ async function postgrestRequest(
     readonly body?: unknown;
     readonly prefer?: string;
   } = {},
-): Promise<{ status: number; json: unknown; text: string }> {
+): Promise<PostgrestResult> {
   const headers: Record<string, string> = {
     apikey: options.useServiceRole ? cfg.serviceRoleKey : cfg.publishableKey,
     Accept: 'application/json',
@@ -291,154 +473,457 @@ async function postgrestRequest(
   return { status: res.status, json, text };
 }
 
+function assertRlsOrPermissionDenial(result: PostgrestResult, context: string): void {
+  assert.ok(
+    result.status === 401 || result.status === 403,
+    `${context}: expected 401/403 authorization denial, got HTTP ${result.status}: ${result.text}`,
+  );
+  const serialized = result.text.toLowerCase();
+  assert.equal(
+    serialized.includes('pgrst202') || serialized.includes('does not exist'),
+    false,
+    `${context}: failed due to missing schema/migration rather than authorization (${result.text})`,
+  );
+}
+
 test(
-  '[LIVE STAGING RLS] Cross-tenant SELECT/INSERT/UPDATE/DELETE, customer ownership, privileged RPC EXECUTE, private Storage & internal-note isolation',
+  '[LIVE STAGING RLS] Positive & Negative Controls: Multi-Tenant RLS, Customer Ownership, Internal Notes, Private Storage & Privileged RPCs',
   {
-    skip: !liveCheck.ready
-      ? `SKIPPED (${liveCheck.reasonCode}): ${liveCheck.message}`
-      : false,
+    skip:
+      gateDecision.action === 'skip'
+        ? `SKIPPED (${gateDecision.reasonCode}): ${gateDecision.message}`
+        : false,
   },
   async () => {
-    assert.equal(liveCheck.ready, true);
-    const cfg = liveCheck.config;
-    const marker = `staging-rls-${Date.now()}`;
-    let createdCustomerId: string | null = null;
+    if (gateDecision.action === 'fail') {
+      assert.fail(gateDecision.message);
+    }
+    assert.equal(gateDecision.action, 'run');
+    const cfg = gateDecision.config;
+    const marker = `radmux-staging-rls-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    let tenantACustomerId: string | null = null;
+    let tenantBCustomerId: string | null = null;
     let createdConversationId: string | null = null;
+    let createdTicketId: string | null = null;
+    let createdPublicMessageId: string | null = null;
+    let createdInternalNoteId: string | null = null;
+    let createdPublicTicketEventId: string | null = null;
+    let createdInternalTicketEventId: string | null = null;
+    let uploadedStoragePath: string | null = null;
+
+    const cleanupErrors: string[] = [];
+    let primaryError: unknown = null;
 
     try {
-      // 1. Tenant A inserts a customer row into Tenant A (allowed under RLS)
+      // ----------------------------------------------------------------------
+      // 2.2 TENANT POSITIVE CONTROLS (MUST PASS BEFORE NEGATIVE ISOLATION)
+      // ----------------------------------------------------------------------
+      const tenantASelf = await postgrestRequest(
+        cfg,
+        `/rest/v1/tenants?id=eq.${encodeURIComponent(cfg.tenantAId)}&select=id,status`,
+        { method: 'GET', jwt: cfg.tenantAJwt },
+      );
+      assert.equal(
+        tenantASelf.status,
+        200,
+        `Positive control failed: Tenant A JWT cannot query its own tenant (${tenantASelf.status}: ${tenantASelf.text})`,
+      );
+      assert.ok(
+        Array.isArray(tenantASelf.json) && tenantASelf.json.length === 1,
+        `Positive control failed: Tenant A expected 1 own tenant row, got ${tenantASelf.text}`,
+      );
+
+      const tenantBSelf = await postgrestRequest(
+        cfg,
+        `/rest/v1/tenants?id=eq.${encodeURIComponent(cfg.tenantBId)}&select=id,status`,
+        { method: 'GET', jwt: cfg.tenantBJwt },
+      );
+      assert.equal(
+        tenantBSelf.status,
+        200,
+        `Positive control failed: Tenant B JWT cannot query its own tenant (${tenantBSelf.status}: ${tenantBSelf.text})`,
+      );
+      assert.ok(
+        Array.isArray(tenantBSelf.json) && tenantBSelf.json.length === 1,
+        `Positive control failed: Tenant B expected 1 own tenant row, got ${tenantBSelf.text}`,
+      );
+
+      const originalNameA = `RLS Probe A ${marker}`;
       const insertA = await postgrestRequest(cfg, '/rest/v1/customers', {
         method: 'POST',
         jwt: cfg.tenantAJwt,
         prefer: 'return=representation',
         body: {
           tenant_id: cfg.tenantAId,
-          full_name: `RLS Probe ${marker}`,
+          full_name: originalNameA,
           phone: '09120009988',
           lifecycle_status: 'lead',
         },
       });
-      assert.equal(insertA.status, 201, `Tenant A INSERT expected 201, got ${insertA.status}: ${insertA.text}`);
-      createdCustomerId = Array.isArray(insertA.json) ? (insertA.json[0] as any)?.id : null;
-      assert.ok(createdCustomerId, 'Expected created customer ID');
+      assert.equal(insertA.status, 201, `Positive control Tenant A INSERT failed: ${insertA.status} ${insertA.text}`);
+      tenantACustomerId = Array.isArray(insertA.json) ? (insertA.json[0] as any)?.id : null;
+      assert.ok(tenantACustomerId, 'Positive control failed: Tenant A customer ID missing');
 
-      // 2. Cross-tenant SELECT: Tenant B MUST see 0 rows for Tenant A's customer
+      const insertB = await postgrestRequest(cfg, '/rest/v1/customers', {
+        method: 'POST',
+        jwt: cfg.tenantBJwt,
+        prefer: 'return=representation',
+        body: {
+          tenant_id: cfg.tenantBId,
+          full_name: `RLS Probe B ${marker}`,
+          phone: '09120008877',
+          lifecycle_status: 'lead',
+        },
+      });
+      assert.equal(insertB.status, 201, `Positive control Tenant B INSERT failed: ${insertB.status} ${insertB.text}`);
+      tenantBCustomerId = Array.isArray(insertB.json) ? (insertB.json[0] as any)?.id : null;
+      assert.ok(tenantBCustomerId, 'Positive control failed: Tenant B customer ID missing');
+
+      // Confirm each tenant reads its own created customer
+      const readOwnA = await postgrestRequest(
+        cfg,
+        `/rest/v1/customers?id=eq.${encodeURIComponent(tenantACustomerId)}&select=id,full_name`,
+        { method: 'GET', jwt: cfg.tenantAJwt },
+      );
+      assert.equal(readOwnA.status, 200);
+      assert.equal(Array.isArray(readOwnA.json) ? readOwnA.json.length : 0, 1);
+
+      const readOwnB = await postgrestRequest(
+        cfg,
+        `/rest/v1/customers?id=eq.${encodeURIComponent(tenantBCustomerId)}&select=id,full_name`,
+        { method: 'GET', jwt: cfg.tenantBJwt },
+      );
+      assert.equal(readOwnB.status, 200);
+      assert.equal(Array.isArray(readOwnB.json) ? readOwnB.json.length : 0, 1);
+
+      // ----------------------------------------------------------------------
+      // 2.3 TENANT NEGATIVE ISOLATION + FINAL STORED DB STATE ASSERTIONS
+      // ----------------------------------------------------------------------
+      // Cross-tenant SELECT
       const crossSelect = await postgrestRequest(
         cfg,
-        `/rest/v1/customers?id=eq.${encodeURIComponent(createdCustomerId)}&select=id,tenant_id`,
+        `/rest/v1/customers?id=eq.${encodeURIComponent(tenantACustomerId)}&select=id,tenant_id`,
         { method: 'GET', jwt: cfg.tenantBJwt },
       );
       assert.equal(crossSelect.status, 200);
-      assert.deepEqual(crossSelect.json, [], 'Cross-tenant SELECT leaked Tenant A row to Tenant B!');
+      assert.deepEqual(crossSelect.json, [], 'Cross-tenant SELECT leaked Tenant A row to Tenant B');
 
-      // 3. Cross-tenant INSERT: Tenant B MUST be rejected inserting into Tenant A
+      // Cross-tenant INSERT
+      const attackName = `Cross Tenant Attack ${marker}`;
       const crossInsert = await postgrestRequest(cfg, '/rest/v1/customers', {
         method: 'POST',
         jwt: cfg.tenantBJwt,
         body: {
           tenant_id: cfg.tenantAId,
-          full_name: `Cross Tenant Attack ${marker}`,
+          full_name: attackName,
           phone: '09120007766',
         },
       });
-      assert.ok(
-        crossInsert.status === 401 || crossInsert.status === 403,
-        `Cross-tenant INSERT must fail closed with 401/403, got ${crossInsert.status}`,
+      assertRlsOrPermissionDenial(crossInsert, 'Cross-tenant INSERT');
+      const verifyNoAttackInsert = await postgrestRequest(
+        cfg,
+        `/rest/v1/customers?tenant_id=eq.${encodeURIComponent(cfg.tenantAId)}&full_name=eq.${encodeURIComponent(attackName)}&select=id`,
+        { method: 'GET', useServiceRole: true },
       );
+      assert.equal(verifyNoAttackInsert.status, 200);
+      assert.deepEqual(verifyNoAttackInsert.json, [], 'Cross-tenant INSERT persisted row in database');
 
-      // 4. Cross-tenant UPDATE: Tenant B MUST update 0 rows on Tenant A's customer
+      // Cross-tenant UPDATE
       const crossUpdate = await postgrestRequest(
         cfg,
-        `/rest/v1/customers?id=eq.${encodeURIComponent(createdCustomerId)}`,
+        `/rest/v1/customers?id=eq.${encodeURIComponent(tenantACustomerId)}`,
         {
           method: 'PATCH',
           jwt: cfg.tenantBJwt,
           prefer: 'return=representation',
-          body: { full_name: 'Tampered By Tenant B' },
+          body: { full_name: `Tampered ${marker}` },
         },
       );
       assert.ok(
         crossUpdate.status === 403 ||
           (crossUpdate.status === 200 && Array.isArray(crossUpdate.json) && crossUpdate.json.length === 0),
-        `Cross-tenant UPDATE must affect 0 rows or 403, got ${crossUpdate.status}: ${crossUpdate.text}`,
+        `Cross-tenant UPDATE must fail closed, got ${crossUpdate.status}: ${crossUpdate.text}`,
       );
+      const verifyUnmodifiedA = await postgrestRequest(
+        cfg,
+        `/rest/v1/customers?id=eq.${encodeURIComponent(tenantACustomerId)}&select=id,full_name`,
+        { method: 'GET', useServiceRole: true },
+      );
+      assert.equal(verifyUnmodifiedA.status, 200);
+      assert.equal((verifyUnmodifiedA.json as any)?.[0]?.full_name, originalNameA);
 
-      // 5. Cross-tenant DELETE: Tenant B MUST be denied deleting Tenant A's customer (authenticated DELETE revoked + RLS)
+      // Cross-tenant DELETE
       const crossDelete = await postgrestRequest(
         cfg,
-        `/rest/v1/customers?id=eq.${encodeURIComponent(createdCustomerId)}`,
+        `/rest/v1/customers?id=eq.${encodeURIComponent(tenantACustomerId)}`,
         { method: 'DELETE', jwt: cfg.tenantBJwt, prefer: 'return=representation' },
       );
       assert.ok(
         crossDelete.status === 403 ||
           (crossDelete.status === 200 && Array.isArray(crossDelete.json) && crossDelete.json.length === 0),
-        `Cross-tenant DELETE must fail closed, got ${crossDelete.status}`,
+        `Cross-tenant DELETE must fail closed, got ${crossDelete.status}: ${crossDelete.text}`,
       );
-
-      // 6. Customer ownership isolation: Customer B cannot read Customer A's conversations or tickets
-      const crossCustomerConvs = await postgrestRequest(
+      const verifyStillExistsA = await postgrestRequest(
         cfg,
-        `/rest/v1/conversations?customer_id=eq.${encodeURIComponent(cfg.customerAId)}&select=id`,
+        `/rest/v1/customers?id=eq.${encodeURIComponent(tenantACustomerId)}&select=id`,
+        { method: 'GET', useServiceRole: true },
+      );
+      assert.equal(verifyStillExistsA.status, 200);
+      assert.equal(Array.isArray(verifyStillExistsA.json) ? verifyStillExistsA.json.length : 0, 1);
+
+      // ----------------------------------------------------------------------
+      // 2.4 CUSTOMER OWNERSHIP POSITIVE & NEGATIVE CONTROLS (REAL RECORDS)
+      // ----------------------------------------------------------------------
+      const publicMessageSentinel = `PUBLIC_MSG_${marker}`;
+      const internalNoteSentinel = `INTERNAL_NOTE_SECRET_${marker}`;
+      const publicTicketReplySentinel = `PUBLIC_TICKET_REPLY_${marker}`;
+      const internalTicketNoteSentinel = `INTERNAL_TICKET_SECRET_${marker}`;
+
+      const createConv = await postgrestRequest(cfg, '/rest/v1/conversations', {
+        method: 'POST',
+        useServiceRole: true,
+        prefer: 'return=representation',
+        body: {
+          tenant_id: cfg.tenantAId,
+          customer_id: cfg.customerAId,
+          channel: 'portal',
+          status: 'open',
+          subject: `Staging Ownership Probe ${marker}`,
+        },
+      });
+      assert.equal(createConv.status, 201, `Setup conversation failed: ${createConv.status} ${createConv.text}`);
+      createdConversationId = Array.isArray(createConv.json) ? (createConv.json[0] as any)?.id : null;
+      assert.ok(createdConversationId, 'Expected createdConversationId');
+
+      const createPublicMsg = await postgrestRequest(cfg, '/rest/v1/messages', {
+        method: 'POST',
+        useServiceRole: true,
+        prefer: 'return=representation',
+        body: {
+          tenant_id: cfg.tenantAId,
+          conversation_id: createdConversationId,
+          sender_type: 'agent',
+          content: publicMessageSentinel,
+          is_internal_note: false,
+        },
+      });
+      assert.equal(createPublicMsg.status, 201, `Setup public message failed: ${createPublicMsg.text}`);
+      createdPublicMessageId = Array.isArray(createPublicMsg.json) ? (createPublicMsg.json[0] as any)?.id : null;
+
+      const createInternalNote = await postgrestRequest(cfg, '/rest/v1/messages', {
+        method: 'POST',
+        useServiceRole: true,
+        prefer: 'return=representation',
+        body: {
+          tenant_id: cfg.tenantAId,
+          conversation_id: createdConversationId,
+          sender_type: 'agent',
+          content: internalNoteSentinel,
+          is_internal_note: true,
+        },
+      });
+      assert.equal(createInternalNote.status, 201, `Setup internal note failed: ${createInternalNote.text}`);
+      createdInternalNoteId = Array.isArray(createInternalNote.json) ? (createInternalNote.json[0] as any)?.id : null;
+
+      const createTicket = await postgrestRequest(cfg, '/rest/v1/tickets', {
+        method: 'POST',
+        useServiceRole: true,
+        prefer: 'return=representation',
+        body: {
+          tenant_id: cfg.tenantAId,
+          customer_id: cfg.customerAId,
+          conversation_id: createdConversationId,
+          ticket_number: `TKT-RLS-${Date.now().toString().slice(-6)}`,
+          title: `Staging Ticket Probe ${marker}`,
+          status: 'open',
+          priority: 'normal',
+        },
+      });
+      assert.equal(createTicket.status, 201, `Setup ticket failed: ${createTicket.status} ${createTicket.text}`);
+      createdTicketId = Array.isArray(createTicket.json) ? (createTicket.json[0] as any)?.id : null;
+      assert.ok(createdTicketId, 'Expected createdTicketId');
+
+      const createPublicEvent = await postgrestRequest(cfg, '/rest/v1/ticket_events', {
+        method: 'POST',
+        useServiceRole: true,
+        prefer: 'return=representation',
+        body: {
+          tenant_id: cfg.tenantAId,
+          ticket_id: createdTicketId,
+          event_type: 'reply',
+          visibility: 'public',
+          body: publicTicketReplySentinel,
+        },
+      });
+      assert.equal(createPublicEvent.status, 201, `Setup public ticket event failed: ${createPublicEvent.text}`);
+      createdPublicTicketEventId = Array.isArray(createPublicEvent.json) ? (createPublicEvent.json[0] as any)?.id : null;
+
+      const createInternalEvent = await postgrestRequest(cfg, '/rest/v1/ticket_events', {
+        method: 'POST',
+        useServiceRole: true,
+        prefer: 'return=representation',
+        body: {
+          tenant_id: cfg.tenantAId,
+          ticket_id: createdTicketId,
+          event_type: 'internal_comment',
+          visibility: 'internal',
+          body: internalTicketNoteSentinel,
+        },
+      });
+      assert.equal(createInternalEvent.status, 201, `Setup internal ticket event failed: ${createInternalEvent.text}`);
+      createdInternalTicketEventId = Array.isArray(createInternalEvent.json) ? (createInternalEvent.json[0] as any)?.id : null;
+
+      // Positive control: Customer A reads own conversation, own ticket, and public reply (never internal note)
+      const custAOwnConv = await postgrestRequest(
+        cfg,
+        `/rest/v1/conversations?id=eq.${encodeURIComponent(createdConversationId)}&select=id,customer_id`,
+        { method: 'GET', jwt: cfg.customerAJwt },
+      );
+      assert.equal(custAOwnConv.status, 200);
+      assert.equal(Array.isArray(custAOwnConv.json) ? custAOwnConv.json.length : 0, 1, 'Customer A must read own conversation');
+
+      const custAOwnTicket = await postgrestRequest(
+        cfg,
+        `/rest/v1/tickets?id=eq.${encodeURIComponent(createdTicketId)}&select=id,customer_id`,
+        { method: 'GET', jwt: cfg.customerAJwt },
+      );
+      assert.equal(custAOwnTicket.status, 200);
+      assert.equal(Array.isArray(custAOwnTicket.json) ? custAOwnTicket.json.length : 0, 1, 'Customer A must read own ticket');
+
+      const custAMessages = await postgrestRequest(
+        cfg,
+        `/rest/v1/messages?conversation_id=eq.${encodeURIComponent(createdConversationId)}&select=id,content,is_internal_note`,
+        { method: 'GET', jwt: cfg.customerAJwt },
+      );
+      assert.equal(custAMessages.status, 200);
+      assert.ok(custAMessages.text.includes(publicMessageSentinel), 'Customer A must see own public message');
+      assert.equal(custAMessages.text.includes(internalNoteSentinel), false, 'Internal operator note leaked via PostgREST!');
+
+      // Negative control: Customer B CANNOT list/read Customer A's conversation or ticket
+      const custBCrossConv = await postgrestRequest(
+        cfg,
+        `/rest/v1/conversations?id=eq.${encodeURIComponent(createdConversationId)}&select=id`,
         { method: 'GET', jwt: cfg.customerBJwt },
       );
-      assert.equal(crossCustomerConvs.status, 200);
-      assert.deepEqual(
-        crossCustomerConvs.json,
-        [],
-        'Cross-customer RLS leak: Customer B read Customer A conversations!',
-      );
+      assert.equal(custBCrossConv.status, 200);
+      assert.deepEqual(custBCrossConv.json, [], 'Cross-customer leak: Customer B read Customer A conversation');
 
-      const crossCustomerTickets = await postgrestRequest(
+      const custBCrossTicket = await postgrestRequest(
         cfg,
-        `/rest/v1/tickets?customer_id=eq.${encodeURIComponent(cfg.customerAId)}&select=id`,
+        `/rest/v1/tickets?id=eq.${encodeURIComponent(createdTicketId)}&select=id`,
         { method: 'GET', jwt: cfg.customerBJwt },
       );
-      assert.equal(crossCustomerTickets.status, 200);
-      assert.deepEqual(
-        crossCustomerTickets.json,
-        [],
-        'Cross-customer RLS leak: Customer B read Customer A tickets!',
-      );
+      assert.equal(custBCrossTicket.status, 200);
+      assert.deepEqual(custBCrossTicket.json, [], 'Cross-customer leak: Customer B read Customer A ticket');
 
-      // 7. Privileged service_role-only RPC EXECUTE denial for authenticated & anon
-      for (const rpcName of [
-        'radmux_claim_privacy_deletion_job',
-        'radmux_finalize_voice_turn_atomic',
-      ]) {
-        const authRpcRes = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcName}`, {
-          method: 'POST',
-          jwt: cfg.tenantAJwt,
-          body: {},
-        });
-        assert.ok(
-          authRpcRes.status === 401 || authRpcRes.status === 403 || authRpcRes.status === 404,
-          `Authenticated role MUST NOT execute privileged RPC ${rpcName}, got ${authRpcRes.status}`,
-        );
+      // Negative control: Customer B CANNOT post into Customer A's conversation or reply to Customer A's ticket
+      const custBPostMsg = await postgrestRequest(cfg, '/rest/v1/messages', {
+        method: 'POST',
+        jwt: cfg.customerBJwt,
+        body: {
+          tenant_id: cfg.tenantAId,
+          conversation_id: createdConversationId,
+          sender_type: 'customer',
+          content: `FORGED_CUSTOMER_B_MSG_${marker}`,
+          is_internal_note: false,
+        },
+      });
+      assertRlsOrPermissionDenial(custBPostMsg, 'Customer B cross-conversation message POST');
 
-        const anonRpcRes = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcName}`, {
-          method: 'POST',
-          body: {},
+      const custBPostTicketEvent = await postgrestRequest(cfg, '/rest/v1/ticket_events', {
+        method: 'POST',
+        jwt: cfg.customerBJwt,
+        body: {
+          tenant_id: cfg.tenantAId,
+          ticket_id: createdTicketId,
+          event_type: 'reply',
+          visibility: 'public',
+          body: `FORGED_CUSTOMER_B_REPLY_${marker}`,
+        },
+      });
+      assertRlsOrPermissionDenial(custBPostTicketEvent, 'Customer B cross-ticket reply POST');
+
+      // Optional Staging Portal API check for public reply visibility & zero internal note leakage
+      if (cfg.stagingApiBaseUrl) {
+        const portalConvRes = await fetch(`${cfg.stagingApiBaseUrl}/api/v1/portal/conversations`, {
+          headers: { Authorization: `Bearer ${cfg.customerAJwt}` },
         });
-        assert.ok(
-          anonRpcRes.status === 401 || anonRpcRes.status === 403 || anonRpcRes.status === 404,
-          `Anon role MUST NOT execute privileged RPC ${rpcName}, got ${anonRpcRes.status}`,
+        assert.equal(portalConvRes.status, 200, `Portal conversations API expected 200, got ${portalConvRes.status}`);
+        const portalConvText = await portalConvRes.text();
+        assert.equal(portalConvText.includes(internalNoteSentinel), false, 'Internal note leaked in Portal conversations API');
+
+        const portalTicketRes = await fetch(
+          `${cfg.stagingApiBaseUrl}/api/v1/portal/tickets/${encodeURIComponent(createdTicketId)}`,
+          { headers: { Authorization: `Bearer ${cfg.customerAJwt}` } },
         );
+        assert.equal(portalTicketRes.status, 200, `Portal ticket detail API expected 200, got ${portalTicketRes.status}`);
+        const portalTicketText = await portalTicketRes.text();
+        assert.ok(portalTicketText.includes(publicTicketReplySentinel), 'Public ticket reply missing in Portal API');
+        assert.equal(portalTicketText.includes(internalTicketNoteSentinel), false, 'Internal ticket comment leaked in Portal API');
       }
 
-      // 8. Private Storage isolation: Tenant B and anon cannot fetch Tenant A's private object
-      const probePath =
-        cfg.storageObjectPathTenantA ?? `${cfg.tenantAId}/rls-probe-nonpublic-check.txt`;
-      const anonStorageRes = await fetch(
-        `${cfg.supabaseUrl}/storage/v1/object/knowledge-documents/${probePath}`,
+      // ----------------------------------------------------------------------
+      // 2.5 STORAGE POSITIVE & NEGATIVE CONTROLS (REAL OBJECT LIFECYCLE)
+      // ----------------------------------------------------------------------
+      const bucketMetaRes = await fetch(
+        `${cfg.supabaseUrl}/storage/v1/bucket/${encodeURIComponent(cfg.storageBucket)}`,
+        {
+          headers: {
+            apikey: cfg.serviceRoleKey,
+            Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          },
+        },
+      );
+      assert.equal(bucketMetaRes.status, 200, `Expected Staging bucket "${cfg.storageBucket}" to exist`);
+      const bucketMeta = (await bucketMetaRes.json()) as { public?: boolean };
+      assert.equal(bucketMeta.public, false, `Staging bucket "${cfg.storageBucket}" MUST be private`);
+
+      const storageObjectPath = `${cfg.tenantAId}/staging-rls-probe-${marker}.txt`;
+      const storageSentinelBody = `RADMUX_STORAGE_ISOLATION_SENTINEL_${marker}`;
+      const uploadRes = await fetch(
+        `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${storageObjectPath}`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: cfg.serviceRoleKey,
+            Authorization: `Bearer ${cfg.serviceRoleKey}`,
+            'Content-Type': 'text/plain; charset=utf-8',
+            'x-upsert': 'true',
+          },
+          body: storageSentinelBody,
+        },
+      );
+      assert.ok(uploadRes.status === 200 || uploadRes.status === 201, `Staging Storage upload failed: ${uploadRes.status}`);
+      uploadedStoragePath = storageObjectPath;
+
+      // Positive control: Tenant A CAN read the exact object
+      const tenantAStorageRead = await fetch(
+        `${cfg.supabaseUrl}/storage/v1/object/authenticated/${encodeURIComponent(cfg.storageBucket)}/${storageObjectPath}`,
+        {
+          headers: {
+            apikey: cfg.publishableKey,
+            Authorization: `Bearer ${cfg.tenantAJwt}`,
+          },
+        },
+      );
+      assert.equal(
+        tenantAStorageRead.status,
+        200,
+        `Positive control failed: Tenant A could not read its own private object (HTTP ${tenantAStorageRead.status})`,
+      );
+      assert.equal(await tenantAStorageRead.text(), storageSentinelBody);
+
+      // Negative control: Anonymous user CANNOT read the real object
+      const anonStorageRead = await fetch(
+        `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${storageObjectPath}`,
         { headers: { apikey: cfg.publishableKey } },
       );
-      assert.ok(
-        anonStorageRes.status === 400 || anonStorageRes.status === 401 || anonStorageRes.status === 403 || anonStorageRes.status === 404,
-        `Anonymous storage read must be blocked, got ${anonStorageRes.status}`,
-      );
+      assert.notEqual(anonStorageRead.status, 200, 'Anonymous user read private Storage object!');
 
-      const crossTenantStorageRes = await fetch(
-        `${cfg.supabaseUrl}/storage/v1/object/authenticated/knowledge-documents/${probePath}`,
+      // Negative control: Tenant B CANNOT read Tenant A's real object
+      const tenantBStorageRead = await fetch(
+        `${cfg.supabaseUrl}/storage/v1/object/authenticated/${encodeURIComponent(cfg.storageBucket)}/${storageObjectPath}`,
         {
           headers: {
             apikey: cfg.publishableKey,
@@ -446,46 +931,124 @@ test(
           },
         },
       );
-      assert.ok(
-        crossTenantStorageRes.status === 400 ||
-          crossTenantStorageRes.status === 401 ||
-          crossTenantStorageRes.status === 403 ||
-          crossTenantStorageRes.status === 404,
-        `Cross-tenant storage read must be blocked, got ${crossTenantStorageRes.status}`,
-      );
+      assert.notEqual(tenantBStorageRead.status, 200, 'Cross-tenant Storage read succeeded for Tenant B!');
 
-      // 9. Customer-visible API response MUST NEVER expose internal notes (when STAGING_API_BASE_URL provided)
-      if (cfg.stagingApiBaseUrl) {
-        const portalConvRes = await fetch(`${cfg.stagingApiBaseUrl}/api/v1/portal/conversations`, {
-          headers: { Authorization: `Bearer ${cfg.customerAJwt}` },
+      // ----------------------------------------------------------------------
+      // 2.6 PRIVILEGED RPC EXISTENCE + AUTHORIZATION CHECKS
+      // ----------------------------------------------------------------------
+      for (const rpcSpec of [
+        {
+          name: 'radmux_claim_privacy_deletion_job',
+          safePayload: { p_worker_id: `staging-probe-${marker}`, p_lease_seconds: 30 },
+        },
+        {
+          name: 'radmux_finalize_voice_turn_atomic',
+          safePayload: {},
+        },
+      ]) {
+        // First confirm RPC actually exists via service_role (404/PGRST202 means pending migration -> BLOCKED, NOT pass!)
+        const serviceCheck = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcSpec.name}`, {
+          method: 'POST',
+          useServiceRole: true,
+          body: rpcSpec.safePayload,
         });
-        assert.equal(portalConvRes.status, 200);
-        const portalJson = (await portalConvRes.json()) as {
-          conversations?: Array<{ messages?: Array<{ isInternalNote?: boolean; senderType?: string }> }>;
-        };
-        for (const conv of portalJson.conversations ?? []) {
-          for (const msg of conv.messages ?? []) {
-            assert.notEqual(msg.isInternalNote, true, 'Internal note exposed in Staging Portal API!');
-            assert.notEqual(msg.senderType, 'internal_note', 'Internal note senderType exposed!');
-          }
+        if (serviceCheck.status === 404 || serviceCheck.text.includes('PGRST202')) {
+          assert.fail(
+            `BLOCKED_PENDING_MIGRATION: Privileged RPC "${rpcSpec.name}" does not exist on target Staging DB (HTTP ${serviceCheck.status}).`,
+          );
         }
+
+        const anonCheck = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcSpec.name}`, {
+          method: 'POST',
+          body: rpcSpec.safePayload,
+        });
+        assertRlsOrPermissionDenial(anonCheck, `Anon EXECUTE on ${rpcSpec.name}`);
+
+        const authCheck = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcSpec.name}`, {
+          method: 'POST',
+          jwt: cfg.tenantAJwt,
+          body: rpcSpec.safePayload,
+        });
+        assertRlsOrPermissionDenial(authCheck, `Authenticated EXECUTE on ${rpcSpec.name}`);
       }
+    } catch (err) {
+      primaryError = err;
     } finally {
-      // Service-role cleanup of temporary staging probe records
-      if (createdConversationId) {
-        await postgrestRequest(
-          cfg,
-          `/rest/v1/conversations?id=eq.${encodeURIComponent(createdConversationId)}`,
-          { method: 'DELETE', useServiceRole: true },
-        ).catch(() => {});
+      // ----------------------------------------------------------------------
+      // 2.7 RELIABLE CLEANUP (NEVER SILENTLY SWALLOW FAILURES)
+      // ----------------------------------------------------------------------
+      const cleanupStep = async (label: string, fn: () => Promise<void>) => {
+        try {
+          await fn();
+        } catch (err) {
+          cleanupErrors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+
+      if (uploadedStoragePath) {
+        await cleanupStep(`storage:${uploadedStoragePath}`, async () => {
+          const delRes = await fetch(
+            `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${uploadedStoragePath}`,
+            {
+              method: 'DELETE',
+              headers: {
+                apikey: cfg.serviceRoleKey,
+                Authorization: `Bearer ${cfg.serviceRoleKey}`,
+              },
+            },
+          );
+          if (!delRes.ok) {
+            throw new Error(`DELETE returned HTTP ${delRes.status}`);
+          }
+          const verifyGone = await fetch(
+            `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${uploadedStoragePath}`,
+            {
+              headers: {
+                apikey: cfg.serviceRoleKey,
+                Authorization: `Bearer ${cfg.serviceRoleKey}`,
+              },
+            },
+          );
+          if (verifyGone.status === 200) {
+            throw new Error('Deleted Storage object still returned HTTP 200 after DELETE');
+          }
+        });
       }
-      if (createdCustomerId) {
-        await postgrestRequest(
-          cfg,
-          `/rest/v1/customers?id=eq.${encodeURIComponent(createdCustomerId)}`,
-          { method: 'DELETE', useServiceRole: true },
-        ).catch(() => {});
-      }
+
+      const deleteTableRow = async (table: string, id: string | null) => {
+        if (!id) return;
+        await cleanupStep(`${table}:${id}`, async () => {
+          const res = await postgrestRequest(
+            cfg,
+            `/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`,
+            { method: 'DELETE', useServiceRole: true },
+          );
+          if (res.status < 200 || res.status >= 300) {
+            throw new Error(`DELETE returned HTTP ${res.status}: ${res.text}`);
+          }
+        });
+      };
+
+      await deleteTableRow('ticket_events', createdInternalTicketEventId);
+      await deleteTableRow('ticket_events', createdPublicTicketEventId);
+      await deleteTableRow('tickets', createdTicketId);
+      await deleteTableRow('messages', createdInternalNoteId);
+      await deleteTableRow('messages', createdPublicMessageId);
+      await deleteTableRow('conversations', createdConversationId);
+      await deleteTableRow('customers', tenantACustomerId);
+      await deleteTableRow('customers', tenantBCustomerId);
+    }
+
+    if (primaryError && cleanupErrors.length > 0) {
+      throw new Error(
+        `Primary test failure: ${primaryError instanceof Error ? primaryError.message : String(primaryError)} | CLEANUP_FAILURES: ${cleanupErrors.join('; ')}`,
+      );
+    }
+    if (primaryError) {
+      throw primaryError;
+    }
+    if (cleanupErrors.length > 0) {
+      assert.fail(`CLEANUP_FAILURE: Staging test records failed cleanup: ${cleanupErrors.join('; ')}`);
     }
   },
 );

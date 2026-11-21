@@ -1,5 +1,5 @@
 # RADMUX AI Support & Sales OS — Current Project State
-**Operational snapshot:** 2026-11-21 (Section 21 is authoritative; Sections 1–20 are retained as historical snapshots)  
+**Operational snapshot:** 2026-11-21 (Section 22 is authoritative; Sections 1–21 are retained as historical snapshots)  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
 **Current implementation baseline on `main` before this documentation reconciliation:** `b06ba1b5d8cfa225ae77f60a190033dad5f15239`  
 **AI Studio synchronization policy:** Project owner explicitly selected direct updates on `main`; no Firebase feature branch is required for this workflow.  
@@ -754,5 +754,44 @@ This section is the **authoritative current operational snapshot**, continuing f
 - **GitHub Actions CI (Current Workspace Changes):** **PENDING_SYNC_TO_MAIN** (must be pushed to `main` and verified green in `U0-2 identity and schema remediation` before Staging deploy).
 - **Staging / Live Cloud Gates:** **BLOCKED / ENVIRONMENT_UNVERIFIED** until an isolated Staging environment is provisioned and Steps A–S in `docs/releases/V1_RELEASE_READINESS.md` pass cleanly.
 - **Commercial Production Verdict:** **NO-GO** until CI is green on the resulting commit SHA, Staging Steps A–S pass 100%, and a separately approved Production release window executes migration history repair, dry-run verification (exact 6 pending), migration push, worker activation, and Vercel unpause.
+
+---
+
+## 22. FINAL SECURITY HARDENING, LIVE TEST VALIDITY & STAGING GATE — 2026-11-21
+
+This section is the **authoritative current operational snapshot**, continuing from verified GitHub `main` baseline `ba0b4be30342e48205fbd7fdfcd59914f5fab939` while preserving **ADR-0002** (zero Firestore), the **CI Hash Lock Guard** (`package.json` & `bun.lock` untouched), **zero edits to all 23 sequential migrations**, the **41-public-table invariant**, and the **Vercel production pause** (`vercel.json` untouched).
+
+### 22.1 Strict Evidence Classification & Remote Baseline Status
+- **GitHub `main` HEAD & Remote CI Status (`BLOCKED` inside container):** Expected baseline commit is `ba0b4be30342e48205fbd7fdfcd59914f5fab939`. Because `.git/` metadata and the `gh` CLI are absent in this container, live remote `main` HEAD verification and remote GitHub Actions run IDs/statuses cannot be queried from here and are classified **`BLOCKED`** until workspace changes are synchronized to `main` and evaluated by GitHub Actions.
+- **Target Remote Supabase Project (`elsnfkftiyxutdcsswee`) (`BLOCKED` / `ENVIRONMENT_UNVERIFIED`):** Kept strictly closed — `23` local migrations, `17` previously recorded remote entries (`8` aligned + `9` MCP drift), exact `6` genuinely pending (`20261119030000`–`20261120000000`), history **NOT repaired**. Zero remote migrations applied, zero secret mutations, zero worker activations, zero paid infrastructure created, `vercel.json` remains paused.
+
+### 22.2 Concrete Hardening Delivered (Priorities 1–5 — `LOCAL_VERIFIED`)
+1. **Priority 1 — Vite `allowedHosts` Security Fix (`LOCAL_VERIFIED`):**
+   - Created `server/dev/vite-allowed-hosts.ts` (`parseAndValidateAllowedHostname`, `resolveViteAllowedHosts`, `InvalidViteAllowedHostError`) and `server/dev/vite-allowed-hosts.test.ts` (4/4 unit & static guard tests PASS).
+   - Removed unrestricted `allowedHosts: true` from both `server` and `preview` in `vite.config.ts`; replaced with explicit validated hostname resolution (`localhost`, `127.0.0.1`, `::1`, plus exact single hostnames from `RADMUX_DEV_ALLOWED_HOSTS`, `APP_URL`, and `NG_ALLOWED_HOSTS`). Rejects `*`, `.run.app`, `.googleusercontent.com`, `.com`, wildcard suffixes, paths, userinfo, and bare labels.
+   - Added explicit `404` blocker for `/__dev__` and `/__dev__/*` in `vite.config.ts` `configurePreviewServer`, and documented commented `# RADMUX_DEV_ALLOWED_HOSTS=` in `.env.example`.
+   - Verified via live HTTP probes against Dev (`3000`) and Preview (`4173`): loopback + exact AI Studio preview host `200`, untrusted hosts (`random-untrusted-99421.example.net`, `evil-attacker.run.app`, `evil.googleusercontent.com`) `403`, `/__dev__/widget-external-test.html` returns `200` on Dev and `404` on Preview.
+2. **Priority 2 — Valid Positive & Negative Live Staging RLS Suite (`LOCAL_VERIFIED` guards / `BLOCKED` live Staging):**
+   - Rebuilt `server/v1/live-supabase-staging-rls.test.ts` to prohibit `elsnfkftiyxutdcsswee` (`FORBIDDEN_UNVERIFIED_PROJECT_REFS`) and Production, pin `STAGING_APPROVED_PROJECT_REF` + exact `${ref}.supabase.co` hostname, require `RADMUX_STAGING_PROTECTED_ENV=true`, and **fail hard (never skip)** when `RADMUX_REQUIRE_LIVE_STAGING_RLS=true`.
+   - Runs **positive controls** for Tenant A and Tenant B before negative cross-tenant SELECT/INSERT/UPDATE/DELETE attacks (verifying both HTTP denial and unchanged `service_role` DB state).
+   - Provisions real Customer A conversation, public + internal messages, ticket, and public + internal `ticket_events` so positive own-access, negative cross-customer denial, and zero internal-note leak are proven on real non-empty rows.
+   - Uploads a real Staging Storage object, proves Tenant A `200` read, proves `anon` and Tenant B denial, deletes object, and verifies deletion.
+   - Confirms privileged RPC existence via `service_role` first (fails `BLOCKED_PENDING_MIGRATION` on `404`/`PGRST202` instead of treating `404` as pass) and fails loudly if cleanup fails.
+3. **Priority 3 — Controlled Server-Only Initial-Owner Provisioning (`LOCAL_VERIFIED` contract / `BLOCKED` live Staging):**
+   - Created server-only `server/identity/first-owner-provisioning.ts` (`provisionInitialTenantOwner`, `FirstOwnerProvisioningError`, `FirstOwnerProvisioningRepositoryPort`) matching every invariant of `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` (strictly server-only; never exposed as an open HTTP route).
+   - Implemented `FirstOwnerProvisioningRepositoryPort` (with per-tenant lock serialization modeling `SELECT ... FOR UPDATE`) on `InMemoryFoundationRepository` in `server/supabase/admin-client.ts`.
+   - Upgraded `server/v1/first-owner-bootstrap-lifecycle.test.ts`: eliminated all `foundationRepo.seedMembership(...)` usage; preserves all RS256/aud/claim-retry/spoofing/`ACCESS_PENDING`/recovery/logout/foreign-tenant tests and adds tests for placeholder refusal, pre-bootstrap refusal, concurrent provisioning race (`1` winner + `1` `TENANT_ALREADY_HAS_ACTIVE_OWNER`), anti-elevation refusal, interrupted audit-write recovery, idempotent replay, and static SQL runbook parity on `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`.
+   - Explicitly notes live Staging PostgreSQL provisioning executes `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` directly over privileged SQL (PostgREST cannot open multi-statement `FOR UPDATE` transactions without adding a migration).
+4. **Priority 4 — CI & Protected Staging Workflows (`LOCAL_VERIFIED` YAML / `BLOCKED` live run until push):**
+   - Updated `.github/workflows/u0-2-remediation.yml` to guard against `allowedHosts: true`, run `server/dev/vite-allowed-hosts.test.ts`, and execute a new `ui-acceptance-artifacts` job that runs `scripts/verify-ui-acceptance.mjs` and uploads `radmux-ui-acceptance-${{ github.sha }}` (90-day retention) via pinned `actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02`.
+   - Created separate protected manual workflow `.github/workflows/staging-live-verification.yml` (`workflow_dispatch`, `environment: staging`, `RADMUX_REQUIRE_LIVE_STAGING_RLS: "true"`, explicit refusal of `elsnfkftiyxutdcsswee` and Production).
+5. **Priority 5 — Reproducible 9-Screen UI Acceptance Runner & Retained Manifest (`LOCAL_VERIFIED`):**
+   - Created `scripts/verify-ui-acceptance.mjs` and executed it against the hardened local dev server: captured all 9 required screens (`1440×900` & `390×844`) with `totalConsoleErrors: 0`, `hasProgressBar: false`, `overflowX: false`, `mobileOverflow: false`, and SHA-256 manifest at `.aistudio/artifacts/computer_use/ui-acceptance-manifest.json`.
+
+### 22.3 Release Decision
+- **Local Verification:** **`LOCAL_VERIFIED`** (`compile_applet`, `lint_applet`, full `bun test` suite 146 pass / 2 live-env skipped / 0 fail across 26 files, live Vite Dev/Preview Host allowlist + dev-only fixture HTTP probes, 9-screen Chromium UI acceptance + SHA-256 manifest, `dist/` asset hygiene, ADR-0002 zero-Firestore, lockfile SHA-256 invariance).
+- **Staging Verification:** **`BLOCKED`** (requires pushing changes to `main`, green `u0-2-remediation.yml` CI on exact SHA, provisioning an isolated Staging Supabase/Firebase/Vercel environment distinct from `elsnfkftiyxutdcsswee`, and running `.github/workflows/staging-live-verification.yml` + Steps A–S).
+- **Production Release Decision:** **`NO-GO`** (`PRODUCTION_VERIFIED` not met).
+
 
 

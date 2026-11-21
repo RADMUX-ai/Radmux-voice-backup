@@ -11,6 +11,8 @@ import identityMeHandler from './api/v1/identity/me.ts';
 import v1RouterHandler from './api/v1/router.ts';
 import eventsStreamHandler, {type SseResponseLike} from './api/v1/events/stream.ts';
 
+import {resolveViteAllowedHosts} from './server/dev/vite-allowed-hosts.ts';
+
 function ensureLocalFirebaseProjectEnv(): void {
   if (process.env.FIREBASE_PROJECT_ID?.trim()) return;
   try {
@@ -104,12 +106,25 @@ function radmuxLocalApiHealthPlugin(): Plugin {
     },
     configurePreviewServer(previewServer) {
       ensureLocalFirebaseProjectEnv();
+      // Production preview must NEVER serve dev-only fixture endpoints.
+      previewServer.middlewares.use((req, res, next) => {
+        const requestPath = (req.url ?? '').split('?')[0];
+        if (requestPath === '/__dev__' || requestPath.startsWith('/__dev__/')) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end('Not Found');
+          return;
+        }
+        next();
+      });
       attachMiddleware(previewServer.middlewares);
     },
   };
 }
 
 export default defineConfig(() => {
+  const allowedHosts = resolveViteAllowedHosts(process.env);
   return {
     plugins: [react(), tailwindcss(), radmuxLocalApiHealthPlugin()],
     resolve: {
@@ -120,7 +135,7 @@ export default defineConfig(() => {
     server: {
       host: '0.0.0.0',
       port: 3000,
-      allowedHosts: true as const,
+      allowedHosts,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
@@ -130,7 +145,7 @@ export default defineConfig(() => {
     preview: {
       host: '0.0.0.0',
       port: 3000,
-      allowedHosts: true as const,
+      allowedHosts,
     },
   };
 });

@@ -22,6 +22,10 @@ import {
   SYSTEM_ROLE_PERMISSIONS,
   isCanonicalPermissionKey,
 } from '../types/foundation.ts';
+import type {
+  FirstOwnerProvisioningRepositoryPort,
+  TenantMembershipWithRole,
+} from '../identity/first-owner-provisioning.ts';
 
 export class SupabaseConfigError extends Error {
   public readonly code = 'SUPABASE_CONFIG_MISSING' as const;
@@ -114,7 +118,9 @@ function checkedPermissions(rawKeys: readonly string[]): CanonicalPermissionKey[
  * In-memory adapter used only by deterministic unit tests.
  * The fixture mirrors the real schema row shapes but is never a production fallback.
  */
-export class InMemoryFoundationRepository implements FoundationRepositoryPort {
+export class InMemoryFoundationRepository
+  implements FoundationRepositoryPort, FirstOwnerProvisioningRepositoryPort
+{
   private readonly tenants = new Map<string, TenantRecord>();
   private readonly usersById = new Map<string, AppUserRecord>();
   private readonly userIdsByFirebaseUid = new Map<FirebaseUid, string>();
@@ -122,6 +128,7 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
   private readonly rolePermissions = new Map<string, Set<CanonicalPermissionKey>>();
   private readonly membershipsById = new Map<string, MembershipRecord>();
   private readonly auditLogs: AuditLogRecord[] = [];
+  private readonly tenantProvisioningLocks = new Map<string, Promise<void>>();
 
   constructor() {
     this.seedArasbDieselFoundation();
@@ -300,6 +307,119 @@ export class InMemoryFoundationRepository implements FoundationRepositoryPort {
     };
     this.auditLogs.push(copy);
     return copy;
+  }
+
+  public async findActiveTenantBySlug(slug: string): Promise<TenantRecord | null> {
+    const normalized = slug.trim().toLowerCase();
+    for (const tenant of this.tenants.values()) {
+      if (tenant.slug.toLowerCase() === normalized && tenant.status === 'active') {
+        return { ...tenant };
+      }
+    }
+    return null;
+  }
+
+  public async findActiveAppUserByUidAndEmail(
+    firebaseUid: string,
+    normalizedEmail: string,
+  ): Promise<AppUserRecord | null> {
+    const userId = this.userIdsByFirebaseUid.get(firebaseUid);
+    if (!userId) return null;
+    const found = this.usersById.get(userId);
+    if (!found || found.status !== 'active') return null;
+    if ((found.email ?? '').trim().toLowerCase() !== normalizedEmail.trim().toLowerCase()) {
+      return null;
+    }
+    return { ...found };
+  }
+
+  public async findCanonicalSystemRoleForTenant(
+    tenantId: string,
+    roleName: 'tenant_owner',
+  ): Promise<RoleRecord | null> {
+    for (const role of this.rolesById.values()) {
+      if (role.tenant_id === tenantId && role.name === roleName && role.is_system) {
+        return { ...role };
+      }
+    }
+    return null;
+  }
+
+  public async listTenantMembershipsWithRoles(tenantId: string): Promise<TenantMembershipWithRole[]> {
+    const rows: TenantMembershipWithRole[] = [];
+    for (const membership of this.membershipsById.values()) {
+      if (membership.tenant_id !== tenantId) continue;
+      const role = this.rolesById.get(membership.role_id);
+      if (!role || role.tenant_id !== tenantId) continue;
+      rows.push({
+        membership: { ...membership },
+        roleName: role.name,
+      });
+    }
+    return rows;
+  }
+
+  public async insertInitialOwnerMembership(input: {
+    tenantId: string;
+    appUserId: string;
+    roleId: string;
+    nowIso: string;
+  }): Promise<MembershipRecord> {
+    const role = this.rolesById.get(input.roleId);
+    if (!role || role.tenant_id !== input.tenantId) {
+      throw new Error('COMPOSITE_FK_VIOLATION: membership role must belong to the same tenant.');
+    }
+    if (!this.usersById.has(input.appUserId)) {
+      throw new Error('MEMBERSHIP_USER_NOT_FOUND: app_user_id does not exist.');
+    }
+    const created: MembershipRecord = {
+      id: globalThis.crypto.randomUUID(),
+      tenant_id: input.tenantId,
+      app_user_id: input.appUserId,
+      role_id: input.roleId,
+      status: 'active',
+      created_at: input.nowIso,
+      updated_at: input.nowIso,
+    };
+    this.membershipsById.set(created.id, created);
+    return { ...created };
+  }
+
+  public async hasInitialOwnerProvisionAuditLog(
+    tenantId: string,
+    membershipId: string,
+  ): Promise<boolean> {
+    return this.auditLogs.some(
+      (entry) =>
+        entry.tenant_id === tenantId &&
+        entry.action === 'tenant.owner.initial_provision' &&
+        entry.resource_type === 'memberships' &&
+        entry.resource_id === membershipId,
+    );
+  }
+
+  public async withTenantProvisioningLock<T>(
+    tenantSlug: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const key = tenantSlug.trim().toLowerCase();
+    const prior = this.tenantProvisioningLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prior.then(() => current);
+    this.tenantProvisioningLocks.set(key, chained);
+
+    await prior;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.tenantProvisioningLocks.get(key) === chained) {
+        this.tenantProvisioningLocks.delete(key);
+      }
+    }
   }
 }
 

@@ -1,16 +1,19 @@
 /**
- * RADMUX AI — First Owner Bootstrap Lifecycle Contract Verification Suite
+ * RADMUX AI — First Owner Bootstrap & Controlled Provisioning Lifecycle Suite
  *
- * EVIDENCE CLASSIFICATION: `LOCAL_CONTRACT_WITH_REAL_RS256_CRYPTO`
+ * EVIDENCE CLASSIFICATION: `LOCAL_VERIFIED` (`LOCAL_CONTRACT_WITH_REAL_RS256_CRYPTO`)
  * - Uses genuine RS256 cryptographic JWT signing/verification (`verifyFirebaseIdToken`,
  *   `StaticJwksProvider`), `evaluateBootstrapRequest`, `evaluateIdentityMeRequest`,
- *   `evaluateV1ApiRequest`, `completeIdentitySessionHandshake`, and `InMemoryFoundationRepository`.
- * - Verifies all 10 required owner-to-tenant onboarding & recovery guarantees locally.
- * - Live Firebase Identity Toolkit + Live Supabase Cloud execution remains `BLOCKED` until
- *   Staging credentials are provisioned and verified outside this sandbox.
+ *   `evaluateV1ApiRequest`, and the controlled server-only `provisionInitialTenantOwner` workflow
+ *   matching `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`.
+ * - NEVER uses `foundationRepo.seedMembership(...)` to simulate initial owner creation.
+ * - Live Firebase Identity Toolkit + live Supabase SQL runbook execution against Staging remains
+ *   `BLOCKED` until an approved Staging environment is provisioned.
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   evaluateBootstrapRequest,
@@ -30,7 +33,14 @@ import {
 } from '../auth/firebase-custom-claims';
 import { verifyFirebaseIdToken } from '../auth/verify-token';
 import {
+  FirstOwnerProvisioningError,
+  provisionInitialTenantOwner,
+  type FirstOwnerProvisioningRepositoryPort,
+  type PrivilegedOperatorAuthorization,
+} from '../identity/first-owner-provisioning';
+import {
   ARASB_DIESEL_TENANT_ID,
+  ARASB_DIESEL_TENANT_SLUG,
   ARASB_SYSTEM_ROLE_IDS,
   InMemoryFoundationRepository,
 } from '../supabase/admin-client';
@@ -42,6 +52,14 @@ const PROD_LIKE_ENV = {
   NODE_ENV: 'production',
   FIREBASE_PROJECT_ID: PROJECT_ID,
   RADMUX_ENABLE_V1_SANDBOX: 'false',
+};
+
+const VALID_OPERATOR_AUTH: PrivilegedOperatorAuthorization = {
+  mode: 'privileged_operator_runbook',
+  operatorId: 'ops-dba-principal-01',
+  reason: 'Controlled initial owner assignment verified out-of-band',
+  firebaseUidVerifiedOutOfBand: true,
+  ownerEmailVerifiedOutOfBand: true,
 };
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -109,7 +127,20 @@ async function createSigner(kid = 'owner-test-kid-1'): Promise<{
   return { jwksProvider, signToken };
 }
 
-test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 authentication, bootstrap, privilege rejection, owner provisioning, recovery, logout/re-login, and interrupted-op scenarios', async () => {
+test('[Local Contract] FIRST_TENANT_OWNER_PROVISIONING_FA.md SQL runbook enforces locking, idempotency, anti-elevation, and audit logging', () => {
+  const runbookSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md'),
+    'utf-8',
+  );
+  assert.ok(runbookSql.includes('FOR UPDATE'), 'SQL runbook must serialize concurrent attempts via FOR UPDATE');
+  assert.ok(runbookSql.includes('v_active_owner_count <> 0'), 'SQL runbook must block creating a second initial owner');
+  assert.ok(runbookSql.includes("v_existing_role_name <> 'tenant_owner'"), 'SQL runbook must refuse silent role elevation');
+  assert.ok(runbookSql.includes("v_existing_membership_status <> 'active'"), 'SQL runbook must refuse silent reactivation');
+  assert.ok(runbookSql.includes("action = 'tenant.owner.initial_provision'"), 'SQL runbook must write idempotent audit log');
+  assert.ok(runbookSql.includes("REPLACE_WITH_%"), 'SQL runbook must reject placeholder UID/email values');
+});
+
+test('[Local Contract RS256] First Owner Bootstrap Lifecycle: real RS256 auth, claim failure/retry, spoofing rejection, controlled owner provisioning, recovery, logout/re-login & foreign-tenant denial', async () => {
   const { jwksProvider, signToken } = await createSigner();
   const foundationRepo = new InMemoryFoundationRepository();
   const domainRepo = new InMemoryV1DomainRepository(false);
@@ -135,7 +166,7 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
   assert.equal(invalidAuthRes.statusCode, 401);
 
   // 2. First login without `role: authenticated` claim triggers bridge-claim provisioning & 409 refresh
-  //    Also verify interrupted bootstrap recovery (first attempt transiently fails claim provision -> retry succeeds)
+  //    Also verify interrupted bootstrap recovery (first attempt transiently fails -> retry succeeds)
   let claimProvisionAttempts = 0;
   const claimedUids = new Set<string>();
   const flakyProvisioner: FirebaseCustomClaimsProvisionerPort = {
@@ -156,7 +187,6 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
     name: 'مدیر مالک اول',
   });
 
-  // 10a. Interrupted bootstrap attempt fails closed (503) without creating partial app_users row
   const interruptedRes = await evaluateBootstrapRequest({
     method: 'POST',
     headers: { authorization: `Bearer ${initialNoClaimToken}` },
@@ -169,7 +199,6 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
   assert.equal(interruptedRes.statusCode, 503);
   assert.equal(await foundationRepo.findAppUserByFirebaseUid(ownerUid), null);
 
-  // 10b. Retry succeeds in provisioning claim and returns exact 409 AUTH_CLAIMS_REFRESH_REQUIRED
   const refreshRequiredRes = await evaluateBootstrapRequest({
     method: 'POST',
     headers: { authorization: `Bearer ${initialNoClaimToken}` },
@@ -183,7 +212,7 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
   assert.equal((refreshRequiredRes.body as any).error?.code, 'AUTH_CLAIMS_REFRESH_REQUIRED');
   assert.equal(claimedUids.has(ownerUid), true);
 
-  // 3. Refreshed token with `role: authenticated` — verify browser-supplied privilege spoofing is strictly rejected (403)
+  // 3. Refreshed token with `role: authenticated` — browser-supplied privilege spoofing rejected (403)
   const refreshedToken = await signToken({
     sub: ownerUid,
     email: ownerEmail,
@@ -201,6 +230,20 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
   });
   assert.equal(spoofAttemptRes.statusCode, 403);
   assert.equal((spoofAttemptRes.body as any).error?.code, 'CLIENT_IDENTITY_SPOOFING_REJECTED');
+
+  // Cannot provision owner BEFORE bootstrap creates active app_users row
+  await assert.rejects(
+    () =>
+      provisionInitialTenantOwner(foundationRepo, {
+        tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+        verifiedFirebaseUid: ownerUid,
+        verifiedOwnerEmail: ownerEmail,
+        authorization: VALID_OPERATOR_AUTH,
+      }),
+    (err: unknown) =>
+      err instanceof FirstOwnerProvisioningError &&
+      err.code === 'OWNER_APP_USER_NOT_BOOTSTRAPPED',
+  );
 
   // 4. Clean bootstrap creates internal `app_users` row with ZERO arbitrary admin memberships
   const bootstrapFirst = await evaluateBootstrapRequest({
@@ -251,16 +294,80 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
   assert.equal(preProvisionApiRes.statusCode, 403);
   assert.equal((preProvisionApiRes.body as any).error?.code, 'ACCESS_PENDING');
 
-  // 5. Controlled privileged first-owner membership creation (simulating FIRST_TENANT_OWNER_PROVISIONING_FA.md)
-  foundationRepo.seedMembership({
-    id: 'mem-first-owner-001',
-    tenant_id: ARASB_DIESEL_TENANT_ID,
-    app_user_id: firstPayload.user.id,
-    role_id: ARASB_SYSTEM_ROLE_IDS.tenant_owner,
-    status: 'active',
-    created_at: '2026-11-21T10:00:00.000Z',
-    updated_at: '2026-11-21T10:00:00.000Z',
+  // 5. Controlled privileged first-owner provisioning (NEVER via seedMembership or public HTTP route)
+  // 5a. Reject placeholder values & missing operator authorization
+  await assert.rejects(
+    () =>
+      provisionInitialTenantOwner(foundationRepo, {
+        tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+        verifiedFirebaseUid: 'REPLACE_WITH_VERIFIED_FIREBASE_UID',
+        verifiedOwnerEmail: ownerEmail,
+        authorization: VALID_OPERATOR_AUTH,
+      }),
+    (err: unknown) =>
+      err instanceof FirstOwnerProvisioningError && err.code === 'INVALID_PROVISIONING_INPUT',
+  );
+
+  // 5b. Interrupted execution recovery: fail during audit append after membership insert, then recover idempotently
+  let failAuditOnce = true;
+  const interruptingRepo: FirstOwnerProvisioningRepositoryPort = {
+    findActiveTenantBySlug: (slug) => foundationRepo.findActiveTenantBySlug(slug),
+    findActiveAppUserByUidAndEmail: (uid, email) =>
+      foundationRepo.findActiveAppUserByUidAndEmail(uid, email),
+    findCanonicalSystemRoleForTenant: (tenantId, role) =>
+      foundationRepo.findCanonicalSystemRoleForTenant(tenantId, role),
+    listTenantMembershipsWithRoles: (tenantId) =>
+      foundationRepo.listTenantMembershipsWithRoles(tenantId),
+    insertInitialOwnerMembership: (args) => foundationRepo.insertInitialOwnerMembership(args),
+    hasInitialOwnerProvisionAuditLog: (tenantId, membershipId) =>
+      foundationRepo.hasInitialOwnerProvisionAuditLog(tenantId, membershipId),
+    withTenantProvisioningLock: (slug, fn) => foundationRepo.withTenantProvisioningLock(slug, fn),
+    appendAuditLog: async (entry) => {
+      if (failAuditOnce) {
+        failAuditOnce = false;
+        throw new Error('SIMULATED_CRASH_BEFORE_AUDIT_COMMIT');
+      }
+      return foundationRepo.appendAuditLog(entry);
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      provisionInitialTenantOwner(interruptingRepo, {
+        tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+        verifiedFirebaseUid: ownerUid,
+        verifiedOwnerEmail: ownerEmail,
+        authorization: VALID_OPERATOR_AUTH,
+      }),
+    /SIMULATED_CRASH_BEFORE_AUDIT_COMMIT/,
+  );
+
+  // Retry recovers idempotently: reuses inserted membership & writes the missing immutable audit log
+  const recoveredProvision = await provisionInitialTenantOwner(interruptingRepo, {
+    tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+    verifiedFirebaseUid: ownerUid,
+    verifiedOwnerEmail: ownerEmail,
+    authorization: VALID_OPERATOR_AUTH,
   });
+  assert.equal(recoveredProvision.tenantId, ARASB_DIESEL_TENANT_ID);
+  assert.equal(recoveredProvision.appUserId, firstPayload.user.id);
+  assert.equal(recoveredProvision.created, false);
+  assert.equal(recoveredProvision.auditRecorded, true);
+
+  // Second idempotent replay creates neither a duplicate membership nor a duplicate audit entry
+  const idempotentReplay = await provisionInitialTenantOwner(foundationRepo, {
+    tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+    verifiedFirebaseUid: ownerUid,
+    verifiedOwnerEmail: ownerEmail,
+    authorization: VALID_OPERATOR_AUTH,
+  });
+  assert.equal(idempotentReplay.created, false);
+  assert.equal(idempotentReplay.auditRecorded, false);
+  assert.equal(idempotentReplay.membershipId, recoveredProvision.membershipId);
+  const ownerAuditLogs = foundationRepo
+    .getAuditLogs()
+    .filter((entry) => entry.action === 'tenant.owner.initial_provision');
+  assert.equal(ownerAuditLogs.length, 1);
 
   // 6. Verify correct owner role, permissions, and tenant-scoped access via /identity/me & V1 APIs
   const meAfterProvision = await evaluateIdentityMeRequest({
@@ -293,7 +400,7 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
   );
   assert.equal(ownerHealthRes.statusCode, 200);
 
-  // 7. Session recovery: repeated bootstrap + /me restores exact tenant owner context and records audit log
+  // 7. Session recovery: repeated bootstrap restores exact tenant owner context
   const recoveryBootstrap = await evaluateBootstrapRequest({
     method: 'POST',
     headers: { authorization: `Bearer ${refreshedToken}` },
@@ -365,4 +472,72 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: verifies all 10 au
   );
   assert.equal(foreignTenantApi.statusCode, 403);
   assert.equal((foreignTenantApi.body as any).error?.code, 'TENANT_ACCESS_DENIED');
+});
+
+test('[Local Contract] Controlled first-owner provisioning is concurrency-safe and blocks silent elevation or second owner', async () => {
+  const foundationRepo = new InMemoryFoundationRepository();
+
+  // Bootstrap two competing candidate users
+  const userA = await foundationRepo.upsertAppUserOnBootstrap({
+    firebaseUid: 'candidate-owner-uid-a',
+    email: 'owner-a@arasbdiesel.com',
+    displayName: 'Owner A',
+  });
+  const userB = await foundationRepo.upsertAppUserOnBootstrap({
+    firebaseUid: 'candidate-owner-uid-b',
+    email: 'owner-b@arasbdiesel.com',
+    displayName: 'Owner B',
+  });
+
+  // Concurrent race on the same tenant: exactly ONE wins, the second MUST fail closed
+  const results = await Promise.allSettled([
+    provisionInitialTenantOwner(foundationRepo, {
+      tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+      verifiedFirebaseUid: userA.user.firebase_uid,
+      verifiedOwnerEmail: 'owner-a@arasbdiesel.com',
+      authorization: VALID_OPERATOR_AUTH,
+    }),
+    provisionInitialTenantOwner(foundationRepo, {
+      tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+      verifiedFirebaseUid: userB.user.firebase_uid,
+      verifiedOwnerEmail: 'owner-b@arasbdiesel.com',
+      authorization: VALID_OPERATOR_AUTH,
+    }),
+  ]);
+
+  const fulfilled = results.filter((r) => r.status === 'fulfilled');
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  assert.equal(fulfilled.length, 1, 'Exactly one concurrent initial owner request may succeed');
+  assert.equal(rejected.length, 1, 'Second concurrent initial owner request must be rejected');
+  assert.ok(rejected[0].reason instanceof FirstOwnerProvisioningError);
+  assert.equal(rejected[0].reason.code, 'TENANT_ALREADY_HAS_ACTIVE_OWNER');
+
+  // Verify non-owner silent elevation is strictly blocked on a separate fresh tenant
+  const repoElevation = new InMemoryFoundationRepository();
+  const agentUser = await repoElevation.upsertAppUserOnBootstrap({
+    firebaseUid: 'existing-support-agent-uid',
+    email: 'agent@arasbdiesel.com',
+    displayName: 'Support Agent',
+  });
+  // Insert non-owner membership directly to test anti-elevation guard
+  await repoElevation.insertInitialOwnerMembership({
+    tenantId: ARASB_DIESEL_TENANT_ID,
+    appUserId: agentUser.user.id,
+    roleId: ARASB_SYSTEM_ROLE_IDS.support_agent,
+    nowIso: '2026-11-21T10:00:00.000Z',
+  });
+
+  await assert.rejects(
+    () =>
+      provisionInitialTenantOwner(repoElevation, {
+        tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+        verifiedFirebaseUid: 'existing-support-agent-uid',
+        verifiedOwnerEmail: 'agent@arasbdiesel.com',
+        authorization: VALID_OPERATOR_AUTH,
+      }),
+    (err: unknown) =>
+      err instanceof FirstOwnerProvisioningError &&
+      (err.code === 'EXISTING_NON_OWNER_MEMBERSHIP' ||
+        err.code === 'TENANT_OWNER_STATE_INCONSISTENT'),
+  );
 });

@@ -1,8 +1,8 @@
 # RADMUX AI — V1 Commercial Release Readiness, Staging Preparation & Go/No-Go Matrix
 
-**Assessment Date:** 2026-11-21 (Post-Handoff Hardening Pass)
-**Verified GitHub Baseline Reference:** `38ea1289874c448b21d94af27396bb7189ecde93` (local workspace container has no `.git` / `gh` access; live GitHub Actions evidence for this workspace's subsequent commit requires pushing to `main` so `.github/workflows/u0-2-remediation.yml` executes)
-**Connected Supabase Project Ref:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`) — **`ENVIRONMENT_UNVERIFIED`** (do **not** assume Staging or Production until confirmed by owner)
+**Assessment Date:** 2026-11-21 (Final Security Hardening, Live Test Validity & Staging Gate Pass)
+**Verified GitHub Baseline Reference:** `ba0b4be30342e48205fbd7fdfcd59914f5fab939` (local container has no `.git`/`gh` CLI; live GitHub Actions verification on this commit and subsequent workspace edits is `BLOCKED` until synced/verified on GitHub)
+**Connected Supabase Project Ref:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`) — **`ENVIRONMENT_UNVERIFIED`** (strictly prohibited as a live Staging test target in `live-supabase-staging-rls.test.ts` and `.github/workflows/staging-live-verification.yml`)
 **Deployment Guard:** `vercel.json` remains untouched (`"git": { "deploymentEnabled": false }`). Production deployment remains **PAUSED**.
 
 ---
@@ -39,16 +39,18 @@ All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`,
 
 ## 3. Gate-by-Gate Evidence Classification Matrix
 
-| Gate | Evidence Category | Status | Concrete Evidence |
+| Gate | Evidence Category | Classification | Concrete Evidence |
 | :--- | :--- | :--- | :--- |
-| **Production Build & Asset Surface Hygiene** | Local Build + CI Guard | **VERIFIED (Local)** | `dist/widget-external-test.html` absent; `dist/widget/radmux-loader.js` present; `0` secrets in `dist/assets/*.js`; CI check added to `.github/workflows/u0-2-remediation.yml` |
-| **Dual-App UI & Responsive Acceptance** | Local Chromium Visual QA | **VERIFIED (Local)** | `docs/qa/UI_ACCEPTANCE_REPORT.md` + current-build captures in `.aistudio/artifacts/computer_use/qa_p5_*.png` |
-| **Application Auth, RBAC, Isolation & Guardrails** | Local Sandbox / In-Memory API | **VERIFIED (Local)** | `server/v1/v1-release-workflows-and-security.test.ts` (10/10 pass; explicitly labeled non-RLS) |
-| **First-Owner Bootstrap 10-Point Lifecycle** | Local RS256 Crypto Contract | **VERIFIED (Local Contract)** / **Live BLOCKED** | `server/v1/first-owner-bootstrap-lifecycle.test.ts` (RS256 JWKS, 409 refresh, spoofing rejection, idempotency, owner provisioning, recovery, logout/re-login, foreign tenant 403, interrupted retry) |
-| **Live Staging RLS Safety Guards** | Local Unit Guard | **VERIFIED (Local)** | `server/v1/live-supabase-staging-rls.test.ts` refuses Production targets (`PRODUCTION_TARGET_FORBIDDEN`) and fails safely when staging creds are absent |
-| **Clean PG17 Replay + SQL Suites `0002`–`0017`** | GitHub Actions PG17 CI | **PRIOR BASELINE ONLY (`194af077...`)** | Pending fresh CI run on post-handoff commit pushed to `main` |
-| **Live Staging Supabase RLS, Storage & Migrations** | Live Staging Database | **`ENVIRONMENT_UNVERIFIED` / BLOCKED** | Requires authorized Staging Supabase target + running `live-supabase-staging-rls.test.ts` with `RADMUX_LIVE_STAGING_RLS_TEST=true` and `RADMUX_STAGING_TARGET_ENV=staging` |
-| **Live Firebase Auth, Gemini API, Cron Workers & Multi-Instance Realtime** | Live Staging Providers & Runtime | **BLOCKED** | Requires Staging secrets & Vercel Preview/Staging deployment (no paid infra provisioned without owner approval) |
+| **Vite Dev/Preview Host Allowlist Security** | Unit + Live HTTP (`3000` & `4173`) + CI Guard | **`LOCAL_VERIFIED`** | `allowedHosts: true` removed; `server/dev/vite-allowed-hosts.ts` enforces explicit exact allowlist (`localhost`, `127.0.0.1`, `::1`, exact AI Studio host, `RADMUX_DEV_ALLOWED_HOSTS`; rejects `.run.app`/wildcards); Preview returns `404` for `/__dev__/*` |
+| **Production Build & Asset Surface Hygiene** | Local Build + CI Guard | **`LOCAL_VERIFIED`** | `dist/widget-external-test.html` absent; `dist/widget/radmux-loader.js` present (`20,987` bytes); `0` secrets in `dist/assets/*.js`; CI check in `.github/workflows/u0-2-remediation.yml` |
+| **Dual-App UI Acceptance & Artifact Retention** | Local Chromium Visual QA + CI Artifact Job | **`LOCAL_VERIFIED`** | `scripts/verify-ui-acceptance.mjs` + `ui-acceptance-manifest.json` (9 screens × SHA-256 + commit SHA + viewport) + 90-day `actions/upload-artifact` job in `.github/workflows/u0-2-remediation.yml` |
+| **Application Auth, RBAC, Isolation & Guardrails** | Local Sandbox / In-Memory API | **`LOCAL_VERIFIED`** | `server/v1/v1-release-workflows-and-security.test.ts` (10/10 pass; explicitly labeled non-RLS) |
+| **First-Owner Bootstrap & Controlled Provisioning** | Local RS256 Crypto + Controlled Server Workflow | **`LOCAL_VERIFIED`** *(Live Firebase + Staging DB `BLOCKED`)* | `server/identity/first-owner-provisioning.ts` + `server/v1/first-owner-bootstrap-lifecycle.test.ts` (zero `seedMembership` simulation; concurrency lock, recovery, anti-elevation, SQL runbook parity verified) |
+| **Live Staging RLS Safety Guards & Fail-Hard Gate** | Local Unit Guard | **`LOCAL_VERIFIED`** | `server/v1/live-supabase-staging-rls.test.ts` prohibits `elsnfkftiyxutdcsswee` & Production, enforces Project-Ref hostname pin, and fails hard when `RADMUX_REQUIRE_LIVE_STAGING_RLS=true` |
+| **Clean PG17 Replay + SQL Suites `0002`–`0017`** | GitHub Actions PG17 CI | **`BLOCKED`** *(Pending CI run on final pushed `main` SHA)* | Prior baseline `194af077...` passed; fresh run required after syncing workspace to `main` |
+| **Live Staging Supabase RLS, Customer Ownership, Storage & RPCs** | Protected Staging Workflow (`staging-live-verification.yml`) | **`BLOCKED`** | Positive + negative controls rebuilt in `live-supabase-staging-rls.test.ts`; requires an isolated approved Staging Supabase project (NEVER `elsnfkftiyxutdcsswee`) |
+| **Live Firebase Auth, Gemini API, Cron Workers & Multi-Instance Realtime** | Live Staging Providers & Runtime | **`BLOCKED`** | Requires Staging secrets & Vercel Preview/Staging deployment (no paid infra provisioned without owner approval) |
+| **Commercial Production Release** | Live Production | **`NOT_TESTED` / `BLOCKED`** | Hard blocked until CI green on final SHA, dedicated Staging passes Steps A–S, and owner approves Production window |
 
 ---
 
@@ -98,5 +100,5 @@ A workflow is classified **`LIVE`** ONLY after executing and passing against aut
 | **O** | **Webhook Outbox Processing** | Register Staging webhook endpoint -> trigger domain event -> run `POST /api/v1/internal/workers/webhooks` | Encrypted secret decrypted, valid HMAC-SHA256 signature received, internal notes suppressed |
 | **P** | **Worker Lease & Retry Behavior** | Simulate 5xx webhook target & concurrent worker invocations | Exponential backoff scheduled; lease prevents duplicate concurrent delivery |
 | **Q** | **Multi-Instance Realtime Delivery** | Open two distinct Staging server/browser instances on same tenant | Event published on Instance A arrives live on Instance B without leaking to Tenant B or exposing internal notes |
-| **R** | **Two-Tenant Security Isolation (LIVE RLS)** | Run `RADMUX_LIVE_STAGING_RLS_TEST=true RADMUX_STAGING_TARGET_ENV=staging bun test server/v1/live-supabase-staging-rls.test.ts` | All live cross-tenant SELECT/INSERT/UPDATE/DELETE, cross-customer, privileged RPC, Storage & internal-note assertions pass |
+| **R** | **Two-Tenant Security Isolation (LIVE RLS — Positive & Negative Controls)** | Trigger `.github/workflows/staging-live-verification.yml` (`RADMUX_REQUIRE_LIVE_STAGING_RLS=true`, `RADMUX_STAGING_PROTECTED_ENV=true`, approved `STAGING_APPROVED_PROJECT_REF` != `elsnfkftiyxutdcsswee`) | Positive tenant/customer/storage/RPC controls pass first; all cross-tenant, cross-customer, internal-note, private Storage, privileged RPC & mandatory cleanup assertions pass (0 skipped) |
 | **S** | **Customer Data Export & Deletion** | Call `GET /api/v1/portal/account/export` and `POST /api/v1/portal/account/deletion-request` as Staging Customer B | Valid JSON export downloaded; deletion job completes cleanly without affecting Customer A |

@@ -1,67 +1,67 @@
 # RADMUX AI — V1 Security, Privacy & Isolation Verification Report
 
-**Last Updated:** 2026-11-21 (Post-Handoff Hardening Pass)
+**Last Updated:** 2026-11-21 (Final Security Hardening, Live Test Validity & Staging Gate Pass)  
+**Baseline GitHub Commit Reference:** `ba0b4be30342e48205fbd7fdfcd59914f5fab939` (`.git`/`gh` unavailable in container; GitHub Actions status for this workspace's subsequent commit is `BLOCKED` until synced to `main`)  
 **ADR-0002 Compliance:** Verified **ZERO Firestore imports** across `src/`, `server/`, and `api/`.
 
 ---
 
-## 1. Strict Security Evidence Classification (Priority 3)
+## 1. Strict Security Evidence Classification
 
-RADMUX strictly separates security evidence by execution layer. In-memory or sandbox tests **never** substitute for PostgreSQL RLS or live cloud verification:
+RADMUX strictly classifies every security result as `LOCAL_VERIFIED`, `STAGING_VERIFIED`, `PRODUCTION_VERIFIED`, `BLOCKED`, or `NOT_TESTED`. Local or in-memory tests **never** substitute for live PostgreSQL RLS or live cloud verification:
 
-| Evidence Category | Execution Target | Suites / Artifacts | Current Status |
+| Evidence Category | Execution Target | Suites / Artifacts | Classification |
 | :--- | :--- | :--- | :--- |
-| **1. Local Unit Safety Guards** | Pure TypeScript / Fail-Closed Validators | `server/v1/live-supabase-staging-rls.test.ts` (guards), `server/auth/verify-app-check.test.ts`, `src/lib/supabase/client.test.ts` | **PASS (Local)** |
-| **2. Local Sandbox / In-Memory API Regression** | `InMemoryV1DomainRepository` + `SANDBOX_ENV` + `evaluateV1ApiRequest` | `server/v1/v1-release-workflows-and-security.test.ts` (10/10), `cross-tenant-security.test.ts`, `customer-privacy-isolation.test.ts`, `widget-security.test.ts` | **PASS (Local — NOT PostgreSQL RLS)** |
-| **3. Local Cryptographic RS256 Auth/Bootstrap Contract** | Real WebCrypto RS256 JWKS + `evaluateBootstrapRequest` + `evaluateIdentityMeRequest` + `evaluateV1ApiRequest` (`RADMUX_ENABLE_V1_SANDBOX=false`) | `server/v1/first-owner-bootstrap-lifecycle.test.ts`, `server/auth/u0_2_identity_rbac.test.ts`, `server/v1/auth-and-membership.test.ts` | **PASS (Local Contract — Live Firebase/Supabase BLOCKED)** |
-| **4. Isolated Local PostgreSQL 17 CI Replay** | Ephemeral Docker PG17 (`supabase db reset` + `0002`–`0017` SQL + `supabase db lint`) | `.github/workflows/u0-2-remediation.yml` | **PRIOR BASELINE PASS (`194af077...`); PENDING CI RUN ON LATEST MAIN COMMIT** |
-| **5. Live Staging Supabase PostgreSQL RLS & Storage** | Authorized non-production Staging Supabase (`RADMUX_LIVE_STAGING_RLS_TEST=true`, `RADMUX_STAGING_TARGET_ENV=staging`) | `server/v1/live-supabase-staging-rls.test.ts` (refuses Production targets) | **`ENVIRONMENT_UNVERIFIED` / SKIPPED (No Staging Creds in Sandbox)** |
-| **6. Production Verification** | Live Commercial Production | Not authorized (`vercel.json` paused) | **BLOCKED / NOT EXECUTED** |
+| **1. Vite Dev/Preview Host Security & `dist/` Hygiene** | `server/dev/vite-allowed-hosts.ts`, `vite.config.ts`, live HTTP on Dev (`3000`) & Preview (`4173`) | `server/dev/vite-allowed-hosts.test.ts`, live `curl` checks (`localhost`/`127.0.0.1`/exact AI Studio host `200`; random/malicious `.run.app` `403`; preview `/__dev__/*` `404`), `dist/` hygiene check | **`LOCAL_VERIFIED`** |
+| **2. Local Unit Safety Guards (Staging RLS Gate)** | Fail-closed target validator (`elsnfkftiyxutdcsswee` prohibited, Project-Ref hostname pin, protected Staging flag, fail-hard `RADMUX_REQUIRE_LIVE_STAGING_RLS=true`) | `server/v1/live-supabase-staging-rls.test.ts` (guards) | **`LOCAL_VERIFIED`** |
+| **3. Local Sandbox / In-Memory API Regression** | `InMemoryV1DomainRepository` + `SANDBOX_ENV` + `evaluateV1ApiRequest` | `server/v1/v1-release-workflows-and-security.test.ts` (10/10), `cross-tenant-security.test.ts`, `customer-privacy-isolation.test.ts`, `widget-security.test.ts` | **`LOCAL_VERIFIED`** *(NOT live PostgreSQL RLS)* |
+| **4. Local RS256 Auth & Controlled First-Owner Provisioning Contract** | Real WebCrypto RS256 JWKS + `evaluateBootstrapRequest` + `evaluateIdentityMeRequest` + `provisionInitialTenantOwner` (`RADMUX_ENABLE_V1_SANDBOX=false`) + `FIRST_TENANT_OWNER_PROVISIONING_FA.md` SQL parity | `server/v1/first-owner-bootstrap-lifecycle.test.ts`, `server/identity/first-owner-provisioning.ts` | **`LOCAL_VERIFIED`** *(Live Firebase + Staging DB `BLOCKED`)* |
+| **5. Isolated Local PostgreSQL 17 CI Replay** | Ephemeral Docker PG17 (`supabase db reset` + `0002`–`0017` SQL + `supabase db lint`) | `.github/workflows/u0-2-remediation.yml` | **`BLOCKED`** *(Pending fresh CI run on final pushed `main` SHA; prior baseline `194af077...` passed)* |
+| **6. Live Staging Supabase PostgreSQL RLS, Customer Ownership, Storage & RPCs** | Dedicated approved Staging Supabase project (NOT `elsnfkftiyxutdcsswee`, NOT Production) with positive + negative controls & mandatory cleanup | `server/v1/live-supabase-staging-rls.test.ts`, `.github/workflows/staging-live-verification.yml` | **`BLOCKED`** *(No approved isolated Staging Supabase project provisioned yet)* |
+| **7. Production Verification** | Live Commercial Production (`vercel.json` paused) | Not authorized | **`NOT_TESTED` / `BLOCKED`** |
 
 ---
 
-## 2. Local Sandbox / In-Memory API Security Regression Matrix (10 Controls)
+## 2. Vite Dev & Preview Host Allowlist Security Fix (Priority 1)
 
-Executed in `server/v1/v1-release-workflows-and-security.test.ts` (**`LOCAL_SANDBOX_API_REGRESSION`** — 10/10 PASS locally; proves application-layer HTTP authorization & sanitization only):
-
-| # | Security Control | Expected Enforcement | Local Sandbox Result |
-| :--- | :--- | :--- | :--- |
-| **1** | Unauthenticated API access | `401` across protected Admin & Portal endpoints | **PASS (Local Sandbox)** |
-| **2** | RBAC on Product Health & CRM Mutations | `support_agent`, `sales_agent`, `viewer` denied `403 PRODUCT_HEALTH_FORBIDDEN`; `tenant_owner`/`tenant_admin`/`operations_manager` allowed with 8-layer schema | **PASS (Local Sandbox)** |
-| **3** | Cross-Tenant API Isolation | Tenant B blocked (`403`/`404`) from reading/mutating Tenant A conversations | **PASS (Local Sandbox)** |
-| **4** | Cross-Customer Portal Isolation | Customer 102 blocked from listing/messaging/replying to Customer 101 conversations & tickets | **PASS (Local Sandbox)** |
-| **5** | Zero Internal Note & Ticket Comment Leakage | `isInternalNote: true` messages and `internal_comment` ticket notes absent from `/api/v1/portal/*` | **PASS (Local Sandbox)** |
-| **6** | Draft Knowledge Base Isolation | Unpublished `draft` KB documents never retrieved or cited in customer AI responses | **PASS (Local Sandbox)** |
-| **7** | Public Widget Origin Allowlist & CORS | Disallowed origin rejected (`403`); allowlisted origin succeeds (`201`) with sanitized DTO | **PASS (Local Sandbox)** |
-| **8** | Prompt Injection & `SRC-SHA-061` Price Guardrail | Adversarial override/pricing prompt blocked and grounded to official inquiry policy | **PASS (Local Sandbox)** |
-| **9** | Fail-Closed Binary Knowledge Uploads | Disallowed `.exe` / `application/x-msdownload` rejected with `4xx` before storage persistence | **PASS (Local Sandbox)** |
-| **10** | Customer Data Export & Privacy Erasure Request | `/api/v1/portal/account/export` returns bundle; `/api/v1/portal/account/deletion-request` queues deletion job | **PASS (Local Sandbox)** |
+- **Removed Unrestricted Host Bypass:** Eliminated `allowedHosts: true` from both `server` and `preview` in `vite.config.ts` to protect against DNS rebinding attacks.
+- **Explicit Strict Allowlist (`server/dev/vite-allowed-hosts.ts`):**
+  - Always permits loopback (`localhost`, `127.0.0.1`, `::1`).
+  - Parses explicit exact hostnames from dev-only `RADMUX_DEV_ALLOWED_HOSTS` and exact single-host platform runtime variables (`APP_URL`, `NG_ALLOWED_HOSTS`).
+  - Strictly rejects wildcards (`*`, `*.run.app`, `.run.app`, `.googleusercontent.com`, `.com`) and malformed URL/path/userinfo entries with `InvalidViteAllowedHostError`.
+  - Production preview (`configurePreviewServer`) explicitly returns `404` for `/__dev__/*` so dev fixtures can never leak in preview.
+- **Live HTTP Verification (`LOCAL_VERIFIED`):**
+  - Exact allowed hosts active in test environment (no credentials): `localhost`, `127.0.0.1`, `::1`, `ais-dev-m7cjlichqv2twqi4zjbjtl-740293383953.us-east1.run.app`.
+  - Dev (`3000`): `localhost` (`200`), `127.0.0.1` (`200`), exact AI Studio host (`200`), `random-untrusted-99421.example.net` (`403`), `evil-attacker.run.app` (`403`), `evil.googleusercontent.com` (`403`), `/__dev__/widget-external-test.html` (`200`).
+  - Production Preview (`4173`): `localhost` (`200`), `127.0.0.1` (`200`), exact AI Studio host (`200`), `random-untrusted-99421.example.net` (`403`), `evil-attacker.run.app` (`403`), `/__dev__/widget-external-test.html` (`404`).
 
 ---
 
-## 3. First-Owner Bootstrap Security Verification (Priority 4)
+## 3. Live Staging RLS Positive & Negative Controls (Priority 2)
 
-Verified locally via `server/v1/first-owner-bootstrap-lifecycle.test.ts` (**`LOCAL_CONTRACT_WITH_REAL_RS256_CRYPTO`** with `RADMUX_ENABLE_V1_SANDBOX=false`):
-- Rejects forged / wrong-audience RS256 Firebase ID tokens (`401`).
-- Enforces `409 AUTH_CLAIMS_REFRESH_REQUIRED` when `role: authenticated` bridge claim is missing; recovers cleanly from interrupted Identity Toolkit claim-provisioning failures (`503` without partial `app_users` rows -> retry succeeds).
-- Rejects browser-supplied privilege fields (`role`, `is_owner`, `tenant_id`, `permissions`) with `403 CLIENT_IDENTITY_SPOOFING_REJECTED` (ADR-0005).
-- Creates `app_users` idempotently (`created: true` then `created: false`) with **zero** default admin roles (`403 ACCESS_PENDING` until controlled privileged SQL provisioning per `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`).
-- Verifies post-provisioning `tenant_owner` role & permissions, session recovery, logout (`401`) & re-login, and foreign-tenant denial (`403 TENANT_ACCESS_DENIED`).
-- **Live Firebase + Live Supabase Owner Onboarding Status:** **`BLOCKED`** until Staging credentials are configured.
-
----
-
-## 4. Production Asset Surface & Widget Key Audit (Priority 1)
-
-- **Removed Dev/Test Exposure:** Deleted `public/widget-external-test.html` and relocated a neutral non-customer harness to `tests/fixtures/widget-external-host.html`, served strictly in Vite `configureServer` (`NODE_ENV !== 'production'`) at `/__dev__/widget-external-test.html`.
-- **Verified Production `dist/` Output:** `dist/widget-external-test.html` is **ABSENT**; `dist/widget/radmux-loader.js` is **PRESENT**; `dist/assets/*.js` has **0** server secret identifiers (`SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_PRIVATE_KEY`, `GEMINI_API_KEY`, `RADMUX_WEBHOOK_SIGNING_SECRET`). CI check added in `.github/workflows/u0-2-remediation.yml`.
-- **Widget Key `wdg_arasb_live_v1` Ownership Check:** Repo-wide grep confirms `wdg_arasb_live_v1` appears only in `InMemoryV1DomainRepository` sandbox seeds and unit test files (not in `supabase/migrations/`). Live remote `public.widget_installations` in `elsnfkftiyxutdcsswee` is `ENVIRONMENT_UNVERIFIED`; no key was revoked or rotated. If `wdg_arasb_live_v1` is later found active for a real customer in live DB, perform coordinated zero-downtime key rotation with that customer's explicit notice.
-- **Additional Pre-Production Public Asset Observation:** Three historical Phase 0 `.zip` archives (`public/RADMUX_PHASE0_*.zip`, `public/RADMUX_U0_1_REMEDIATION_HANDOFF.zip`) and `public/assets/aistudio/` reference docs pre-date this pass and are still copied into `dist/`. Recommend relocating them out of `public/` before public production launch.
+Rebuilt `server/v1/live-supabase-staging-rls.test.ts` to eliminate every false-pass vector:
+1. **Project Identity Pinning:** Explicitly prohibits `elsnfkftiyxutdcsswee` (`UNVERIFIED_PROJECT_FORBIDDEN`) even if `RADMUX_STAGING_TARGET_ENV=staging`; requires `STAGING_APPROVED_PROJECT_REF`, exact `${ref}.supabase.co` hostname match (`STAGING_PROJECT_REF_MISMATCH`), `RADMUX_STAGING_PROTECTED_ENV=true`, and rejects all Production markers (`PRODUCTION_TARGET_FORBIDDEN`).
+2. **Positive Controls Before Negative Attacks:** Proves Tenant A and Tenant B JWTs are valid and can query their own tenants AND insert/read back their own uniquely marked test customers before attempting cross-tenant attacks.
+3. **Response + Final DB State Checks:** Cross-tenant SELECT, INSERT, UPDATE, and DELETE verify both PostgREST authorization denial AND unchanged database state via `service_role`.
+4. **Real Customer Records & Internal Notes:** Creates a real `conversations` row (`createdConversationId`), public message + internal operator note (`INTERNAL_NOTE_SECRET_*`), real `tickets` row (`createdTicketId`), public reply + internal ticket event (`INTERNAL_TICKET_SECRET_*`). Verifies Customer A positive reads, Customer B negative read/POST denials, and zero internal note exposure.
+5. **Real Storage Object Positive & Negative Controls:** Uploads a real unique object into the private Staging bucket (`public === false`), verifies Tenant A CAN read it (`200` + exact body), verifies `anon` and Tenant B CANNOT read it, deletes the object, and verifies deletion actually succeeded (`!= 200`).
+6. **Privileged RPC Existence & Authorization:** Confirms required RPCs exist via `service_role` first (failing with `BLOCKED_PENDING_MIGRATION` on `404`/`PGRST202` rather than counting missing RPCs as auth enforcement), then verifies `anon` and `authenticated` receive `401`/`403`.
+7. **Loud Cleanup & Fail-Hard Staging Gate:** Any cleanup failure fails the test (`CLEANUP_FAILURE`); when `RADMUX_REQUIRE_LIVE_STAGING_RLS=true` (enforced in `.github/workflows/staging-live-verification.yml`), skipped or misconfigured live runs FAIL the Staging gate.
 
 ---
 
-## 5. Residual Risks & Pending Cloud Security Gates
+## 4. First-Owner Bootstrap & Controlled Provisioning Security (Priority 3)
 
-1. **Live Supabase Migration Reconciliation & RLS (`ENVIRONMENT_UNVERIFIED`):** Exact 6 pending migrations (`20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, `20261120000000`) have **not** been applied to `elsnfkftiyxutdcsswee`, and the 9 historical MCP timestamp entries (`20261118225317`–`20261118225413`) have **not** yet been reconciled. Execute `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md` and then run `server/v1/live-supabase-staging-rls.test.ts` against an authorized Staging target.
-2. **Production Sandbox Kill-Switch:** Ensure `RADMUX_ENABLE_V1_SANDBOX=false` (never `'true'`) in all Staging and Production deployments.
-3. **Private Storage Bucket ACLs:** Verify `knowledge-documents` and `portal-attachments` deny anonymous access on live Staging Supabase via `live-supabase-staging-rls.test.ts`.
+Verified locally via `server/v1/first-owner-bootstrap-lifecycle.test.ts` + `server/identity/first-owner-provisioning.ts` (**`LOCAL_VERIFIED`** — live Firebase & Staging DB execution **`BLOCKED`**):
+- Removed `foundationRepo.seedMembership(...)` simulation from the first-owner lifecycle test.
+- Preserves real RS256 JWT verification, audience rejection (`401`), Identity Toolkit claim-provisioning failure/retry (`503` -> `409 AUTH_CLAIMS_REFRESH_REQUIRED`), browser privilege spoofing rejection (`403 CLIENT_IDENTITY_SPOOFING_REJECTED`), idempotent `app_users` upsert, `403 ACCESS_PENDING` prior to authorization, session recovery, logout (`401`) & re-login, and foreign-tenant rejection (`403 TENANT_ACCESS_DENIED`).
+- Exercises the controlled, server-only `provisionInitialTenantOwner` workflow (never exposed as an open HTTP endpoint), verifying: out-of-band operator authorization requirement, placeholder rejection (`REPLACE_WITH_*`), refusal before bootstrap, per-tenant concurrency lock serialization (exactly 1 concurrent winner, second fails `TENANT_ALREADY_HAS_ACTIVE_OWNER`), anti-elevation refusal (`EXISTING_NON_OWNER_MEMBERSHIP`), interrupted audit-write recovery, idempotent replay (`created: false`, single `tenant.owner.initial_provision` audit entry), and static SQL parity against `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`.
+- **Remaining Live Limitation:** Against live Staging/Production PostgreSQL, initial owner assignment must be executed by an authorized DBA via the transactional `FOR UPDATE` SQL runbook in `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`. No orphaned tenant is ever auto-assigned an owner.
+
+---
+
+## 5. Production Asset Surface & Residual Cloud Gates
+
+- `dist/widget-external-test.html`: **ABSENT (`LOCAL_VERIFIED`)**; `dist/widget/radmux-loader.js`: **PRESENT (`20,987` bytes, `LOCAL_VERIFIED`)**; `dist/assets/*.js`: **0 secrets (`LOCAL_VERIFIED`)**.
+- **Pending Cloud Gates (`BLOCKED`):** `elsnfkftiyxutdcsswee` remains `ENVIRONMENT_UNVERIFIED` with `23` local migrations, `17` remote entries (`8` aligned + `9` MCP timestamp drift), and exact `6` pending migrations (`20261119030000`–`20261120000000`). No migrations applied, no history repaired, no secrets changed, `vercel.json` remains paused.
+
