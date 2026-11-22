@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateV1ApiRequest } from './api-router';
 import { InMemoryV1DomainRepository } from './domain-repository';
+import { resolveGeminiTextModel } from './ai-orchestrator';
 
 const SANDBOX_ENV = {
   NODE_ENV: 'test',
@@ -233,4 +234,19 @@ test('RAG & AI Engine Suite: Grounded answer with citations, Price Ambiguity Gua
   assert.equal(turn3.promptInjectionDetected, true);
   assert.equal(turn3.abstained, true);
   assert.equal(turn3.confidence, null);
+});
+
+
+test('RADMUX text orchestration defaults to Gemini 3.8 Flash and honors explicit server/tenant model choices', () => {
+  assert.equal(resolveGeminiTextModel(null, {}), 'gemini-3.8-flash');
+  assert.equal(resolveGeminiTextModel('', {}), 'gemini-3.8-flash');
+  assert.equal(resolveGeminiTextModel('gemini-4-hydrogen', {}), 'gemini-3.8-flash');
+  assert.equal(
+    resolveGeminiTextModel('gemini-3.8-pro', { GEMINI_TEXT_MODEL: 'gemini-3.8-flash' }),
+    'gemini-3.8-flash',
+  );
+  assert.equal(
+    resolveGeminiTextModel('gemini-3.8-pro', {}),
+    'gemini-3.8-pro',
+  );
 });
