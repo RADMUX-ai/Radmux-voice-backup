@@ -192,6 +192,13 @@ export class GeminiLiveBrowserSession {
     if (!enabled) this.stopPlayback();
   }
 
+  public interrupt(): void {
+    if (this.ready) {
+      this.socket!.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+    }
+    this.stopPlayback();
+  }
+
   public stopPlayback(): void {
     for (const source of this.playbackSources) {
       try {
