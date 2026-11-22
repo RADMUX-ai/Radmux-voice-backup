@@ -457,7 +457,20 @@ export function CustomerLiveVoicePage(props: {
         endpoint: tokenPayload.wsEndpointHint,
         audioContext,
         outputSampleRateHz: tokenPayload.outputSampleRateHz,
+        renewEphemeralToken: async () => {
+          const renewed = await requestV1PortalVoiceLiveToken(sessionId, callerOptions);
+          if (
+            renewed.mode !== 'gemini_live_ephemeral' ||
+            !renewed.ephemeralToken ||
+            renewed.model !== 'gemini-3.8-live'
+          ) {
+            throw new Error('صدور توکن تازه برای ادامه‌ی نشست Gemini Live معتبر نبود.');
+          }
+          setLiveTokenInfo(renewed);
+          return renewed.ephemeralToken;
+        },
         callbacks: {
+          onReconnect: () => setVoiceState('connecting'),
           onReady: () => {
             setErrorBanner(null);
             setVoiceState('listening');
