@@ -1046,7 +1046,7 @@ function normalizeAssistantConfigDto(raw: Record<string, unknown>): V1AssistantC
     assistantNameFa: String(
       raw.assistantNameFa ?? raw.assistantName ?? 'مشاور هوشمند فروش و پشتیبانی',
     ),
-    primaryModel: String(raw.primaryModel ?? raw.textModel ?? 'gemini-4-hydrogen'),
+    primaryModel: String(raw.primaryModel ?? raw.textModel ?? 'gemini-3.8-flash'),
     fallbackModel: String(raw.fallbackModel ?? 'deterministic-policy-v1'),
     temperature: typeof raw.temperature === 'number' ? raw.temperature : 0.2,
     confidenceThreshold:
@@ -1135,7 +1135,7 @@ export async function fetchV1AssistantVersions(
     systemInstructionFa: String(
       item.systemInstructionFa ?? item.personaInstructions ?? '',
     ),
-    primaryModel: String(item.primaryModel ?? item.textModel ?? 'gemini-4-hydrogen'),
+    primaryModel: String(item.primaryModel ?? item.textModel ?? 'gemini-3.8-flash'),
     fallbackModel: String(item.fallbackModel ?? 'deterministic-policy-v1'),
     temperature: typeof item.temperature === 'number' ? item.temperature : 0.2,
     confidenceThreshold:
