@@ -1623,6 +1623,27 @@ export async function startV1CustomerPortalVoiceSession(
   return data.session as V1VoiceSessionDto;
 }
 
+export interface V1PortalVoiceKnowledgeMatch {
+  readonly citation: V1CitationDto;
+  readonly content: string;
+}
+
+export async function requestV1PortalVoiceKnowledgeSearch(
+  input: { readonly sessionId: string; readonly query: string },
+  options?: PortalCallerSessionOptions,
+): Promise<readonly V1PortalVoiceKnowledgeMatch[]> {
+  const res = await fetch('/api/v1/portal/voice/knowledge-search', {
+    method: 'POST',
+    headers: buildCustomerPortalHeaders(options),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در جست‌وجوی پایگاه دانش کسب‌وکار');
+  }
+  return Array.isArray(data.matches) ? data.matches as V1PortalVoiceKnowledgeMatch[] : [];
+}
+
 export async function sendV1CustomerPortalVoiceTurn(
   input: {
     readonly sessionId: string;
@@ -1631,6 +1652,9 @@ export async function sendV1CustomerPortalVoiceTurn(
     readonly audioMimeType?: string;
     readonly interrupted?: boolean;
     readonly endSession?: boolean;
+    readonly idempotencyKey?: string;
+    readonly liveResponseText?: string;
+    readonly liveKnowledgeQuery?: string;
   },
   options?: PortalCallerSessionOptions,
 ): Promise<{
