@@ -152,7 +152,7 @@ export function CustomerLiveVoicePage(props: {
   const liveClientRef = useRef<GeminiLiveBrowserSession | null>(null);
   const activeVoiceSessionIdRef = useRef<string | null>(activeSession?.id ?? null);
   const lastLiveKnowledgeQueryRef = useRef<string>('');
-  const livePersistenceInFlightRef = useRef<boolean>(false);
+  const liveTurnQueueRef = useRef<Promise<void>>(Promise.resolve());
   const animFrameRef = useRef<number | null>(null);
   const isMutedRef = useRef<boolean>(false);
   const callStartedAtMsRef = useRef<number | null>(null);
@@ -287,7 +287,10 @@ export function CustomerLiveVoicePage(props: {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
+      if (!AudioCtx) {
+        throw new Error('مرورگر شما از AudioContext لازم برای صدای زنده پشتیبانی نمی‌کند.');
+      }
+      {
         if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
           audioContextRef.current = new AudioCtx();
         }
@@ -375,48 +378,51 @@ export function CustomerLiveVoicePage(props: {
   }, [appendPcmFrame, stopActiveAiAudioPlayback]);
 
   const persistGeminiLiveTurn = useCallback(
-    async (turn: { inputText: string; outputText: string; knowledgeQuery: string }) => {
-      const sessionId = activeVoiceSessionIdRef.current;
-      const spokenText = turn.inputText.trim();
-      const liveResponseText = turn.outputText.trim();
-      const liveKnowledgeQuery =
-        turn.knowledgeQuery.trim() || lastLiveKnowledgeQueryRef.current.trim();
-      if (!sessionId || !spokenText || !liveResponseText || !liveKnowledgeQuery) {
-        setErrorBanner(
-          'متن کامل نوبت صوتی یا نتیجه جست‌وجوی دانش دریافت نشد؛ این نوبت برای جلوگیری از ثبت پاسخ ناقص ذخیره نشد.',
-        );
-        setVoiceState('listening');
-        return;
-      }
-      if (livePersistenceInFlightRef.current) return;
-      livePersistenceInFlightRef.current = true;
-      setVoiceState('processing');
-      try {
-        const result = await sendV1CustomerPortalVoiceTurn(
-          {
-            sessionId,
-            spokenText,
-            liveResponseText,
-            liveKnowledgeQuery,
-            idempotencyKey: globalThis.crypto.randomUUID(),
-          },
-          callerOptions,
-        );
-        onSessionUpdated(result.session);
-        setLiveInputTranscript('');
-        setLiveOutputTranscript('');
-        lastLiveKnowledgeQueryRef.current = '';
-        setVoiceState('listening');
-      } catch (error) {
-        setVoiceState('disconnected');
-        setErrorBanner(
-          error instanceof Error
-            ? error.message
-            : 'ذخیره اتمیک نوبت مکالمه Gemini Live ناموفق بود.',
-        );
-      } finally {
-        livePersistenceInFlightRef.current = false;
-      }
+    (turn: { inputText: string; outputText: string; knowledgeQuery: string }): Promise<void> => {
+      const persist = async () => {
+        const sessionId = activeVoiceSessionIdRef.current;
+        const spokenText = turn.inputText.trim();
+        const liveResponseText = turn.outputText.trim();
+        const liveKnowledgeQuery =
+          turn.knowledgeQuery.trim() || lastLiveKnowledgeQueryRef.current.trim();
+        if (!sessionId || !spokenText || !liveResponseText || !liveKnowledgeQuery) {
+          setErrorBanner(
+            'متن کامل نوبت صوتی یا نتیجه جست‌وجوی دانش دریافت نشد؛ این نوبت برای جلوگیری از ثبت پاسخ ناقص ذخیره نشد.',
+          );
+          setVoiceState('listening');
+          return;
+        }
+
+        setVoiceState('processing');
+        try {
+          const result = await sendV1CustomerPortalVoiceTurn(
+            {
+              sessionId,
+              spokenText,
+              liveResponseText,
+              liveKnowledgeQuery,
+              idempotencyKey: globalThis.crypto.randomUUID(),
+            },
+            callerOptions,
+          );
+          onSessionUpdated(result.session);
+          setLiveInputTranscript('');
+          setLiveOutputTranscript('');
+          lastLiveKnowledgeQueryRef.current = '';
+          setVoiceState('listening');
+        } catch (error) {
+          setVoiceState('disconnected');
+          setErrorBanner(
+            error instanceof Error
+              ? error.message
+              : 'ذخیره اتمیک نوبت مکالمه Gemini Live ناموفق بود.',
+          );
+        }
+      };
+
+      const queued = liveTurnQueueRef.current.then(persist, persist);
+      liveTurnQueueRef.current = queued.catch(() => undefined);
+      return queued;
     },
     [callerOptions, onSessionUpdated],
   );
@@ -424,6 +430,11 @@ export function CustomerLiveVoicePage(props: {
   const connectNativeGeminiLive = useCallback(
     async (sessionId: string) => {
       setVoiceState('connecting');
+      if (!(await startMicrophoneStreamAndMonitor())) {
+        throw new Error('برای مکالمه زنده، دسترسی واقعی به میکروفن لازم است.');
+      }
+      // Request the one-minute session-start token only after microphone permission
+      // is granted, so a slow browser permission prompt cannot consume its TTL.
       const tokenPayload = await requestV1PortalVoiceLiveToken(sessionId, callerOptions);
       if (
         tokenPayload.mode !== 'gemini_live_ephemeral' ||
@@ -436,9 +447,6 @@ export function CustomerLiveVoicePage(props: {
         );
       }
       setLiveTokenInfo(tokenPayload);
-      if (!(await startMicrophoneStreamAndMonitor())) {
-        throw new Error('برای مکالمه زنده، دسترسی واقعی به میکروفن لازم است.');
-      }
       const audioContext = audioContextRef.current;
       if (!audioContext) throw new Error('AudioContext مرورگر برای پخش صدای زنده ساخته نشد.');
       if (audioContext.state === 'suspended') await audioContext.resume();
@@ -556,6 +564,8 @@ export function CustomerLiveVoicePage(props: {
   const handleEndCall = async () => {
     const sessionId = activeVoiceSessionIdRef.current;
     callStartedAtMsRef.current = null;
+    // Drain completed Live turns before finalizing the voice session.
+    await liveTurnQueueRef.current;
     teardownMicrophoneAndAudio();
     if (sessionId) {
       try {
