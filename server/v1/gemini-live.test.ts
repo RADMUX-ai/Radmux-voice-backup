@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createGeminiLiveEphemeralToken,
+  GeminiLiveProvisioningError,
+} from './gemini-live';
+
+test('Gemini Live token provisioning requires a server-only API key', async () => {
+  await assert.rejects(
+    () =>
+      createGeminiLiveEphemeralToken({
+        apiKey: '',
+        systemInstruction: 'You are RADMUX.',
+      }),
+    (error: unknown) =>
+      error instanceof GeminiLiveProvisioningError &&
+      error.code === 'GEMINI_API_KEY_MISSING' &&
+      error.statusCode === 503,
+  );
+});
+
+test('Gemini Live token provisioning locks the 3.8 Live model and issues a single-use short-lived token', async () => {
+  let requestUrl = '';
+  let requestInit: RequestInit | undefined;
+  const token = await createGeminiLiveEphemeralToken({
+    apiKey: 'server-only-test-key',
+    systemInstruction: 'Answer in Persian and use approved knowledge only.',
+    now: () => Date.parse('2026-11-23T10:00:00.000Z'),
+    fetchImpl: async (input, init) => {
+      requestUrl = String(input);
+      requestInit = init;
+      return new Response(
+        JSON.stringify({
+          name: 'auth_tokens/radmux-test-token',
+          expireTime: '2026-11-23T10:30:00.000Z',
+          newSessionExpireTime: '2026-11-23T10:01:00.000Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+
+  assert.equal(
+    requestUrl,
+    'https://generativelanguage.googleapis.com/v1beta/auth_tokens',
+  );
+  assert.equal(requestInit?.method, 'POST');
+  const headers = requestInit?.headers as Record<string, string>;
+  assert.equal(headers['x-goog-api-key'], 'server-only-test-key');
+
+  const body = JSON.parse(String(requestInit?.body));
+  assert.equal(body.uses, 1);
+  assert.equal(body.liveConnectConstraints.model, 'models/gemini-3.8-live');
+  assert.deepEqual(body.liveConnectConstraints.config.responseModalities, ['AUDIO']);
+  assert.deepEqual(body.liveConnectConstraints.config.inputAudioTranscription, {});
+  assert.deepEqual(body.liveConnectConstraints.config.outputAudioTranscription, {});
+  assert.deepEqual(body.liveConnectConstraints.config.sessionResumption, {});
+  assert.equal(
+    body.liveConnectConstraints.config.speechConfig.languageCode,
+    'fa-IR',
+  );
+  assert.equal(
+    body.liveConnectConstraints.config.systemInstruction.parts[0].text,
+    'Answer in Persian and use approved knowledge only.',
+  );
+  assert.deepEqual(body.lockAdditionalFields, ['systemInstruction']);
+
+  assert.equal(token.name, 'auth_tokens/radmux-test-token');
+  assert.equal(token.model, 'gemini-3.8-live');
+  assert.equal(token.expiresAt, '2026-11-23T10:30:00.000Z');
+  assert.equal(token.newSessionExpiresAt, '2026-11-23T10:01:00.000Z');
+  assert.equal(JSON.stringify(token).includes('server-only-test-key'), false);
+});
+
+test('Gemini Live token provisioning fails closed when Google rejects the API key', async () => {
+  await assert.rejects(
+    () =>
+      createGeminiLiveEphemeralToken({
+        apiKey: 'invalid-test-key',
+        systemInstruction: 'You are RADMUX.',
+        fetchImpl: async () =>
+          new Response('secret provider diagnostic must not escape', { status: 401 }),
+      }),
+    (error: unknown) =>
+      error instanceof GeminiLiveProvisioningError &&
+      error.code === 'GEMINI_TOKEN_PROVISION_FAILED' &&
+      error.statusCode === 503 &&
+      !error.message.includes('secret provider diagnostic'),
+  );
+});
+
+test('Gemini Live token provisioning distinguishes rate limits', async () => {
+  await assert.rejects(
+    () =>
+      createGeminiLiveEphemeralToken({
+        apiKey: 'test-key',
+        systemInstruction: 'You are RADMUX.',
+        fetchImpl: async () => new Response('{}', { status: 429 }),
+      }),
+    (error: unknown) =>
+      error instanceof GeminiLiveProvisioningError &&
+      error.statusCode === 429,
+  );
+});
