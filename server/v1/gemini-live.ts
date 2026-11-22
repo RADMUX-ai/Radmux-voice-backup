@@ -121,6 +121,12 @@ export async function createGeminiLiveEphemeralToken(
             outputAudioTranscription: {},
             sessionResumption: {},
             tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
+            toolConfig: {
+              functionCallingConfig: {
+                mode: 'ANY',
+                allowedFunctionNames: ['search_tenant_knowledge'],
+              },
+            },
             speechConfig: {
               languageCode: 'fa-IR',
               voiceConfig: {
@@ -132,7 +138,7 @@ export async function createGeminiLiveEphemeralToken(
             },
           },
         },
-        lockAdditionalFields: ['systemInstruction', 'tools'],
+        lockAdditionalFields: ['systemInstruction', 'tools', 'toolConfig'],
       }),
     });
 
