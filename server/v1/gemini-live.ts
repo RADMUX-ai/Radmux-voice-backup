@@ -8,6 +8,26 @@
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.8-live';
 
+export const GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL = {
+  functionDeclarations: [
+    {
+      name: 'search_tenant_knowledge',
+      description:
+        'Search only the authenticated customer\'s business-approved, published knowledge base. Use this for business-specific products, services, prices, warranties, policies, procedures, and technical facts. Never guess.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          query: {
+            type: 'STRING',
+            description: 'A concise search query in the customer\'s language.',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  ],
+} as const;
+
 export interface GeminiLiveEphemeralToken {
   readonly name: string;
   readonly model: string;
@@ -100,6 +120,7 @@ export async function createGeminiLiveEphemeralToken(
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             sessionResumption: {},
+            tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
             speechConfig: {
               languageCode: 'fa-IR',
               voiceConfig: {
@@ -111,7 +132,7 @@ export async function createGeminiLiveEphemeralToken(
             },
           },
         },
-        lockAdditionalFields: ['systemInstruction'],
+        lockAdditionalFields: ['systemInstruction', 'tools'],
       }),
     });
 
