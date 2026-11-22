@@ -1291,6 +1291,37 @@ export async function evaluateV1ApiRequest(
         }
       }
 
+      if (pathname === '/api/v1/portal/voice/knowledge-search' && method === 'POST') {
+        const body = parseJsonBody(req.body);
+        const sessionId = String(body.sessionId ?? '').trim();
+        const query = String(body.query ?? '').trim();
+        if (!sessionId || !query || query.length > 500) {
+          throw new V1AuthError(
+            400,
+            'VOICE_KNOWLEDGE_QUERY_INVALID',
+            'شناسه نشست یا عبارت جست‌وجوی دانش معتبر نیست.',
+          );
+        }
+        const matches = await repo.searchCustomerPortalVoiceKnowledge(
+          portalCaller,
+          sessionId,
+          query,
+          5,
+        );
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: {
+            ok: true,
+            query,
+            matches: matches.map((match) => ({
+              citation: match.citation,
+              content: match.content,
+            })),
+          },
+        };
+      }
+
       if (pathname === '/api/v1/portal/voice/turns' && method === 'POST') {
         const body = parseJsonBody(req.body);
         const sessionId = String(body.sessionId ?? '');
@@ -1305,6 +1336,8 @@ export async function evaluateV1ApiRequest(
           interrupted: Boolean(body.interrupted),
           endSession: Boolean(body.endSession),
           idempotencyKey: reqIdemKey,
+          liveResponseText: typeof body.liveResponseText === 'string' ? body.liveResponseText : undefined,
+          liveKnowledgeQuery: typeof body.liveKnowledgeQuery === 'string' ? body.liveKnowledgeQuery : undefined,
         });
         return {
           statusCode: 200,
