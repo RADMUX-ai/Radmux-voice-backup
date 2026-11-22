@@ -137,8 +137,8 @@ jobs:
         run: bun test server/v1/privacy-deletion-worker.test.ts server/v1/quota-reservation.test.ts server/v1/voice-idempotency.test.ts server/v1/webhook-dispatcher.test.ts server/v1/realtime-distributed.test.ts
       - name: V1 website widget security and session tests
         run: bun test server/v1/widget-security.test.ts
-      - name: V1 RAG binary parsing, AI orchestration, and voice honesty tests
-        run: bun test server/v1/rag-and-ai-engine.test.ts server/v1/rag-files-and-ai.test.ts
+      - name: V1 RAG binary parsing, Gemini model selection, Live token provisioning & browser WebSocket tests
+        run: bun test server/v1/rag-and-ai-engine.test.ts server/v1/rag-files-and-ai.test.ts server/v1/gemini-live.test.ts src/lib/gemini-live-browser.test.ts
       - name: V1 sandbox E2E contract tests
         run: bun test server/v1/e2e-v1-workflow.test.ts
       - name: V1 customer privacy isolation & adversarial multitenancy tests
