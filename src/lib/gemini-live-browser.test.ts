@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  decodePcm16Base64,
+  encodePcm16Base64,
+  GeminiLiveBrowserSession,
+} from './gemini-live-browser';
+
+class FakeWebSocket {
+  static readonly instances: FakeWebSocket[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  readonly url: string;
+  readyState = FakeWebSocket.CONNECTING;
+  readonly sent: string[] = [];
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  open(): void {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.(new Event('open'));
+  }
+
+  receive(message: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent);
+  }
+
+  close(code = 1000, reason = 'test close'): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason, wasClean: true } as CloseEvent);
+  }
+}
+
+test('Gemini Live PCM16 encoder and decoder preserve signed little-endian samples', () => {
+  const input = new Float32Array([-1, -0.5, 0, 0.5, 1]);
+  const encoded = encodePcm16Base64(input);
+  const decoded = decodePcm16Base64(encoded);
+
+  assert.equal(decoded.length, input.length);
+  assert.ok(Math.abs(decoded[0] + 1) < 0.0001);
+  assert.ok(Math.abs(decoded[1] + 0.5) < 0.0001);
+  assert.equal(decoded[2], 0);
+  assert.ok(Math.abs(decoded[3] - 0.5) < 0.0001);
+  assert.equal(decoded[4], 1);
+});
+
+test('Gemini Live browser session connects with constrained one-use token and documented v1beta setup', async () => {
+  FakeWebSocket.instances.length = 0;
+  const client = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/radmux-one-use-token',
+    model: 'gemini-3.8-live',
+    endpoint:
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+    audioContext: {} as AudioContext,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    callbacks: { onFunctionCall: async () => ({ status: 'ok' }) },
+  });
+
+  const connecting = client.connect();
+  const socket = FakeWebSocket.instances[0];
+  assert.ok(socket);
+  const url = new URL(socket.url);
+  assert.equal(url.protocol, 'wss:');
+  assert.equal(url.searchParams.get('access_token'), 'auth_tokens/radmux-one-use-token');
+
+  socket.open();
+  const setup = JSON.parse(socket.sent[0] ?? '{}');
+  assert.equal(setup.setup.model, 'models/gemini-3.8-live');
+  assert.deepEqual(setup.setup.responseModalities, ['AUDIO']);
+  assert.equal('generationConfig' in setup.setup, false);
+  socket.receive({ setupComplete: {} });
+  await connecting;
+  assert.equal(client.ready, true);
+
+  client.sendAudio(new Float32Array([-1, 0, 1]));
+  const audio = JSON.parse(socket.sent[1] ?? '{}');
+  assert.equal(audio.realtimeInput.audio.mimeType, 'audio/pcm;rate=16000');
+  assert.deepEqual(
+    Array.from(decodePcm16Base64(audio.realtimeInput.audio.data)),
+    [-1, 0, 1],
+  );
+
+  client.close();
+  assert.equal(client.ready, false);
+});
+
+test('Gemini Live browser session executes only the server-approved tenant knowledge function and responds to toolCall', async () => {
+  FakeWebSocket.instances.length = 0;
+  let calledName = '';
+  let calledQuery = '';
+  const client = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/radmux-tool-token',
+    model: 'gemini-3.8-live',
+    endpoint:
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+    audioContext: {} as AudioContext,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    callbacks: {
+      onFunctionCall: async (name, args) => {
+        calledName = name;
+        calledQuery = String(args.query ?? '');
+        return { status: 'ok', matches: [{ content: 'Published business source only' }] };
+      },
+    },
+  });
+
+  const connecting = client.connect();
+  const socket = FakeWebSocket.instances[0]!;
+  socket.open();
+  socket.receive({ setupComplete: {} });
+  await connecting;
+
+  socket.receive({
+    toolCall: {
+      functionCalls: [
+        {
+          id: 'call-tenant-knowledge-1',
+          name: 'search_tenant_knowledge',
+          args: { query: 'قیمت سرویس' },
+        },
+      ],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(calledName, 'search_tenant_knowledge');
+  assert.equal(calledQuery, 'قیمت سرویس');
+  const response = JSON.parse(socket.sent[1] ?? '{}');
+  assert.equal(
+    response.toolResponse.functionResponses[0].id,
+    'call-tenant-knowledge-1',
+  );
+  assert.equal(
+    response.toolResponse.functionResponses[0].response.matches[0].content,
+    'Published business source only',
+  );
+  client.close();
+});
