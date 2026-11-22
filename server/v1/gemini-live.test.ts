@@ -56,6 +56,10 @@ test('Gemini Live token provisioning locks the 3.8 Live model and issues a singl
   assert.deepEqual(body.liveConnectConstraints.config.inputAudioTranscription, {});
   assert.deepEqual(body.liveConnectConstraints.config.outputAudioTranscription, {});
   assert.deepEqual(body.liveConnectConstraints.config.sessionResumption, {});
+  assert.deepEqual(
+    body.liveConnectConstraints.config.contextWindowCompression,
+    { slidingWindow: {} },
+  );
   assert.equal(
     body.liveConnectConstraints.config.speechConfig.languageCode,
     'fa-IR',
@@ -76,7 +80,12 @@ test('Gemini Live token provisioning locks the 3.8 Live model and issues a singl
     body.liveConnectConstraints.config.toolConfig.functionCallingConfig.allowedFunctionNames,
     ['search_tenant_knowledge'],
   );
-  assert.deepEqual(body.lockAdditionalFields, ['systemInstruction', 'tools', 'toolConfig']);
+  assert.deepEqual(body.lockAdditionalFields, [
+    'systemInstruction',
+    'tools',
+    'toolConfig',
+    'contextWindowCompression',
+  ]);
 
   assert.equal(token.name, 'auth_tokens/radmux-test-token');
   assert.equal(token.model, 'gemini-3.8-live');
