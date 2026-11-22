@@ -201,6 +201,8 @@ export function computeVoiceTurnRequestHash(input: {
   readonly audioMimeType?: string | null;
   readonly interrupted?: boolean;
   readonly endSession?: boolean;
+  readonly liveResponseText?: string | null;
+  readonly liveKnowledgeQuery?: string | null;
 }): string {
   const trimmedAudio = (input.audioBase64 ?? '').trim();
   const canonical = {
@@ -208,6 +210,10 @@ export function computeVoiceTurnRequestHash(input: {
     audioSha256: trimmedAudio ? computeSha256Hex(trimmedAudio) : null,
     endSession: Boolean(input.endSession),
     interrupted: Boolean(input.interrupted),
+    liveKnowledgeQuery: (input.liveKnowledgeQuery ?? '').trim(),
+    liveResponseSha256: input.liveResponseText?.trim()
+      ? computeSha256Hex(input.liveResponseText.trim())
+      : null,
     op: 'processVoiceTurn',
     sessionId: input.sessionId.trim(),
     spokenText: (input.spokenText ?? '').trim(),
@@ -925,6 +931,9 @@ export interface V1DomainRepository {
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
       readonly idempotencyKey?: string;
+      readonly liveResponseText?: string;
+      readonly liveKnowledgeQuery?: string;
+    
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -1079,6 +1088,12 @@ export interface V1DomainRepository {
       readonly reopenIfResolved?: boolean;
     },
   ): Promise<V1TicketRecord>;
+  searchCustomerPortalVoiceKnowledge(
+    portalCaller: V1CustomerPortalCallerContext,
+    sessionId: string,
+    query: string,
+    topK?: number,
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]>;
   listCustomerPortalVoiceSessions(
     portalCaller: V1CustomerPortalCallerContext,
   ): Promise<V1VoiceSessionRecord[]>;
@@ -1100,6 +1115,9 @@ export interface V1DomainRepository {
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
       readonly idempotencyKey?: string;
+      readonly liveResponseText?: string;
+      readonly liveKnowledgeQuery?: string;
+    
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -3859,6 +3877,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
       readonly idempotencyKey?: string;
+      readonly liveResponseText?: string;
+      readonly liveKnowledgeQuery?: string;
+    
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -5123,6 +5144,43 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return sanitizeTicketForCustomerPortal(updated);
   }
 
+  public async searchCustomerPortalVoiceKnowledge(
+    portalCaller: V1CustomerPortalCallerContext,
+    sessionId: string,
+    query: string,
+    topK = 5,
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+    const cleanQuery = query.trim().slice(0, 500);
+    if (!cleanQuery) {
+      throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
+    }
+    const session = this.voiceSessions.get(sessionId);
+    if (!session || session.tenantId !== portalCaller.tenantId) {
+      throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی یافت نشد.');
+    }
+    if (
+      session.customerId !== portalCaller.customerId ||
+      (session.portalAccountId && session.portalAccountId !== portalCaller.portalAccountId)
+    ) {
+      throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'دسترسی به نشست صوتی مشتری دیگر مجاز نیست.');
+    }
+
+    const gatewayCaller = this.buildPortalSystemCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+    );
+    const matches = await this.retrieveKnowledgeForTenant(
+      gatewayCaller,
+      cleanQuery,
+      Math.max(1, Math.min(5, Math.floor(topK))),
+    );
+    return matches.map((match) => ({
+      citation: match.citation,
+      content: match.chunk.content.slice(0, 1800),
+    }));
+  }
+
   public async listCustomerPortalVoiceSessions(
     portalCaller: V1CustomerPortalCallerContext,
   ): Promise<V1VoiceSessionRecord[]> {
@@ -5354,6 +5412,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
       readonly idempotencyKey?: string;
+      readonly liveResponseText?: string;
+      readonly liveKnowledgeQuery?: string;
+    
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -9751,6 +9812,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
       readonly idempotencyKey?: string;
+      readonly liveResponseText?: string;
+      readonly liveKnowledgeQuery?: string;
+    
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -11429,6 +11493,38 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return sanitizeTicketForCustomerPortal(updated);
   }
 
+  public async searchCustomerPortalVoiceKnowledge(
+    portalCaller: V1CustomerPortalCallerContext,
+    sessionId: string,
+    query: string,
+    topK = 5,
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+    const cleanQuery = query.trim().slice(0, 500);
+    if (!cleanQuery) {
+      throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
+    }
+    const sessions = await this.listCustomerPortalVoiceSessions(portalCaller);
+    if (!sessions.some((session) => session.id === sessionId)) {
+      throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی متعلق به این حساب یافت نشد.');
+    }
+
+    const gatewayCaller = this.createInternalPortalGatewayCaller(
+      portalCaller.tenantId,
+      portalCaller.fullName,
+      portalCaller.email,
+      portalCaller.firebaseUid,
+    );
+    const matches = await this.retrieveKnowledgeForTenant(
+      gatewayCaller,
+      cleanQuery,
+      Math.max(1, Math.min(5, Math.floor(topK))),
+    );
+    return matches.map((match) => ({
+      citation: match.citation,
+      content: match.chunk.content.slice(0, 1800),
+    }));
+  }
+
   public async listCustomerPortalVoiceSessions(
     portalCaller: V1CustomerPortalCallerContext,
   ): Promise<V1VoiceSessionRecord[]> {
@@ -11573,6 +11669,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly interrupted?: boolean;
       readonly endSession?: boolean;
       readonly idempotencyKey?: string;
+      readonly liveResponseText?: string;
+      readonly liveKnowledgeQuery?: string;
+    
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
