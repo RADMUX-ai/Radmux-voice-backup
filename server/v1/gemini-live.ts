@@ -120,6 +120,7 @@ export async function createGeminiLiveEphemeralToken(
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             sessionResumption: {},
+            contextWindowCompression: { slidingWindow: {} },
             tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
             toolConfig: {
               functionCallingConfig: {
@@ -138,7 +139,12 @@ export async function createGeminiLiveEphemeralToken(
             },
           },
         },
-        lockAdditionalFields: ['systemInstruction', 'tools', 'toolConfig'],
+        lockAdditionalFields: [
+          'systemInstruction',
+          'tools',
+          'toolConfig',
+          'contextWindowCompression',
+        ],
       }),
     });
 
