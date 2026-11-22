@@ -87,6 +87,27 @@ export interface OrchestrateAiTurnOutput {
 export const HONEST_PERSIAN_ABSTENTION_MESSAGE =
   'این مورد را الان در اطلاعات تأییدشده‌ای که در اختیار دارم پیدا نکردم و نمی‌خواهم پاسخ اشتباه بدهم. اجازه بدهید موضوع را برای بررسی به کارشناس مربوطه ارجاع بدهم؛ نتیجه بررسی از همین گفتگو به اطلاعتان می‌رسد.';
 
+export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-3.8-flash';
+
+/**
+ * New deployments use Gemini 3.8 Flash by default. An explicit server
+ * override wins; tenant model selections remain supported except the retired
+ * repository placeholder that previously defaulted to gemini-4-hydrogen.
+ */
+export function resolveGeminiTextModel(
+  configuredModel?: string | null,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const serverOverride = (env.GEMINI_TEXT_MODEL ?? '').trim();
+  if (serverOverride) return serverOverride;
+
+  const tenantModel = (configuredModel ?? '').trim();
+  if (!tenantModel || tenantModel === 'gemini-4-hydrogen') {
+    return DEFAULT_GEMINI_TEXT_MODEL;
+  }
+  return tenantModel;
+}
+
 export function resolveAiProviderTimeoutMs(
   env: Record<string, string | undefined> = process.env,
 ): number {
@@ -485,7 +506,7 @@ export async function executeAiOrchestrationTurn(
       conversationId: input.conversationId,
       queryText: input.queryText,
       normalizedQuery,
-      modelUsed: input.assistantConfig.textModel || 'gemini-4-hydrogen',
+      modelUsed: resolveGeminiTextModel(input.assistantConfig.textModel),
       providerMode: 'prompt_injection_shield',
       confidence: null,
       retrievalSimilarityScore: 0,
@@ -651,7 +672,7 @@ export async function executeAiOrchestrationTurn(
       conversationId: input.conversationId,
       queryText: input.queryText,
       normalizedQuery,
-      modelUsed: input.assistantConfig.textModel || 'gemini-4-hydrogen',
+      modelUsed: resolveGeminiTextModel(input.assistantConfig.textModel),
       providerMode: 'policy_guardrail',
       confidence: null,
       retrievalSimilarityScore: topSimilarity,
@@ -720,7 +741,7 @@ export async function executeAiOrchestrationTurn(
       conversationId: input.conversationId,
       queryText: input.queryText,
       normalizedQuery,
-      modelUsed: input.assistantConfig.textModel || 'gemini-4-hydrogen',
+      modelUsed: resolveGeminiTextModel(input.assistantConfig.textModel),
       providerMode: 'policy_guardrail',
       confidence: null,
       retrievalSimilarityScore: topSimilarity,
@@ -798,7 +819,7 @@ export async function executeAiOrchestrationTurn(
     }, timeoutMs);
 
     try {
-      const targetModel = input.assistantConfig.textModel || 'gemini-4-hydrogen';
+      const targetModel = resolveGeminiTextModel(input.assistantConfig.textModel);
       const promptContents = [
         sandboxedContext,
         historyBlock,
@@ -899,7 +920,7 @@ export async function executeAiOrchestrationTurn(
     normalizedQuery,
     modelUsed:
       providerMode === 'gemini_live_api'
-        ? input.assistantConfig.textModel || 'gemini-4-hydrogen'
+        ? resolveGeminiTextModel(input.assistantConfig.textModel)
         : 'deterministic-fallback',
     providerMode,
     confidence: modelConfidence,
