@@ -80,6 +80,7 @@ export class GeminiLiveBrowserSession {
   private socket: WebSocket | null = null;
   private setupComplete = false;
   private closed = false;
+  private speakerEnabled = true;
   private nextPlaybackTime = 0;
   private readonly playbackSources = new Set<AudioBufferSourceNode>();
   private inputTranscript = '';
@@ -186,6 +187,11 @@ export class GeminiLiveBrowserSession {
     );
   }
 
+  public setSpeakerEnabled(enabled: boolean): void {
+    this.speakerEnabled = enabled;
+    if (!enabled) this.stopPlayback();
+  }
+
   public stopPlayback(): void {
     for (const source of this.playbackSources) {
       try {
@@ -260,7 +266,7 @@ export class GeminiLiveBrowserSession {
   }
 
   private scheduleAudio(base64Pcm: string): void {
-    if (!base64Pcm || !this.options.callbacks.onAudioActivity) return;
+    if (!this.speakerEnabled || !base64Pcm || !this.options.callbacks.onAudioActivity) return;
     const context = this.options.audioContext;
     const samples = decodePcm16Base64(base64Pcm);
     if (samples.length === 0) return;
