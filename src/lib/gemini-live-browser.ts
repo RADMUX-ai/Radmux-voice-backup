@@ -145,9 +145,7 @@ export class GeminiLiveBrowserSession {
           JSON.stringify({
             setup: {
               model: `models/${this.options.model}`,
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-              },
+              responseModalities: ['AUDIO'],
               inputAudioTranscription: {},
               outputAudioTranscription: {},
               sessionResumption: {},
