@@ -1072,6 +1072,8 @@ test(
             throw new Error(`Bucket metadata verification returned HTTP ${bucketStillAccessible.status}`);
           }
 
+          const storageDirectory = uploadedStoragePath.slice(0, uploadedStoragePath.lastIndexOf('/') + 1);
+          const storageFilename = uploadedStoragePath.slice(uploadedStoragePath.lastIndexOf('/') + 1);
           const objectListRes = await fetch(
             `${cfg.supabaseUrl}/storage/v1/object/list/${encodeURIComponent(cfg.storageBucket)}`,
             {
@@ -1082,10 +1084,10 @@ test(
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify({
-                prefix: '',
+                prefix: storageDirectory,
                 limit: 1000,
                 offset: 0,
-                search: uploadedStoragePath.slice(uploadedStoragePath.lastIndexOf('/') + 1),
+                search: storageFilename,
               }),
             },
           );
@@ -1096,9 +1098,12 @@ test(
           if (!Array.isArray(listedObjects)) {
             throw new Error('Storage object listing verification returned a non-array response');
           }
+          // Storage list responses can report either the object basename (relative
+          // to the requested prefix) or the complete key, depending on API layer.
+          // The unique marker makes either exact representation unambiguous.
           const exactObjectStillExists = listedObjects.some(
             (entry: unknown) =>
-              isRecord(entry) && entry.name === uploadedStoragePath,
+              isRecord(entry) && (entry.name === storageFilename || entry.name === uploadedStoragePath),
           );
           if (exactObjectStillExists) {
             throw new Error(`Deleted Storage object "${uploadedStoragePath}" is still present in the bucket listing`);
