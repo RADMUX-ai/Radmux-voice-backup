@@ -150,3 +150,69 @@ test('Gemini Live browser session executes only the server-approved tenant knowl
   );
   client.close();
 });
+
+
+test('Gemini Live resumes a long-running session with the latest handle and a freshly issued ephemeral token', async () => {
+  FakeWebSocket.instances.length = 0;
+  let readyCount = 0;
+  let reconnectCount = 0;
+  let renewedTokenCount = 0;
+  const client = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/initial-token',
+    model: 'gemini-3.8-live',
+    endpoint:
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+    audioContext: {} as AudioContext,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    renewEphemeralToken: async () => {
+      renewedTokenCount += 1;
+      return 'auth_tokens/resumed-token';
+    },
+    callbacks: {
+      onReady: () => {
+        readyCount += 1;
+      },
+      onReconnect: () => {
+        reconnectCount += 1;
+      },
+      onFunctionCall: async () => ({ status: 'ok' }),
+    },
+  });
+
+  const initialConnect = client.connect();
+  const firstSocket = FakeWebSocket.instances[0]!;
+  firstSocket.open();
+  firstSocket.receive({ setupComplete: {} });
+  await initialConnect;
+
+  firstSocket.receive({
+    sessionResumptionUpdate: {
+      resumable: true,
+      newHandle: 'radmux-resumption-handle-1',
+    },
+  });
+  firstSocket.receive({ goAway: { timeLeft: '1ms' } });
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const resumedSocket = FakeWebSocket.instances[1]!;
+  assert.ok(resumedSocket);
+  const resumedUrl = new URL(resumedSocket.url);
+  assert.equal(resumedUrl.searchParams.get('access_token'), 'auth_tokens/resumed-token');
+
+  resumedSocket.open();
+  const resumedSetup = JSON.parse(resumedSocket.sent[0] ?? '{}');
+  assert.deepEqual(resumedSetup.setup.sessionResumption, {
+    handle: 'radmux-resumption-handle-1',
+  });
+  assert.deepEqual(resumedSetup.setup.contextWindowCompression, {
+    slidingWindow: {},
+  });
+  resumedSocket.receive({ setupComplete: {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(renewedTokenCount, 1);
+  assert.equal(reconnectCount, 1);
+  assert.equal(readyCount, 2);
+  assert.equal(client.ready, true);
+  client.close();
+});
