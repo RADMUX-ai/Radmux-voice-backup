@@ -10,6 +10,10 @@ export interface GeminiLiveTurnTranscript {
   readonly knowledgeQuery: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export interface GeminiLiveBrowserCallbacks {
   readonly onReady?: () => void;
   readonly onInputTranscript?: (text: string) => void;
@@ -483,7 +487,7 @@ export class GeminiLiveBrowserSession {
       const rawTimeLeft = message.goAway.timeLeft;
       let timeLeftMs = 1_000;
       if (typeof rawTimeLeft === 'string') {
-        const match = /^(\\d+(?:\\.\\d+)?)(ms|s)?$/.exec(rawTimeLeft.trim());
+        const match = /^(\d+(?:\.\d+)?)(ms|s)?$/.exec(rawTimeLeft.trim());
         if (match) {
           const amount = Number(match[1]);
           timeLeftMs = match[2] === 'ms' ? amount : amount * 1_000;
