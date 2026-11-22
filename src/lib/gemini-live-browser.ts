@@ -18,6 +18,7 @@ export interface GeminiLiveBrowserCallbacks {
   readonly onTurnComplete?: (turn: GeminiLiveTurnTranscript) => void;
   readonly onError?: (message: string) => void;
   readonly onClosed?: (code: number, reason: string) => void;
+  readonly onReconnect?: () => void;
   readonly onSessionResumption?: (handle: string) => void;
   readonly onFunctionCall: (
     name: string,
@@ -32,6 +33,7 @@ export interface GeminiLiveBrowserSessionOptions {
   readonly audioContext: AudioContext;
   readonly callbacks: GeminiLiveBrowserCallbacks;
   readonly outputSampleRateHz?: number;
+  readonly renewEphemeralToken?: () => Promise<string>;
   readonly WebSocketImpl?: typeof WebSocket;
 }
 
@@ -80,7 +82,13 @@ export class GeminiLiveBrowserSession {
   private socket: WebSocket | null = null;
   private setupComplete = false;
   private closed = false;
+  private disposed = false;
+  private resumptionPending = false;
+  private resumptionInProgress = false;
   private speakerEnabled = true;
+  private token: string;
+  private sessionResumptionHandle: string | null = null;
+  private goAwayTimer: ReturnType<typeof setTimeout> | null = null;
   private nextPlaybackTime = 0;
   private readonly playbackSources = new Set<AudioBufferSourceNode>();
   private inputTranscript = '';
@@ -92,6 +100,7 @@ export class GeminiLiveBrowserSession {
 
   constructor(options: GeminiLiveBrowserSessionOptions) {
     this.options = options;
+    this.token = options.token;
     this.outputRate = options.outputSampleRateHz ?? 24_000;
   }
 
@@ -100,7 +109,15 @@ export class GeminiLiveBrowserSession {
   }
 
   public async connect(timeoutMs = 12_000): Promise<void> {
-    if (!this.options.token.trim()) throw new Error('توکن موقت Gemini Live دریافت نشده است.');
+    if (this.disposed) throw new Error('نشست صوتی توسط مشتری پایان داده شده است.');
+    if (!this.token.trim()) throw new Error('توکن موقت Gemini Live دریافت نشده است.');
+    this.closed = false;
+    this.setupComplete = false;
+    const previousSocket = this.socket;
+    this.socket = null;
+    if (previousSocket && previousSocket.readyState < 2) {
+      previousSocket.close(1000, 'reconnecting Gemini Live session');
+    }
     if (!this.options.endpoint.startsWith('wss://')) {
       throw new Error('نشانی امن WebSocket برای Gemini Live معتبر نیست.');
     }
@@ -108,7 +125,7 @@ export class GeminiLiveBrowserSession {
     if (!WebSocketClass) throw new Error('این مرورگر از WebSocket پشتیبانی نمی‌کند.');
 
     const url = new URL(this.options.endpoint);
-    url.searchParams.set('access_token', this.options.token);
+    url.searchParams.set('access_token', this.token);
     const socket = new WebSocketClass(url.toString());
     this.socket = socket;
     socket.binaryType = 'arraybuffer';
@@ -148,24 +165,32 @@ export class GeminiLiveBrowserSession {
               responseModalities: ['AUDIO'],
               inputAudioTranscription: {},
               outputAudioTranscription: {},
-              sessionResumption: {},
+              sessionResumption: this.sessionResumptionHandle
+                ? { handle: this.sessionResumptionHandle }
+                : {},
+              contextWindowCompression: { slidingWindow: {} },
             },
           }),
         );
       };
 
       socket.onmessage = (event) => {
+        if (this.socket !== socket) return;
         void this.handleMessage(event.data);
       };
       socket.onerror = () => {
+        if (this.socket !== socket) return;
         const error = new Error('ارتباط WebSocket با Gemini Live برقرار نشد.');
         this.setupReject?.(error);
         this.options.callbacks.onError?.(error.message);
       };
       socket.onclose = (event) => {
+        if (this.socket !== socket) return;
         this.closed = true;
         this.setupReject?.(new Error(`اتصال Gemini Live بسته شد (کد ${event.code}).`));
-        this.options.callbacks.onClosed?.(event.code, event.reason);
+        if (!this.resumptionPending) {
+          this.options.callbacks.onClosed?.(event.code, event.reason);
+        }
       };
     });
   }
@@ -216,14 +241,43 @@ export class GeminiLiveBrowserSession {
   }
 
   public close(): void {
+    this.disposed = true;
     if (this.pendingTurnTimer) clearTimeout(this.pendingTurnTimer);
+    if (this.goAwayTimer) clearTimeout(this.goAwayTimer);
     this.pendingTurnTimer = null;
+    this.goAwayTimer = null;
     this.stopPlayback();
     this.closed = true;
     this.setupComplete = false;
+    this.resumptionPending = false;
     const socket = this.socket;
     this.socket = null;
     if (socket && socket.readyState < 2) socket.close(1000, 'customer ended voice session');
+  }
+
+  public async resume(): Promise<void> {
+    if (this.disposed) return;
+    if (this.resumptionInProgress) return;
+    if (!this.sessionResumptionHandle) {
+      throw new Error('Gemini Live has not provided a resumable session handle.');
+    }
+
+    this.resumptionInProgress = true;
+    this.resumptionPending = true;
+    this.options.callbacks.onReconnect?.();
+    try {
+      if (this.options.renewEphemeralToken) {
+        const renewedToken = await this.options.renewEphemeralToken();
+        if (!renewedToken.trim()) {
+          throw new Error('صدور توکن جدید برای ادامه‌ی تماس Gemini Live ناموفق بود.');
+        }
+        this.token = renewedToken;
+      }
+      await this.connect();
+      this.resumptionPending = false;
+    } finally {
+      this.resumptionInProgress = false;
+    }
   }
 
   private async handleFunctionCalls(message: Record<string, unknown>): Promise<void> {
@@ -337,6 +391,7 @@ export class GeminiLiveBrowserSession {
 
     if (message.setupComplete) {
       this.setupComplete = true;
+      this.resumptionPending = false;
       this.setupResolve?.();
       this.options.callbacks.onReady?.();
     }
@@ -414,13 +469,40 @@ export class GeminiLiveBrowserSession {
       const update = message.sessionResumptionUpdate as Record<string, unknown>;
       const handle =
         update.newHandle ??
-        update.resumableSession?.newHandle ??
+        (isRecord(update.resumableSession) ? update.resumableSession.newHandle : undefined) ??
         update.resumptionHandle;
-      if (typeof handle === 'string') this.options.callbacks.onSessionResumption?.(handle);
+      if (update.resumable === true && typeof handle === 'string') {
+        this.sessionResumptionHandle = handle;
+        this.options.callbacks.onSessionResumption?.(handle);
+      }
     }
 
-    if (message.goAway) {
-      this.options.callbacks.onError?.('سرویس Gemini Live به‌زودی اتصال را می‌بندد؛ تماس باید دوباره متصل شود.');
+    if (message.goAway && isRecord(message.goAway)) {
+      this.options.callbacks.onReconnect?.();
+      if (this.goAwayTimer) clearTimeout(this.goAwayTimer);
+      const rawTimeLeft = message.goAway.timeLeft;
+      let timeLeftMs = 1_000;
+      if (typeof rawTimeLeft === 'string') {
+        const match = /^(\\d+(?:\\.\\d+)?)(ms|s)?$/.exec(rawTimeLeft.trim());
+        if (match) {
+          const amount = Number(match[1]);
+          timeLeftMs = match[2] === 'ms' ? amount : amount * 1_000;
+        }
+      } else if (typeof rawTimeLeft === 'number' && Number.isFinite(rawTimeLeft)) {
+        timeLeftMs = Math.max(0, rawTimeLeft);
+      }
+      const reconnectDelay = Math.max(0, Math.min(60_000, timeLeftMs - 750));
+      this.resumptionPending = true;
+      this.goAwayTimer = setTimeout(() => {
+        this.goAwayTimer = null;
+        void this.resume().catch((error) => {
+          this.resumptionPending = false;
+          this.options.callbacks.onError?.(
+            error instanceof Error ? error.message : 'ادامه‌ی امن نشست Gemini Live ناموفق بود.',
+          );
+          this.options.callbacks.onClosed?.(1006, 'Gemini Live session resumption failed');
+        });
+      }, reconnectDelay);
     }
   }
 }
