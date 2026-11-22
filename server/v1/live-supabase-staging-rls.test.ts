@@ -432,6 +432,21 @@ interface PostgrestResult {
   text: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * PostgREST's root OpenAPI document follows the active JWT role's database
+ * privileges unless the server is explicitly configured to ignore them.
+ * Inspecting it is read-only and avoids invoking privileged RPCs as a probe.
+ */
+function hasPostgrestRpcPostOperation(openApi: unknown, functionName: string): boolean {
+  if (!isRecord(openApi) || !isRecord(openApi.paths)) return false;
+  const pathItem = openApi.paths[`/rpc/${functionName}`];
+  return isRecord(pathItem) && isRecord(pathItem.post);
+}
+
 async function postgrestRequest(
   cfg: LiveStagingRlsConfig,
   pathWithQuery: string,
@@ -441,11 +456,12 @@ async function postgrestRequest(
     readonly useServiceRole?: boolean;
     readonly body?: unknown;
     readonly prefer?: string;
+    readonly accept?: string;
   } = {},
 ): Promise<PostgrestResult> {
   const headers: Record<string, string> = {
     apikey: options.useServiceRole ? cfg.serviceRoleKey : cfg.publishableKey,
-    Accept: 'application/json',
+    Accept: options.accept ?? 'application/json',
   };
   if (options.useServiceRole) {
     headers.Authorization = `Bearer ${cfg.serviceRoleKey}`;
@@ -485,6 +501,20 @@ function assertRlsOrPermissionDenial(result: PostgrestResult, context: string): 
     `${context}: failed due to missing schema/migration rather than authorization (${result.text})`,
   );
 }
+
+test('[Local Safety Guard] PostgREST RPC discovery matches exact OpenAPI routes without invoking functions', () => {
+  const openApi = {
+    paths: {
+      '/rpc/radmux_claim_privacy_deletion_job': { post: { responses: {} } },
+      '/rpc/radmux_finalize_voice_turn_atomic': { post: { responses: {} } },
+    },
+  };
+  assert.equal(hasPostgrestRpcPostOperation(openApi, 'radmux_claim_privacy_deletion_job'), true);
+  assert.equal(hasPostgrestRpcPostOperation(openApi, 'radmux_finalize_voice_turn_atomic'), true);
+  assert.equal(hasPostgrestRpcPostOperation(openApi, 'radmux_claim_privacy_deletion_job_extra'), false);
+  assert.equal(hasPostgrestRpcPostOperation({ paths: {} }, 'radmux_claim_privacy_deletion_job'), false);
+  assert.equal(hasPostgrestRpcPostOperation(null, 'radmux_claim_privacy_deletion_job'), false);
+});
 
 test(
   '[LIVE STAGING RLS] Positive & Negative Controls: Multi-Tenant RLS, Customer Ownership, Internal Notes, Private Storage & Privileged RPCs',
@@ -558,7 +588,7 @@ test(
           tenant_id: cfg.tenantAId,
           full_name: originalNameA,
           phone: '09120009988',
-          lifecycle_status: 'lead',
+          lead_stage: 'new_lead',
         },
       });
       assert.equal(insertA.status, 201, `Positive control Tenant A INSERT failed: ${insertA.status} ${insertA.text}`);
@@ -573,7 +603,7 @@ test(
           tenant_id: cfg.tenantBId,
           full_name: `RLS Probe B ${marker}`,
           phone: '09120008877',
-          lifecycle_status: 'lead',
+          lead_stage: 'new_lead',
         },
       });
       assert.equal(insertB.status, 201, `Positive control Tenant B INSERT failed: ${insertB.status} ${insertB.text}`);
@@ -687,7 +717,8 @@ test(
         body: {
           tenant_id: cfg.tenantAId,
           customer_id: cfg.customerAId,
-          channel: 'portal',
+          customer_name: `RADMUX Staging Customer A ${marker}`,
+          channel: 'customer_portal',
           status: 'open',
           subject: `Staging Ownership Probe ${marker}`,
         },
@@ -703,8 +734,9 @@ test(
         body: {
           tenant_id: cfg.tenantAId,
           conversation_id: createdConversationId,
-          sender_type: 'agent',
-          content: publicMessageSentinel,
+          sender_type: 'human_agent',
+          sender_name: 'RADMUX Staging Test Agent',
+          body: publicMessageSentinel,
           is_internal_note: false,
         },
       });
@@ -718,8 +750,9 @@ test(
         body: {
           tenant_id: cfg.tenantAId,
           conversation_id: createdConversationId,
-          sender_type: 'agent',
-          content: internalNoteSentinel,
+          sender_type: 'human_agent',
+          sender_name: 'RADMUX Staging Test Agent',
+          body: internalNoteSentinel,
           is_internal_note: true,
         },
       });
@@ -733,11 +766,12 @@ test(
         body: {
           tenant_id: cfg.tenantAId,
           customer_id: cfg.customerAId,
-          conversation_id: createdConversationId,
-          ticket_number: `TKT-RLS-${Date.now().toString().slice(-6)}`,
+          linked_conversation_id: createdConversationId,
+          ticket_code: `TKT-RLS-${marker}`,
           title: `Staging Ticket Probe ${marker}`,
+          customer_name: `RADMUX Staging Customer A ${marker}`,
           status: 'open',
-          priority: 'normal',
+          priority: 'medium',
         },
       });
       assert.equal(createTicket.status, 201, `Setup ticket failed: ${createTicket.status} ${createTicket.text}`);
@@ -751,9 +785,9 @@ test(
         body: {
           tenant_id: cfg.tenantAId,
           ticket_id: createdTicketId,
-          event_type: 'reply',
-          visibility: 'public',
-          body: publicTicketReplySentinel,
+          actor_name: 'RADMUX Staging Test Agent',
+          event_type: 'public_reply',
+          comment_body: publicTicketReplySentinel,
         },
       });
       assert.equal(createPublicEvent.status, 201, `Setup public ticket event failed: ${createPublicEvent.text}`);
@@ -766,9 +800,9 @@ test(
         body: {
           tenant_id: cfg.tenantAId,
           ticket_id: createdTicketId,
+          actor_name: 'RADMUX Staging Test Agent',
           event_type: 'internal_comment',
-          visibility: 'internal',
-          body: internalTicketNoteSentinel,
+          comment_body: internalTicketNoteSentinel,
         },
       });
       assert.equal(createInternalEvent.status, 201, `Setup internal ticket event failed: ${createInternalEvent.text}`);
@@ -793,7 +827,7 @@ test(
 
       const custAMessages = await postgrestRequest(
         cfg,
-        `/rest/v1/messages?conversation_id=eq.${encodeURIComponent(createdConversationId)}&select=id,content,is_internal_note`,
+        `/rest/v1/messages?conversation_id=eq.${encodeURIComponent(createdConversationId)}&select=id,body,is_internal_note`,
         { method: 'GET', jwt: cfg.customerAJwt },
       );
       assert.equal(custAMessages.status, 200);
@@ -825,7 +859,8 @@ test(
           tenant_id: cfg.tenantAId,
           conversation_id: createdConversationId,
           sender_type: 'customer',
-          content: `FORGED_CUSTOMER_B_MSG_${marker}`,
+          sender_name: 'RADMUX Staging Customer B',
+          body: `FORGED_CUSTOMER_B_MSG_${marker}`,
           is_internal_note: false,
         },
       });
@@ -837,9 +872,9 @@ test(
         body: {
           tenant_id: cfg.tenantAId,
           ticket_id: createdTicketId,
-          event_type: 'reply',
-          visibility: 'public',
-          body: `FORGED_CUSTOMER_B_REPLY_${marker}`,
+          actor_name: 'RADMUX Staging Customer B',
+          event_type: 'public_reply',
+          comment_body: `FORGED_CUSTOMER_B_REPLY_${marker}`,
         },
       });
       assertRlsOrPermissionDenial(custBPostTicketEvent, 'Customer B cross-ticket reply POST');
@@ -934,42 +969,63 @@ test(
       assert.notEqual(tenantBStorageRead.status, 200, 'Cross-tenant Storage read succeeded for Tenant B!');
 
       // ----------------------------------------------------------------------
-      // 2.6 PRIVILEGED RPC EXISTENCE + AUTHORIZATION CHECKS
+      // 2.6 PRIVILEGED RPC EXISTENCE + ROLE VISIBILITY CHECKS (READ-ONLY)
       // ----------------------------------------------------------------------
-      for (const rpcSpec of [
-        {
-          name: 'radmux_claim_privacy_deletion_job',
-          safePayload: { p_worker_id: `staging-probe-${marker}`, p_lease_seconds: 30 },
-        },
-        {
-          name: 'radmux_finalize_voice_turn_atomic',
-          safePayload: {},
-        },
+      // Never POST to privileged RPCs as an existence/ACL probe: claim-style RPCs
+      // can mutate real queue rows even when the caller intended only to test access.
+      // PostgREST's OpenAPI root is read-only and, in follow-privileges mode, lists
+      // only the routes visible to the active database role.
+      const serviceOpenApi = await postgrestRequest(cfg, '/rest/v1/', {
+        method: 'GET',
+        useServiceRole: true,
+        accept: 'application/openapi+json',
+      });
+      assert.equal(
+        serviceOpenApi.status,
+        200,
+        `Could not inspect the Staging PostgREST OpenAPI document with service_role (HTTP ${serviceOpenApi.status}): ${serviceOpenApi.text}`,
+      );
+
+      const anonOpenApi = await postgrestRequest(cfg, '/rest/v1/', {
+        method: 'GET',
+        accept: 'application/openapi+json',
+      });
+      assert.equal(
+        anonOpenApi.status,
+        200,
+        `Could not inspect the Staging PostgREST OpenAPI document as anon (HTTP ${anonOpenApi.status}): ${anonOpenApi.text}`,
+      );
+
+      const authenticatedOpenApi = await postgrestRequest(cfg, '/rest/v1/', {
+        method: 'GET',
+        jwt: cfg.tenantAJwt,
+        accept: 'application/openapi+json',
+      });
+      assert.equal(
+        authenticatedOpenApi.status,
+        200,
+        `Could not inspect the Staging PostgREST OpenAPI document as authenticated (HTTP ${authenticatedOpenApi.status}): ${authenticatedOpenApi.text}`,
+      );
+
+      for (const rpcName of [
+        'radmux_claim_privacy_deletion_job',
+        'radmux_finalize_voice_turn_atomic',
       ]) {
-        // First confirm RPC actually exists via service_role (404/PGRST202 means pending migration -> BLOCKED, NOT pass!)
-        const serviceCheck = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcSpec.name}`, {
-          method: 'POST',
-          useServiceRole: true,
-          body: rpcSpec.safePayload,
-        });
-        if (serviceCheck.status === 404 || serviceCheck.text.includes('PGRST202')) {
-          assert.fail(
-            `BLOCKED_PENDING_MIGRATION: Privileged RPC "${rpcSpec.name}" does not exist on target Staging DB (HTTP ${serviceCheck.status}).`,
-          );
-        }
-
-        const anonCheck = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcSpec.name}`, {
-          method: 'POST',
-          body: rpcSpec.safePayload,
-        });
-        assertRlsOrPermissionDenial(anonCheck, `Anon EXECUTE on ${rpcSpec.name}`);
-
-        const authCheck = await postgrestRequest(cfg, `/rest/v1/rpc/${rpcSpec.name}`, {
-          method: 'POST',
-          jwt: cfg.tenantAJwt,
-          body: rpcSpec.safePayload,
-        });
-        assertRlsOrPermissionDenial(authCheck, `Authenticated EXECUTE on ${rpcSpec.name}`);
+        assert.equal(
+          hasPostgrestRpcPostOperation(serviceOpenApi.json, rpcName),
+          true,
+          `BLOCKED_PENDING_MIGRATION: privileged RPC "${rpcName}" is not exposed to service_role on the target Staging DB.`,
+        );
+        assert.equal(
+          hasPostgrestRpcPostOperation(anonOpenApi.json, rpcName),
+          false,
+          `SECURITY_GATE_UNVERIFIABLE: privileged RPC "${rpcName}" appears in anon OpenAPI; verify PostgREST openapi-mode=follow-privileges and database EXECUTE ACL.`,
+        );
+        assert.equal(
+          hasPostgrestRpcPostOperation(authenticatedOpenApi.json, rpcName),
+          false,
+          `SECURITY_GATE_UNVERIFIABLE: privileged RPC "${rpcName}" appears in authenticated OpenAPI; verify PostgREST openapi-mode=follow-privileges and database EXECUTE ACL.`,
+        );
       }
     } catch (err) {
       primaryError = err;
@@ -1000,8 +1056,11 @@ test(
           if (!delRes.ok) {
             throw new Error(`DELETE returned HTTP ${delRes.status}`);
           }
-          const verifyGone = await fetch(
-            `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${uploadedStoragePath}`,
+          // Confirm service_role still has Storage metadata access, then verify the exact
+          // object key is absent from a successful bucket listing. Arbitrary 4xx/5xx
+          // responses must never be interpreted as proof that deletion succeeded.
+          const bucketStillAccessible = await fetch(
+            `${cfg.supabaseUrl}/storage/v1/bucket/${encodeURIComponent(cfg.storageBucket)}`,
             {
               headers: {
                 apikey: cfg.serviceRoleKey,
@@ -1009,8 +1068,40 @@ test(
               },
             },
           );
-          if (verifyGone.status === 200) {
-            throw new Error('Deleted Storage object still returned HTTP 200 after DELETE');
+          if (bucketStillAccessible.status !== 200) {
+            throw new Error(`Bucket metadata verification returned HTTP ${bucketStillAccessible.status}`);
+          }
+
+          const objectListRes = await fetch(
+            `${cfg.supabaseUrl}/storage/v1/object/list/${encodeURIComponent(cfg.storageBucket)}`,
+            {
+              method: 'POST',
+              headers: {
+                apikey: cfg.serviceRoleKey,
+                Authorization: `Bearer ${cfg.serviceRoleKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                prefix: '',
+                limit: 1000,
+                offset: 0,
+                search: uploadedStoragePath.slice(uploadedStoragePath.lastIndexOf('/') + 1),
+              }),
+            },
+          );
+          if (objectListRes.status !== 200) {
+            throw new Error(`Storage object listing verification returned HTTP ${objectListRes.status}`);
+          }
+          const listedObjects: unknown = await objectListRes.json();
+          if (!Array.isArray(listedObjects)) {
+            throw new Error('Storage object listing verification returned a non-array response');
+          }
+          const exactObjectStillExists = listedObjects.some(
+            (entry: unknown) =>
+              isRecord(entry) && entry.name === uploadedStoragePath,
+          );
+          if (exactObjectStillExists) {
+            throw new Error(`Deleted Storage object "${uploadedStoragePath}" is still present in the bucket listing`);
           }
         });
       }
