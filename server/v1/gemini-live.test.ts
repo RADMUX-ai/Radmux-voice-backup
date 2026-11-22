@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createGeminiLiveEphemeralToken,
+  GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL,
   GeminiLiveProvisioningError,
 } from './gemini-live';
 
@@ -63,7 +64,19 @@ test('Gemini Live token provisioning locks the 3.8 Live model and issues a singl
     body.liveConnectConstraints.config.systemInstruction.parts[0].text,
     'Answer in Persian and use approved knowledge only.',
   );
-  assert.deepEqual(body.lockAdditionalFields, ['systemInstruction']);
+  assert.deepEqual(
+    body.liveConnectConstraints.config.tools,
+    [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
+  );
+  assert.equal(
+    body.liveConnectConstraints.config.toolConfig.functionCallingConfig.mode,
+    'ANY',
+  );
+  assert.deepEqual(
+    body.liveConnectConstraints.config.toolConfig.functionCallingConfig.allowedFunctionNames,
+    ['search_tenant_knowledge'],
+  );
+  assert.deepEqual(body.lockAdditionalFields, ['systemInstruction', 'tools', 'toolConfig']);
 
   assert.equal(token.name, 'auth_tokens/radmux-test-token');
   assert.equal(token.model, 'gemini-3.8-live');
