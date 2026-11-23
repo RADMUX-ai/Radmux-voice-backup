@@ -1041,10 +1041,11 @@ test(
         }
       };
 
-      if (uploadedStoragePath) {
-        await cleanupStep(`storage:${uploadedStoragePath}`, async () => {
+      const storagePathForCleanup = uploadedStoragePath;
+      if (storagePathForCleanup) {
+        await cleanupStep(`storage:${storagePathForCleanup}`, async () => {
           const delRes = await fetch(
-            `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${uploadedStoragePath}`,
+            `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${storagePathForCleanup}`,
             {
               method: 'DELETE',
               headers: {
@@ -1072,8 +1073,8 @@ test(
             throw new Error(`Bucket metadata verification returned HTTP ${bucketStillAccessible.status}`);
           }
 
-          const storageDirectory = uploadedStoragePath.slice(0, uploadedStoragePath.lastIndexOf('/') + 1);
-          const storageFilename = uploadedStoragePath.slice(uploadedStoragePath.lastIndexOf('/') + 1);
+          const storageDirectory = storagePathForCleanup.slice(0, uploadedStoragePath.lastIndexOf('/') + 1);
+          const storageFilename = storagePathForCleanup.slice(uploadedStoragePath.lastIndexOf('/') + 1);
           const objectListRes = await fetch(
             `${cfg.supabaseUrl}/storage/v1/object/list/${encodeURIComponent(cfg.storageBucket)}`,
             {
