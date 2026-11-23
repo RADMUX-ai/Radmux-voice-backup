@@ -42,6 +42,21 @@ async function runTests():Promise<void> {
     assert.deepEqual(missing.missingKeys,['VITE_SUPABASE_URL','VITE_SUPABASE_PUBLISHABLE_KEY']);
   }
 
+  // The existing Vercel project stores the same safe public values as NEXT_PUBLIC_*.
+  assert.equal(resolvePublicSupabaseBrowserConfig({
+    NEXT_PUBLIC_SUPABASE_URL: URL,
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE,
+  }).configured, true);
+  assert.equal(resolvePublicSupabaseBrowserConfig({
+    NEXT_PUBLIC_SUPABASE_URL: URL,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: legacyJwt('anon'),
+  }).configured, true);
+  // A secret/service-role variable must never be used as a browser fallback.
+  assert.equal(resolvePublicSupabaseBrowserConfig({
+    NEXT_PUBLIC_SUPABASE_URL: URL,
+    NEXT_PUBLIC_SUPABASE_SECRET_KEY: 'sb_secret_never-use-in-browser',
+  }).configured, false);
+
   // Browser clients accept new publishable keys and legacy anon JWTs only.
   assert.equal(resolvePublicSupabaseBrowserConfig({VITE_SUPABASE_URL:URL,VITE_SUPABASE_PUBLISHABLE_KEY:PUBLISHABLE}).configured,true);
   assert.equal(resolvePublicSupabaseBrowserConfig({VITE_SUPABASE_URL:URL,VITE_SUPABASE_PUBLISHABLE_KEY:legacyJwt('anon')}).configured,true);
