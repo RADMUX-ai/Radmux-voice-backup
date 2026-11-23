@@ -1073,8 +1073,8 @@ test(
             throw new Error(`Bucket metadata verification returned HTTP ${bucketStillAccessible.status}`);
           }
 
-          const storageDirectory = storagePathForCleanup.slice(0, uploadedStoragePath.lastIndexOf('/') + 1);
-          const storageFilename = storagePathForCleanup.slice(uploadedStoragePath.lastIndexOf('/') + 1);
+          const storageDirectory = storagePathForCleanup.slice(0, storagePathForCleanup.lastIndexOf('/') + 1);
+          const storageFilename = storagePathForCleanup.slice(storagePathForCleanup.lastIndexOf('/') + 1);
           const objectListRes = await fetch(
             `${cfg.supabaseUrl}/storage/v1/object/list/${encodeURIComponent(cfg.storageBucket)}`,
             {
