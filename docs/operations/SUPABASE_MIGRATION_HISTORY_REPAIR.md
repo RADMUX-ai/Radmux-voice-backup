@@ -6,17 +6,18 @@ This runbook governs migration-history alignment between the local `main` branch
 
 Current migration inventory on `main`:
 
-- **Total local migration files:** `23`
+- **Total local migration files:** `24`
 - **Registered remote migrations on `elsnfkftiyxutdcsswee`:** `17`
   - **8 U0-1 / U0-2 foundation migrations** (`20261108222538`–`20261109082544`): already applied and timestamp-aligned between local and remote.
   - **9 applied V1 / Phase 1 / Phase 1.1 migrations** (`20261115000000`–`20261119020000`): SQL **has already been applied** to `elsnfkftiyxutdcsswee`, but Supabase MCP `apply_migration` recorded server-generated remote timestamps (`20261118225317`–`20261118225413`) instead of the local 14-digit filename prefixes.
-- **Expected pending Phase 2 / Phase 2.5 / Post-CI Hardening migrations (NOT yet applied to cloud):** `6`
+- **Expected pending Phase 2 / Phase 2.5 / Post-CI Hardening migrations (NOT yet applied to cloud):** `7`
   - `20261119030000_privacy_deletion_worker_rpcs.sql`
   - `20261119040000_atomic_subscription_quota_reservations.sql`
   - `20261119050000_webhook_event_outbox_dispatcher.sql`
   - `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
   - `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`
   - `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`
+  - `20261123000000_first_owner_operator_api.sql`
 
 The 9-to-9 mismatch for the already-applied V1 migrations is a migration-history bookkeeping discrepancy — **not** a reason to re-run their SQL. Supabase CLI compares only migration timestamps; `supabase migration repair` updates history records only and does not execute or reverse SQL.
 
@@ -45,7 +46,7 @@ Each row below maps a **local `main`-branch migration file whose full SQL was al
 
 ## Expected pending migrations (DO NOT mark applied during history repair)
 
-These **6** Phase 2 / Phase 2.5 / Post-CI Hardening migrations exist locally on `main` (`23` total local files vs `17` applied cloud migrations) and have **NOT** been executed against `elsnfkftiyxutdcsswee`:
+These **7** Phase 2 / Phase 2.5 / Post-CI Hardening migrations exist locally on `main` (`24` total local files vs `17` applied cloud migrations) and have **NOT** been executed against `elsnfkftiyxutdcsswee`:
 
 | Local version | Migration filename | Scope | Cloud SQL status |
 |---|---|---|---|
@@ -55,8 +56,9 @@ These **6** Phase 2 / Phase 2.5 / Post-CI Hardening migrations exist locally on 
 | `20261119060000` | `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql` | Zero raw `firebase_uid` retention on completed deletion jobs, strict ownership-only `voice_sessions` redaction, `memberships.app_user_id` fix, complete 14-table redaction, and atomic `radmux_start_voice_session_idempotent` RPC | **Pending** |
 | `20261119070000` | `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` | Atomic portal voice conversation+session binding RPC (`radmux_start_portal_voice_session_idempotent`), `private.voice_turn_idempotency` table + begin/complete/abort RPCs, and privacy-deletion purge of cached voice-turn payloads | **Pending** |
 | `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | Durable voice-turn checkpoints, non-sliding absolute lease deadline, stale-worker fencing, `operation_key` uniqueness, `radmux_renew_voice_turn_lease`, `radmux_checkpoint_voice_turn`, atomic `radmux_finalize_voice_turn_atomic`, customer/portal deletion lock-order and shared eligibility wrappers on both generic and Customer Portal voice-start RPCs, plus `ai_runs`/checkpoint privacy erasure | **Pending** |
+| `20261123000000` | `20261123000000_first_owner_operator_api.sql` | Service-role-only atomic first tenant-owner RPC; verifies pre-bootstrapped active Firebase UID/email mapping, canonical tenant_owner role, serializes on tenant row, prevents second owner/elevation/reactivation and records the owner audit event in the same transaction | **Pending** |
 
-**Critical rule:** Never pass `20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, or `20261120000000` to `supabase migration repair --status applied`. Marking them applied without executing their SQL would skip creating the Phase 2 / 2.5 / Post-CI Hardening private tables, triggers, constraints, and RPCs.
+**Critical rule:** Never pass any of `20261119030000` through `20261123000000` to `supabase migration repair --status applied`. These seven files are genuinely pending and must be executed, not merely marked applied. Marking them applied without executing their SQL would skip creating the Phase 2 / 2.5 / Post-CI Hardening private tables, triggers, constraints, and RPCs.
 
 ## Local CI evidence versus cloud status
 
@@ -67,12 +69,12 @@ The code and schema in Migration #23 have been verified through a clean local Po
 - CI applied all 23 local migrations from a clean PostgreSQL 17 database, executed SQL regression suites `0002`–`0017` (including absolute lease deadline, generic and Portal voice-start privacy guards, and least-privilege checks), and completed `supabase db lint --fail-on error` with `No schema errors found`.
 - The same run passed TypeScript, Production Build, frozen dependencies, package/lock hash guard, ADR-0002 zero-Firestore and browser/server boundary scans, and all configured application suites.
 
-This is **local clean-replay/CI evidence only**. It does not change the remote inventory above: the six migrations `20261119030000`–`20261120000000` remain pending on the cloud project until an authenticated operator runs the separately approved history-reconciliation and migration procedure below. Do not mark any of those six migrations as applied during history repair.
+This is **local clean-replay/CI evidence only**. It does not change the remote inventory above: the seven migrations `20261119030000`–`20261123000000` remain pending on the cloud project until an authenticated operator runs the separately approved history-reconciliation and migration procedure below. Do not mark any of those seven migrations as applied during history repair.
 
 ## Required procedure (authenticated operator shell with Supabase CLI v3)
 
 1. Work on `main` only. Fetch latest `main` before doing anything.
-2. Confirm `supabase/migrations/` contains all `23` expected `.sql` files (8 foundation + 9 applied V1 + 6 pending Phase 2 / 2.5 / Post-CI Hardening). Do not modify any of the 17 applied migration files.
+2. Confirm `supabase/migrations/` contains all `24` expected `.sql` files (8 foundation + 9 applied V1 + 7 pending Phase 2 / 2.5 / Post-CI Hardening). Do not modify any of the 17 applied migration files.
 3. Verify Supabase CLI v3 and link strictly to project `elsnfkftiyxutdcsswee`:
    ```bash
    supabase --version
@@ -82,7 +84,7 @@ This is **local clean-replay/CI evidence only**. It does not change the remote i
 4. Inspect the pre-repair `supabase migration list --remote` output:
    - Confirm the 8 U0-1/U0-2 versions (`20261108222538`–`20261109082544`) match 1-to-1.
    - Confirm all 9 MCP-generated remote versions (`20261118225317`–`20261118225413`) are present on remote and that the live schema contains the objects from the corresponding 9 local files.
-   - Confirm `20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, and `20261120000000` are present locally only.
+   - Confirm `20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, `20261120000000`, and `20261123000000` are present locally only.
    - If any row does not match this inventory, **STOP** and report the discrepancy. Do not guess.
 5. Only after confirming the exact 9-to-9 mapping, mark **only** the 9 already-applied local V1 versions as applied:
    ```bash
@@ -108,15 +110,16 @@ This is **local clean-replay/CI evidence only**. It does not change the remote i
    ```
    **Exact expected post-repair result:**
    - `supabase migration list --remote` shows all `17` previously applied migrations (`20261108222538`–`20261119020000`) aligned 1-to-1 between local and remote, with **zero** orphan MCP timestamps (`20261118225317`–`20261118225413`).
-   - `supabase db push --dry-run --remote` proposes **EXACTLY AND ONLY** the `6` expected pending Phase 2 / 2.5 / Post-CI Hardening migrations:
+   - `supabase db push --dry-run --remote` proposes **EXACTLY AND ONLY** the `7` expected pending Phase 2 / 2.5 / Post-CI Hardening migrations:
      1. `20261119030000_privacy_deletion_worker_rpcs.sql`
      2. `20261119040000_atomic_subscription_quota_reservations.sql`
      3. `20261119050000_webhook_event_outbox_dispatcher.sql`
      4. `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
      5. `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`
      6. `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`
+     7. `20261123000000_first_owner_operator_api.sql`
    - If the dry run proposes any of the 17 historical migrations or omits any of the 6 pending migrations, **STOP immediately** and do **NOT** run `supabase db push`.
-8. Only in a **separately approved production release window** (after CI passes full clean PG17 replay + SQL suites `0002` through `0017` and the dry-run above matches strictly), apply the 6 pending migrations and re-run `supabase migration list --remote` to verify `23/23` alignment.
+8. Only in a **separately approved production release window** (after CI passes full clean PG17 replay + SQL suites `0002` through `0017` and the dry-run above matches strictly), apply the 7 pending migrations and re-run `supabase migration list --remote` to verify `24/24` alignment.
 9. Record the CLI version, before/after `migration list --remote`, `db push --dry-run --remote` output, exact commit SHA, and UTC timestamp in `docs/BUILD_LOG.md`.
 
 ## Hard prohibitions
@@ -124,7 +127,7 @@ This is **local clean-replay/CI evidence only**. It does not change the remote i
 - Do **not** run `supabase db push` without `--dry-run` during history repair or without explicit owner approval for production release.
 - Do **not** run `supabase db reset`, `migration up`, `migration down`, or any replay of the 17 already-applied SQL files against the live cloud database.
 - Do **not** edit `supabase_migrations.schema_migrations` directly via raw SQL or PostgREST.
-- Do **not** mark the 6 pending migrations (`20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, `20261120000000`) as `applied` during history repair.
+- Do **not** mark the 6 pending migrations (`20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`) as `applied` during history repair.
 - Do **not** rename or alter the 17 historical migration files, `package.json`, or `bun.lock`.
 - Do **not** connect to any Supabase project other than `elsnfkftiyxutdcsswee`.
 - Do **not** claim history repair or cloud migration push succeeded unless the captured post-repair `migration list --remote` and `db push --dry-run --remote` outputs are verified and logged.
