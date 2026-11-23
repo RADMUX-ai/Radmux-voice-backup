@@ -1,4 +1,4 @@
-# First Tenant Owner Provisioning — Controlled One-Time Runbook
+# First Tenant Owner Provisioning — Protected API & Controlled Fallback Runbook
 
 **Scope:** Initial owner assignment for the pre-seeded `arasb-diesel` tenant only.  
 **Execution point:** After Firebase Auth is configured, the user has signed in, the first-login bridge-claim flow has returned `409 AUTH_CLAIMS_REFRESH_REQUIRED`, the client has force-refreshed its Firebase ID token, and `POST /api/v1/identity/bootstrap` has created the matching active `app_users` row.  
@@ -12,7 +12,51 @@
 4. Confirm the `arasb-diesel` tenant is active and has the canonical `tenant_owner` system role.
 5. Use the Supabase SQL Editor / privileged database session. Do not run this from the browser or with a client-provided role field.
 
-## 2. One-time SQL
+## 2. Preferred production path — protected operator API (Migration #24)
+
+The normal first-owner path is now the server-only endpoint:
+
+`POST /api/v1/internal/identity/provision-first-owner`
+
+It is intentionally **not** a browser action and is never callable through Dev Quick Access. The endpoint requires all of the following:
+
+1. Migration `20261123000000_first_owner_operator_api.sql` has been applied and the RPC `public.radmux_provision_initial_tenant_owner` is present.
+2. The owner has signed in to the existing Firebase project `gen-lang-client-0822250250`.
+3. The Firebase ID token is verified server-side, has the authenticated role claim and contains `email_verified=true`.
+4. The matching active `app_users` row already exists for that exact Firebase UID and verified email (complete `POST /api/v1/identity/bootstrap` first).
+5. The server environment has `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` set to a random value of at least 32 characters. Never place it in browser code, `VITE_*`, repository files, chat messages, or logs.
+
+Example operator request (run from a trusted operator workstation; substitute the freshly obtained Firebase ID token and keep both secrets in a local secret manager/environment, not in shell history):
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -X POST "$RADMUX_API_BASE_URL/api/v1/internal/identity/provision-first-owner" \
+  -H "Authorization: Bearer $FIREBASE_OWNER_ID_TOKEN" \
+  -H "x-radmux-first-owner-secret: $RADMUX_FIRST_OWNER_PROVISIONING_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tenantSlug": "arasb-diesel",
+    "operatorId": "radmux-platform-owner",
+    "reason": "Initial owner activation approved by the project owner"
+  }'
+```
+
+Expected first execution: HTTP `201`, `ok=true`, `created=true`, `auditRecorded=true`.
+An exact retry for the same existing owner: HTTP `200`, `created=false`; it must not create another membership or duplicate audit row.
+A different user attempting to become a second owner: HTTP `409 TENANT_ALREADY_HAS_ACTIVE_OWNER`.
+Unverified email: HTTP `403 VERIFIED_OWNER_EMAIL_REQUIRED`.
+Missing/wrong operator secret: HTTP `401 FIRST_OWNER_OPERATOR_UNAUTHORIZED`.
+Missing server secret: HTTP `503 FIRST_OWNER_OPERATOR_SECRET_UNCONFIGURED`.
+
+The database RPC locks the active tenant row, matches the verified Firebase UID/email against the already-bootstrapped app user, requires the canonical `tenant_owner` system role, rejects non-owner/inactive memberships and any second active owner, and writes the membership and audit event in one PostgreSQL transaction. The RPC is executable by `service_role` only.
+
+After a successful response, verify `GET /api/v1/identity/me`, then sign out and sign in again to confirm that the membership is resolved from PostgreSQL. Do not send the operator secret to the browser or use the Dev Quick Access path for this operation.
+
+## 3. Emergency fallback — one-time SQL runbook
+
+Use the privileged SQL procedure below only if the protected API cannot be used and the project owner explicitly authorizes a database operator to perform the fallback. Do not run both paths for the same owner without first checking the existing membership and audit row.
+
+
 
 Replace both placeholder values with the exact verified Firebase UID and email. Do not use a UUID-shaped guess for the Firebase UID; it is opaque TEXT.
 
