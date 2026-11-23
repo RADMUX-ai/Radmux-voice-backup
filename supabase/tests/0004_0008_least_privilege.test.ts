@@ -439,26 +439,26 @@ test('24. First-owner provisioning migration is service-role-only, tenant-serial
   const file = '20261123000000_first_owner_operator_api.sql';
   const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
 
-  assert.match(sql, /CREATE OR REPLACE FUNCTION public\\.radmux_provision_initial_tenant_owner/i);
-  assert.match(sql, /request\\.jwt\\.claim\\.role/i);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_provision_initial_tenant_owner/i);
+  assert.match(sql, /request\.jwt\.claim\.role/i);
   assert.match(sql, /IS DISTINCT FROM 'service_role'/i);
-  assert.match(sql, /SELECT t\\.id[\\s\\S]*FROM public\\.tenants[\\s\\S]*FOR UPDATE/i);
-  assert.match(sql, /u\\.firebase_uid = p_firebase_uid/i);
-  assert.match(sql, /lower\\(btrim\\(COALESCE\\(u\\.email,[\\s\\S]*p_verified_email/i);
-  assert.match(sql, /r\\.name = 'tenant_owner'[\\s\\S]*r\\.is_system = true/i);
+  assert.match(sql, /SELECT t\.id[\s\S]*FROM public\.tenants[\s\S]*FOR UPDATE/i);
+  assert.match(sql, /u\.firebase_uid = p_firebase_uid/i);
+  assert.match(sql, /lower\(btrim\(COALESCE\(u\.email,[\s\S]*p_verified_email/i);
+  assert.match(sql, /r\.name = 'tenant_owner'[\s\S]*r\.is_system = true/i);
   assert.match(sql, /EXISTING_NON_OWNER_MEMBERSHIP/i);
   assert.match(sql, /TENANT_ALREADY_HAS_ACTIVE_OWNER/i);
   assert.match(sql, /EXISTING_MEMBERSHIP_REQUIRES_MANUAL_REVIEW/i);
-  assert.match(sql, /tenant\\.owner\\.initial_provision/i);
-  assert.match(sql, /INSERT INTO public\\.audit_logs/i);
+  assert.match(sql, /tenant\.owner\.initial_provision/i);
+  assert.match(sql, /INSERT INTO public\.audit_logs/i);
   assert.match(
     sql,
-    /REVOKE ALL ON FUNCTION public\\.radmux_provision_initial_tenant_owner[\\s\\S]*FROM PUBLIC, anon, authenticated/i,
+    /REVOKE ALL ON FUNCTION public\.radmux_provision_initial_tenant_owner[\s\S]*FROM PUBLIC, anon, authenticated/i,
   );
   assert.match(
     sql,
-    /GRANT EXECUTE ON FUNCTION public\\.radmux_provision_initial_tenant_owner[\\s\\S]*TO service_role/i,
+    /GRANT EXECUTE ON FUNCTION public\.radmux_provision_initial_tenant_owner[\s\S]*TO service_role/i,
   );
-  assert.doesNotMatch(sql, /CREATE TABLE(?: IF NOT EXISTS)? public\\./i);
+  assert.doesNotMatch(sql, /CREATE TABLE(?: IF NOT EXISTS)? public\./i);
 });
 
