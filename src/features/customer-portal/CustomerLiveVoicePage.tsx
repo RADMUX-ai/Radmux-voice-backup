@@ -840,7 +840,6 @@ export function CustomerLiveVoicePage(props: {
                 ) : null}
               </div>
             ) : null}
-     </form>
           </div>
         )}
       </div>
