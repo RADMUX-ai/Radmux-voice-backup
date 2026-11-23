@@ -483,16 +483,16 @@ test('25. Private operational tables enable RLS without policies or FORCE while 
 
   assert.match(executableSql, /pg_policy/i);
   assert.match(executableSql, /pg_get_userbyid/i);
-  assert.match(executableSql, /REVOKE\\s+ALL\\s+ON\\s+TABLE[\\s\\S]*FROM\\s+PUBLIC,\\s*anon,\\s*authenticated,\\s*service_role/i);
-  assert.doesNotMatch(executableSql, /FORCE\\s+ROW\\s+LEVEL\\s+SECURITY/i);
-  assert.doesNotMatch(executableSql, /CREATE\\s+POLICY/i);
+  assert.match(executableSql, /REVOKE\s+ALL\s+ON\s+TABLE[\s\S]*FROM\s+PUBLIC,\s*anon,\s*authenticated,\s*service_role/i);
+  assert.doesNotMatch(executableSql, /FORCE\s+ROW\s+LEVEL\s+SECURITY/i);
+  assert.doesNotMatch(executableSql, /CREATE\s+POLICY/i);
 
   const testSql = fs.readFileSync(
     path.resolve(process.cwd(), 'supabase/tests/0018_private_operational_tables_rls_hardening.sql'),
     'utf8',
   );
-  assert.match(testSql.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
-  assert.match(testSql.trim(), /ROLLBACK;\\s*$/i);
+  assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
   assert.match(testSql, /has_table_privilege\\('anon'/i);
   assert.match(testSql, /has_table_privilege\\('authenticated'/i);
   assert.match(testSql, /has_table_privilege\\('service_role'/i);
