@@ -101,7 +101,7 @@ export function evaluateEnvironmentDiagnostics(
         { name: 'GEMINI_API_KEY', present: hasGeminiKey, scope: 'server_only' },
       ],
       summaryFa: hasGeminiKey
-        ? 'کلید سرور GEMINI_API_KEY فعال است؛ پاسخ‌های متنی و برداری از طریق Gemini با گاردریل‌های سیاستی اجرا می‌شوند (تماس صوتی دوجانبه WebSocket در وضعیت PARTIAL).'
+        ? 'GEMINI_API_KEY در محیط سرور موجود است. متن از مدل gemini-3.8-flash و صدای زنده از مدل مستقل gemini-3.8-live استفاده می‌کند؛ وجود کلید به‌تنهایی موفقیت API، صدور ephemeral token، WebSocket، بازیابی دانش و ذخیره اتمیک مکالمه را تأیید نمی‌کند. وضعیت تماس صوتی فقط پس از آزمون واقعی end-to-end قابل تأیید است.'
         : 'کلید GEMINI_API_KEY تنظیم نشده است؛ موتور صرفاً پاسخ‌های گاردریل/Fallback قطعی بدون امتیاز اطمینان مصنوعی برمی‌گرداند.',
     },
   };
