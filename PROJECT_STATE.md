@@ -795,3 +795,41 @@ This section is the **authoritative current operational snapshot**, continuing f
 
 
 
+
+
+## 23. CURRENT MAIN / CI CLOSURE & PRIVATE OPERATIONAL RLS HARDENING — 2026-11-23
+
+### 23.1 Verified GitHub and CI Baseline
+- **Tested code SHA:** `d52a3994483c257d81aee993a5107e56da2a4d47`.
+- **GitHub Actions Run #392:** [SUCCESS](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/45178797468).
+- Main verification job: **41/41 steps passed**. Local UI acceptance/artifact job: **11/11 steps passed**.
+- Clean PostgreSQL 17 replay: all **25 local migrations** applied to isolated CI database.
+- SQL security suites: `0002`–`0018`; `supabase db lint --fail-on error`: no schema errors.
+- TypeScript, Production Build, dependency lock/hash guard, ADR-0002 zero-Firestore scan, browser/server boundary scan, API/domain regression, widget security, Gemini Live browser/session, privacy/multitenancy and configured E2E contract suites passed.
+- UI acceptance captured 9 desktop/mobile screens and uploaded a SHA-256 manifest. This is local browser evidence, not live Vercel deployment.
+
+### 23.2 Engineering Changes Delivered
+1. **Gemini Live reconnect idempotency:** removed duplicate `onReconnect` emission on GOAWAY; `resume()` owns the single reconnect notification. Commit `5926c774b8d3d6b2ce9baa0f4677ce242acc4006`.
+2. **CI browser runner compatibility:** pinned Playwright 1.51.1 UI acceptance to `ubuntu-24.04`. Commit `fb5730e6887e77679d4eb0e0515a7a3300ba27b9`.
+3. **Private operational table security:** added migration `20261123010000_private_operational_tables_rls_hardening.sql` and SQL regression `0018_private_operational_tables_rls_hardening.sql`. Enables RLS on four private operational tables with zero policies and no FORCE RLS; revokes direct DML grants from `PUBLIC`, `anon`, `authenticated`, and `service_role`. It checks existence, postgres ownership and absence of prior policies before changing anything.
+4. **CI coverage:** migration inventory is now 25 files; clean replay and SQL test 0018 are part of `.github/workflows/u0-2-remediation.yml`.
+
+### 23.3 Read-Only Cloud Snapshot — No Remote Mutation
+- Supabase project `elsnfkftiyxutdcsswee` / `radmux-platform`: `ACTIVE_HEALTHY`, PostgreSQL 17.11; environment role remains `ENVIRONMENT_UNVERIFIED`.
+- Remote history: 17 entries (8 aligned foundation + 9 MCP timestamp drift); 25 local files; 8 pending migrations #18–#25.
+- Public schema: 41 tables, all 41 with RLS and FORCE RLS.
+- Private schema: only `private.privacy_deletion_jobs` currently exists; quota, webhook and voice-turn tables/RPCs remain absent remotely until migrations #19/#20/#22 and dependent migrations are applied.
+- Storage: `knowledge-documents` and `portal-attachments`, both private. `vector` exists; `pg_cron` is absent.
+- Current row counts: 1 tenant; 0 app users; 0 memberships; 0 customers; 0 conversations; 0 tickets.
+- No migration-history repair, remote `db push`, Storage mutation, Firebase mutation, secret update, scheduler activation or Vercel deployment was performed.
+- Private-table RLS warning and Advisor inconsistency are documented in `docs/operations/CLOUD_READINESS_REPORT.md`.
+
+### 23.4 Vercel / Provider / Release Posture
+- Vercel project `radmux-voice-backup` remains on an older READY production deployment; current `main` is not confirmed deployed.
+- `vercel.json` intentionally retains `deploymentEnabled: false`; V1/internal rewrites in source are not active until a deliberate deployment.
+- Vercel environment inventory: 21 variables, Production-targeted only; no Preview-specific variables. Firebase Admin service-account values, `GEMINI_API_KEY`, first-owner operator secret, worker/cron secret, and webhook encryption key are absent.
+- Firebase Console configuration is delegated to Google AI Studio for Firebase project `gen-lang-client-0822250250`; no Firebase fix is claimed here.
+- Worker activation, live Gemini text/audio, live widget/portal round-trip, live Staging RLS workflow and Production deployment remain blocked.
+- **Release decision: local code/CI PASS; live Staging BLOCKED; Commercial Production NO-GO.**
+
+Historical Sections 1–22 above are retained as engineering checkpoints. Section 23 is the current authoritative snapshot for 2026-11-23.

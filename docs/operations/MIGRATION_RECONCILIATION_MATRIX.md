@@ -1,11 +1,11 @@
-# RADMUX AI — Migration Reconciliation Matrix (24 Local Migrations)
+# RADMUX AI — Migration Reconciliation Matrix (25 Local Migrations)
 
-**Date:** 2026-11-21  
+**Date:** 2026-11-23  
 **Target Supabase Project:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`)  
-**Total Local Sequential Migrations (`supabase/migrations/`):** `24`  
+**Total Local Sequential Migrations (`supabase/migrations/`):** `25`  
 **Previously Recorded Remote Cloud Migrations:** `17` (`8` timestamp-aligned foundation + `9` MCP-timestamped applied V1/Phase 1)  
-**Expected Pending Cloud Migrations:** `7` (`20261119030000`–`20261123000000`)  
-**Canonical Public Table Count Invariant:** `41` `public` tables (all `41` with RLS + FORCE RLS) + `4` `private` operational tables  
+**Expected Pending Cloud Migrations:** `8` (`20261119030000`–`20261123010000`)  
+**Canonical Table Invariant:** `41` `public` tables (all `41` with RLS + FORCE RLS) + expected `4` `private` operational tables after migrations #18–#25; currently only 1 exists remotely  
 **Remote Execution Status:** **PENDING / BLOCKED** (Requires authenticated operator shell with Supabase CLI v3; local container lacks `supabase` CLI and live cloud credentials)
 
 ---
@@ -38,15 +38,16 @@
 | 22 | `20261119070000` | `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Creates `private.voice_turn_idempotency`, adds `radmux_start_portal_voice_session_idempotent`, begin/complete/abort voice-turn RPCs, and purges turn payloads on privacy deletion |
 | 23 | `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Adds durable checkpoints, non-sliding `max_lease_deadline`, `operation_key` partial unique indexes on `messages`/`usage_records`/`human_handoffs`/`tickets`, `radmux_renew_voice_turn_lease`, `radmux_checkpoint_voice_turn`, `radmux_finalize_voice_turn_atomic`, and shared deletion-eligibility wrappers on voice-start RPCs |
 | 24 | `20261123000000` | `20261123000000_first_owner_operator_api.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Adds service-role-only `radmux_provision_initial_tenant_owner` RPC; locks the tenant row, validates the bootstrapped Firebase UID/email and canonical owner role, prevents second-owner/elevation/reactivation, and writes membership + audit event atomically |
+| 25 | `20261123010000` | `20261123010000_private_operational_tables_rls_hardening.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Enables RLS with zero policies on four postgres-owned private operational tables; revokes direct API-role DML; leaves FORCE RLS disabled for SECURITY DEFINER worker owner-bypass |
 
 ---
 
 ## 2. Dependency Order & Conflict Verification
 
-- **Sequential Integrity:** Every pending migration (`#18` -> `#24`) strictly builds on the prior file (`#18` extends `private.privacy_deletion_jobs` from `#17`; `#21` updates RPCs from `#18` and `#19`; `#22` extends `#21`; `#23` extends `#22` and updates privacy deletion lock ordering).
+- **Sequential Integrity:** Every pending migration (`#18` -> `#25`) strictly builds on the prior file (`#18` extends `private.privacy_deletion_jobs` from `#17`; `#21` updates RPCs from `#18` and `#19`; `#22` extends `#21`; `#23` extends `#22` and updates privacy deletion lock ordering).
 - **Zero Drift Across Applied Migrations:** Migrations `#1`–`#17` have **NOT** been modified.
-- **Zero Public Table Inflation:** Pending migrations `#18`–`#23` create `3` additional tables strictly in schema `private` (`quota_reservations`, `webhook_outbox_deliveries`, `voice_turn_idempotency`), preserving the canonical `41` `public` tables invariant.
-- **Historical CI Evidence:** Clean PostgreSQL 17 replay of the previous 23-file baseline + SQL regression suites `0002`–`0017` + `supabase db lint --fail-on error` passed on SHA `194af077ca7126c8c004346b15236bd7ab480556` (Run `44770107254`). This does not verify Migration #24 or the current `main`; a fresh 24-file CI run is required.
+- **Zero Public Table Inflation:** Migrations #19, #20 and #22 create the three additional private tables; migration #25 adds RLS/ACL hardening only and no table (`quota_reservations`, `webhook_outbox_deliveries`, `voice_turn_idempotency`), preserving the canonical `41` `public` tables invariant.
+- **Current CI Evidence:** [GitHub Actions Run #392](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/45178797468) passed on tested SHA `d52a3994483c257d81aee993a5107e56da2a4d47`: 41/41 main verification steps and 11/11 UI-artifact steps. It replayed all 25 local migrations on clean PostgreSQL 17, ran SQL suites `0002`–`0018`, passed `supabase db lint --fail-on error`, TypeScript, Production Build, security scans and configured application suites, and captured 9 desktop/mobile UI screenshots. Local CI evidence only.
 
 ---
 
@@ -59,7 +60,7 @@ Execute these read-only checks on `elsnfkftiyxutdcsswee` before running `supabas
 SELECT to_regclass('private.privacy_deletion_jobs') AS mig17_table,
        to_regprocedure('public.radmux_queue_customer_deletion(uuid,uuid,uuid,text)') AS mig17_rpc;
 
--- Confirm Migrations #18-#24 objects do NOT exist yet (proves 7 migrations are genuinely pending)
+-- Confirm Migrations #18-#24 feature objects do NOT exist yet; migration #25 is RLS-only and creates no new object
 SELECT to_regclass('private.quota_reservations') AS mig19_table,
        to_regclass('private.webhook_outbox_deliveries') AS mig20_table,
        to_regclass('private.voice_turn_idempotency') AS mig22_table,
@@ -81,5 +82,25 @@ Follow `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md` verbatim:
 2. Mark ONLY the 9 applied local versions (`20261115000000`..`20261119020000`) as `applied`.
 3. Mark ONLY the 9 MCP orphan timestamps (`20261118225317`..`20261118225413`) as `reverted`.
 4. Run `supabase migration list --remote` and `supabase db push --dry-run --remote`.
-5. Confirm dry-run proposes **EXACTLY AND ONLY** migrations `#18`–`#24` (`20261119030000` through `20261123000000`).
-6. Only with verified backup/PITR and explicit release approval, execute `supabase db push --remote` and verify `24/24` alignment.
+5. Confirm dry-run proposes **EXACTLY AND ONLY** migrations `#18`–`#25` (`20261119030000` through `20261123010000`).
+6. Only with verified backup/PITR and explicit release approval, execute `supabase db push --remote` and verify `25/25` alignment.
+
+
+## 5. Current Remote Private-Table RLS Preflight (Read-Only, 2026-11-23)
+
+Cloud currently contains only `private.privacy_deletion_jobs` from the four operational queue tables. It currently has RLS disabled, FORCE disabled, no direct DML grants to API roles, and no table policies. The other three tables are created by pending migrations #19, #20 and #22.
+
+After an approved migration push, verify:
+
+```sql
+SELECT c.relname, pg_get_userbyid(c.relowner) AS owner,
+       c.relrowsecurity AS rls_enabled, c.relforcerowsecurity AS force_rls,
+       (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) AS policy_count,
+       has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS anon_dml,
+       has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS authenticated_dml,
+       has_table_privilege('service_role', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS service_role_dml
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'private' AND c.relkind = 'r' ORDER BY c.relname;
+```
+
+Expected after migration #25: four rows, owner `postgres`, RLS enabled, FORCE disabled, zero policies, and no direct DML for API roles. Do not enable FORCE RLS; trusted postgres-owned SECURITY DEFINER workers depend on normal table-owner bypass.
