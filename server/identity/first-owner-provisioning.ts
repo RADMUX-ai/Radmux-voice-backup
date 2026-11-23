@@ -113,9 +113,11 @@ function validateProvisioningInput(input: ProvisionInitialTenantOwnerInput): {
 } {
   if (
     !input.authorization ||
-    input.authorization.mode !== 'privileged_operator_runbook' ||
+    !['privileged_operator_runbook', 'privileged_operator_api'].includes(input.authorization.mode) ||
     !input.authorization.operatorId?.trim() ||
+    input.authorization.operatorId.trim().length > 120 ||
     !input.authorization.reason?.trim() ||
+    input.authorization.reason.trim().length > 500 ||
     input.authorization.firebaseUidVerifiedOutOfBand !== true ||
     input.authorization.ownerEmailVerifiedOutOfBand !== true
   ) {
