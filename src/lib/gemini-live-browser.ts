@@ -334,7 +334,9 @@ export class GeminiLiveBrowserSession {
     const samples = decodePcm16Base64(base64Pcm);
     if (samples.length === 0) return;
     const buffer = context.createBuffer(1, samples.length, this.outputRate);
-    buffer.copyToChannel(samples, 0);
+    // AudioBuffer#getChannelData returns storage backed by a concrete ArrayBuffer.
+    // set() accepts the decoder's Float32Array<ArrayBufferLike> without a generic-buffer mismatch.
+    buffer.getChannelData(0).set(samples);
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);
