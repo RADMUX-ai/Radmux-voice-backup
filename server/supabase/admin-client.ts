@@ -769,7 +769,7 @@ export class SupabaseAdminRestRepository
       resource_id: `eq.${membershipId}`,
       limit: '1',
     });
-    const rows = await this.fetchRows<Array<{ id: string }> extends never ? never : { id: string }>(
+    const rows = await this.fetchRows<{ id: string }>(
       `${this.config.supabaseUrl}/rest/v1/audit_logs?${params.toString()}`,
       { method: 'GET', headers: this.buildHeaders() },
     );
