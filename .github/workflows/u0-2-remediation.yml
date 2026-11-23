@@ -61,6 +61,7 @@ jobs:
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0015_atomic_quota_reservation.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0016_webhook_event_outbox.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0017_phase2_5_closure_privacy_and_voice_idempotency.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0018_private_operational_tables_rls_hardening.sql
       - name: Lint the reconstructed local database
         run: supabase db lint --fail-on error
       - name: Stop local Supabase database
