@@ -1,16 +1,16 @@
-# RADMUX AI — Migration Reconciliation Matrix (23 Local Migrations)
+# RADMUX AI — Migration Reconciliation Matrix (24 Local Migrations)
 
 **Date:** 2026-11-21  
 **Target Supabase Project:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`)  
-**Total Local Sequential Migrations (`supabase/migrations/`):** `23`  
+**Total Local Sequential Migrations (`supabase/migrations/`):** `24`  
 **Previously Recorded Remote Cloud Migrations:** `17` (`8` timestamp-aligned foundation + `9` MCP-timestamped applied V1/Phase 1)  
-**Expected Pending Cloud Migrations:** `6` (`20261119030000`–`20261120000000`)  
+**Expected Pending Cloud Migrations:** `7` (`20261119030000`–`20261123000000`)  
 **Canonical Public Table Count Invariant:** `41` `public` tables (all `41` with RLS + FORCE RLS) + `4` `private` operational tables  
 **Remote Execution Status:** **PENDING / BLOCKED** (Requires authenticated operator shell with Supabase CLI v3; local container lacks `supabase` CLI and live cloud credentials)
 
 ---
 
-## 1. Complete 23-Migration Inventory & Reconciliation Matrix
+## 1. Complete 24-Migration Inventory & Reconciliation Matrix
 
 | # | Local Version | Migration Filename | Remote Version on `elsnfkftiyxutdcsswee` | Cloud SQL Status | Required History Action | Key Schema Objects / Security Invariants |
 |---:|---|---|---|---|---|---|
@@ -37,15 +37,16 @@
 | 21 | `20261119060000` | `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Scrubs raw `firebase_uid` on completed deletion jobs, fixes `memberships.app_user_id` join, restricts voice redaction to verified ownership, completes 14-table redaction, adds `radmux_start_voice_session_idempotent` |
 | 22 | `20261119070000` | `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Creates `private.voice_turn_idempotency`, adds `radmux_start_portal_voice_session_idempotent`, begin/complete/abort voice-turn RPCs, and purges turn payloads on privacy deletion |
 | 23 | `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Adds durable checkpoints, non-sliding `max_lease_deadline`, `operation_key` partial unique indexes on `messages`/`usage_records`/`human_handoffs`/`tickets`, `radmux_renew_voice_turn_lease`, `radmux_checkpoint_voice_turn`, `radmux_finalize_voice_turn_atomic`, and shared deletion-eligibility wrappers on voice-start RPCs |
+| 24 | `20261123000000` | `20261123000000_first_owner_operator_api.sql` | *(Not applied)* | **PENDING** | **DO NOT mark applied** -> Apply via `db push` after dry-run | Adds service-role-only `radmux_provision_initial_tenant_owner` RPC; locks the tenant row, validates the bootstrapped Firebase UID/email and canonical owner role, prevents second-owner/elevation/reactivation, and writes membership + audit event atomically |
 
 ---
 
 ## 2. Dependency Order & Conflict Verification
 
-- **Sequential Integrity:** Every pending migration (`#18` -> `#23`) strictly builds on the prior file (`#18` extends `private.privacy_deletion_jobs` from `#17`; `#21` updates RPCs from `#18` and `#19`; `#22` extends `#21`; `#23` extends `#22` and updates privacy deletion lock ordering).
+- **Sequential Integrity:** Every pending migration (`#18` -> `#24`) strictly builds on the prior file (`#18` extends `private.privacy_deletion_jobs` from `#17`; `#21` updates RPCs from `#18` and `#19`; `#22` extends `#21`; `#23` extends `#22` and updates privacy deletion lock ordering).
 - **Zero Drift Across Applied Migrations:** Migrations `#1`–`#17` have **NOT** been modified.
 - **Zero Public Table Inflation:** Pending migrations `#18`–`#23` create `3` additional tables strictly in schema `private` (`quota_reservations`, `webhook_outbox_deliveries`, `voice_turn_idempotency`), preserving the canonical `41` `public` tables invariant.
-- **CI Verification Baseline:** Clean PostgreSQL 17 replay of all 23 files + SQL regression suites `0002`–`0017` + `supabase db lint --fail-on error` (`No schema errors found`) passed on verified code SHA `194af077ca7126c8c004346b15236bd7ab480556` (GitHub Actions Run `44770107254`, 40/40 steps).
+- **Historical CI Evidence:** Clean PostgreSQL 17 replay of the previous 23-file baseline + SQL regression suites `0002`–`0017` + `supabase db lint --fail-on error` passed on SHA `194af077ca7126c8c004346b15236bd7ab480556` (Run `44770107254`). This does not verify Migration #24 or the current `main`; a fresh 24-file CI run is required.
 
 ---
 
@@ -58,17 +59,18 @@ Execute these read-only checks on `elsnfkftiyxutdcsswee` before running `supabas
 SELECT to_regclass('private.privacy_deletion_jobs') AS mig17_table,
        to_regprocedure('public.radmux_queue_customer_deletion(uuid,uuid,uuid,text)') AS mig17_rpc;
 
--- Confirm Migrations #18-#23 objects do NOT exist yet (proves 6 migrations are genuinely pending)
+-- Confirm Migrations #18-#24 objects do NOT exist yet (proves 7 migrations are genuinely pending)
 SELECT to_regclass('private.quota_reservations') AS mig19_table,
        to_regclass('private.webhook_outbox_deliveries') AS mig20_table,
        to_regclass('private.voice_turn_idempotency') AS mig22_table,
-       to_regprocedure('public.radmux_finalize_voice_turn_atomic(uuid,uuid,text,text,uuid,text,jsonb,jsonb,boolean,integer)') AS mig23_rpc;
+       to_regprocedure('public.radmux_finalize_voice_turn_atomic(uuid,uuid,text,text,uuid,text,jsonb,jsonb,boolean,integer)') AS mig23_rpc,
+       to_regprocedure('public.radmux_provision_initial_tenant_owner(uuid,uuid,uuid,text,text,text,text,timestamp with time zone)') AS mig24_rpc;
 ```
 
 **Expected Result Before Push:**
 - `mig17_table` = `private.privacy_deletion_jobs`, `mig17_rpc` non-null.
-- `mig19_table`, `mig20_table`, `mig22_table`, `mig23_rpc` = `NULL`.
-- If any of `#18`–`#23` is already non-null, **STOP** and inspect before running any repair or push command.
+- `mig19_table`, `mig20_table`, `mig22_table`, `mig23_rpc`, `mig24_rpc` = `NULL`.
+- If any of `#18`–`#24` is already non-null, **STOP** and inspect before running any repair or push command.
 
 ---
 
@@ -79,5 +81,5 @@ Follow `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md` verbatim:
 2. Mark ONLY the 9 applied local versions (`20261115000000`..`20261119020000`) as `applied`.
 3. Mark ONLY the 9 MCP orphan timestamps (`20261118225317`..`20261118225413`) as `reverted`.
 4. Run `supabase migration list --remote` and `supabase db push --dry-run --remote`.
-5. Confirm dry-run proposes **EXACTLY AND ONLY** migrations `#18`–`#23` (`20261119030000` through `20261120000000`).
-6. Only with verified backup/PITR and explicit release approval, execute `supabase db push --remote` and verify `23/23` alignment.
+5. Confirm dry-run proposes **EXACTLY AND ONLY** migrations `#18`–`#24` (`20261119030000` through `20261123000000`).
+6. Only with verified backup/PITR and explicit release approval, execute `supabase db push --remote` and verify `24/24` alignment.
