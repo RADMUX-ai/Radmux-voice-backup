@@ -22,9 +22,10 @@ import {
   SYSTEM_ROLE_PERMISSIONS,
   isCanonicalPermissionKey,
 } from '../types/foundation.ts';
-import type {
-  FirstOwnerProvisioningRepositoryPort,
-  TenantMembershipWithRole,
+import {
+  FirstOwnerProvisioningError,
+  type FirstOwnerProvisioningRepositoryPort,
+  type TenantMembershipWithRole,
 } from '../identity/first-owner-provisioning.ts';
 
 export class SupabaseConfigError extends Error {
@@ -736,7 +737,7 @@ export class SupabaseAdminRestRepository
       p_reason: input.reason,
       p_now: input.nowIso,
     };
-    const rows = await this.fetchRows<MembershipRecord>(
+    const response = await globalThis.fetch(
       `${this.config.supabaseUrl}/rest/v1/rpc/radmux_provision_initial_tenant_owner`,
       {
         method: 'POST',
@@ -744,6 +745,74 @@ export class SupabaseAdminRestRepository
         body: JSON.stringify(payload),
       },
     );
+    const responseText = await response.text();
+    let responseJson: unknown = null;
+    try {
+      responseJson = responseText ? JSON.parse(responseText) : null;
+    } catch {
+      responseJson = null;
+    }
+
+    if (!response.ok) {
+      const upstreamMessage =
+        typeof responseJson === 'object' && responseJson !== null && !Array.isArray(responseJson) &&
+        typeof (responseJson as Record<string, unknown>).message === 'string'
+          ? (responseJson as Record<string, unknown>).message as string
+          : '';
+
+      const knownFailures = [
+        {
+          marker: 'TENANT_NOT_FOUND_OR_INACTIVE',
+          code: 'TENANT_NOT_FOUND_OR_INACTIVE' as const,
+          message: 'Tenant برای ایجاد مالک اولیه وجود ندارد یا غیرفعال است.',
+        },
+        {
+          marker: 'OWNER_APP_USER_NOT_BOOTSTRAPPED_OR_IDENTITY_MISMATCH',
+          code: 'OWNER_APP_USER_NOT_BOOTSTRAPPED' as const,
+          message: 'حساب Firebase هنوز به یک app_user فعال با همان UID و ایمیل تأییدشده متصل نشده است.',
+        },
+        {
+          marker: 'CANONICAL_TENANT_OWNER_ROLE_NOT_FOUND',
+          code: 'OWNER_ROLE_MISSING' as const,
+          message: 'نقش سیستمی tenant_owner برای این Tenant پیدا نشد.',
+        },
+        {
+          marker: 'EXISTING_NON_OWNER_MEMBERSHIP',
+          code: 'EXISTING_NON_OWNER_MEMBERSHIP' as const,
+          message: 'این کاربر از قبل عضویت غیرمالک دارد؛ ارتقای خودکار ممنوع است.',
+        },
+        {
+          marker: 'EXISTING_INACTIVE_OWNER_MEMBERSHIP',
+          code: 'EXISTING_INACTIVE_OWNER_MEMBERSHIP' as const,
+          message: 'عضویت مالک موجود غیرفعال است؛ فعال‌سازی مجدد خودکار ممنوع است.',
+        },
+        {
+          marker: 'EXISTING_MEMBERSHIP_REQUIRES_MANUAL_REVIEW',
+          code: 'EXISTING_NON_OWNER_MEMBERSHIP' as const,
+          message: 'عضویت قبلی نیازمند بررسی دستی است و به مالک ارتقا داده نشد.',
+        },
+        {
+          marker: 'TENANT_ALREADY_HAS_ACTIVE_OWNER',
+          code: 'TENANT_ALREADY_HAS_ACTIVE_OWNER' as const,
+          message: 'این Tenant از قبل مالک فعال دارد.',
+        },
+        {
+          marker: 'TENANT_OWNER_STATE_INCONSISTENT',
+          code: 'TENANT_OWNER_STATE_INCONSISTENT' as const,
+          message: 'وضعیت مالک‌های Tenant ناسازگار است و به بررسی دستی نیاز دارد.',
+        },
+      ] as const;
+      const knownFailure = knownFailures.find((entry) => upstreamMessage.includes(entry.marker));
+      if (knownFailure) {
+        throw new FirstOwnerProvisioningError(knownFailure.code, knownFailure.message);
+      }
+      // Never forward raw PostgREST or PostgreSQL error text to the public API.
+      throw new Error(`SUPABASE_OWNER_PROVISIONING_RPC_FAILED: HTTP ${response.status}.`);
+    }
+
+    const rows: MembershipRecord[] = Array.isArray(responseJson)
+      ? responseJson as MembershipRecord[]
+      : [];
     const membership = rows[0];
     if (
       !membership ||
