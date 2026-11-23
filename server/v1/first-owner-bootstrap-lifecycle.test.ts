@@ -636,6 +636,10 @@ test('[Local Contract] Controlled first-owner provisioning is concurrency-safe a
     tenantId: ARASB_DIESEL_TENANT_ID,
     appUserId: agentUser.user.id,
     roleId: ARASB_SYSTEM_ROLE_IDS.support_agent,
+    firebaseUid: agentUser.user.firebase_uid,
+    normalizedEmail: 'agent@arasbdiesel.com',
+    operatorId: 'operator-test',
+    reason: 'seed a non-owner membership for the anti-elevation guard test',
     nowIso: '2026-11-21T10:00:00.000Z',
   });
 
