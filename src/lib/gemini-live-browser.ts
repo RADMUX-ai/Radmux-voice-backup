@@ -484,7 +484,8 @@ export class GeminiLiveBrowserSession {
     }
 
     if (message.goAway && isRecord(message.goAway)) {
-      this.options.callbacks.onReconnect?.();
+      // onReconnect is emitted once by resume() when the reconnect attempt begins.
+      // Emitting it here as well double-notifies the UI for a single GOAWAY cycle.
       if (this.goAwayTimer) clearTimeout(this.goAwayTimer);
       const rawTimeLeft = message.goAway.timeLeft;
       let timeLeftMs = 1_000;
