@@ -363,14 +363,28 @@ export class InMemoryFoundationRepository
     tenantId: string;
     appUserId: string;
     roleId: string;
+    firebaseUid: string;
+    normalizedEmail: string;
+    operatorId: string;
+    reason: string;
     nowIso: string;
   }): Promise<MembershipRecord> {
     const role = this.rolesById.get(input.roleId);
     if (!role || role.tenant_id !== input.tenantId) {
       throw new Error('COMPOSITE_FK_VIOLATION: membership role must belong to the same tenant.');
     }
-    if (!this.usersById.has(input.appUserId)) {
+    const user = this.usersById.get(input.appUserId);
+    if (!user) {
       throw new Error('MEMBERSHIP_USER_NOT_FOUND: app_user_id does not exist.');
+    }
+    if (
+      user.firebase_uid !== input.firebaseUid ||
+      (user.email ?? '').trim().toLowerCase() !== input.normalizedEmail.trim().toLowerCase()
+    ) {
+      throw new Error('OWNER_IDENTITY_MISMATCH: verified Firebase identity does not match the stored app user.');
+    }
+    if (!input.operatorId.trim() || !input.reason.trim()) {
+      throw new Error('OPERATOR_AUTHORIZATION_REQUIRED: operator identity and reason are required.');
     }
     const created: MembershipRecord = {
       id: globalThis.crypto.randomUUID(),
@@ -424,8 +438,11 @@ export class InMemoryFoundationRepository
 }
 
 /** Production server-only PostgREST adapter. */
-export class SupabaseAdminRestRepository implements FoundationRepositoryPort {
+export class SupabaseAdminRestRepository
+  implements FoundationRepositoryPort, FirstOwnerProvisioningRepositoryPort
+{
   private readonly config: SupabaseAdminConfig;
+  private readonly tenantProvisioningLocks = new Map<string, Promise<void>>();
 
   constructor(overrideEnv?: ServerEnvironmentMap) {
     this.config = resolveSupabaseAdminConfig(overrideEnv);
@@ -612,6 +629,172 @@ export class SupabaseAdminRestRepository implements FoundationRepositoryPort {
     );
     const { role_permissions: _ignored, ...role } = row;
     return { role, permissions };
+  }
+
+  public async findActiveTenantBySlug(slug: string): Promise<TenantRecord | null> {
+    const normalized = slug.trim().toLowerCase();
+    if (!normalized) return null;
+    const params = new URLSearchParams({
+      select: 'id,name,slug,status,plan_id,created_at,updated_at',
+      slug: `eq.${normalized}`,
+      status: 'eq.active',
+      limit: '1',
+    });
+    const rows = await this.fetchRows<TenantRecord>(
+      `${this.config.supabaseUrl}/rest/v1/tenants?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
+    return rows[0] ?? null;
+  }
+
+  public async findActiveAppUserByUidAndEmail(
+    firebaseUid: string,
+    normalizedEmail: string,
+  ): Promise<AppUserRecord | null> {
+    const uid = firebaseUid.trim();
+    const email = normalizedEmail.trim().toLowerCase();
+    if (!uid || uid.length > 128 || !email) return null;
+    const params = new URLSearchParams({
+      select: 'id,firebase_uid,email,display_name,avatar_path,status,created_at,updated_at,last_seen_at',
+      firebase_uid: `eq.${uid}`,
+      status: 'eq.active',
+      limit: '2',
+    });
+    const rows = await this.fetchRows<AppUserRecord>(
+      `${this.config.supabaseUrl}/rest/v1/app_users?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
+    if (rows.length !== 1) return null;
+    const user = rows[0];
+    if (
+      user.status !== 'active' ||
+      (user.email ?? '').trim().toLowerCase() !== email ||
+      user.firebase_uid !== uid
+    ) return null;
+    return user;
+  }
+
+  public async findCanonicalSystemRoleForTenant(
+    tenantId: string,
+    roleName: 'tenant_owner',
+  ): Promise<RoleRecord | null> {
+    const params = new URLSearchParams({
+      select: 'id,tenant_id,name,description,is_system,created_at',
+      tenant_id: `eq.${tenantId}`,
+      name: `eq.${roleName}`,
+      is_system: 'eq.true',
+      limit: '2',
+    });
+    const rows = await this.fetchRows<RoleRecord>(
+      `${this.config.supabaseUrl}/rest/v1/roles?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
+    if (rows.length !== 1) return null;
+    const role = rows[0];
+    return role.tenant_id === tenantId && role.name === roleName && role.is_system ? role : null;
+  }
+
+  public async listTenantMembershipsWithRoles(tenantId: string): Promise<TenantMembershipWithRole[]> {
+    const params = new URLSearchParams({
+      select: 'id,tenant_id,app_user_id,role_id,status,created_at,updated_at,roles!fk_memberships_tenant_role!inner(name)',
+      tenant_id: `eq.${tenantId}`,
+      order: 'created_at.asc,id.asc',
+    });
+    type JoinedMembership = MembershipRecord & {
+      roles: { name: string };
+    };
+    const rows = await this.fetchRows<JoinedMembership>(
+      `${this.config.supabaseUrl}/rest/v1/memberships?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
+    return rows.map((row) => {
+      if (!row.roles || row.tenant_id !== tenantId) {
+        throw new Error('SUPABASE_OWNER_MEMBERSHIP_SHAPE_INVALID: role join or tenant scope is missing.');
+      }
+      const { roles, ...membership } = row;
+      return { membership, roleName: roles.name };
+    });
+  }
+
+  public async insertInitialOwnerMembership(input: {
+    tenantId: string;
+    appUserId: string;
+    roleId: string;
+    firebaseUid: string;
+    normalizedEmail: string;
+    operatorId: string;
+    reason: string;
+    nowIso: string;
+  }): Promise<MembershipRecord> {
+    const payload = {
+      p_tenant_id: input.tenantId,
+      p_app_user_id: input.appUserId,
+      p_role_id: input.roleId,
+      p_firebase_uid: input.firebaseUid,
+      p_verified_email: input.normalizedEmail,
+      p_operator_id: input.operatorId,
+      p_reason: input.reason,
+      p_now: input.nowIso,
+    };
+    const rows = await this.fetchRows<MembershipRecord>(
+      `${this.config.supabaseUrl}/rest/v1/rpc/radmux_provision_initial_tenant_owner`,
+      {
+        method: 'POST',
+        headers: this.buildHeaders(),
+        body: JSON.stringify(payload),
+      },
+    );
+    const membership = rows[0];
+    if (
+      !membership ||
+      membership.tenant_id !== input.tenantId ||
+      membership.app_user_id !== input.appUserId ||
+      membership.role_id !== input.roleId ||
+      membership.status !== 'active'
+    ) {
+      throw new Error('SUPABASE_OWNER_PROVISIONING_RPC_INVALID_RESULT: membership was not confirmed.');
+    }
+    return membership;
+  }
+
+  public async hasInitialOwnerProvisionAuditLog(
+    tenantId: string,
+    membershipId: string,
+  ): Promise<boolean> {
+    const params = new URLSearchParams({
+      select: 'id',
+      tenant_id: `eq.${tenantId}`,
+      action: 'eq.tenant.owner.initial_provision',
+      resource_type: 'eq.memberships',
+      resource_id: `eq.${membershipId}`,
+      limit: '1',
+    });
+    const rows = await this.fetchRows<Array<{ id: string }> extends never ? never : { id: string }>(
+      `${this.config.supabaseUrl}/rest/v1/audit_logs?${params.toString()}`,
+      { method: 'GET', headers: this.buildHeaders() },
+    );
+    return rows.length === 1;
+  }
+
+  public async withTenantProvisioningLock<T>(
+    tenantSlug: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const key = tenantSlug.trim().toLowerCase();
+    const prior = this.tenantProvisioningLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    const chained = prior.then(() => current);
+    this.tenantProvisioningLocks.set(key, chained);
+    await prior;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.tenantProvisioningLocks.get(key) === chained) {
+        this.tenantProvisioningLocks.delete(key);
+      }
+    }
   }
 
   public async appendAuditLog(entry: AuditLogRecord): Promise<AuditLogRecord> {
