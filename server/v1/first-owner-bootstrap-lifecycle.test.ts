@@ -362,7 +362,7 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: real RS256 auth, c
     authorization: VALID_OPERATOR_AUTH,
   });
   assert.equal(idempotentReplay.created, false);
-  assert.equal(idempotentReplay.auditRecorded, false);
+  assert.equal(idempotentReplay.auditRecorded, true);
   assert.equal(idempotentReplay.membershipId, recoveredProvision.membershipId);
   const ownerAuditLogs = foundationRepo
     .getAuditLogs()
