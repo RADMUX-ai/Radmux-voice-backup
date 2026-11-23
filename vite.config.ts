@@ -126,6 +126,15 @@ function radmuxLocalApiHealthPlugin(): Plugin {
 export default defineConfig(() => {
   const allowedHosts = resolveViteAllowedHosts(process.env);
   return {
+    // Expose only the explicitly public Supabase URL and publishable/anon keys
+    // already configured on the connected Vercel project. Never expose any
+    // generic NEXT_PUBLIC_* variable or Supabase secret/service-role key.
+    envPrefix: [
+      'VITE_',
+      'NEXT_PUBLIC_SUPABASE_URL',
+      'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+    ],
     plugins: [react(), tailwindcss(), radmuxLocalApiHealthPlugin()],
     resolve: {
       alias: {
