@@ -474,6 +474,118 @@ test('[Local Contract RS256] First Owner Bootstrap Lifecycle: real RS256 auth, c
   assert.equal((foreignTenantApi.body as any).error?.code, 'TENANT_ACCESS_DENIED');
 });
 
+
+test('[Local API Contract] First-owner endpoint requires independent operator authorization and a verified Firebase identity', async () => {
+  const foundationRepo = new InMemoryFoundationRepository();
+  const ownerA = await foundationRepo.upsertAppUserOnBootstrap({
+    firebaseUid: 'firebase-owner-api-uid-a',
+    email: 'owner-api-a@arasbdiesel.com',
+    displayName: 'Owner API A',
+  });
+  const ownerB = await foundationRepo.upsertAppUserOnBootstrap({
+    firebaseUid: 'firebase-owner-api-uid-b',
+    email: 'owner-api-b@arasbdiesel.com',
+    displayName: 'Owner API B',
+  });
+
+  const operatorSecret = 'first-owner-operator-secret-for-tests-0001';
+  const env = {
+    ...PROD_LIKE_ENV,
+    RADMUX_FIRST_OWNER_PROVISIONING_SECRET: operatorSecret,
+  };
+  let selectedIdentity: 'a' | 'b' = 'a';
+  let emailVerified = true;
+  const verifyToken: typeof verifyFirebaseIdToken = async (_token, options) => {
+    assert.equal(options?.requireAuthenticatedRoleClaim, true);
+    const user = selectedIdentity === 'a' ? ownerA.user : ownerB.user;
+    return {
+      sub: user.firebase_uid,
+      iss: `https://securetoken.google.com/${PROJECT_ID}`,
+      aud: PROJECT_ID,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      iat: Math.floor(Date.now() / 1000),
+      email: user.email ?? undefined,
+      email_verified: emailVerified,
+      role: 'authenticated',
+    };
+  };
+
+  const request = (token: string, secret?: string) => ({
+    method: 'POST',
+    url: '/api/v1/internal/identity/provision-first-owner',
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(secret ? { 'x-radmux-first-owner-secret': secret } : {}),
+    },
+    body: {
+      tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+      operatorId: 'radmux-platform-operator',
+      reason: 'One-time initial owner activation for the existing business tenant',
+    },
+  });
+
+  const missingSecret = await evaluateV1ApiRequest(
+    request('firebase-token-a'),
+    { env, firstOwnerRepo: foundationRepo, verifyToken },
+  );
+  assert.equal(missingSecret.statusCode, 401);
+  assert.equal((missingSecret.body as any).code, 'FIRST_OWNER_OPERATOR_UNAUTHORIZED');
+
+  const wrongSecret = await evaluateV1ApiRequest(
+    request('firebase-token-a', 'wrong-secret'),
+    { env, firstOwnerRepo: foundationRepo, verifyToken },
+  );
+  assert.equal(wrongSecret.statusCode, 401);
+  assert.equal((wrongSecret.body as any).code, 'FIRST_OWNER_OPERATOR_UNAUTHORIZED');
+
+  emailVerified = false;
+  const unverifiedEmail = await evaluateV1ApiRequest(
+    request('firebase-token-a', operatorSecret),
+    { env, firstOwnerRepo: foundationRepo, verifyToken },
+  );
+  assert.equal(unverifiedEmail.statusCode, 403);
+  assert.equal((unverifiedEmail.body as any).code, 'VERIFIED_OWNER_EMAIL_REQUIRED');
+  emailVerified = true;
+
+  const provisioned = await evaluateV1ApiRequest(
+    request('firebase-token-a', operatorSecret),
+    { env, firstOwnerRepo: foundationRepo, verifyToken },
+  );
+  assert.equal(provisioned.statusCode, 201);
+  assert.equal((provisioned.body as any).ok, true);
+  assert.equal((provisioned.body as any).result.provisioningMethod, 'privileged_operator_api');
+
+  const ownerMemberships = await foundationRepo.listTenantMembershipsWithRoles(ARASB_DIESEL_TENANT_ID);
+  assert.equal(ownerMemberships.length, 1);
+  assert.equal(ownerMemberships[0].membership.app_user_id, ownerA.user.id);
+  assert.equal(ownerMemberships[0].roleName, 'tenant_owner');
+  assert.equal(ownerMemberships[0].membership.status, 'active');
+  assert.equal(
+    foundationRepo.getAuditLogs().filter((entry) => entry.action === 'tenant.owner.initial_provision').length,
+    1,
+  );
+
+  const replay = await evaluateV1ApiRequest(
+    request('firebase-token-a', operatorSecret),
+    { env, firstOwnerRepo: foundationRepo, verifyToken },
+  );
+  assert.equal(replay.statusCode, 200);
+  assert.equal((replay.body as any).result.created, false);
+  assert.equal(
+    foundationRepo.getAuditLogs().filter((entry) => entry.action === 'tenant.owner.initial_provision').length,
+    1,
+  );
+
+  selectedIdentity = 'b';
+  const secondOwner = await evaluateV1ApiRequest(
+    request('firebase-token-b', operatorSecret),
+    { env, firstOwnerRepo: foundationRepo, verifyToken },
+  );
+  assert.equal(secondOwner.statusCode, 409);
+  assert.equal((secondOwner.body as any).code, 'TENANT_ALREADY_HAS_ACTIVE_OWNER');
+  assert.equal((await foundationRepo.listTenantMembershipsWithRoles(ARASB_DIESEL_TENANT_ID)).length, 1);
+});
+
 test('[Local Contract] Controlled first-owner provisioning is concurrency-safe and blocks silent elevation or second owner', async () => {
   const foundationRepo = new InMemoryFoundationRepository();
 
