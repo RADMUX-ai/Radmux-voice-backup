@@ -18,6 +18,11 @@ import {
 } from '../auth/authorize-tenant';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin';
 import { verifyFirebaseIdToken } from '../auth/verify-token';
+import {
+  FirstOwnerProvisioningError,
+  provisionInitialTenantOwner,
+  type FirstOwnerProvisioningRepositoryPort,
+} from '../identity/first-owner-provisioning';
 import { FirebaseAuthConfigError } from '../auth/firebase-admin';
 import { evaluateEnvironmentDiagnostics } from '../config/env-diagnostics';
 import {
@@ -74,6 +79,7 @@ export interface V1ApiHttpResponse {
 export interface V1ApiRouterDeps {
   readonly repo?: V1DomainRepository;
   readonly foundationRepo?: FoundationRepositoryPort;
+  readonly firstOwnerRepo?: FirstOwnerProvisioningRepositoryPort;
   readonly verifyToken?: typeof verifyFirebaseIdToken;
   readonly env?: ServerEnvironmentMap;
   readonly privacyWorkerDeps?: {
@@ -85,6 +91,37 @@ export interface V1ApiRouterDeps {
     readonly outbox?: WebhookOutboxPort;
     readonly fetchImpl?: typeof fetch;
   };
+}
+
+function assertFirstOwnerProvisioningAuthorized(
+  req: V1ApiHttpRequest,
+  env: ServerEnvironmentMap,
+): void {
+  const configured = (env.RADMUX_FIRST_OWNER_PROVISIONING_SECRET ?? '').trim();
+  if (!configured || configured.length < 32) {
+    throw new V1AuthError(
+      503,
+      'FIRST_OWNER_OPERATOR_SECRET_UNCONFIGURED',
+      'کلید اختصاصی عملیات ایجاد مالک اولیه در محیط سرور تنظیم نشده است.',
+    );
+  }
+  const candidate = readHeader(req.headers, 'x-radmux-first-owner-secret')?.trim() ?? '';
+  if (!candidate) {
+    throw new V1AuthError(
+      401,
+      'FIRST_OWNER_OPERATOR_UNAUTHORIZED',
+      'مجوز اختصاصی عملیات ایجاد مالک اولیه ارسال نشده است.',
+    );
+  }
+  const expectedBytes = Buffer.from(configured, 'utf8');
+  const candidateBytes = Buffer.from(candidate, 'utf8');
+  if (expectedBytes.length !== candidateBytes.length || !timingSafeEqual(expectedBytes, candidateBytes)) {
+    throw new V1AuthError(
+      401,
+      'FIRST_OWNER_OPERATOR_UNAUTHORIZED',
+      'مجوز اختصاصی عملیات ایجاد مالک اولیه نامعتبر است.',
+    );
+  }
 }
 
 function assertInternalWorkerAuthorized(
@@ -722,6 +759,124 @@ export async function evaluateV1ApiRequest(
         headers: DEFAULT_JSON_HEADERS,
         body: { ok: true, diagnostics: report },
       };
+    }
+
+    // ------------------------------------------------------------------------
+    // 0.25 One-time initial Tenant Owner provisioning — private operator API.
+    // Requires BOTH a server-only operator secret and a verified Firebase ID token.
+    // This is intentionally not exposed to any browser UI or Dev Quick Access path.
+    // ------------------------------------------------------------------------
+    if (
+      pathname === '/api/v1/internal/identity/provision-first-owner' &&
+      method === 'POST'
+    ) {
+      assertFirstOwnerProvisioningAuthorized(req, env);
+
+      const authHeader = readHeader(req.headers, 'authorization') ?? '';
+      const firebaseToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+      if (!firebaseToken) {
+        throw new V1AuthError(
+          401,
+          'FIREBASE_ID_TOKEN_REQUIRED',
+          'برای ایجاد مالک اولیه، توکن معتبر Firebase در هدر Authorization لازم است.',
+        );
+      }
+
+      const verifyFn = deps.verifyToken ?? verifyFirebaseIdToken;
+      let verified;
+      try {
+        verified = await verifyFn(firebaseToken, {
+          env,
+          requireAuthenticatedRoleClaim: true,
+        });
+      } catch (error) {
+        if (error instanceof FirebaseAuthConfigError) {
+          throw new V1AuthError(503, error.code, error.message);
+        }
+        throw new V1AuthError(
+          401,
+          'INVALID_FIREBASE_ID_TOKEN',
+          'توکن Firebase مالک اولیه معتبر، تازه یا متعلق به پروژه‌ی متصل نیست.',
+        );
+      }
+
+      if (verified.email_verified !== true || !verified.email?.trim()) {
+        throw new V1AuthError(
+          403,
+          'VERIFIED_OWNER_EMAIL_REQUIRED',
+          'ایمیل حساب مالک باید توسط Firebase تأیید شده باشد.',
+        );
+      }
+
+      const body = parseJsonBody(req.body);
+      const tenantSlug = typeof body.tenantSlug === 'string' ? body.tenantSlug.trim() : '';
+      const operatorId = typeof body.operatorId === 'string' ? body.operatorId.trim() : '';
+      const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+      if (!tenantSlug || !operatorId || !reason) {
+        throw new V1AuthError(
+          400,
+          'FIRST_OWNER_OPERATOR_CONTEXT_REQUIRED',
+          'tenantSlug، operatorId و reason برای ثبت امن عملیات الزامی هستند.',
+        );
+      }
+
+      let ownerRepository: FirstOwnerProvisioningRepositoryPort;
+      try {
+        ownerRepository = deps.firstOwnerRepo ?? new SupabaseAdminRestRepository(env);
+      } catch (error) {
+        if (error instanceof SupabaseConfigError) {
+          throw new V1AuthError(503, 'V1_STORAGE_UNAVAILABLE', error.message);
+        }
+        throw error;
+      }
+
+      try {
+        const result = await provisionInitialTenantOwner(ownerRepository, {
+          tenantSlug,
+          verifiedFirebaseUid: verified.sub,
+          verifiedOwnerEmail: verified.email,
+          authorization: {
+            mode: 'privileged_operator_api',
+            operatorId,
+            reason,
+            firebaseUidVerifiedOutOfBand: true,
+            ownerEmailVerifiedOutOfBand: true,
+          },
+          requestId: readHeader(req.headers, 'x-request-id')?.trim() || randomUUID(),
+        });
+        return {
+          statusCode: result.created ? 201 : 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, result },
+        };
+      } catch (error) {
+        if (error instanceof FirstOwnerProvisioningError) {
+          const conflictCodes = new Set([
+            'TENANT_NOT_FOUND_OR_INACTIVE',
+            'OWNER_APP_USER_NOT_BOOTSTRAPPED',
+            'OWNER_ROLE_MISSING',
+            'EXISTING_NON_OWNER_MEMBERSHIP',
+            'EXISTING_INACTIVE_OWNER_MEMBERSHIP',
+            'TENANT_ALREADY_HAS_ACTIVE_OWNER',
+            'TENANT_OWNER_STATE_INCONSISTENT',
+          ]);
+          const statusCode = error.code === 'INVALID_PROVISIONING_INPUT' ? 400
+            : error.code === 'OPERATOR_AUTHORIZATION_REQUIRED' ? 403
+            : conflictCodes.has(error.code) ? 409 : 500;
+          return {
+            statusCode,
+            headers: DEFAULT_JSON_HEADERS,
+            body: {
+              ok: false,
+              code: error.code,
+              error: { code: error.code, message: error.message },
+            },
+          };
+        }
+        throw error;
+      }
     }
 
     // ------------------------------------------------------------------------
