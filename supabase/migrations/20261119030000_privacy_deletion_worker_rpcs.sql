@@ -84,7 +84,7 @@ BEGIN
   SELECT EXISTS (
     SELECT 1
       FROM public.app_users au
-      JOIN public.memberships m ON m.user_id = au.id
+      JOIN public.memberships m ON m.app_user_id = au.id
      WHERE au.firebase_uid = v_job.firebase_uid
        AND m.status = 'active'
   ) INTO v_has_operator_membership;
