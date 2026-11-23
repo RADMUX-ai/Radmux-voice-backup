@@ -112,7 +112,7 @@ export async function createGeminiLiveEphemeralToken(
       body: JSON.stringify({
         uses: 1,
         expireTime: expiresAt,
-        newSessionExpireTime,
+        newSessionExpireTime: newSessionExpiresAt,
         liveConnectConstraints: {
           model: `models/${model}`,
           config: {
