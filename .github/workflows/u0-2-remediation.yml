@@ -154,7 +154,7 @@ jobs:
 
   ui-acceptance-artifacts:
     name: Local UI acceptance & screenshot artifact retention
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: verify
     timeout-minutes: 15
     steps:
