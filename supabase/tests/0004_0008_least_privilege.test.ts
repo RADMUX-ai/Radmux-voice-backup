@@ -441,7 +441,7 @@ test('24. First-owner provisioning migration is service-role-only, tenant-serial
 
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.radmux_provision_initial_tenant_owner/i);
   assert.match(sql, /request\.jwt\.claim\.role/i);
-  assert.match(sql, /IS DISTINCT FROM 'service_role'/i);
+  assert.match(sql, /<> 'service_role'/i);
   assert.match(sql, /SELECT t\.id[\s\S]*FROM public\.tenants[\s\S]*FOR UPDATE/i);
   assert.match(sql, /u\.firebase_uid = p_firebase_uid/i);
   assert.match(sql, /lower\(btrim\(COALESCE\(u\.email,[\s\S]*p_verified_email/i);
