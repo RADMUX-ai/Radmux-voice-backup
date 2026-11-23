@@ -49,7 +49,7 @@ export class FirstOwnerProvisioningError extends Error {
 }
 
 export interface PrivilegedOperatorAuthorization {
-  readonly mode: 'privileged_operator_runbook';
+  readonly mode: 'privileged_operator_runbook' | 'privileged_operator_api';
   readonly operatorId: string;
   readonly reason: string;
   readonly firebaseUidVerifiedOutOfBand: true;
@@ -85,6 +85,10 @@ export interface FirstOwnerProvisioningRepositoryPort {
     tenantId: string;
     appUserId: string;
     roleId: string;
+    firebaseUid: string;
+    normalizedEmail: string;
+    operatorId: string;
+    reason: string;
     nowIso: string;
   }): Promise<MembershipRecord>;
   hasInitialOwnerProvisionAuditLog(tenantId: string, membershipId: string): Promise<boolean>;
@@ -99,7 +103,7 @@ export interface ProvisionInitialTenantOwnerResult {
   readonly membershipId: string;
   readonly created: boolean;
   readonly auditRecorded: boolean;
-  readonly provisioningMethod: 'privileged_operator_runbook';
+  readonly provisioningMethod: 'privileged_operator_runbook' | 'privileged_operator_api';
 }
 
 function validateProvisioningInput(input: ProvisionInitialTenantOwnerInput): {
@@ -239,6 +243,10 @@ export async function provisionInitialTenantOwner(
         tenantId: tenant.id,
         appUserId: appUser.id,
         roleId: ownerRole.id,
+        firebaseUid,
+        normalizedEmail,
+        operatorId: input.authorization.operatorId.trim(),
+        reason: input.authorization.reason.trim(),
         nowIso,
       });
       membershipId = inserted.id;
@@ -261,7 +269,7 @@ export async function provisionInitialTenantOwner(
           input.requestId?.trim() ||
           `manual-first-owner-${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
         metadata_redacted: {
-          provisioning_method: 'privileged_operator_runbook',
+          provisioning_method: input.authorization.mode,
           operator_id: input.authorization.operatorId.trim(),
           firebase_uid_verified: true,
           owner_email_verified: true,
@@ -279,7 +287,7 @@ export async function provisionInitialTenantOwner(
       membershipId,
       created,
       auditRecorded,
-      provisioningMethod: 'privileged_operator_runbook',
+      provisioningMethod: input.authorization.mode,
     };
   });
 }
