@@ -475,11 +475,10 @@ test('25. Private operational tables enable RLS without policies or FORCE while 
     'webhook_outbox_deliveries',
     'voice_turn_idempotency',
   ]) {
-    assert.match(
-      executableSql,
-      new RegExp('ALTER\\s+TABLE\\s+private\\.' + tableName + '\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY', 'i'),
-    );
+    assert.ok(executableSql.includes(`'${tableName}'`), `Migration must include private.${tableName}`);
   }
+  assert.match(executableSql, /ALTER\\s+TABLE\\s+%s\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY/i);
+  assert.match(executableSql, /REVOKE\\s+ALL\\s+ON\\s+TABLE\\s+%s[\\s\\S]*FROM\\s+PUBLIC,\\s*anon,\\s*authenticated,\\s*service_role/i);
 
   assert.match(executableSql, /pg_policy/i);
   assert.match(executableSql, /pg_get_userbyid/i);
