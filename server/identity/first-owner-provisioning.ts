@@ -254,9 +254,8 @@ export async function provisionInitialTenantOwner(
     }
 
     // Recoverable & idempotent immutable audit log append
-    let auditRecorded = false;
-    const hasAudit = await repository.hasInitialOwnerProvisionAuditLog(tenant.id, membershipId);
-    if (!hasAudit) {
+    let auditRecorded = await repository.hasInitialOwnerProvisionAuditLog(tenant.id, membershipId);
+    if (!auditRecorded) {
       await repository.appendAuditLog({
         id: globalThis.crypto.randomUUID(),
         tenant_id: tenant.id,
