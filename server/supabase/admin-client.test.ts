@@ -73,9 +73,11 @@ async function run(): Promise<void> {
       return response([{
         id: 'bbbb0001-0000-4000-8000-000000000001',
         tenant_id: 'cccc0001-0000-4000-8000-000000000001',
+        app_user_id: userRow.id,
         role_id: 'dddd0001-0000-4000-8000-000000000001',
         status: 'active',
         created_at: '2026-11-08T00:00:00.000Z',
+        updated_at: '2026-11-08T00:00:00.000Z',
         tenants: {
           id: 'cccc0001-0000-4000-8000-000000000001',
           name: 'آراسب دیزل',
@@ -101,6 +103,31 @@ async function run(): Promise<void> {
         created_at: '2026-11-08T00:00:00.000Z',
         role_permissions: permissionKeys.map((key) => ({ permissions: { key } })),
       }]);
+    }
+    if (url.pathname.endsWith('/tenants') && method === 'GET') {
+      return response([{
+        id: 'cccc0001-0000-4000-8000-000000000001',
+        name: 'آراسب دیزل',
+        slug: 'arasb-diesel',
+        status: 'active',
+        plan_id: null,
+        created_at: '2026-11-08T00:00:00.000Z',
+        updated_at: '2026-11-08T00:00:00.000Z',
+      }]);
+    }
+    if (url.pathname.endsWith('/rpc/radmux_provision_initial_tenant_owner') && method === 'POST') {
+      return response([{
+        id: 'eeee0001-0000-4000-8000-000000000001',
+        tenant_id: 'cccc0001-0000-4000-8000-000000000001',
+        app_user_id: userRow.id,
+        role_id: 'dddd0001-0000-4000-8000-000000000001',
+        status: 'active',
+        created_at: '2026-11-09T00:03:00.000Z',
+        updated_at: '2026-11-09T00:03:00.000Z',
+      }]);
+    }
+    if (url.pathname.endsWith('/audit_logs') && method === 'GET') {
+      return response([{ id: 'ffff0001-0000-4000-8000-000000000001' }]);
     }
     if (url.pathname.endsWith('/audit_logs') && method === 'POST') {
       return response([body]);
@@ -172,6 +199,44 @@ async function run(): Promise<void> {
     const roleSelect = roleCall.url.searchParams.get('select') ?? '';
     assert(roleSelect.includes('role_permissions(permissions(key))'), 'role query joins permissions table');
     assert(!roleSelect.includes('hierarchy_level') && !roleSelect.includes('slug,'), 'role query excludes absent columns');
+
+    // Real first-owner adapter reads the active tenant and exact verified app user.
+    const activeTenant = await repository.findActiveTenantBySlug(' ARASB-DIESEL ');
+    assert(activeTenant?.id === 'cccc0001-0000-4000-8000-000000000001', 'first-owner tenant resolver normalizes and scopes the active slug');
+    const activeOwnerUser = await repository.findActiveAppUserByUidAndEmail(
+      userRow.firebase_uid,
+      'OWNER@EXAMPLE.INVALID',
+    );
+    assert(activeOwnerUser?.id === userRow.id, 'first-owner identity requires exact Firebase UID, active user and normalized email');
+    const canonicalOwnerRole = await repository.findCanonicalSystemRoleForTenant(
+      activeTenant!.id,
+      'tenant_owner',
+    );
+    assert(canonicalOwnerRole?.is_system === true, 'first-owner role resolver requires canonical system owner role');
+
+    const tenantMemberships = await repository.listTenantMembershipsWithRoles(activeTenant!.id);
+    assert(tenantMemberships.length === 1, 'first-owner adapter lists tenant membership rows');
+    assert(tenantMemberships[0].membership.app_user_id === userRow.id, 'first-owner membership includes app_user_id');
+    assert(tenantMemberships[0].roleName === 'tenant_owner', 'first-owner membership resolves roles.name');
+
+    const firstOwnerMembership = await repository.insertInitialOwnerMembership({
+      tenantId: activeTenant!.id,
+      appUserId: userRow.id,
+      roleId: canonicalOwnerRole!.id,
+      firebaseUid: userRow.firebase_uid,
+      normalizedEmail: 'owner@example.invalid',
+      operatorId: 'operator-unit-test',
+      reason: 'unit test for the atomic service-role RPC adapter',
+      nowIso: '2026-11-09T00:03:00.000Z',
+    });
+    assert(firstOwnerMembership.id === 'eeee0001-0000-4000-8000-000000000001', 'owner RPC returns the persisted membership');
+    const ownerRpcCall = calls.find((call) => call.url.pathname.endsWith('/rpc/radmux_provision_initial_tenant_owner'))!;
+    const ownerRpcBody = ownerRpcCall.body as Record<string, unknown>;
+    assert(ownerRpcBody.p_firebase_uid === userRow.firebase_uid, 'owner RPC receives verified Firebase UID');
+    assert(ownerRpcBody.p_verified_email === 'owner@example.invalid', 'owner RPC receives normalized verified email');
+    assert(ownerRpcBody.p_operator_id === 'operator-unit-test' && ownerRpcBody.p_reason, 'owner RPC is operator-attributed');
+    assert(ownerRpcCall.headers.get('authorization') === 'Bearer server-only-test-secret', 'owner RPC is server-role only');
+    assert(await repository.hasInitialOwnerProvisionAuditLog(activeTenant!.id, firstOwnerMembership.id), 'atomic owner RPC audit record is visible after commit');
 
     // Audit writer maps to exact append-only ledger column names.
     const audit = buildAuditLogRecord({
