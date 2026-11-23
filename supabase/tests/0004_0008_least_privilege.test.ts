@@ -493,9 +493,9 @@ test('25. Private operational tables enable RLS without policies or FORCE while 
   );
   assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
-  assert.match(testSql, /has_table_privilege\\('anon'/i);
-  assert.match(testSql, /has_table_privilege\\('authenticated'/i);
-  assert.match(testSql, /has_table_privilege\\('service_role'/i);
+  assert.match(testSql, /has_table_privilege\('anon'/i);
+  assert.match(testSql, /has_table_privilege\('authenticated'/i);
+  assert.match(testSql, /has_table_privilege\('service_role'/i);
   assert.match(testSql, /relforcerowsecurity/i);
   assert.match(testSql, /pg_policy/i);
 });
