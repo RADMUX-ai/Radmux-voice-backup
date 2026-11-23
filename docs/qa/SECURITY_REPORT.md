@@ -1,8 +1,19 @@
 # RADMUX AI — V1 Security, Privacy & Isolation Verification Report
 
-**Last Updated:** 2026-11-21 (Final Security Hardening, Live Test Validity & Staging Gate Pass)  
-**Baseline GitHub Commit Reference:** `ba0b4be30342e48205fbd7fdfcd59914f5fab939` (`.git`/`gh` unavailable in container; GitHub Actions status for this workspace's subsequent commit is `BLOCKED` until synced to `main`)  
+**Last Updated:** 2026-11-23 (Current CI Verification & Private Operational RLS Hardening)  
+**Tested GitHub Commit Reference:** `d52a3994483c257d81aee993a5107e56da2a4d47` (GitHub Actions Run #392: `SUCCESS`)  
 **ADR-0002 Compliance:** Verified **ZERO Firestore imports** across `src/`, `server/`, and `api/`.
+
+## 0. Latest Verified Snapshot — 2026-11-23
+
+- **Local code / CI:** `LOCAL_VERIFIED`. GitHub Actions [Run #392](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/45178797468) passed on SHA `d52a3994483c257d81aee993a5107e56da2a4d47`: 41/41 main verification steps and 11/11 UI-artifact steps.
+- **Database verification:** clean PostgreSQL 17 replay of all 25 local migrations; SQL suites `0002`–`0018`; `supabase db lint --fail-on error` returned no schema errors.
+- **UI verification:** 9 desktop/mobile acceptance screens captured with SHA-256 manifest; local browser evidence only, not a deployed production UI.
+- **Remote Supabase:** `ENVIRONMENT_UNVERIFIED`; 41/41 public tables have RLS + FORCE RLS, two private Storage buckets exist, one private operational table is currently present, 17 remote migration rows remain recorded, and 8 local migrations are pending.
+- **Private queues:** `private.privacy_deletion_jobs` currently has RLS disabled but no direct DML grants to API roles. New local migration #25 enables RLS on the four postgres-owned private operational tables with zero policies and no FORCE RLS; it is not applied to Cloud.
+- **Advisor discrepancy:** table-list surfaced an RLS-disabled warning while the separate Security Advisor query returned no entries; catalog flags and ACLs were checked directly.
+- **Production:** `NO-GO`. Vercel remains paused, current `main` is not the READY production deployment, and live Firebase/Gemini/Worker credentials plus Staging verification remain incomplete.
+
 
 ---
 
@@ -16,7 +27,7 @@ RADMUX strictly classifies every security result as `LOCAL_VERIFIED`, `STAGING_V
 | **2. Local Unit Safety Guards (Staging RLS Gate)** | Fail-closed target validator (`elsnfkftiyxutdcsswee` prohibited, Project-Ref hostname pin, protected Staging flag, fail-hard `RADMUX_REQUIRE_LIVE_STAGING_RLS=true`) | `server/v1/live-supabase-staging-rls.test.ts` (guards) | **`LOCAL_VERIFIED`** |
 | **3. Local Sandbox / In-Memory API Regression** | `InMemoryV1DomainRepository` + `SANDBOX_ENV` + `evaluateV1ApiRequest` | `server/v1/v1-release-workflows-and-security.test.ts` (10/10), `cross-tenant-security.test.ts`, `customer-privacy-isolation.test.ts`, `widget-security.test.ts` | **`LOCAL_VERIFIED`** *(NOT live PostgreSQL RLS)* |
 | **4. Local RS256 Auth & Controlled First-Owner Provisioning Contract** | Real WebCrypto RS256 JWKS + `evaluateBootstrapRequest` + `evaluateIdentityMeRequest` + `provisionInitialTenantOwner` (`RADMUX_ENABLE_V1_SANDBOX=false`) + `FIRST_TENANT_OWNER_PROVISIONING_FA.md` SQL parity | `server/v1/first-owner-bootstrap-lifecycle.test.ts`, `server/identity/first-owner-provisioning.ts` | **`LOCAL_VERIFIED`** *(Live Firebase + Staging DB `BLOCKED`)* |
-| **5. Isolated Local PostgreSQL 17 CI Replay** | Ephemeral Docker PG17 (`supabase db reset` + `0002`–`0017` SQL + `supabase db lint`) | `.github/workflows/u0-2-remediation.yml` | **`BLOCKED`** *(Pending fresh CI run on final pushed `main` SHA; prior baseline `194af077...` passed)* |
+| **5. Isolated Local PostgreSQL 17 CI Replay** | Ephemeral Docker PG17 (25 migrations + `0002`–`0018` SQL + `supabase db lint`) | `.github/workflows/u0-2-remediation.yml`, Run #392 | **`LOCAL_VERIFIED`** *(41/41 main verification steps passed on tested SHA `d52a3994...`)* |
 | **6. Live Staging Supabase PostgreSQL RLS, Customer Ownership, Storage & RPCs** | Dedicated approved Staging Supabase project (NOT `elsnfkftiyxutdcsswee`, NOT Production) with positive + negative controls & mandatory cleanup | `server/v1/live-supabase-staging-rls.test.ts`, `.github/workflows/staging-live-verification.yml` | **`BLOCKED`** *(No approved isolated Staging Supabase project provisioned yet)* |
 | **7. Production Verification** | Live Commercial Production (`vercel.json` paused) | Not authorized | **`NOT_TESTED` / `BLOCKED`** |
 
@@ -63,5 +74,5 @@ Verified locally via `server/v1/first-owner-bootstrap-lifecycle.test.ts` + `serv
 ## 5. Production Asset Surface & Residual Cloud Gates
 
 - `dist/widget-external-test.html`: **ABSENT (`LOCAL_VERIFIED`)**; `dist/widget/radmux-loader.js`: **PRESENT (`20,987` bytes, `LOCAL_VERIFIED`)**; `dist/assets/*.js`: **0 secrets (`LOCAL_VERIFIED`)**.
-- **Pending Cloud Gates (`BLOCKED`):** `elsnfkftiyxutdcsswee` remains `ENVIRONMENT_UNVERIFIED` with `23` local migrations, `17` remote entries (`8` aligned + `9` MCP timestamp drift), and exact `6` pending migrations (`20261119030000`–`20261120000000`). No migrations applied, no history repaired, no secrets changed, `vercel.json` remains paused.
+- **Pending Cloud Gates (`BLOCKED`):** `elsnfkftiyxutdcsswee` remains `ENVIRONMENT_UNVERIFIED` with `25` local migrations, `17` remote entries (`8` aligned + `9` MCP timestamp drift), and exact `8` pending migrations (`20261119030000`–`20261123010000`). No migrations applied, no history repaired, no secrets changed, `vercel.json` remains paused.
 

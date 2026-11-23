@@ -5,6 +5,19 @@
 **Existing Supabase Target:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`, `ACTIVE_HEALTHY`). Continue using this already-connected project; do not create another Supabase project. Its intended launch role still requires owner confirmation. The destructive live-Staging RLS fixture suite refuses this ref and must not be bypassed or run against customer-facing Production data.
 **Existing Vercel Target:** `radmux-voice-backup` is already connected to this repository. `vercel.json` still has `deploymentEnabled: false`; keep automatic Production deployment paused until the release gates pass, then deploy deliberately to this same project. Do not create another Vercel project.
 
+
+## Current Verified Snapshot — 2026-11-23
+
+This snapshot supersedes the earlier migration/CI counts in this document.
+
+- Tested code SHA: `d52a3994483c257d81aee993a5107e56da2a4d47`.
+- [GitHub Actions Run #392](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/45178797468): SUCCESS — main verification 41/41; UI artifact job 11/11.
+- Local PostgreSQL 17 replay: 25 migrations; SQL regression suites `0002`–`0018`; `supabase db lint --fail-on error` clean.
+- Local UI evidence: 9 desktop/mobile acceptance screens and SHA-256 manifest. It is not a live production deployment.
+- Remote Supabase: 17 migration-history rows, 8 pending migrations #18–#25; environment remains `ENVIRONMENT_UNVERIFIED`. No remote migration was applied.
+- Vercel remains intentionally paused; Firebase Console work is delegated to Google AI Studio; required Firebase Admin, Gemini and Worker secrets remain incomplete.
+- Release decision: local code/CI PASS; live Staging BLOCKED; Commercial Production NO-GO.
+
 ---
 
 ## 1. Executive Release Verdict
@@ -12,8 +25,8 @@
 | Release Scope | Decision | Evidence Category & Rationale |
 | :--- | :--- | :--- |
 | **Application Codebase, Asset Hygiene, Local Security/Bootstrap Contracts & Browser QA** | **GO (Ready for Authorized Staging Setup)** | Production build excludes dev widget fixture (`dist/widget-external-test.html` absent; `dist/widget/radmux-loader.js` present), TypeScript lint passes (`0` errors), local automated suite passes (`0` failures), and fresh current-build Chromium QA captures pass across Admin, Portal (Desktop & Mobile), and Dev Widget Harness with `0` console errors. |
-| **Staging Verification** | **PENDING INFRASTRUCTURE & CREDENTIALS** | Use the connected Supabase project, Firebase project `gen-lang-client-0822250250`, and existing Vercel project. No new cloud projects or paid services are part of this plan. Do not run mutation-heavy Staging RLS fixtures against the connected database until its environment role is confirmed; run clean-PG17 security tests in CI and controlled provider smoke checks on the existing services. |
-| **Commercial Production Launch** | **NO-GO (Hard Blocked)** | Blocked until: (1) final `main` SHA passes GitHub Actions CI, (2) migration history reconciliation and dry-run prove **only** the 7 pending migrations, (3) Firebase/Gemini/Storage/worker and end-to-end workflows pass against the existing connected services using approved test identities, (4) backup/rollback evidence is recorded, and (5) owner authorizes a manual deployment to the existing Vercel project. No new Supabase/Firebase/Vercel project is required. |
+| **Staging Verification** | **PENDING INFRASTRUCTURE & CREDENTIALS** | Use the connected Firebase project `gen-lang-client-0822250250` and existing Vercel project. Supabase `elsnfkftiyxutdcsswee` is active but remains `ENVIRONMENT_UNVERIFIED`; do not treat it as Staging or Production without owner confirmation. The live RLS fixture suite intentionally refuses this ref. If no isolated Staging Supabase project is available, provisioning one requires explicit owner approval; no paid resource is created automatically. |
+| **Commercial Production Launch** | **NO-GO (Hard Blocked)** | Blocked until: (1) final `main` SHA passes GitHub Actions CI, (2) migration history reconciliation and dry-run prove **only** the 7 pending migrations, (3) Firebase/Gemini/Storage/worker and end-to-end workflows pass against the existing connected services using approved test identities, (4) backup/rollback evidence is recorded, and (5) owner authorizes a manual deployment to the existing Vercel project. No replacement project is created automatically; any isolated Staging resource requires owner authorization. |
 
 ---
 
@@ -21,11 +34,11 @@
 
 All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`, `docs/operations/CLOUD_READINESS_REPORT.md`, `docs/qa/SECURITY_REPORT.md`) are reconciled to the exact verified inventory:
 
-- **24 local sequential migration files** in `supabase/migrations/` (`20261108222538` through `20261123000000`) — zero edits to historical files.
+- **25 local sequential migration files** in `supabase/migrations/` (`20261108222538` through `20261123010000`) — zero edits to historical files.
 - **17 previously recorded remote entries** on `elsnfkftiyxutdcsswee`:
   - **8 aligned foundation migrations** (`20261108222538`–`20261109082544`).
   - **9 historical timestamp differences** (`20261115000000`–`20261119020000` local vs MCP-generated remote `20261118225317`–`20261118225413`; SQL already applied).
-- **7 genuinely pending migrations** (NOT applied, NOT marked applied):
+- **8 genuinely pending migrations** (NOT applied, NOT marked applied):
   1. `20261119030000` — `20261119030000_privacy_deletion_worker_rpcs.sql`
   2. `20261119040000` — `20261119040000_atomic_subscription_quota_reservations.sql`
   3. `20261119050000` — `20261119050000_webhook_event_outbox_dispatcher.sql`
@@ -33,8 +46,9 @@ All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`,
   5. `20261119070000` — `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`
   6. `20261120000000` — `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`
   7. `20261123000000` — `20261123000000_first_owner_operator_api.sql`
+  8. `20261123010000` — `20261123010000_private_operational_tables_rls_hardening.sql`
 - **History Reconciliation Status:** **NOT YET REPAIRED / NOT EXECUTED.**
-- **Dry-Run Acceptance Condition:** After repairing ONLY the 9 local/MCP historical pairs per `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `supabase db push --dry-run --remote` MUST propose **EXACTLY AND ONLY** the 7 pending migrations above (`20261119030000` through `20261123000000`). If any other migration is proposed or omitted, STOP immediately.
+- **Dry-Run Acceptance Condition:** After repairing ONLY the 9 local/MCP historical pairs per `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `supabase db push --dry-run --remote` MUST propose **EXACTLY AND ONLY** the 8 pending migrations above (`20261119030000` through `20261123010000`). If any other migration is proposed or omitted, STOP immediately.
 
 ---
 
@@ -46,9 +60,9 @@ All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`,
 | **Production Build & Asset Surface Hygiene** | Local Build + CI Guard | **`LOCAL_VERIFIED`** | `dist/widget-external-test.html` absent; `dist/widget/radmux-loader.js` present (`20,987` bytes); `0` secrets in `dist/assets/*.js`; CI check in `.github/workflows/u0-2-remediation.yml` |
 | **Dual-App UI Acceptance & Artifact Retention** | Local Chromium Visual QA + CI Artifact Job | **`LOCAL_VERIFIED`** | `scripts/verify-ui-acceptance.mjs` + `ui-acceptance-manifest.json` (9 screens × SHA-256 + commit SHA + viewport) + 90-day `actions/upload-artifact` job in `.github/workflows/u0-2-remediation.yml` |
 | **Application Auth, RBAC, Isolation & Guardrails** | Local Sandbox / In-Memory API | **`LOCAL_VERIFIED`** | `server/v1/v1-release-workflows-and-security.test.ts` (10/10 pass; explicitly labeled non-RLS) |
-| **First-Owner Bootstrap & Controlled Provisioning** | Protected Firebase-authenticated operator API + transaction-bound service-role RPC | **`PARTIAL`** *(implementation committed; current CI pending)* | `server/identity/first-owner-provisioning.ts`, `server/supabase/admin-client.ts`, `server/v1/api-router.ts`, `supabase/migrations/20261123000000_first_owner_operator_api.sql`; live use remains blocked until Migration #24 and the private operator secret are configured |
+| **First-Owner Bootstrap & Controlled Provisioning** | Protected Firebase-authenticated operator API + transaction-bound service-role RPC | **`PARTIAL`** *(implementation and CI contract verified in Run #392; live Firebase/Cloud execution blocked)* | `server/identity/first-owner-provisioning.ts`, `server/supabase/admin-client.ts`, `server/v1/api-router.ts`, `supabase/migrations/20261123000000_first_owner_operator_api.sql`; live use remains blocked until Migration #24 and the private operator secret are configured |
 | **Live Staging RLS Safety Guards & Fail-Hard Gate** | Local Unit Guard | **`LOCAL_VERIFIED`** | `server/v1/live-supabase-staging-rls.test.ts` prohibits `elsnfkftiyxutdcsswee` & Production, enforces Project-Ref hostname pin, and fails hard when `RADMUX_REQUIRE_LIVE_STAGING_RLS=true` |
-| **Clean PG17 Replay + SQL Suites `0002`–`0017`** | GitHub Actions PG17 CI | **`BLOCKED`** *(Pending CI run on final pushed `main` SHA)* | Prior baseline `194af077...` passed; fresh run required after syncing workspace to `main` |
+| **Clean PG17 Replay + SQL Suites `0002`–`0018`** | GitHub Actions PG17 CI | **`LOCAL_VERIFIED`** | GitHub Actions Run #392 passed on tested SHA `d52a3994...`: 41/41 verify steps, 25-migration clean PostgreSQL 17 replay, SQL suites `0002`–`0018`, `supabase db lint`, TypeScript and Production Build |
 | **Live Staging Supabase RLS, Customer Ownership, Storage & RPCs** | Protected Staging Workflow (`staging-live-verification.yml`) | **`BLOCKED`** | Positive + negative controls rebuilt in `live-supabase-staging-rls.test.ts`; requires an isolated approved Staging Supabase project (NEVER `elsnfkftiyxutdcsswee`) |
 | **Live Firebase Auth, Gemini API, Cron Workers & Multi-Instance Realtime** | Live Staging Providers & Runtime | **`BLOCKED`** | Requires Staging secrets & Vercel Preview/Staging deployment (no paid infra provisioned without owner approval) |
 | **Commercial Production Release** | Live Production | **`NOT_TESTED` / `BLOCKED`** | Hard blocked until CI green on final SHA, dedicated Staging passes Steps A–S, and owner approves Production window |
@@ -61,11 +75,11 @@ All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`,
 
 | Component | Existing Project Configuration | Production Safety Rule |
 | :--- | :--- | :--- |
-| **Existing Supabase** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), and browser-safe public URL/publishable key. Vercel already stores `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`/Anon equivalents; browser code now supports these exact public values. Local repository has 24 migrations; 7 pending remote after history repair. | Never expose Service Role/Secret keys in the browser; do not run destructive RLS fixtures against an unverified/Production database |
+| **Existing Supabase** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), and browser-safe public URL/publishable key. Vercel already stores `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`/Anon equivalents; browser code now supports these exact public values. Local repository has 25 migrations; 8 pending remote after history repair. | Never expose Service Role/Secret keys in the browser; do not run destructive RLS fixtures against an unverified/Production database |
 | **Existing Firebase Auth** | Use project `gen-lang-client-0822250250`. Configure Vercel server-only `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`; verify Email/Password and Google providers as required, and authorize the existing Vercel domain. | Never expose service-account private key in `VITE_*`; do not create another Firebase project |
 | **Existing Vercel Project** | `radmux-voice-backup` / `radmux-voice-backup.vercel.app`; add missing server secrets privately to this project and keep `RADMUX_ENABLE_V1_SANDBOX=false` for production runtime. `vercel.json` remains paused until release approval. | Do not create a second Vercel project or enable auto-deploy before release gates pass |
 | **Gemini 3.8 Models** | `GEMINI_API_KEY` (server-only); text model `gemini-3.8-flash`; voice model `gemini-3.8-live` (separate Live API model); embedding model `gemini-embedding-001`. Key presence is not proof of working text or voice round-trip. | Never expose `GEMINI_API_KEY` to browser (`VITE_*`) |
-| **Worker & Cron** | `RADMUX_WORKER_SECRET` (32+ random bytes) or `CRON_SECRET` for `/api/v1/internal/workers/privacy-deletions` and `/api/v1/internal/workers/webhooks`; the connected project currently has no `pg_cron`/`cron.job`, so scheduler activation is still blocked pending selection of an already-available scheduler capability. | Do not activate workers before migrations #18–#24, a tested scheduler and an authorized release window |
+| **Worker & Cron** | `RADMUX_WORKER_SECRET` (32+ random bytes) or `CRON_SECRET` for `/api/v1/internal/workers/privacy-deletions` and `/api/v1/internal/workers/webhooks`; the connected project currently has no `pg_cron`/`cron.job`, so scheduler activation is still blocked pending selection of an already-available scheduler capability. | Do not activate workers before migrations #18–#25, a tested scheduler and an authorized release window |
 | **Webhook Encryption** | `RADMUX_WEBHOOK_ENCRYPTION_KEY` (32-byte hex/base64 AES-256-GCM key) is required before webhook endpoint secrets are stored or workers activated. | Keep the key server-only; do not use placeholders |
 | **Private Storage Buckets** | Private buckets `knowledge-documents` & `portal-attachments` (`public = false`) with path-scoped RLS (`<tenantId>/...`) | Block anonymous direct object URLs; serve short-lived signed URLs only |
 | **Scheduler** | Schedule `/api/v1/internal/workers/webhooks` (every 1 min) and `/api/v1/internal/workers/privacy-deletions` (every 5 min) only after confirming the existing Vercel plan supports the required cadence or an already-connected scheduler is available. | No new paid scheduler/project without owner approval |
