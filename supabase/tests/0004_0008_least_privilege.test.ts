@@ -36,6 +36,7 @@ const EXPECTED_MIGRATIONS = [
   '20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql',
   '20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql',
   '20261123000000_first_owner_operator_api.sql',
+  '20261123010000_private_operational_tables_rls_hardening.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
@@ -460,5 +461,42 @@ test('24. First-owner provisioning migration is service-role-only, tenant-serial
     /GRANT EXECUTE ON FUNCTION public\.radmux_provision_initial_tenant_owner[\s\S]*TO service_role/i,
   );
   assert.doesNotMatch(sql, /CREATE TABLE(?: IF NOT EXISTS)? public\./i);
+});
+
+
+test('25. Private operational tables enable RLS without policies or FORCE while retaining postgres ownership', () => {
+  const file = '20261123010000_private_operational_tables_rls_hardening.sql';
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), 'utf8');
+  const executableSql = sql.replace(/--[^\n]*/g, '');
+
+  for (const tableName of [
+    'privacy_deletion_jobs',
+    'quota_reservations',
+    'webhook_outbox_deliveries',
+    'voice_turn_idempotency',
+  ]) {
+    assert.match(
+      executableSql,
+      new RegExp('ALTER\\s+TABLE\\s+private\\.' + tableName + '\\s+ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY', 'i'),
+    );
+  }
+
+  assert.match(executableSql, /pg_policy/i);
+  assert.match(executableSql, /pg_get_userbyid/i);
+  assert.match(executableSql, /REVOKE\\s+ALL\\s+ON\\s+TABLE[\\s\\S]*FROM\\s+PUBLIC,\\s*anon,\\s*authenticated,\\s*service_role/i);
+  assert.doesNotMatch(executableSql, /FORCE\\s+ROW\\s+LEVEL\\s+SECURITY/i);
+  assert.doesNotMatch(executableSql, /CREATE\\s+POLICY/i);
+
+  const testSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/tests/0018_private_operational_tables_rls_hardening.sql'),
+    'utf8',
+  );
+  assert.match(testSql.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
+  assert.match(testSql.trim(), /ROLLBACK;\\s*$/i);
+  assert.match(testSql, /has_table_privilege\\('anon'/i);
+  assert.match(testSql, /has_table_privilege\\('authenticated'/i);
+  assert.match(testSql, /has_table_privilege\\('service_role'/i);
+  assert.match(testSql, /relforcerowsecurity/i);
+  assert.match(testSql, /pg_policy/i);
 });
 
