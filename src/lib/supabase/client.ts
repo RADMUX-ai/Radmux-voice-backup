@@ -75,8 +75,18 @@ export function resolvePublicSupabaseBrowserConfig(
   envOverride?: Record<string, string | undefined>,
 ): PublicSupabaseConfigResolution {
   const env = envOverride ?? readRuntimeViteEnv();
-  const url = env.VITE_SUPABASE_URL?.trim() ?? '';
-  const publishableKey = env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ?? '';
+  // Vercel already stores these explicit public values as NEXT_PUBLIC_*.
+  // Prefer VITE_* for standalone Vite builds, then use only the exact public
+  // NEXT_PUBLIC names. Never read SUPABASE_SERVICE_ROLE_KEY or *_SECRET_KEY here.
+  const url =
+    env.VITE_SUPABASE_URL?.trim() ||
+    env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    '';
+  const publishableKey =
+    env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+    '';
   const missingKeys: ('VITE_SUPABASE_URL' | 'VITE_SUPABASE_PUBLISHABLE_KEY')[] = [];
   if (!url) missingKeys.push('VITE_SUPABASE_URL');
   if (!publishableKey) missingKeys.push('VITE_SUPABASE_PUBLISHABLE_KEY');
