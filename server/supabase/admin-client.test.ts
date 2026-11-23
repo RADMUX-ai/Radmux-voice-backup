@@ -49,6 +49,7 @@ async function run(): Promise<void> {
     'campaigns.approve',
   ];
   let upsertMode: 'new' | 'existing' = 'new';
+  let ownerRpcMode: 'success' | 'second-owner-conflict' = 'success';
 
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url);
@@ -116,6 +117,14 @@ async function run(): Promise<void> {
       }]);
     }
     if (url.pathname.endsWith('/rpc/radmux_provision_initial_tenant_owner') && method === 'POST') {
+      if (ownerRpcMode === 'second-owner-conflict') {
+        return response({
+          code: 'P0001',
+          message: 'TENANT_ALREADY_HAS_ACTIVE_OWNER',
+          details: null,
+          hint: null,
+        }, 409);
+      }
       return response([{
         id: 'eeee0001-0000-4000-8000-000000000001',
         tenant_id: 'cccc0001-0000-4000-8000-000000000001',
@@ -237,6 +246,25 @@ async function run(): Promise<void> {
     assert(ownerRpcBody.p_operator_id === 'operator-unit-test' && ownerRpcBody.p_reason, 'owner RPC is operator-attributed');
     assert(ownerRpcCall.headers.get('authorization') === 'Bearer server-only-test-secret', 'owner RPC is server-role only');
     assert(await repository.hasInitialOwnerProvisionAuditLog(activeTenant!.id, firstOwnerMembership.id), 'atomic owner RPC audit record is visible after commit');
+
+    // A concurrent second-owner attempt must remain a typed conflict, not an opaque 500.
+    ownerRpcMode = 'second-owner-conflict';
+    let secondOwnerConflict = '';
+    try {
+      await repository.insertInitialOwnerMembership({
+        tenantId: activeTenant!.id,
+        appUserId: userRow.id,
+        roleId: canonicalOwnerRole!.id,
+        firebaseUid: userRow.firebase_uid,
+        normalizedEmail: 'owner@example.invalid',
+        operatorId: 'operator-unit-test',
+        reason: 'verify the atomic second-owner race mapping',
+        nowIso: '2026-11-09T00:04:00.000Z',
+      });
+    } catch (error) {
+      secondOwnerConflict = error instanceof Error ? error.message : String(error);
+    }
+    assert(secondOwnerConflict.includes('TENANT_ALREADY_HAS_ACTIVE_OWNER'), 'SQL second-owner conflict remains a typed, safe application error');
 
     // Audit writer maps to exact append-only ledger column names.
     const audit = buildAuditLogRecord({
