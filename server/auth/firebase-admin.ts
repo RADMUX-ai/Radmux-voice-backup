@@ -13,7 +13,7 @@
  *   in Firebase Custom Claims.
  */
 
-import rawAppletConfig from '../../firebase-applet-config.json';
+import rawAppletConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
 export interface ServerEnvironmentMap {
   readonly [key: string]: string | undefined;
