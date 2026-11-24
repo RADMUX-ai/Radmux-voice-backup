@@ -196,6 +196,19 @@ async function run(): Promise<void> {
     );
     assert(invalidUid.code === 'FIREBASE_CLAIMS_PROVISIONING_FAILED', 'invalid UID fails closed');
 
+    // Regression: default provisioner resolves projectId from firebase-applet-config.json
+    // and fails closed with FIREBASE_CLAIMS_CONFIG_MISSING (not FIREBASE_CONFIG_MISSING)
+    // when FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY are absent.
+    const defaultUnconfigured = new GoogleFirebaseCustomClaimsProvisioner();
+    const defaultErr = await expectError(
+      () => defaultUnconfigured.ensureSupabaseBridgeClaim('opaque-firebase-uid-01'),
+      FirebaseCustomClaimsConfigError,
+    );
+    assert(
+      defaultErr.code === 'FIREBASE_CLAIMS_CONFIG_MISSING',
+      'default provisioner surfaces FIREBASE_CLAIMS_CONFIG_MISSING when SA credentials are missing',
+    );
+
     console.log('PASS: Firebase Supabase bridge custom-claim provisioning (OAuth assertion, REST payload, caching, and fail-closed validation).');
   } finally {
     globalThis.fetch = originalFetch;

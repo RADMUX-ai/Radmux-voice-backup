@@ -270,7 +270,8 @@ export async function evaluateBootstrapRequest(
           'Firebase custom claim role must equal "authenticated" for Supabase access.',
         );
       }
-      const claimsProvisioner = input.customClaimsProvisioner ?? getFirebaseCustomClaimsProvisioner();
+      const claimsProvisioner =
+        input.customClaimsProvisioner ?? getFirebaseCustomClaimsProvisioner(input.env);
       await claimsProvisioner.ensureSupabaseBridgeClaim(verifiedClaims.sub);
       throw new FirebaseCustomClaimsRefreshRequiredError();
     }

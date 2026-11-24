@@ -181,13 +181,13 @@ async function signServiceAccountAssertion(input: {
 }
 
 export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClaimsProvisionerPort {
-  private readonly env: ServerEnvironmentMap;
+  private readonly overrideEnv?: ServerEnvironmentMap;
   private cachedAccessToken: string | null = null;
   private accessTokenExpiresAtMs = 0;
   private tokenRequest: Promise<string> | null = null;
 
   constructor(overrideEnv?: ServerEnvironmentMap) {
-    this.env = getServerEnv(overrideEnv);
+    this.overrideEnv = overrideEnv;
   }
 
   public async ensureSupabaseBridgeClaim(firebaseUid: string): Promise<void> {
@@ -195,9 +195,10 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
       throw new FirebaseCustomClaimsProvisioningError('Firebase UID must be a non-empty opaque string of at most 128 characters.');
     }
 
-    const config = resolveFirebaseServerConfig(this.env);
-    const clientEmail = (this.env.FIREBASE_CLIENT_EMAIL ?? '').trim();
-    const privateKeyPem = (this.env.FIREBASE_PRIVATE_KEY ?? '').trim();
+    const env = getServerEnv(this.overrideEnv);
+    const config = resolveFirebaseServerConfig(this.overrideEnv);
+    const clientEmail = (env.FIREBASE_CLIENT_EMAIL ?? '').trim();
+    const privateKeyPem = (env.FIREBASE_PRIVATE_KEY ?? '').trim();
     if (!clientEmail || !privateKeyPem) {
       throw new FirebaseCustomClaimsConfigError(
         'FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY are required to provision the Supabase bridge custom claim.',
@@ -361,8 +362,10 @@ export class GoogleFirebaseCustomClaimsProvisioner implements FirebaseCustomClai
 
 const defaultProvisioner = new GoogleFirebaseCustomClaimsProvisioner();
 
-export function getFirebaseCustomClaimsProvisioner(): FirebaseCustomClaimsProvisionerPort {
-  return defaultProvisioner;
+export function getFirebaseCustomClaimsProvisioner(
+  overrideEnv?: ServerEnvironmentMap,
+): FirebaseCustomClaimsProvisionerPort {
+  return overrideEnv ? new GoogleFirebaseCustomClaimsProvisioner(overrideEnv) : defaultProvisioner;
 }
 
 /** Retained as a deterministic test helper for the single permitted bridge claim. */
