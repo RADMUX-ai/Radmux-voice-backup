@@ -17,7 +17,7 @@ import {
   getServerEnv,
   resolveFirebaseServerConfig,
   type ServerEnvironmentMap,
-} from '../auth/firebase-admin';
+} from '../auth/firebase-admin.ts';
 
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const IDENTITY_TOOLKIT_PROJECT_URL = 'https://identitytoolkit.googleapis.com/v1/projects';

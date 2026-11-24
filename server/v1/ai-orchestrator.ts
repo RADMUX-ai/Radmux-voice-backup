@@ -21,7 +21,7 @@ import {
   retrieveTenantGroundedChunks,
   type EmbeddingProviderAdapter,
   type RetrievedChunkMatch,
-} from './rag-pipeline';
+} from './rag-pipeline.ts';
 import type {
   V1AiProviderMode,
   V1AiRunRecord,
@@ -29,7 +29,7 @@ import type {
   V1CitationItem,
   V1KnowledgeChunkRecord,
   V1KnowledgeDocumentRecord,
-} from './types';
+} from './types.ts';
 
 export interface AiModelProviderAdapter {
   generateContent(params: {

@@ -3,7 +3,7 @@
  * Evaluates server-side configuration readiness without ever exposing raw secrets.
  */
 
-import { isV1SandboxAllowed } from '../v1/domain-repository';
+import { isV1SandboxAllowed } from '../v1/domain-repository.ts';
 
 export interface ProviderDiagnosticStatus {
   readonly configured: boolean;

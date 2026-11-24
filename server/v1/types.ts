@@ -2,7 +2,7 @@
  * RADMUX V1 Operational Domain Contracts (Server & API Layer)
  */
 
-import type { CanonicalPermissionKey } from '../types/foundation';
+import type { CanonicalPermissionKey } from '../types/foundation.ts';
 
 export type PermissionKey = CanonicalPermissionKey;
 export type SystemRoleName =

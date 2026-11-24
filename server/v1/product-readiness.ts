@@ -7,7 +7,7 @@
  *   - Shared Multi-Tenant Core, RAG, AI & Security (`shared_platform`)
  */
 
-import type { ServerEnvironmentMap } from '../auth/firebase-admin';
+import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 import type {
   V1CapabilityLayerState,
   V1ConversationRecord,
@@ -18,7 +18,7 @@ import type {
   V1ProductHealthReadinessMatrix,
   V1TicketRecord,
   V1WidgetInstallationRecord,
-} from './types';
+} from './types.ts';
 
 export function sanitizeConversationForCustomerPortal(
   conv: V1ConversationRecord,

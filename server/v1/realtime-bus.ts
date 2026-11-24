@@ -16,7 +16,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { ServerEnvironmentMap } from '../auth/firebase-admin';
+import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 
 export type V1RealtimeEventType =
   | 'connected'

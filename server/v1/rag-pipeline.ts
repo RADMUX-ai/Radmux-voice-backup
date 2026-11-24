@@ -24,7 +24,7 @@ import type {
   V1KnowledgeDocumentRecord,
   V1KnowledgeDocumentStatus,
   V1KnowledgeFileType,
-} from './types';
+} from './types.ts';
 
 export const ALLOWED_KNOWLEDGE_FILE_TYPES: readonly V1KnowledgeFileType[] = [
   'PDF',

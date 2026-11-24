@@ -15,11 +15,11 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID }
 import { lookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
-import type { ServerEnvironmentMap } from '../auth/firebase-admin';
-import { resolveSupabaseAdminConfig } from '../supabase/admin-client';
-import { createUserScopedRestHeaders } from '../supabase/user-client';
-import { CANONICAL_PERMISSION_KEYS } from '../types/foundation';
-import { createGeminiLiveEphemeralToken, GeminiLiveProvisioningError } from './gemini-live';
+import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
+import { resolveSupabaseAdminConfig } from '../supabase/admin-client.ts';
+import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
+import { CANONICAL_PERMISSION_KEYS } from '../types/foundation.ts';
+import { createGeminiLiveEphemeralToken, GeminiLiveProvisioningError } from './gemini-live.ts';
 import {
   executeAiOrchestrationTurn,
   HONEST_PERSIAN_ABSTENTION_MESSAGE,
@@ -27,8 +27,8 @@ import {
   transcribeCustomerAudioBase64,
   type AiModelProviderAdapter,
   type OrchestrateAiTurnOutput,
-} from './ai-orchestrator';
-import { publishTenantRealtimeEvent } from './realtime-bus';
+} from './ai-orchestrator.ts';
+import { publishTenantRealtimeEvent } from './realtime-bus.ts';
 import {
   computeDeterministicVector64,
   computeSha256Hex,
@@ -39,12 +39,12 @@ import {
   type DocumentIngestionResult,
   type EmbeddingProviderAdapter,
   type RetrievedChunkMatch,
-} from './rag-pipeline';
+} from './rag-pipeline.ts';
 import {
   buildProductHealthReadinessMatrix,
   sanitizeConversationForCustomerPortal,
   sanitizeTicketForCustomerPortal,
-} from './product-readiness';
+} from './product-readiness.ts';
 import type {
   CustomerLeadStage,
   CustomerSegment,
@@ -101,7 +101,7 @@ import type {
   V1WidgetInstallationRecord,
   V1WidgetSessionRecord,
   V1WorkspaceSettingsRecord,
-} from './types';
+} from './types.ts';
 
 function isUuidString(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim());

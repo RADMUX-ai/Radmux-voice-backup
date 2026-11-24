@@ -8,12 +8,12 @@
  */
 
 import { createHmac } from 'node:crypto';
-import { getServerEnv, type ServerEnvironmentMap } from '../auth/firebase-admin';
+import { getServerEnv, type ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 import {
   decryptWebhookSecret,
   postWebhookOverPinnedHttps,
   resolveValidatedWebhookTargetUrl,
-} from './domain-repository';
+} from './domain-repository.ts';
 
 export interface ClaimedWebhookDelivery {
   readonly id: string;

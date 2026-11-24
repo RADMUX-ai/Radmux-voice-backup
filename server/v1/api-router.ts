@@ -15,21 +15,21 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   resolveTenantContext,
   TenantAuthorizationError,
-} from '../auth/authorize-tenant';
-import type { ServerEnvironmentMap } from '../auth/firebase-admin';
-import { verifyFirebaseIdToken } from '../auth/verify-token';
+} from '../auth/authorize-tenant.ts';
+import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
+import { verifyFirebaseIdToken } from '../auth/verify-token.ts';
 import {
   FirstOwnerProvisioningError,
   provisionInitialTenantOwner,
   type FirstOwnerProvisioningRepositoryPort,
-} from '../identity/first-owner-provisioning';
-import { FirebaseAuthConfigError } from '../auth/firebase-admin';
-import { evaluateEnvironmentDiagnostics } from '../config/env-diagnostics';
+} from '../identity/first-owner-provisioning.ts';
+import { FirebaseAuthConfigError } from '../auth/firebase-admin.ts';
+import { evaluateEnvironmentDiagnostics } from '../config/env-diagnostics.ts';
 import {
   type FoundationRepositoryPort,
   SupabaseAdminRestRepository,
   SupabaseConfigError,
-} from '../supabase/admin-client';
+} from '../supabase/admin-client.ts';
 import {
   assertTenantBoundary,
   DEFAULT_SANDBOX_TENANT_ID,
@@ -40,12 +40,12 @@ import {
   SupabaseV1DomainRepository,
   V1AuthError,
   type V1DomainRepository,
-} from './domain-repository';
+} from './domain-repository.ts';
 import type {
   SystemRoleName,
   V1CallerContext,
   V1CustomerPortalCallerContext,
-} from './types';
+} from './types.ts';
 import {
   GoogleFirebaseUserDeleter,
   runPrivacyDeletionWorkerBatch,
@@ -54,12 +54,12 @@ import {
   type FirebaseUserDeleterPort,
   type PortalStorageCleanerPort,
   type PrivacyDeletionQueuePort,
-} from './privacy-deletion-worker';
+} from './privacy-deletion-worker.ts';
 import {
   runWebhookDispatcherBatch,
   SupabaseWebhookOutboxAdapter,
   type WebhookOutboxPort,
-} from './webhook-dispatcher';
+} from './webhook-dispatcher.ts';
 
 export { V1AuthError };
 

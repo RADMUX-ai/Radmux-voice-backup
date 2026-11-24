@@ -2,9 +2,9 @@
  * Stateless Vercel Node.js Serverless Dispatcher for `/api/v1/*` operational endpoints.
  */
 
-import type { NodeRequestLike, NodeResponseLike } from '../health';
-import type { NodeRequestWithBodyLike } from './identity/bootstrap';
-import { evaluateV1ApiRequest } from '../../server/v1/api-router';
+import type { NodeRequestLike, NodeResponseLike } from '../health.ts';
+import type { NodeRequestWithBodyLike } from './identity/bootstrap.ts';
+import { evaluateV1ApiRequest } from '../../server/v1/api-router.ts';
 
 async function readBodyStream(req: NodeRequestWithBodyLike): Promise<unknown> {
   if (req.body !== undefined) {

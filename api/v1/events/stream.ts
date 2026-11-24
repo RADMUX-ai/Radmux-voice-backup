@@ -5,20 +5,20 @@
  * and subscribes only to events scoped to caller.tenantId (and customerId for Portal).
  */
 
-import type { NodeRequestLike, NodeResponseLike } from '../../health';
-import type { NodeRequestWithBodyLike } from '../identity/bootstrap';
+import type { NodeRequestLike, NodeResponseLike } from '../../health.ts';
+import type { NodeRequestWithBodyLike } from '../identity/bootstrap.ts';
 import {
   evaluateV1ApiRequest,
   resolveAnyV1StreamCaller,
   V1AuthError,
-} from '../../../server/v1/api-router';
-import { getDefaultV1DomainRepository } from '../../../server/v1/domain-repository';
+} from '../../../server/v1/api-router.ts';
+import { getDefaultV1DomainRepository } from '../../../server/v1/domain-repository.ts';
 import {
   configureDefaultRealtimeTransportFromEnv,
   getDefaultRealtimeTransportStatus,
   getReplayableTenantRealtimeEvents,
   subscribeTenantRealtimeEvents,
-} from '../../../server/v1/realtime-bus';
+} from '../../../server/v1/realtime-bus.ts';
 
 export interface SseResponseLike extends NodeResponseLike {
   write?: (chunk: string) => boolean | void;
