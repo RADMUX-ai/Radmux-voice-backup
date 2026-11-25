@@ -5,13 +5,13 @@
 This section supersedes earlier migration-count statements in this runbook.
 
 - The target `elsnfkftiyxutdcsswee` is the owner-confirmed Production database.
-- The live migration inventory is 25 local files, 20 remote records, 12 history mappings and exactly 5 genuinely pending local migrations.
+- The live migration inventory is 26 local files, 20 remote records, 12 history mappings and exactly 6 genuinely pending local migrations.
 - The local migrations `20261119030000`, `20261119040000` and `20261119050000` are already represented in Production under remote versions `20261125085333`, `20261125085352` and `20261125085415`. Never replay those SQL files.
 - `private.privacy_deletion_jobs`, `private.quota_reservations` and `private.webhook_outbox_deliveries` exist. Their current RLS flags are disabled; the final private operational table hardening migration is still pending.
-- `pg_cron` is not installed. The Vercel environment inventory did not contain `RADMUX_WORKER_SECRET`, `CRON_SECRET`, or `RADMUX_WEBHOOK_ENCRYPTION_KEY`. No external scheduler execution was verified.
+- `pg_cron` is not installed. The Vercel Production environment now contains sensitive server-only `RADMUX_WORKER_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY`, and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` variables (provisioned 2026-11-25; values are not disclosed). `CRON_SECRET` is not configured because `RADMUX_WORKER_SECRET` is the preferred shared worker credential. No external scheduler execution was verified.
 - The Vercel Production deployment is still on commit `4ee893b63db0c197744761f428c7db79168f1099`; current `main` is not deployed. Worker endpoints must remain non-operational until the current application, routes, server-only secrets, scheduler, required migrations and end-to-end delivery checks are verified.
 
-See `docs/operations/CLOUD_READINESS_REPORT.md` and `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md` for the full live snapshot. Do not rely on stale six-migration lists from earlier revisions.
+See `docs/operations/CLOUD_READINESS_REPORT.md` and `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md` for the full live snapshot. Do not rely on earlier five- or eight-pending-migration inventories.
 
 ## 1. Operational Status (Honest Readiness Statement)
 
@@ -19,9 +19,9 @@ See `docs/operations/CLOUD_READINESS_REPORT.md` and `docs/operations/MIGRATION_R
 
 Although the worker endpoints, lease-locked PostgreSQL RPCs, retry/backoff state machines, and unit/SQL contract tests are implemented in code, **background workers are NOT running in production** until ALL four prerequisites below are completed and observed live:
 
-1. **Database migration prerequisites:** The first three Worker/queue migrations (`20261119030000_privacy_deletion_worker_rpcs.sql`, `20261119040000_atomic_subscription_quota_reservations.sql`, `20261119050000_webhook_event_outbox_dispatcher.sql`) are now present in Production under Supabase-generated remote versions and must NOT be re-applied. Five local migrations remain genuinely pending (`20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, `20261123010000`). Reconcile the 12 timestamp mappings and require the dry-run to propose exactly those five using `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`; obtain a verified backup/restore and explicit Production release approval before any migration push.
-2. **Vercel routing & deployment enabled:** `vercel.json` is currently paused (`"git": { "deploymentEnabled": false }`) and its `/api/v1/:domain(...)/:path*` rewrite pattern does **not** currently include `internal`. Before scheduling against Vercel, an approved release change must either add `internal` to the rewrite allowlist routing to `/api/v1/router` or expose dedicated serverless entrypoints under `api/v1/internal/workers/`.
-3. **Server-only worker secret provisioned:** `RADMUX_WORKER_SECRET` (preferred) or `CRON_SECRET` must be configured in server-only environment variables on both the application host and the external scheduler.
+1. **Database migration prerequisites:** The first three Worker/queue migrations (`20261119030000_privacy_deletion_worker_rpcs.sql`, `20261119040000_atomic_subscription_quota_reservations.sql`, `20261119050000_webhook_event_outbox_dispatcher.sql`) are now present in Production under Supabase-generated remote versions and must NOT be re-applied. Six local migrations remain genuinely pending (`20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, `20261123010000`, `20261125090000`). Reconcile the 12 timestamp mappings and require the dry-run to propose exactly those five using `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`; obtain a verified backup/restore and explicit Production release approval before any migration push.
+2. **Vercel routing & deployment enabled:** The current `main` `vercel.json` already includes `internal` in the `/api/v1/:domain(...)/:path*` allowlist and rewrites it to `/api/v1/router`. This route configuration is not live until the current `main` is deployed; Production still runs commit `4ee893b63db0c197744761f428c7db79168f1099`. Keep workers disabled until that deployment is inspected and the route is smoke-tested.
+3. **Server-only worker secret provisioned:** `RADMUX_WORKER_SECRET` is now configured as a sensitive, Production-only Vercel environment variable. The same secret must be configured directly in the external scheduler's secret store before scheduling; do not copy it into source, logs, or chat.
 4. **External scheduler configured & observed:** An external cron/scheduler must invoke both endpoints on schedule and be verified via live `200 OK` responses, database lease progression, and dead-letter alerting tests.
 
 ---
