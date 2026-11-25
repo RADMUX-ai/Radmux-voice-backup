@@ -1,8 +1,48 @@
 # RADMUX AI — V1 Security, Privacy & Isolation Verification Report
 
-**Last Updated:** 2026-11-23 (Current CI Verification & Private Operational RLS Hardening)  
+**Last Updated:** 2026-11-25 (Live Production Security Reconciliation; Section 0A is authoritative)  
 **Tested GitHub Commit Reference:** `d52a3994483c257d81aee993a5107e56da2a4d47` (GitHub Actions Run #392: `SUCCESS`)  
 **ADR-0002 Compliance:** Verified **ZERO Firestore imports** across `src/`, `server/`, and `api/`.
+
+## 0A. Current Live Production Security Snapshot — 2026-11-25
+
+This section supersedes the earlier November 23 cloud counts. All SQL observations below were read-only.
+
+### Identity, tenancy and public schema
+- Supabase project elsnfkftiyxutdcsswee is Production (owner-confirmed), PostgreSQL 17.11 and ACTIVE_HEALTHY.
+- 41 public tables were observed; all 41 have both RLS and FORCE RLS enabled.
+- One tenant exists, but app_users = 0 and memberships = 0. No first owner has been provisioned in the live database.
+- No customers, conversations, messages, tickets, AI runs, voice sessions or widget installations were present.
+
+### Private operational state
+- Three private tables now exist: private.privacy_deletion_jobs, private.quota_reservations and private.webhook_outbox_deliveries.
+- All three currently have RLS disabled and FORCE RLS disabled. The direct-grant audit returned only the postgres role for those table privileges; no anon/authenticated/service_role direct table grants were observed.
+- The final private operational table RLS/ACL migration remains pending. The durable voice-turn table and first-owner/voice-turn RPC family are not present.
+- Do not mark this layer LIVE from the absence of direct grants alone; the pending migration and live behavioral tests are still required.
+
+### Storage, extensions and advisors
+- Private buckets knowledge-documents and portal-attachments exist; zero storage.objects rows were observed.
+- vector 0.8.2 is installed; pg_cron is not installed.
+- Security Advisor and Health Advisor returned no findings; Performance Advisor returned 52 informational unindexed-foreign-key findings.
+
+### Migration risk
+- Current inventory: 25 local migration files, 20 remote history rows, 12 server-generated timestamp mappings to reconcile, and exactly five genuinely pending migrations.
+- The local migrations 20261119030000, 20261119040000 and 20261119050000 are already represented remotely as 20261125085333, 20261125085352 and 20261125085415. They must not be replayed.
+- Five pending migrations: 20261119060000, 20261119070000, 20261120000000, 20261123000000 and 20261123010000.
+- The repair/dry-run procedure is documented in docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md. A complete backup and isolated restore are not yet proven, so no Production history repair or migration push was performed.
+
+### Provider and deployment security
+- Vercel Production contains sensitive records for GEMINI_API_KEY, FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY, but the API returned metadata only with decrypted=false. Their values, formats and runtime validity are unverified. Do not describe them as empty or valid.
+- Worker/operator secrets RADMUX_WORKER_SECRET / CRON_SECRET, RADMUX_WEBHOOK_ENCRYPTION_KEY and RADMUX_FIRST_OWNER_PROVISIONING_SECRET were not present in the environment inventory.
+- Production deployment remains on commit 4ee893b63db0c197744761f428c7db79168f1099; automatic Git deployments remain disabled and current main is not deployed.
+
+### Production static-asset surface
+- The old Production source commit includes internal AI Studio documents, the ARASB commercial-facts JSON and source corpus under public/assets/aistudio. The previous Vite config used the default public directory behavior. The Vercel project is SSO protected; direct anonymous retrieval was not independently established, so this is a verified build-artifact-surface risk, not a confirmed anonymous exploit.
+- Main now includes a production public-asset allowlist that disables Vite automatic publicDir copying and excludes assets/aistudio/** plus ZIP archives while retaining the public widget loader. Unit and CI checks were added. This change is CODE_COMMITTED / CI_NOT_YET_VERIFIED / NOT_DEPLOYED until current-main CI passes and a new artifact is inspected.
+
+### Current decision
+
+**Production Security / Release: NO-GO.** Existing public-table RLS is a strong control, but incomplete private operational hardening, absent owner membership, unverified provider values, missing Worker secrets/scheduler, five pending migrations, lack of restore-tested backup, and stale Production deployment prevent release approval.
 
 ## 0. Latest Verified Snapshot — 2026-11-23
 
