@@ -95,7 +95,7 @@ This is the customer's Production database, not a disposable Staging database. D
 1. Confirm the target project ref is exactly `elsnfkftiyxutdcsswee` and the project is still `ACTIVE_HEALTHY`.
 2. Capture a timestamped PostgreSQL logical export with an authenticated PostgreSQL connection and `pg_dump` (custom format preferred). The Supabase organization is on the Free plan; do not assume a managed backup or PITR restore point is available.
 3. Export and account for Storage objects separately. A database dump alone does not include the object bytes stored by Supabase Storage. The last live audit observed zero rows in `storage.objects`, but re-check at backup time.
-4. Preserve the exact `main` commit SHA, all 25 migration file hashes, the remote migration list, bucket definitions, and relevant project configuration. Never export or log secret values.
+4. Preserve the exact `main` commit SHA, all 26 migration file hashes, the remote migration list, bucket definitions, and relevant project configuration. Never export or log secret values.
 5. Restore the dump into an isolated PostgreSQL 17 database and verify the restore, constraints, functions, RLS policies, grants, and row counts. Record the restore evidence.
 6. Record backup file checksum, size, timestamp, source project ref, PostgreSQL version, and restore result. A file that has not been restored is not accepted as a verified backup.
 

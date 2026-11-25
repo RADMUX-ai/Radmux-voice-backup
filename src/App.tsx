@@ -86,6 +86,10 @@ import {
   type V1NotificationDto,
 } from './lib/api/v1-client.ts';
 import { PageTransition } from './design-system/components/Primitives.tsx';
+import {
+  getInitialDemoFixturesEnabled,
+  resolveEffectiveDemoFixturesEnabled,
+} from './utils/workspace-domain.ts';
 
 interface HealthCheckPayload {
   ok: boolean;
@@ -266,7 +270,12 @@ export default function App() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
-  const [demoFixturesEnabled, setDemoFixturesEnabled] = useState<boolean>(isDevRuntime);
+  const [demoFixturesEnabled, setDemoFixturesEnabled] = useState<boolean>(() =>
+    getInitialDemoFixturesEnabled(isDevRuntime),
+  );
+  const handleEnableSampleFixtures = useCallback(() => {
+    setDemoFixturesEnabled(resolveEffectiveDemoFixturesEnabled(isDevRuntime, true));
+  }, [isDevRuntime]);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const [operatorNotifications, setOperatorNotifications] = useState<
@@ -1320,7 +1329,7 @@ export default function App() {
               <OverviewSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
                 activeTenantSlug={tenantSlugFilter}
@@ -1333,7 +1342,7 @@ export default function App() {
               <ConversationsInboxSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
@@ -1343,7 +1352,7 @@ export default function App() {
               <CustomersCrmSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
@@ -1353,7 +1362,7 @@ export default function App() {
               <TicketsManagementSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
@@ -1363,7 +1372,7 @@ export default function App() {
               <KnowledgeBaseSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
@@ -1373,7 +1382,7 @@ export default function App() {
               <AiAssistantSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
               />
@@ -1386,7 +1395,7 @@ export default function App() {
               <ChannelsSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 onNavigate={handleAdminNavSelect}
                 idToken={activeIdToken}
                 tenantSlug={tenantSlugFilter}
@@ -1398,7 +1407,7 @@ export default function App() {
               <TeamSection
                 demoFixturesEnabled={demoFixturesEnabled}
                 isDevRuntime={isDevRuntime}
-                onEnableSampleFixtures={() => setDemoFixturesEnabled(true)}
+                onEnableSampleFixtures={handleEnableSampleFixtures}
                 idToken={activeIdToken}
                 tenantDisplayNameFa={activeTenantDisplayNameFa}
               />
@@ -1427,7 +1436,11 @@ export default function App() {
 
             {activeOperatorNav === 'health' ? (
               canAccessProductHealth ? (
-                <ProductHealthCenterSection idToken={activeIdToken} />
+                <ProductHealthCenterSection
+                  idToken={activeIdToken}
+                  demoFixturesEnabled={demoFixturesEnabled}
+                  isDevRuntime={isDevRuntime}
+                />
               ) : (
                 <div
                   role="alert"

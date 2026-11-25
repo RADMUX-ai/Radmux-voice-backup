@@ -26,6 +26,8 @@ import {
 
 interface ProductHealthCenterSectionProps {
   readonly idToken?: string | null;
+  readonly demoFixturesEnabled?: boolean;
+  readonly isDevRuntime?: boolean;
 }
 
 const STATUS_META: Record<
@@ -110,6 +112,8 @@ const DOMAIN_BASE_OPTIONS: readonly {
 
 export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProps> = ({
   idToken,
+  demoFixturesEnabled = false,
+  isDevRuntime = false,
 }) => {
   const [matrix, setMatrix] = useState<V1ProductHealthReadinessMatrixDto | null>(null);
   const [envDiag, setEnvDiag] = useState<V1EnvironmentDiagnosticsDto | null>(null);
@@ -170,9 +174,37 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
   }, [matrix, domainFilter, statusFilter, searchQuery]);
 
   const runtimeLabelFa =
-    matrix?.runtimeMode === 'live_supabase'
-      ? 'اتصال به Supabase PostgreSQL (بدون ادعای LIVE خودکار)'
-      : 'حالت شبیه‌ساز توسعه (Sandbox Memory — صفر قابلیت LIVE)';
+    demoFixturesEnabled && isDevRuntime
+      ? 'داده‌های نمونه محلی فعال با انتخاب صریح (Explicit Local Fixtures)'
+      : envDiag?.dataMode === 'live_supabase' || matrix?.runtimeMode === 'live_supabase'
+        ? 'متصل به پایگاه داده Supabase (بدون ادعای LIVE خودکار)'
+        : envDiag?.dataMode === 'sandbox_memory'
+          ? 'حالت شبیه‌ساز حافظه (Sandbox Memory — صفر قابلیت LIVE)'
+          : 'پایگاه داده در این محیط تنظیم نشده است (Unconfigured Preview)';
+
+  const clientDataSourceState = errorMessage
+    ? {
+        code: 'failed_api_request',
+        labelFa: 'خطا در درخواست API',
+        badgeClass: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
+      }
+    : demoFixturesEnabled && isDevRuntime
+      ? {
+          code: 'explicit_local_fixtures',
+          labelFa: 'فیکسچر محلی با انتخاب صریح کاربر',
+          badgeClass: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
+        }
+      : envDiag?.dataMode === 'unconfigured'
+        ? {
+            code: 'unconfigured_backend',
+            labelFa: 'بک‌اند بدون پایگاه داده (Preview)',
+            badgeClass: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+          }
+        : {
+            code: 'live_backend_data',
+            labelFa: 'داده دریافتی از API سرور',
+            badgeClass: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+          };
 
   return (
     <div className="space-y-6" dir="rtl" data-testid="product-health-center">
@@ -328,50 +360,61 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
                 وضعیت امن محیط اجرایی و مخزن داده (GET /api/v1/diagnostics/env)
               </h3>
               <p className="text-[11px] text-[#A2A7B2] mt-0.5">
-                گزارش فقط وضعیت‌های بولی و کدهای امن خطا را نمایش می‌دهد و هرگز مقدار کلیدها یا اسرار را افشا نمی‌کند.
+                گزارش فقط وضعیت‌های بولی و شواهد راستی‌آزمایی را نمایش می‌دهد و هرگز مقدار کلیدها یا اسرار را افشا نمی‌کند.
               </p>
             </div>
-            <span
-              dir="ltr"
-              className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold ${
-                envDiag.dataMode === 'live_supabase'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : envDiag.dataMode === 'sandbox_memory'
-                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                    : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-              }`}
-            >
-              {envDiag.dataMode} · {envDiag.selectedRepositoryType}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="health-client-data-source"
+                data-source-state={clientDataSourceState.code}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${clientDataSourceState.badgeClass}`}
+              >
+                {clientDataSourceState.labelFa}
+              </span>
+              <span
+                dir="ltr"
+                className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold ${
+                  envDiag.dataMode === 'live_supabase'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : envDiag.dataMode === 'sandbox_memory'
+                      ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                      : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                }`}
+              >
+                {envDiag.dataMode} · {envDiag.selectedRepositoryType}
+              </span>
+            </div>
           </div>
 
           <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
-              <dt className="text-[11px] text-[#737A87]">محیط و سیاست Sandbox</dt>
+              <dt className="text-[11px] text-[#737A87]">محیط، Sandbox و فیکسچر کلاینت</dt>
               <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
-                {envDiag.runtimeEnvironment.nodeEnv} · sandbox={String(envDiag.sandboxEnabled)}
+                {envDiag.runtimeEnvironment.nodeEnv} · sandbox={String(envDiag.sandboxEnabled)} · fixtures={String(demoFixturesEnabled)}
               </dd>
               <p className="text-[11px] text-[#A2A7B2]">{envDiag.sandboxPolicy}</p>
             </div>
 
             <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
-              <dt className="text-[11px] text-[#737A87]">Supabase Staging و سلامت DB</dt>
+              <dt className="text-[11px] text-[#737A87]">Supabase PostgreSQL و کلاینت عمومی</dt>
               <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
-                config={String(envDiag.supabaseDatabase.configured)} · db={envDiag.databaseHealth.status}
+                db={envDiag.databaseHealth.status} ({envDiag.databaseHealth.verificationStatus ?? 'NOT_TESTED'})
               </dd>
-              <p className="text-[11px] text-[#A2A7B2]">
+              <p className="text-[11px] text-[#A2A7B2]" dir="ltr">
+                publicClient={String(envDiag.publicSupabaseClient?.configured ?? false)} ·{' '}
                 {envDiag.databaseHealth.safeErrorCode ??
                   envDiag.supabaseDatabase.safeErrorCode ??
-                  'آماده اتصال'}
+                  envDiag.supabaseDatabase.verificationStatus ??
+                  'CONFIGURED_UNVERIFIED'}
               </p>
             </div>
 
             <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
               <dt className="text-[11px] text-[#737A87]">Firebase Auth و Gemini Live</dt>
               <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
-                fb={String(envDiag.firebaseAuth.configured)} · live={envDiag.geminiLiveTokenProvisioning.status}
+                fb={envDiag.firebaseAuth.verificationStatus ?? 'BLOCKED'} · live={envDiag.geminiLiveTokenProvisioning.verificationStatus ?? 'BLOCKED'}
               </dd>
-              <p className="text-[11px] text-[#A2A7B2]">
+              <p className="text-[11px] text-[#A2A7B2]" dir="ltr">
                 model: {envDiag.geminiLiveTokenProvisioning.model ?? '—'}
               </p>
             </div>
@@ -379,10 +422,10 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
             <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
               <dt className="text-[11px] text-[#737A87]">Storage و کارگر پس‌زمینه</dt>
               <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
-                storage={envDiag.storageAvailability.status} · worker={String(envDiag.workerScheduling.workerSecretConfigured)}
+                storage={envDiag.storageAvailability.status} ({envDiag.storageAvailability.verificationStatus ?? 'NOT_TESTED'})
               </dd>
-              <p className="text-[11px] text-[#A2A7B2]">
-                scheduler: {envDiag.workerScheduling.schedulerStatus}
+              <p className="text-[11px] text-[#A2A7B2]" dir="ltr">
+                worker={String(envDiag.workerScheduling.workerSecretConfigured)} · scheduler={envDiag.workerScheduling.verificationStatus ?? 'NOT_TESTED'}
               </p>
             </div>
           </dl>

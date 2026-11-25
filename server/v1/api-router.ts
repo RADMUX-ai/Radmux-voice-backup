@@ -758,6 +758,75 @@ export async function resolveAnyV1StreamCaller(
   };
 }
 
+const KNOWN_PUBLIC_V1_PATHS = new Set<string>([
+  '/api/v1/public/tenant',
+  '/api/v1/public/widget/config',
+  '/api/v1/public/widget/session',
+  '/api/v1/public/widget/messages',
+  '/api/v1/public/widget/session/revoke',
+  '/api/v1/public/widget/revoke',
+  '/api/v1/public/portal/tickets',
+]);
+
+const KNOWN_PORTAL_V1_PATHS = new Set<string>([
+  '/api/v1/portal/me',
+  '/api/v1/portal/overview',
+  '/api/v1/portal/auth/associate',
+  '/api/v1/portal/profile',
+  '/api/v1/portal/conversations',
+  '/api/v1/portal/conversations/messages',
+  '/api/v1/portal/tickets',
+  '/api/v1/portal/tickets/reply',
+  '/api/v1/portal/voice/sessions',
+  '/api/v1/portal/voice/knowledge-search',
+  '/api/v1/portal/voice/turns',
+  '/api/v1/portal/notifications',
+  '/api/v1/portal/account/export',
+  '/api/v1/portal/account/deletion-request',
+  '/api/v1/portal/voice/live-token',
+]);
+
+const KNOWN_WORKSPACE_V1_PATHS = new Set<string>([
+  '/api/v1/dashboard/metrics',
+  '/api/v1/health/product-readiness',
+  '/api/v1/customers',
+  '/api/v1/tenants',
+  '/api/v1/analytics/overview',
+  '/api/v1/customers/duplicates',
+  '/api/v1/customers/claim-token',
+  '/api/v1/conversations',
+  '/api/v1/conversations/messages',
+  '/api/v1/conversations/bulk',
+  '/api/v1/tickets',
+  '/api/v1/tickets/bulk',
+  '/api/v1/knowledge/documents',
+  '/api/v1/knowledge/documents/archive',
+  '/api/v1/knowledge/ingest',
+  '/api/v1/knowledge/retrieve',
+  '/api/v1/assistant/config',
+  '/api/v1/assistant/versions',
+  '/api/v1/assistant/versions/rollback',
+  '/api/v1/assistant/runs',
+  '/api/v1/assistant/respond',
+  '/api/v1/widget/config',
+  '/api/v1/voice/sessions',
+  '/api/v1/voice/live-token',
+  '/api/v1/voice/knowledge-search',
+  '/api/v1/voice/turns',
+  '/api/v1/team/memberships',
+  '/api/v1/team/invitations',
+  '/api/v1/team/invitations/revoke',
+  '/api/v1/privacy/requests',
+  '/api/v1/integrations/channels',
+  '/api/v1/integrations/webhooks',
+  '/api/v1/integrations/webhooks/rotate-secret',
+  '/api/v1/integrations/webhooks/test',
+  '/api/v1/integrations/webhooks/logs',
+  '/api/v1/billing/subscription',
+  '/api/v1/notifications',
+  '/api/v1/settings/workspace',
+]);
+
 export async function evaluateV1ApiRequest(
   req: V1ApiHttpRequest,
   repoOrDeps?: V1DomainRepository | V1ApiRouterDeps,
@@ -1087,31 +1156,55 @@ export async function evaluateV1ApiRequest(
       };
     }
 
-    const repo = deps.repo ?? getDefaultV1DomainRepository(env);
+    let cachedRepo: V1DomainRepository | null = deps.repo ?? null;
+    const getRepo = (): V1DomainRepository => {
+      if (!cachedRepo) {
+        cachedRepo = getDefaultV1DomainRepository(env);
+      }
+      return cachedRepo;
+    };
 
     // ------------------------------------------------------------------------
     // 1. Public Website Widget & Portal Endpoints (with CORS & OPTIONS preflight)
     // ------------------------------------------------------------------------
-    if (isPublicEndpoint && method === 'OPTIONS') {
-      const widgetKeyParam =
-        parsedUrl.searchParams.get('key')?.trim() ||
-        parsedUrl.searchParams.get('publicWidgetKey')?.trim() ||
-        readHeader(req.headers, 'x-radmux-widget-key')?.trim();
-      const trustedOrigin = extractTrustedOriginHostname(req);
-      if (widgetKeyParam && trustedOrigin) {
-        await repo.getPublicWidgetConfigByKey({
-          publicWidgetKey: widgetKeyParam,
-          originDomain: trustedOrigin,
-        });
+    if (isPublicEndpoint) {
+      if (method === 'OPTIONS') {
+        const widgetKeyParam =
+          parsedUrl.searchParams.get('key')?.trim() ||
+          parsedUrl.searchParams.get('publicWidgetKey')?.trim() ||
+          readHeader(req.headers, 'x-radmux-widget-key')?.trim();
+        const trustedOrigin = extractTrustedOriginHostname(req);
+        if (widgetKeyParam && trustedOrigin) {
+          await getRepo().getPublicWidgetConfigByKey({
+            publicWidgetKey: widgetKeyParam,
+            originDomain: trustedOrigin,
+          });
+        }
+        return {
+          statusCode: 204,
+          headers: responseHeaders,
+          body: { ok: true },
+        };
       }
-      return {
-        statusCode: 204,
-        headers: responseHeaders,
-        body: { ok: true },
-      };
+
+      if (!KNOWN_PUBLIC_V1_PATHS.has(pathname)) {
+        return {
+          statusCode: 404,
+          headers: responseHeaders,
+          body: {
+            ok: false,
+            code: 'ENDPOINT_NOT_FOUND',
+            error: {
+              code: 'ENDPOINT_NOT_FOUND',
+              message: `مسیر درخواستی (${method} ${pathname}) در API نسخه ۱ یافت نشد.`,
+            },
+          },
+        };
+      }
     }
 
     if (pathname === '/api/v1/public/tenant' && method === 'GET') {
+      const repo = getRepo();
       const branding = await repo.resolvePublicTenantBranding({
         tenantId: parsedUrl.searchParams.get('tenantId') ?? undefined,
         slug:
@@ -1141,7 +1234,7 @@ export async function evaluateV1ApiRequest(
         );
       }
       const trustedOrigin = extractTrustedOriginHostname(req) || 'localhost';
-      const configRes = await repo.getPublicWidgetConfigByKey({
+      const configRes = await getRepo().getPublicWidgetConfigByKey({
         publicWidgetKey,
         originDomain: trustedOrigin,
       });
@@ -1177,7 +1270,7 @@ export async function evaluateV1ApiRequest(
         );
       }
 
-      const created = await repo.createPublicWidgetSession({
+      const created = await getRepo().createPublicWidgetSession({
         publicWidgetKey,
         originDomain: trustedOrigin,
         visitorName: String(body.visitorName ?? 'بازدیدکننده وب‌سایت'),
@@ -1208,7 +1301,7 @@ export async function evaluateV1ApiRequest(
       const sessionToken = String(tokenFromHeader ?? body.sessionToken ?? '').trim();
       const trustedOrigin = extractTrustedOriginHostname(req);
 
-      const result = await repo.sendPublicWidgetMessage({
+      const result = await getRepo().sendPublicWidgetMessage({
         sessionToken,
         body: String(body.body ?? ''),
         originDomain: trustedOrigin || undefined,
@@ -1245,7 +1338,7 @@ export async function evaluateV1ApiRequest(
             : undefined;
 
       if (candidateWidgetToken) {
-        const revoked = await repo.revokePublicWidgetSession({
+        const revoked = await getRepo().revokePublicWidgetSession({
           sessionToken: candidateWidgetToken,
         });
         return {
@@ -1257,7 +1350,7 @@ export async function evaluateV1ApiRequest(
 
       const caller = await resolveCallerContext(req, deps, env);
       const sessionId = String(body.sessionId ?? '').trim();
-      const revoked = await repo.revokePublicWidgetSession({
+      const revoked = await getRepo().revokePublicWidgetSession({
         sessionId,
         caller,
       });
@@ -1290,7 +1383,7 @@ export async function evaluateV1ApiRequest(
         );
       }
 
-      const ticket = await repo.createPublicPortalTicket({
+      const ticket = await getRepo().createPublicPortalTicket({
         publicWidgetKey,
         originDomain: trustedOrigin,
         title: String(body.title ?? ''),
@@ -1369,7 +1462,7 @@ export async function evaluateV1ApiRequest(
         throw new V1AuthError(403, 'INVITE_EMAIL_NOT_VERIFIED', 'برای پذیرش دعوت‌نامه، ورود با ایمیل تأییدشده Firebase الزامی است.');
       }
 
-      const accepted = await repo.acceptTeamInvitation({
+      const accepted = await getRepo().acceptTeamInvitation({
         token: String(body.token ?? body.inviteToken ?? ''),
         firebaseUid,
         email,
@@ -1386,6 +1479,22 @@ export async function evaluateV1ApiRequest(
     // 1B. Customer Portal Application Endpoints (/api/v1/portal/*)
     // ------------------------------------------------------------------------
     if (pathname.startsWith('/api/v1/portal/')) {
+      if (!KNOWN_PORTAL_V1_PATHS.has(pathname)) {
+        return {
+          statusCode: 404,
+          headers: DEFAULT_JSON_HEADERS,
+          body: {
+            ok: false,
+            code: 'PORTAL_ENDPOINT_NOT_FOUND',
+            error: {
+              code: 'PORTAL_ENDPOINT_NOT_FOUND',
+              message: `مسیر پرتال مشتریان (${method} ${pathname}) یافت نشد.`,
+            },
+          },
+        };
+      }
+
+      const repo = getRepo();
       const portalCaller = await resolveCustomerPortalCallerContext(
         req,
         deps,
@@ -1742,9 +1851,25 @@ export async function evaluateV1ApiRequest(
       };
     }
 
+    if (!KNOWN_WORKSPACE_V1_PATHS.has(pathname)) {
+      return {
+        statusCode: 404,
+        headers: DEFAULT_JSON_HEADERS,
+        body: {
+          ok: false,
+          code: 'ENDPOINT_NOT_FOUND',
+          error: {
+            code: 'ENDPOINT_NOT_FOUND',
+            message: `مسیر درخواستی (${method} ${pathname}) در API نسخه ۱ یافت نشد.`,
+          },
+        },
+      };
+    }
+
     // ------------------------------------------------------------------------
     // Authenticate & Authorize Internal Workspace Caller (Application A)
     // ------------------------------------------------------------------------
+    const repo = getRepo();
     const caller = await resolveCallerContext(req, deps, env);
 
     // ------------------------------------------------------------------------

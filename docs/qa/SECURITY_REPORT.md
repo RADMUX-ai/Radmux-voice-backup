@@ -111,8 +111,9 @@ Verified locally via `server/v1/first-owner-bootstrap-lifecycle.test.ts` + `serv
 
 ---
 
-## 5. Production Asset Surface & Residual Cloud Gates
+## 5. Production Asset Surface, Preview Runtime Hardening & Residual Cloud Gates
 
-- `dist/widget-external-test.html`: **ABSENT (`LOCAL_VERIFIED`)**; `dist/widget/radmux-loader.js`: **PRESENT (`20,987` bytes, `LOCAL_VERIFIED`)**; `dist/assets/*.js`: **0 secrets (`LOCAL_VERIFIED`)**.
-- **Pending Cloud Gates (`BLOCKED`):** `elsnfkftiyxutdcsswee` remains `ENVIRONMENT_UNVERIFIED` with `25` local migrations, `17` remote entries (`8` aligned + `9` MCP timestamp drift), and exact `8` pending migrations (`20261119030000`–`20261123010000`). No migrations applied, no history repaired, no secrets changed, `vercel.json` remains paused.
+- `dist/widget-external-test.html`: **ABSENT (`LOCAL_VERIFIED`)**; `dist/widget/radmux-loader.js`: **PRESENT (`LOCAL_VERIFIED`)**; `dist/assets/aistudio`: **ABSENT (`LOCAL_VERIFIED`)**; `dist/*.zip`: **0 files (`LOCAL_VERIFIED`)**; `dist/assets/*.js`: **0 secrets (`LOCAL_VERIFIED`)**.
+- **Preview vs Production Runtime Hardening (`LOCAL_VERIFIED`):** Server Sandbox (`RADMUX_ENABLE_V1_SANDBOX=false`), client Sandbox header (`VITE_ENABLE_SANDBOX_HEADER=false`), and client-side UI Demo Fixtures (`demoFixturesEnabled=false`) are all disabled by default; Supabase repository cache keys use SHA-256 credential fingerprints rather than key length; `admin-client.ts` and `domain-repository.ts` share a single URL/placeholder validator; unknown `/api/v1/*` paths return `404` while DB-backed Preview paths fail closed with `503`; and `RoleGatewayPage` renders a safe no-backend notice without leaking raw browser exceptions or env var names. See `docs/operations/VERCEL_PRODUCTION_ENV_CONTRACT.md`.
+- **Pending Cloud Gates (`BLOCKED`):** Production database `elsnfkftiyxutdcsswee` has `26` local migrations, `20` remote history entries (`8` aligned foundation + `12` server-generated timestamp mappings to reconcile), and **exactly `6` genuinely pending migrations** (`20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, `20261123010000`, `20261125090000`). No migrations were applied, no history was repaired, no Production secrets were modified, and `vercel.json` remains paused.
 

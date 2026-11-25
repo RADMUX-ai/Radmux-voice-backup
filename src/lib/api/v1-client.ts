@@ -643,6 +643,14 @@ export async function fetchV1DashboardMetrics(
   }
 }
 
+export type V1EvidenceVerificationStatus =
+  | 'LIVE_VERIFIED'
+  | 'CONFIGURED_UNVERIFIED'
+  | 'PARTIAL'
+  | 'BLOCKED'
+  | 'SANDBOX_ONLY'
+  | 'NOT_TESTED';
+
 export interface V1EnvironmentDiagnosticsDto {
   readonly timestamp: string;
   readonly nodeEnv: string;
@@ -662,11 +670,18 @@ export interface V1EnvironmentDiagnosticsDto {
   readonly apiReachability: {
     readonly reachable: boolean;
     readonly endpoint: string;
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
   };
   readonly firebaseAuth: {
     readonly configured: boolean;
     readonly jwksProjectIdConfigured: boolean;
-    readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
+    readonly operationalMode:
+      | 'live_verified'
+      | 'configured_unverified'
+      | 'partial'
+      | 'sandbox_fallback'
+      | 'unconfigured';
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
     readonly safeErrorCode: string | null;
     readonly missingVariables: readonly string[];
     readonly summaryFa: string;
@@ -678,20 +693,40 @@ export interface V1EnvironmentDiagnosticsDto {
   };
   readonly supabaseDatabase: {
     readonly configured: boolean;
-    readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
+    readonly operationalMode:
+      | 'live_verified'
+      | 'configured_unverified'
+      | 'partial'
+      | 'sandbox_fallback'
+      | 'unconfigured';
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
     readonly safeErrorCode: string | null;
     readonly missingVariables: readonly string[];
     readonly summaryFa: string;
   };
+  readonly publicSupabaseClient?: {
+    readonly urlConfigured: boolean;
+    readonly publishableKeyConfigured: boolean;
+    readonly configured: boolean;
+    readonly verificationStatus: V1EvidenceVerificationStatus;
+    readonly summaryFa: string;
+  };
   readonly databaseHealth: {
     readonly status: 'healthy' | 'unreachable' | 'unconfigured' | 'not_probed';
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
     readonly httpStatus: number | null;
     readonly safeErrorCode: string | null;
     readonly probedAt: string | null;
   };
   readonly geminiAi: {
     readonly configured: boolean;
-    readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
+    readonly operationalMode:
+      | 'live_verified'
+      | 'configured_unverified'
+      | 'partial'
+      | 'sandbox_fallback'
+      | 'unconfigured';
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
     readonly safeErrorCode: string | null;
     readonly missingVariables: readonly string[];
     readonly textModel: string;
@@ -701,12 +736,15 @@ export interface V1EnvironmentDiagnosticsDto {
   };
   readonly geminiLiveTokenProvisioning: {
     readonly status: 'configured_unverified' | 'invalid_model' | 'unconfigured' | 'sandbox_relay_only';
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
     readonly model: string | null;
     readonly safeErrorCode: string | null;
     readonly summaryFa: string;
   };
   readonly storageAvailability: {
-    readonly status: 'healthy' | 'configured_unverified' | 'unreachable' | 'unconfigured';
+    readonly status: 'healthy' | 'not_probed' | 'configured_unverified' | 'unreachable' | 'unconfigured';
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
+    readonly uploadWorkflowStatus?: 'NOT_TESTED';
     readonly bucketName: string;
     readonly httpStatus: number | null;
     readonly safeErrorCode: string | null;
@@ -718,6 +756,7 @@ export interface V1EnvironmentDiagnosticsDto {
     readonly firstOwnerProvisioningSecretConfigured: boolean;
     readonly sessionEncryptionKeyConfigured: boolean;
     readonly schedulerStatus: 'not_verified_external';
+    readonly verificationStatus?: V1EvidenceVerificationStatus;
     readonly summaryFa: string;
   };
 }
@@ -735,11 +774,22 @@ export async function fetchV1EnvironmentDiagnostics(
     method: 'GET',
     headers,
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok || !data.diagnostics) {
-    throw new Error(data.error?.message || 'خطا در دریافت تشخیص محیط اجرایی سرور');
+  const text = await res.text();
+  interface DiagnosticsApiResponse {
+    readonly ok?: boolean;
+    readonly diagnostics?: V1EnvironmentDiagnosticsDto;
+    readonly error?: { readonly message?: string };
   }
-  return data.diagnostics as V1EnvironmentDiagnosticsDto;
+  let data: DiagnosticsApiResponse | null = null;
+  try {
+    data = text ? (JSON.parse(text) as DiagnosticsApiResponse) : null;
+  } catch {
+    data = null;
+  }
+  if (!res.ok || !data?.ok || !data.diagnostics) {
+    throw new Error(data?.error?.message || 'خطا در دریافت تشخیص محیط اجرایی سرور');
+  }
+  return data.diagnostics;
 }
 
 export async function fetchV1ProductReadinessMatrix(
@@ -2154,6 +2204,103 @@ export interface V1DuplicateCustomerGroupDto {
   readonly customers: readonly V1CustomerServerDto[];
 }
 
+export type PublicTenantBrandingErrorKind =
+  | 'backend_unconfigured'
+  | 'tenant_not_found'
+  | 'network_unreachable'
+  | 'invalid_response'
+  | 'server_error';
+
+export class PublicTenantBrandingError extends Error {
+  public readonly kind: PublicTenantBrandingErrorKind;
+  public readonly httpStatus: number | null;
+  public readonly safeErrorCode: string | null;
+  public readonly userMessageFa: string;
+
+  constructor(params: {
+    readonly kind: PublicTenantBrandingErrorKind;
+    readonly httpStatus: number | null;
+    readonly safeErrorCode: string | null;
+    readonly userMessageFa: string;
+  }) {
+    super(params.userMessageFa);
+    this.name = 'PublicTenantBrandingError';
+    this.kind = params.kind;
+    this.httpStatus = params.httpStatus;
+    this.safeErrorCode = params.safeErrorCode;
+    this.userMessageFa = params.userMessageFa;
+  }
+}
+
+export function classifyPublicTenantBrandingFailure(input: {
+  readonly httpStatus?: number | null;
+  readonly safeErrorCode?: string | null;
+  readonly invalidJson?: boolean;
+  readonly contentType?: string | null;
+  readonly rawError?: unknown;
+}): PublicTenantBrandingError {
+  const httpStatus = input.httpStatus ?? null;
+  const safeErrorCode = input.safeErrorCode?.trim() || null;
+
+  if (
+    httpStatus === 503 ||
+    safeErrorCode === 'V1_STORAGE_UNAVAILABLE' ||
+    safeErrorCode === 'SUPABASE_CONFIG_MISSING'
+  ) {
+    return new PublicTenantBrandingError({
+      kind: 'backend_unconfigured',
+      httpStatus: httpStatus ?? 503,
+      safeErrorCode: safeErrorCode ?? 'V1_STORAGE_UNAVAILABLE',
+      userMessageFa:
+        'در محیط پیش‌نمایش فعلی، پایگاه داده عملیاتی متصل نیست؛ اطلاعات زنده سازمان نمایش داده نمی‌شود، اما دسترسی به صفحات ورود فعال است.',
+    });
+  }
+
+  if (httpStatus === 404 || safeErrorCode === 'TENANT_NOT_FOUND') {
+    return new PublicTenantBrandingError({
+      kind: 'tenant_not_found',
+      httpStatus: httpStatus ?? 404,
+      safeErrorCode: safeErrorCode ?? 'TENANT_NOT_FOUND',
+      userMessageFa: 'سازمانی با این شناسه در سامانه یافت نشد.',
+    });
+  }
+
+  const rawMessage =
+    input.rawError instanceof Error ? input.rawError.message : typeof input.rawError === 'string' ? input.rawError : '';
+  const looksLikeSyntaxOrPatternError =
+    input.invalidJson === true ||
+    (input.rawError instanceof SyntaxError) ||
+    /did not match the expected pattern|unexpected token|json/i.test(rawMessage) ||
+    (Boolean(input.contentType) && !input.contentType!.toLowerCase().includes('application/json'));
+
+  if (looksLikeSyntaxOrPatternError) {
+    return new PublicTenantBrandingError({
+      kind: 'invalid_response',
+      httpStatus,
+      safeErrorCode: safeErrorCode ?? 'INVALID_API_RESPONSE',
+      userMessageFa:
+        'پاسخ معتبری از سرویس API دریافت نشد؛ اطلاعات زنده سازمان در این محیط در دسترس نیست.',
+    });
+  }
+
+  if (httpStatus === null || input.rawError instanceof TypeError) {
+    return new PublicTenantBrandingError({
+      kind: 'network_unreachable',
+      httpStatus: null,
+      safeErrorCode: safeErrorCode ?? 'API_NETWORK_UNREACHABLE',
+      userMessageFa:
+        'امکان برقراری ارتباط با سرویس API در این لحظه وجود ندارد. اتصال شبکه یا وضعیت سرور را بررسی کنید.',
+    });
+  }
+
+  return new PublicTenantBrandingError({
+    kind: 'server_error',
+    httpStatus,
+    safeErrorCode: safeErrorCode ?? `HTTP_${httpStatus}`,
+    userMessageFa: 'دریافت اطلاعات عمومی سازمان در این لحظه امکان‌پذیر نیست.',
+  });
+}
+
 export async function fetchPublicTenantBranding(params?: {
   readonly slug?: string;
   readonly tenantId?: string;
@@ -2164,14 +2311,61 @@ export async function fetchPublicTenantBranding(params?: {
   if (params?.tenantId) qs.set('tenantId', params.tenantId);
   if (params?.domain) qs.set('domain', params.domain);
   const queryStr = qs.toString();
-  const res = await fetch(`/api/v1/public/tenant${queryStr ? `?${queryStr}` : ''}`, {
-    method: 'GET',
-  });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'سازمان درخواستی یافت نشد.');
+
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1/public/tenant${queryStr ? `?${queryStr}` : ''}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+    });
+  } catch (err) {
+    throw classifyPublicTenantBrandingFailure({ rawError: err });
   }
-  return data.tenant as V1PublicTenantBrandingDto;
+
+  const contentType = res.headers.get('content-type');
+  let rawText = '';
+  try {
+    rawText = await res.text();
+  } catch (err) {
+    throw classifyPublicTenantBrandingFailure({
+      httpStatus: res.status,
+      contentType,
+      rawError: err,
+    });
+  }
+
+  interface PublicTenantBrandingApiResponse {
+    readonly ok?: boolean;
+    readonly code?: string;
+    readonly tenant?: V1PublicTenantBrandingDto;
+    readonly error?: { readonly code?: string; readonly message?: string };
+  }
+  let data: PublicTenantBrandingApiResponse | null = null;
+
+  try {
+    data = rawText ? (JSON.parse(rawText) as PublicTenantBrandingApiResponse) : null;
+  } catch (err) {
+    throw classifyPublicTenantBrandingFailure({
+      httpStatus: res.status,
+      contentType,
+      invalidJson: true,
+      rawError: err,
+    });
+  }
+
+  if (!res.ok || !data?.ok || !data.tenant) {
+    const safeCode = data?.error?.code ?? data?.code ?? null;
+    throw classifyPublicTenantBrandingFailure({
+      httpStatus: res.status,
+      safeErrorCode: safeCode,
+      contentType,
+      invalidJson: data === null,
+    });
+  }
+
+  return data.tenant;
 }
 
 export async function fetchV1Tenants(

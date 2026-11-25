@@ -14,7 +14,7 @@
 **Production release: NO-GO.** Important implementation and cloud progress exists, but the application has not been brought to a verified live release state.
 
 Current blockers:
-1. Five local migrations are genuinely pending; twelve remote migration history timestamps must be reconciled first.
+1. Six local migrations are genuinely pending (`20261119060000`–`20261125090000`); twelve remote migration history timestamps must be reconciled first.
 2. A recoverable Production backup and a successful restore test have not been provided or proven.
 3. No first owner or tenant membership is present; user, customer and conversation operations have no live records.
 4. Gemini/Firebase Production environment-variable records exist but are encrypted and their values cannot be inspected through the connected Vercel tool. Their actual value, format and runtime functionality are unverified.
@@ -97,7 +97,7 @@ The assistant configuration has strict grounding, prompt-injection and price-dis
 
 | Item | Count |
 |---|---:|
-| Local sequential migrations | 25 |
+| Local sequential migrations | 26 |
 | Remote history records | 20 |
 | Foundation entries already aligned | 8 |
 | Previously applied migrations with 9 MCP-generated timestamps | 9 |
@@ -156,7 +156,7 @@ The following Vercel Production secret records exist:
 
 The connected Vercel API returned only encrypted metadata (`decrypted=false`) and did not provide the secret values. Therefore **their non-emptiness, format, service-account identity, validity and runtime success are unverified**. This corrects earlier reports that inferred empty values from an inability to decrypt them.
 
-These values are targeted to Production only; Preview does not have an equivalent set. Do not reveal or copy the key values into GitHub, logs, build output or chat.
+These values are targeted to Production only; Preview does not have an equivalent set and does **not** use a separate hosted Supabase Staging project (see `docs/operations/VERCEL_PRODUCTION_ENV_CONTRACT.md` for the strict Preview vs Vercel Production boundary). Do not reveal or copy the key values into GitHub, logs, build output or chat.
 
 `RADMUX_WORKER_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY`, and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` are now configured as sensitive, Production-only Vercel variables; presence and target scope were verified without decrypting their values. `CRON_SECRET` is not configured because the preferred `RADMUX_WORKER_SECRET` is present. No external scheduler configuration or worker invocation has been verified. Keep workers disabled until schema migrations are applied, the current application is deployed and smoke-tested, and the scheduler has been configured and observed.
 
@@ -164,9 +164,9 @@ These values are targeted to Production only; Preview does not have an equivalen
 
 ### AI / RAG
 - Text orchestration, Gemini Live ephemeral-token provisioning, TTS and transcription adapters exist in the current code.
-- Current model identifiers: `gemini-3.8-flash`, `gemini-3.8-live`, `gemini-3.8-flash-lite-tts`, and `gemini-3.5-transcribe`.
+- Current default model identifiers in code: `gemini-3.8-flash` (text), `gemini-3.1-flash-live-preview` (Gemini Live voice default), `gemini-embedding-001` (embeddings), `gemini-3.8-flash-lite-tts` (TTS), and `gemini-3.5-transcribe` (transcription).
 - Code paths check for a configured Gemini key and fail closed instead of generating placeholder speech.
-- Live provider round-trips are not verified, and no AI run is persisted in Production.
+- Live provider round-trips are not verified (`CONFIGURED_UNVERIFIED` / `BLOCKED` when unconfigured), and no AI run is persisted in Production.
 - Four Draft knowledge documents are excluded from published-only retrieval.
 
 ### Voice
@@ -211,4 +211,4 @@ These values are targeted to Production only; Preview does not have an equivalen
 8. Approve the ARASB knowledge sources, store the original file bytes in private Storage, and publish only reviewed documents and time-valid commercial facts.
 9. Deploy a new Preview/controlled release, run the A–S acceptance workflows, and only then schedule the Production deployment.
 
-**Final decision: NO-GO for Production release.** The source changes and cloud progress are real, but backup, five migrations, first-owner provisioning, providers, workers, customer workflows and release verification remain open.
+**Final decision: NO-GO for Production release.** The source changes and cloud progress are real, but backup, six pending migrations, first-owner provisioning, providers, workers, customer workflows and release verification remain open.

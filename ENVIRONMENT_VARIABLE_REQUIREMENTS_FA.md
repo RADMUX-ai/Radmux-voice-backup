@@ -1,9 +1,14 @@
-# ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md — ممیزی و تفکیک متغیرهای محیطی (Phase 0)
+# ENVIRONMENT_VARIABLE_REQUIREMENTS_FA.md — ممیزی و تفکیک متغیرهای محیطی
+
+> **اعلامیه مرجع (به‌روزرسانی V1 — 2026-11-25):** بخش‌های فاز ۰ زیر صرفاً جهت حفظ سابقه تاریخی نگهداری شده‌اند. قرارداد مرجع و به‌روز تمام متغیرهای محیطی Production در سند **`docs/operations/VERCEL_PRODUCTION_ENV_CONTRACT.md`** نگهداری می‌شود. فایل **`.env.example`** عمداً به‌صورت **AI-Studio-Preview-Safe** تنظیم شده است (تنها فلگ‌های fail-closed سندباکس فعال هستند و اسرار Production کامنت شده‌اند تا محیط Preview هرگز درخواست کلیدهای Production نکند). هیچ پروژه Staging مجزایی در Supabase ایجاد نمی‌شود و جداسازی کامل میان Preview و Vercel Production الزامی است.
+
+---
+
+## سابقه تاریخی — ممیزی اولیه Phase 0
 
 **پروژه:** RADMUX AI Support & Sales OS × ARASB DIESEL  
-**فاز فعلی:** `Phase 0 — Discovery & Vercel Foundation ONLY`  
-**تاریخ ممیزی (UTC):** `2026-11-04T18:27:00Z`  
-**وضعیت فاز ۱:** `NOT AUTHORIZED — منتظر مجوز مالک پروژه`
+**فاز تاریخی ثبت‌شده:** `Phase 0 — Discovery & Vercel Foundation ONLY`  
+**تاریخ ممیزی اولیه (UTC):** `2026-11-04T18:27:00Z`
 
 ---
 

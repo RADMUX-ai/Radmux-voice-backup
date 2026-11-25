@@ -27,6 +27,10 @@ import {
   type FirstOwnerProvisioningRepositoryPort,
   type TenantMembershipWithRole,
 } from '../identity/first-owner-provisioning.ts';
+import {
+  isNonPlaceholderServerSecret,
+  isValidSupabaseServerUrl,
+} from './config-validator.ts';
 
 export class SupabaseConfigError extends Error {
   public readonly code = 'SUPABASE_CONFIG_MISSING' as const;
@@ -47,9 +51,9 @@ export function resolveSupabaseAdminConfig(overrideEnv?: ServerEnvironmentMap): 
   const supabaseUrl = (env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
   const serviceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
 
-  if (!supabaseUrl || !serviceRoleKey) {
+  if (!isValidSupabaseServerUrl(supabaseUrl) || !isNonPlaceholderServerSecret(serviceRoleKey)) {
     throw new SupabaseConfigError(
-      'Server environment variables SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.',
+      'Valid server Supabase configuration (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) is required.',
     );
   }
   return { supabaseUrl, serviceRoleKey };

@@ -1,5 +1,5 @@
 # RADMUX AI Support & Sales OS — Current Project State
-**Operational snapshot:** 2026-11-25 (Section 24 is authoritative; Sections 1–23 are retained as historical snapshots)  
+**Operational snapshot:** 2026-11-25 (Section 25 is authoritative; Sections 1–24 are retained as historical snapshots)  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
 **Current `main` implementation/reconciliation baseline at this snapshot:** `93344863b02c6a7b5eb97eb499f0c617d64aba13`  
 **AI Studio synchronization policy:** Project owner explicitly selected direct updates on `main`; no Firebase feature branch is required for this workflow.  
@@ -985,3 +985,39 @@ End of authoritative snapshot. Older sections above remain historical and must n
 
 - No Production DDL, schema mutation, migration push, migration-history repair, data seed, Storage mutation, owner provisioning, scheduler deployment, worker activation, Vercel deployment/promotion, alias change, or SSO change.
 - The project's Production backup/restore gate remains unmet. Do not remove it or bypass it when applying remote schema/history changes.
+
+---
+
+## 25. Authoritative Snapshot — Master Preview Connectivity, Runtime & Production Readiness Remediation (2026-11-25)
+
+This section supersedes Sections 1–24 for runtime environment architecture, Preview fail-closed behavior, CI UI acceptance, diagnostics truthfulness, and migration inventory counts.
+
+### 25.1 Infrastructure & Environment Boundary Decision
+- **No new hosted Supabase Staging project:** RADMUX continues preparing the existing Production infrastructure (`radmux-platform` / `elsnfkftiyxutdcsswee`, Vercel `radmux-voice-backup`, Firebase `gen-lang-client-0822250250`) without creating a second hosted Staging database.
+- **Strict Preview vs Vercel Production separation:**
+  - **Google AI Studio Preview** is strictly a code/UI verification environment. It boots cleanly without Production secrets, keeps `RADMUX_ENABLE_V1_SANDBOX=false`, `VITE_ENABLE_SANDBOX_HEADER=false`, and client-side `demoFixturesEnabled=false`, and fails closed (`503 V1_STORAGE_UNAVAILABLE`) on DB-backed API routes while displaying a calm, clear no-backend notice on the Role Gateway.
+  - **`.env.example`** is AI-Studio-Preview-safe (Production cloud secrets remain commented out so AI Studio does not prompt for unused Production credentials).
+  - **`docs/operations/VERCEL_PRODUCTION_ENV_CONTRACT.md`** is the single canonical source of truth for all Vercel Production server-only and public environment variables, scopes, formats, and verification rules.
+
+### 25.2 Code, Security & Diagnostics Remediations Implemented
+1. **Preview Gateway Error & 404/503 Route Separation:**
+   - Replaced eager repository creation in `server/v1/api-router.ts` with lazy `getRepo()` + canonical route sets so unknown routes (`/api/v1/nonexistent`, `/api/v1/public/tenants/branding`) always return `404 ENDPOINT_NOT_FOUND` even when Preview has no Supabase configuration, while canonical DB-backed routes (`/api/v1/public/tenant`, `/api/v1/dashboard/metrics`) fail closed with `503 V1_STORAGE_UNAVAILABLE`.
+   - Hardened `fetchPublicTenantBranding` (`src/lib/api/v1-client.ts`) and `RoleGatewayPage.tsx` with `PublicTenantBrandingError` / `classifyPublicTenantBrandingFailure` so non-JSON proxy HTML, WebKit/Safari `SyntaxError: The string did not match the expected pattern`, network failures, `404`, and `503` render calm Persian user notices and never leak raw browser exceptions or backend env var names.
+2. **Default-Off Client Demo Fixtures:**
+   - Changed `src/App.tsx` so `demoFixturesEnabled` initializes via `getInitialDemoFixturesEnabled(isDevRuntime)` (`false` even in Vite Dev/Preview) and opt-in is gated through `resolveEffectiveDemoFixturesEnabled(isDevRuntime, true)` (impossible in Production).
+   - Updated `ProductHealthCenterSection.tsx` to explicitly distinguish live backend data, explicit local fixtures, unconfigured backend, and failed API requests.
+3. **SHA-256 Supabase Repository Cache Fingerprint & Shared Validator:**
+   - Added `server/supabase/config-validator.ts` unifying URL and placeholder validation between `server/supabase/admin-client.ts` and `server/v1/domain-repository.ts`.
+   - Replaced key-length caching (`${url}::${key.length}`) with one-way SHA-256 credential fingerprinting (`computeSupabaseRepoCacheFingerprint`) so same-length service-role key rotation immediately invalidates stale repository instances without leaking secrets.
+4. **Evidence-Based Diagnostics (`server/config/env-diagnostics.ts`):**
+   - Replaced secret-presence `live` labels with explicit `verificationStatus` (`LIVE_VERIFIED`, `CONFIGURED_UNVERIFIED`, `PARTIAL`, `BLOCKED`, `SANDBOX_ONLY`, `NOT_TESTED`), added `publicSupabaseClient` boolean presence checks, separated skipped probes (`NOT_TESTED`) from failed probes (`BLOCKED`), and kept Storage upload workflow honestly marked `NOT_TESTED` even when bucket metadata probe succeeds (`PARTIAL`).
+5. **CI UI Acceptance Repaired (`scripts/verify-ui-acceptance.mjs`):**
+   - Removed dependency on the deleted `[data-testid="admin-dev-sandbox-btn"]` and `[data-testid="customer-dev-sandbox-btn"]` buttons that caused CI Run `45697901806` to fail.
+   - Phase 1 verifies live fail-closed Preview HTTP + Chromium gateway/login pages (asserting sandbox buttons are absent, zero `x-radmux-dev-sandbox` header emitted, zero raw error text, zero horizontal overflow).
+   - Phase 2 verifies App A + App B + external widget fixture via isolated Playwright `page.route` mocks and `sessionStorage` without touching Supabase or restoring sandbox buttons, writing SHA-256 `ui-acceptance-manifest.json`.
+
+### 25.3 Reconciled Migration Inventory & Release Gate (Read-Only — Unchanged Remotely)
+- **Live Production DB (`elsnfkftiyxutdcsswee`):** **26 local migrations / 20 remote history records / 8 aligned foundation / 12 server-generated timestamp mappings to reconcile / exactly 6 genuinely pending migrations** (`20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, `20261123010000`, `20261125090000`).
+- **No Production mutation performed:** No Production DB DDL, migration repair, seeding, Vercel deploy, secret copy, or Firestore usage.
+- **Commercial Production Release Verdict:** Still **`NO-GO`** pending Production backup/restore proof, CLI migration history repair + 6-migration push, first-owner provisioning, live Firebase/Gemini/Storage/Worker verification on Vercel Production, and owner release approval.
+

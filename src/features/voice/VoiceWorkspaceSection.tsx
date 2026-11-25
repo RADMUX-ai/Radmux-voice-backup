@@ -425,7 +425,7 @@ export function VoiceWorkspaceSection(props: {
     ) {
       throw new Error(
         tokenPayload.mode === 'server_relay_webrtc'
-          ? 'این محیط در حالت Sandbox/Server Relay اجرا می‌شود و توکن واقعی Gemini Live ندارد. برای تماس زندهٔ دوطرفه، Backend باید با Supabase Staging و GEMINI_API_KEY سروری تنظیم‌شده اجرا شود؛ تماس شبیه‌سازی‌شده جایگزین نمی‌شود.'
+          ? 'این محیط در حالت Sandbox/Server Relay اجرا می‌شود و توکن واقعی Gemini Live ندارد. برای تماس زندهٔ دوطرفه، Backend باید به پایگاه‌داده و سرویس صوتی پیکربندی‌شده متصل باشد؛ تماس شبیه‌سازی‌شده جایگزین نمی‌شود.'
           : 'Backend توکن یک‌بارمصرف معتبر Gemini Live صادر نکرد؛ پیکربندی Gemini Live و گزارش خطای API سرور را بررسی کنید.',
       );
     }

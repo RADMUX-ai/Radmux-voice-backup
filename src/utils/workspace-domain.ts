@@ -14,6 +14,14 @@ import type {
 } from '../types/workspace.ts';
 
 /**
+ * Enforces default-off client-side demo fixtures:
+ * Sample fixtures must NEVER activate automatically on startup, even in Vite Dev / Preview.
+ */
+export function getInitialDemoFixturesEnabled(_isDevRuntime: boolean): false {
+  return false;
+}
+
+/**
  * Enforces Section 9.1 Demo Mode Governance:
  * Development sample fixtures can ONLY be activated when isDevRuntime is true.
  * In a production build (isDevRuntime === false), this function strictly returns false

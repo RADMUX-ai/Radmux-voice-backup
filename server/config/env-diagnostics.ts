@@ -2,25 +2,45 @@
  * RADMUX Environment & Operational Diagnostics Service
  * Evaluates server-side configuration readiness and optional bounded read-only
  * infrastructure health probes without ever exposing raw secrets, URLs, or keys.
+ *
+ * Strictly evidence-based:
+ * - Never labels a provider LIVE_VERIFIED merely because a secret or env var exists.
+ * - Explicitly distinguishes LIVE_VERIFIED, CONFIGURED_UNVERIFIED, PARTIAL,
+ *   BLOCKED, SANDBOX_ONLY, and NOT_TESTED.
  */
 
 import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 import { verifyFirebaseIdToken } from '../auth/verify-token.ts';
-import { resolveGeminiTextModel } from '../v1/ai-orchestrator.ts';
 import {
   hasSupabaseServerConfig,
-  isV1SandboxAllowed,
+  isNonPlaceholderServerSecret,
   isValidSupabaseServerUrl,
-} from '../v1/domain-repository.ts';
+} from '../supabase/config-validator.ts';
+import { resolveGeminiTextModel } from '../v1/ai-orchestrator.ts';
+import { isV1SandboxAllowed } from '../v1/domain-repository.ts';
 import {
   DEFAULT_GEMINI_LIVE_MODEL,
   GeminiLiveProvisioningError,
   resolveGeminiLiveModel,
 } from '../v1/gemini-live.ts';
 
+export type EvidenceVerificationStatus =
+  | 'LIVE_VERIFIED'
+  | 'CONFIGURED_UNVERIFIED'
+  | 'PARTIAL'
+  | 'BLOCKED'
+  | 'SANDBOX_ONLY'
+  | 'NOT_TESTED';
+
 export interface ProviderDiagnosticStatus {
   readonly configured: boolean;
-  readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
+  readonly operationalMode:
+    | 'live_verified'
+    | 'configured_unverified'
+    | 'partial'
+    | 'sandbox_fallback'
+    | 'unconfigured';
+  readonly verificationStatus: EvidenceVerificationStatus;
   readonly safeErrorCode: string | null;
   readonly missingVariables: readonly string[];
   readonly requiredVariables: readonly {
@@ -31,15 +51,26 @@ export interface ProviderDiagnosticStatus {
   readonly summaryFa: string;
 }
 
+export interface RuntimePublicSupabaseClientDiagnostic {
+  readonly urlConfigured: boolean;
+  readonly publishableKeyConfigured: boolean;
+  readonly configured: boolean;
+  readonly verificationStatus: EvidenceVerificationStatus;
+  readonly summaryFa: string;
+}
+
 export interface RuntimeDatabaseHealthDiagnostic {
   readonly status: 'healthy' | 'unreachable' | 'unconfigured' | 'not_probed';
+  readonly verificationStatus: EvidenceVerificationStatus;
   readonly httpStatus: number | null;
   readonly safeErrorCode: string | null;
   readonly probedAt: string | null;
 }
 
 export interface RuntimeStorageAvailabilityDiagnostic {
-  readonly status: 'healthy' | 'configured_unverified' | 'unreachable' | 'unconfigured';
+  readonly status: 'healthy' | 'not_probed' | 'unreachable' | 'unconfigured';
+  readonly verificationStatus: EvidenceVerificationStatus;
+  readonly uploadWorkflowStatus: 'NOT_TESTED';
   readonly bucketName: string;
   readonly httpStatus: number | null;
   readonly safeErrorCode: string | null;
@@ -53,6 +84,7 @@ export interface RuntimeAuthenticationStateDiagnostic {
 
 export interface RuntimeGeminiLiveDiagnostic {
   readonly status: 'configured_unverified' | 'invalid_model' | 'unconfigured' | 'sandbox_relay_only';
+  readonly verificationStatus: EvidenceVerificationStatus;
   readonly model: string | null;
   readonly textModel: string;
   readonly embeddingModel: string;
@@ -67,6 +99,7 @@ export interface RuntimeWorkerSchedulingDiagnostic {
   readonly firstOwnerProvisioningSecretConfigured: boolean;
   readonly sessionEncryptionKeyConfigured: boolean;
   readonly schedulerStatus: 'not_verified_external';
+  readonly verificationStatus: 'NOT_TESTED';
   readonly summaryFa: string;
 }
 
@@ -89,12 +122,14 @@ export interface EnvironmentDiagnosticsReport {
   readonly apiReachability: {
     readonly reachable: true;
     readonly endpoint: '/api/v1/diagnostics/env';
+    readonly verificationStatus: 'LIVE_VERIFIED';
   };
   readonly firebaseAuth: ProviderDiagnosticStatus & {
     readonly jwksProjectIdConfigured: boolean;
   };
   readonly authenticationState: RuntimeAuthenticationStateDiagnostic;
   readonly supabaseDatabase: ProviderDiagnosticStatus;
+  readonly publicSupabaseClient: RuntimePublicSupabaseClientDiagnostic;
   readonly databaseHealth: RuntimeDatabaseHealthDiagnostic;
   readonly geminiAi: ProviderDiagnosticStatus & {
     readonly textModel: string;
@@ -115,23 +150,7 @@ export interface EvaluateDiagnosticsProbeOptions {
 }
 
 function isRealEnvValue(val: string | undefined): boolean {
-  if (!val) return false;
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  const upper = trimmed.toUpperCase();
-  if (
-    trimmed === 'MY_GEMINI_API_KEY' ||
-    trimmed === 'MY_APP_URL' ||
-    upper.startsWith('YOUR_') ||
-    upper.startsWith('MY_') ||
-    trimmed.startsWith('<') ||
-    upper === 'CHANGEME' ||
-    upper === 'PLACEHOLDER' ||
-    upper.includes('REPLACE_WITH')
-  ) {
-    return false;
-  }
-  return true;
+  return isNonPlaceholderServerSecret(val);
 }
 
 function resolveSafeLiveModel(env: Record<string, string | undefined>): {
@@ -170,7 +189,7 @@ export function evaluateEnvironmentDiagnostics(
   const hasSupabaseUrl = isValidSupabaseServerUrl(env.SUPABASE_URL);
   const hasRawSupabaseUrl = isRealEnvValue(env.SUPABASE_URL);
   const hasSupabaseServiceRole = isRealEnvValue(env.SUPABASE_SERVICE_ROLE_KEY);
-  const supabaseConfigured = hasSupabaseServerConfig(env as ServerEnvironmentMap);
+  const supabaseConfigured = hasSupabaseServerConfig(env);
   const missingSupabaseVars: string[] = [];
   if (!hasSupabaseUrl) missingSupabaseVars.push('SUPABASE_URL');
   if (!hasSupabaseServiceRole) missingSupabaseVars.push('SUPABASE_SERVICE_ROLE_KEY');
@@ -180,6 +199,16 @@ export function evaluateEnvironmentDiagnostics(
     : hasRawSupabaseUrl && !hasSupabaseUrl
       ? 'SUPABASE_URL_INVALID'
       : 'SUPABASE_SERVER_CONFIG_MISSING';
+
+  const publicSupabaseUrlConfigured =
+    isValidSupabaseServerUrl(env.VITE_SUPABASE_URL) ||
+    isValidSupabaseServerUrl(env.NEXT_PUBLIC_SUPABASE_URL);
+  const publicSupabasePublishableKeyConfigured =
+    isRealEnvValue(env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+    isRealEnvValue(env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ||
+    isRealEnvValue(env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  const publicSupabaseConfigured =
+    publicSupabaseUrlConfigured && publicSupabasePublishableKeyConfigured;
 
   const hasGeminiKey = isRealEnvValue(env.GEMINI_API_KEY);
   const textModel = resolveGeminiTextModel(undefined, env);
@@ -208,6 +237,13 @@ export function evaluateEnvironmentDiagnostics(
         : hasGeminiKey
           ? 'configured_unverified'
           : 'unconfigured';
+
+  const geminiLiveVerificationStatus: EvidenceVerificationStatus =
+    geminiLiveStatus === 'configured_unverified'
+      ? 'CONFIGURED_UNVERIFIED'
+      : geminiLiveStatus === 'sandbox_relay_only'
+        ? 'SANDBOX_ONLY'
+        : 'BLOCKED';
 
   const geminiLiveSafeErrorCode =
     geminiLiveStatus === 'sandbox_relay_only'
@@ -242,15 +278,25 @@ export function evaluateEnvironmentDiagnostics(
     apiReachability: {
       reachable: true,
       endpoint: '/api/v1/diagnostics/env',
+      verificationStatus: 'LIVE_VERIFIED',
     },
     firebaseAuth: {
       configured: firebaseConfigured,
       jwksProjectIdConfigured: hasFirebaseProjectId,
       operationalMode: firebaseConfigured
-        ? 'live'
-        : allowDevSandbox
-          ? 'sandbox_fallback'
-          : 'unconfigured',
+        ? 'configured_unverified'
+        : hasFirebaseProjectId
+          ? 'partial'
+          : allowDevSandbox
+            ? 'sandbox_fallback'
+            : 'unconfigured',
+      verificationStatus: firebaseConfigured
+        ? 'CONFIGURED_UNVERIFIED'
+        : hasFirebaseProjectId
+          ? 'PARTIAL'
+          : allowDevSandbox
+            ? 'SANDBOX_ONLY'
+            : 'BLOCKED',
       safeErrorCode: firebaseConfigured
         ? null
         : hasFirebaseProjectId
@@ -263,8 +309,10 @@ export function evaluateEnvironmentDiagnostics(
         { name: 'FIREBASE_PRIVATE_KEY', present: hasFirebasePrivateKey, scope: 'server_only' },
       ],
       summaryFa: firebaseConfigured
-        ? 'احراز هویت سرور Firebase و صدور Custom Claims پیکربندی شده است (تأیید زنده نیازمند آزمون ورود واقعی است).'
-        : 'تنظیمات کامل حساب سرویس Firebase در سرور تکمیل نیست؛ راستی‌آزمایی توکن عمومی بر پایه JWKS پروژه و در صورت وجود FIREBASE_PROJECT_ID انجام می‌شود.',
+        ? 'اعتبارنامه حساب سرویس Firebase Admin در سرور تنظیم شده است (CONFIGURED_UNVERIFIED؛ تأیید زنده نیازمند ورود واقعی و بررسی Custom Claims است).'
+        : hasFirebaseProjectId
+          ? 'فقط FIREBASE_PROJECT_ID تنظیم شده است (PARTIAL)؛ بررسی JWKS ممکن است اما صدور Custom Claims و حذف حساب Admin مسدود است.'
+          : 'تنظیمات سروری Firebase Admin در این محیط تنظیم نشده است (BLOCKED در مسیرهای نیازمند Admin SDK).',
     },
     authenticationState: {
       requestAuthenticated: false,
@@ -274,10 +322,15 @@ export function evaluateEnvironmentDiagnostics(
     supabaseDatabase: {
       configured: supabaseConfigured,
       operationalMode: supabaseConfigured
-        ? 'live'
+        ? 'configured_unverified'
         : allowDevSandbox
           ? 'sandbox_fallback'
           : 'unconfigured',
+      verificationStatus: supabaseConfigured
+        ? 'CONFIGURED_UNVERIFIED'
+        : allowDevSandbox
+          ? 'SANDBOX_ONLY'
+          : 'BLOCKED',
       safeErrorCode: supabaseSafeErrorCode,
       missingVariables: missingSupabaseVars,
       requiredVariables: [
@@ -285,20 +338,39 @@ export function evaluateEnvironmentDiagnostics(
         { name: 'SUPABASE_SERVICE_ROLE_KEY', present: hasSupabaseServiceRole, scope: 'server_only' },
       ],
       summaryFa: supabaseConfigured
-        ? 'مخزن عملیاتی SupabaseV1DomainRepository بر پایه متغیرهای Staging سرور انتخاب شده است.'
+        ? 'متغیرهای سروری Supabase تنظیم شده‌اند و مخزن SupabaseV1DomainRepository انتخاب شده است (وضعیت زنده فقط پس از probe واقعی تأیید می‌شود).'
         : allowDevSandbox
-          ? 'متغیرهای سرور Supabase تنظیم نشده‌اند؛ حالت صریح RADMUX_ENABLE_V1_SANDBOX=true فعال است.'
-          : 'متغیرهای سرور Supabase Staging تنظیم نشده‌اند و حالت Sandbox غیرفعال است (مسیرهای V1 به‌صورت امن با کد 503 محافظت می‌شوند).',
+          ? 'متغیرهای سرور Supabase تنظیم نشده‌اند؛ حالت صریح RADMUX_ENABLE_V1_SANDBOX=true فعال است (SANDBOX_ONLY).'
+          : 'پایگاه داده عملیاتی Supabase در این محیط (Preview) تنظیم نشده و حالت Sandbox نیز به‌صورت امن غیرفعال است (مسیرهای DB با کد ۵۰۳ محافظت می‌شوند).',
+    },
+    publicSupabaseClient: {
+      urlConfigured: publicSupabaseUrlConfigured,
+      publishableKeyConfigured: publicSupabasePublishableKeyConfigured,
+      configured: publicSupabaseConfigured,
+      verificationStatus: publicSupabaseConfigured
+        ? 'CONFIGURED_UNVERIFIED'
+        : publicSupabaseUrlConfigured || publicSupabasePublishableKeyConfigured
+          ? 'PARTIAL'
+          : 'NOT_TESTED',
+      summaryFa: publicSupabaseConfigured
+        ? 'پیکربندی عمومی کلاینت Supabase (URL و کلید عمومی Publishable/Anon) در محیط موجود است (مقدار افشا نمی‌شود).'
+        : 'متغیرهای عمومی کلاینت Supabase در این محیط تنظیم نشده‌اند (در محیط Preview نیازی به اتصال مستقیم مرورگر به پایگاه داده نیست).',
     },
     databaseHealth: {
       status: supabaseConfigured ? 'not_probed' : 'unconfigured',
+      verificationStatus: supabaseConfigured
+        ? 'NOT_TESTED'
+        : allowDevSandbox
+          ? 'SANDBOX_ONLY'
+          : 'BLOCKED',
       httpStatus: null,
       safeErrorCode: supabaseSafeErrorCode,
       probedAt: null,
     },
     geminiAi: {
       configured: hasGeminiKey,
-      operationalMode: hasGeminiKey ? 'live' : 'unconfigured',
+      operationalMode: hasGeminiKey ? 'configured_unverified' : 'unconfigured',
+      verificationStatus: hasGeminiKey ? 'CONFIGURED_UNVERIFIED' : 'BLOCKED',
       safeErrorCode: hasGeminiKey ? null : 'GEMINI_API_KEY_MISSING',
       missingVariables: hasGeminiKey ? [] : ['GEMINI_API_KEY'],
       textModel,
@@ -308,26 +380,33 @@ export function evaluateEnvironmentDiagnostics(
         { name: 'GEMINI_API_KEY', present: hasGeminiKey, scope: 'server_only' },
       ],
       summaryFa: hasGeminiKey
-        ? `GEMINI_API_KEY در محیط سرور موجود است. متن از مدل ${textModel} و صدای زنده از مدل ${activeLiveModel ?? DEFAULT_GEMINI_LIVE_MODEL} استفاده می‌کند؛ وجود کلید به‌تنهایی موفقیت API، صدور ephemeral token، WebSocket، بازیابی دانش و ذخیره اتمیک مکالمه را تأیید نمی‌کند.`
-        : 'کلید سروری GEMINI_API_KEY تنظیم نشده است؛ تماس صوتی زنده و تولید پاسخ هوشمند Gemini در حالت مسدود/پیکربندی‌نشده قرار دارند.',
+        ? `GEMINI_API_KEY در محیط سرور موجود است (CONFIGURED_UNVERIFIED). متن از مدل ${textModel} و صدای زنده از مدل ${activeLiveModel ?? DEFAULT_GEMINI_LIVE_MODEL} استفاده می‌کند؛ وجود کلید به‌تنهایی موفقیت فراخوانی API یا WebSocket را اثبات نمی‌کند.`
+        : 'کلید سروری GEMINI_API_KEY در این محیط تنظیم نشده است (BLOCKED برای تولید پاسخ متنی و تماس صوتی زنده Gemini).',
     },
     geminiLiveTokenProvisioning: {
       status: geminiLiveStatus,
+      verificationStatus: geminiLiveVerificationStatus,
       model: activeLiveModel,
       textModel,
       embeddingModel,
       safeErrorCode: geminiLiveSafeErrorCode,
       summaryFa:
         geminiLiveStatus === 'configured_unverified'
-          ? `پیکربندی صدور توکن یک‌بارمصرف برای مدل ${activeLiveModel} در سرور موجود است؛ وضعیت واقعی فقط پس از آزمون زنده صدور ephemeral token و WebSocket تأیید می‌شود.`
+          ? `پیکربندی صدور توکن یک‌بارمصرف برای مدل ${activeLiveModel} در سرور موجود است (CONFIGURED_UNVERIFIED)؛ وضعیت واقعی تنها پس از آزمون زنده ephemeral token و WebSocket تأیید می‌شود.`
           : geminiLiveStatus === 'sandbox_relay_only'
-            ? 'حالت Sandbox فعال است و مسیر مشتری در حافظه تنها server_relay_webrtc برمی‌گرداند؛ برای صدای زنده واقعی، Supabase Staging و GEMINI_API_KEY الزامی هستند.'
+            ? 'حالت Sandbox فعال است و مسیر مشتری در حافظه تنها server_relay_webrtc برمی‌گرداند (SANDBOX_ONLY).'
             : geminiLiveStatus === 'invalid_model'
-              ? 'مقدار GEMINI_LIVE_MODEL در فهرست مدل‌های پشتیبانی‌شده RADMUX نیست.'
-              : 'GEMINI_API_KEY تنظیم نشده است؛ صدور توکن یک‌بارمصرف Gemini Live غیرفعال است.',
+              ? 'مقدار GEMINI_LIVE_MODEL در فهرست مدل‌های پشتیبانی‌شده RADMUX نیست (BLOCKED).'
+              : 'GEMINI_API_KEY تنظیم نشده است؛ صدور توکن یک‌بارمصرف Gemini Live غیرفعال است (BLOCKED).',
     },
     storageAvailability: {
-      status: supabaseConfigured ? 'configured_unverified' : 'unconfigured',
+      status: supabaseConfigured ? 'not_probed' : 'unconfigured',
+      verificationStatus: supabaseConfigured
+        ? 'NOT_TESTED'
+        : allowDevSandbox
+          ? 'SANDBOX_ONLY'
+          : 'BLOCKED',
+      uploadWorkflowStatus: 'NOT_TESTED',
       bucketName: 'knowledge-documents',
       httpStatus: null,
       safeErrorCode: supabaseSafeErrorCode,
@@ -339,10 +418,11 @@ export function evaluateEnvironmentDiagnostics(
       firstOwnerProvisioningSecretConfigured,
       sessionEncryptionKeyConfigured,
       schedulerStatus: 'not_verified_external',
+      verificationStatus: 'NOT_TESTED',
       summaryFa:
         workerSecretConfigured || cronFallbackConfigured
-          ? 'کلید احراز هویت کارگر پس‌زمینه تنظیم شده است، اما زمان‌بند بیرونی (Cron/Worker Scheduler) در محیط فعلی به‌صورت زنده راستی‌آزمایی نشده است.'
-          : 'کلید کارگر پس‌زمینه (RADMUX_WORKER_SECRET / CRON_SECRET) تنظیم نشده و زمان‌بند بیرونی راستی‌آزمایی نشده است.',
+          ? 'کلید احراز هویت کارگر پس‌زمینه تنظیم شده است، اما زمان‌بند بیرونی (Cron/Worker Scheduler) در محیط فعلی راستی‌آزمایی نشده است (NOT_TESTED).'
+          : 'کلید کارگر پس‌زمینه (RADMUX_WORKER_SECRET / CRON_SECRET) تنظیم نشده و زمان‌بند بیرونی راستی‌آزمایی نشده است (NOT_TESTED).',
     },
   };
 }
@@ -463,14 +543,24 @@ export async function evaluateEnvironmentDiagnosticsWithProbes(
   return {
     ...base,
     authenticationState,
+    supabaseDatabase: {
+      ...base.supabaseDatabase,
+      operationalMode: dbProbe.ok ? 'live_verified' : 'configured_unverified',
+      verificationStatus: dbProbe.ok ? 'LIVE_VERIFIED' : 'BLOCKED',
+      safeErrorCode: dbProbe.ok ? null : dbProbe.safeErrorCode,
+    },
     databaseHealth: {
       status: dbProbe.ok ? 'healthy' : 'unreachable',
+      verificationStatus: dbProbe.ok ? 'LIVE_VERIFIED' : 'BLOCKED',
       httpStatus: dbProbe.httpStatus,
       safeErrorCode: dbProbe.safeErrorCode,
       probedAt,
     },
     storageAvailability: {
       status: storageProbe.ok ? 'healthy' : 'unreachable',
+      // Bucket metadata reachability alone does not prove end-to-end private upload/download
+      verificationStatus: storageProbe.ok ? 'PARTIAL' : 'BLOCKED',
+      uploadWorkflowStatus: 'NOT_TESTED',
       bucketName: 'knowledge-documents',
       httpStatus: storageProbe.httpStatus,
       safeErrorCode: storageProbe.safeErrorCode,

@@ -71,13 +71,13 @@ No Production migration, migration-history repair, owner provisioning, worker ac
 
 1. Secure full backup + successful isolated restore.
 2. Reconcile the 12 history timestamps via Supabase CLI.
-3. Require dry-run to propose exactly five pending migrations.
-4. Obtain explicit release approval, apply and verify the five migrations.
+3. Require dry-run to propose **exactly six** pending migrations (`20261119060000`–`20261125090000`).
+4. Obtain explicit release approval, apply and verify the six migrations.
 5. Provision the first Owner transactionally and test Firebase → Supabase identity/RLS.
 6. Verify Gemini/Firebase secret values in runtime without disclosure; complete real text/Live/TTS/transcription tests.
-7. Add Worker secrets, configure a scheduler, and verify authenticated worker execution and delivery.
+7. Configure a scheduler for the provisioned Worker secrets, and verify authenticated worker execution and delivery.
 8. Review and store source files in private Storage; approve/publish only safe knowledge.
-9. Pass current-main CI, controlled Preview/E2E A–S, and final Production Go/No-Go before deployment.
+9. Pass current-main CI (including fail-closed UI acceptance), controlled verification, and final Production Go/No-Go before deliberate Vercel Production deployment. (No separate hosted Supabase Staging project is created; Google AI Studio Preview remains unconfigured/fail-closed per `docs/operations/VERCEL_PRODUCTION_ENV_CONTRACT.md`.)
 
 
 ## Current Verified Snapshot — 2026-11-23
@@ -104,9 +104,9 @@ This snapshot supersedes the earlier migration/CI counts in this document.
 
 ---
 
-## 2. Canonical Migration Inventory & Reconciliation Status (Priority 2)
+## 2. Historical Nov-23 Migration Inventory (Superseded by Section 0: 26 local / 20 remote / 12 mappings / 6 pending)
 
-All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`, `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`, `docs/operations/CLOUD_READINESS_REPORT.md`, `docs/qa/SECURITY_REPORT.md`) are reconciled to the exact verified inventory:
+> **Superseding Notice:** The 25-local / 17-remote / 8-pending inventory below reflects the historical November 23 audit. For the authoritative live Production inventory (**26 local / 20 remote / 12 timestamp mappings / 6 pending**), always follow **Section 0** above and `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`.
 
 - **25 local sequential migration files** in `supabase/migrations/` (`20261108222538` through `20261123010000`) — zero edits to historical files.
 - **17 previously recorded remote entries** on `elsnfkftiyxutdcsswee`:
@@ -149,10 +149,10 @@ All migration documents (`docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`,
 
 | Component | Existing Project Configuration | Production Safety Rule |
 | :--- | :--- | :--- |
-| **Existing Supabase** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), and browser-safe public URL/publishable key. Vercel already stores `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`/Anon equivalents; browser code now supports these exact public values. Local repository has 25 migrations; 8 pending remote after history repair. | Never expose Service Role/Secret keys in the browser; do not run destructive RLS fixtures against an unverified/Production database |
-| **Existing Firebase Auth** | Use project `gen-lang-client-0822250250`. Configure Vercel server-only `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`; verify Email/Password and Google providers as required, and authorize the existing Vercel domain. | Never expose service-account private key in `VITE_*`; do not create another Firebase project |
-| **Existing Vercel Project** | `radmux-voice-backup` / `radmux-voice-backup.vercel.app`; add missing server secrets privately to this project and keep `RADMUX_ENABLE_V1_SANDBOX=false` for production runtime. `vercel.json` remains paused until release approval. | Do not create a second Vercel project or enable auto-deploy before release gates pass |
-| **Gemini 3.8 Models** | `GEMINI_API_KEY` (server-only); text model `gemini-3.8-flash`; voice model `gemini-3.8-live` (separate Live API model); embedding model `gemini-embedding-001`. Key presence is not proof of working text or voice round-trip. | Never expose `GEMINI_API_KEY` to browser (`VITE_*`) |
+| **Existing Supabase** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), and optional browser-safe public URL/publishable key (`VITE_SUPABASE_*` / `NEXT_PUBLIC_SUPABASE_*`). Local repository has **26 migrations** (**20** remote, **12** history mappings, **6** genuinely pending per Section 0). See `docs/operations/VERCEL_PRODUCTION_ENV_CONTRACT.md`. | Never expose Service Role/Secret keys in the browser; never copy Production credentials into AI Studio Preview; do not run destructive fixtures against Production |
+| **Existing Firebase Auth** | Use project `gen-lang-client-0822250250`. Configure Vercel server-only `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`; verify Email/Password and Google providers as required, and authorize the existing Vercel domain. | Never expose service-account private key in `VITE_*`; do not create another Firebase project; zero Firestore (ADR-0002) |
+| **Existing Vercel Project** | `radmux-voice-backup` / `radmux-voice-backup.vercel.app`; keep `RADMUX_ENABLE_V1_SANDBOX=false` and `VITE_ENABLE_SANDBOX_HEADER=false`. `vercel.json` remains paused until release approval. | Do not create a second Vercel project or enable auto-deploy before release gates pass |
+| **Gemini Models** | `GEMINI_API_KEY` (server-only); default text model `gemini-3.8-flash`; default Live voice model `gemini-3.1-flash-live-preview`; embedding model `gemini-embedding-001`. Key presence yields `CONFIGURED_UNVERIFIED`, never `LIVE_VERIFIED` without real live round-trip. | Never expose `GEMINI_API_KEY` to browser (`VITE_*`) |
 | **Worker & Cron** | `RADMUX_WORKER_SECRET` (32+ random bytes) or `CRON_SECRET` for `/api/v1/internal/workers/privacy-deletions` and `/api/v1/internal/workers/webhooks`; the connected project currently has no `pg_cron`/`cron.job`, so scheduler activation is still blocked pending selection of an already-available scheduler capability. | Do not activate workers before migrations #18–#25, a tested scheduler and an authorized release window |
 | **Webhook Encryption** | `RADMUX_WEBHOOK_ENCRYPTION_KEY` (32-byte hex/base64 AES-256-GCM key) is required before webhook endpoint secrets are stored or workers activated. | Keep the key server-only; do not use placeholders |
 | **Private Storage Buckets** | Private buckets `knowledge-documents` & `portal-attachments` (`public = false`) with path-scoped RLS (`<tenantId>/...`) | Block anonymous direct object URLs; serve short-lived signed URLs only |

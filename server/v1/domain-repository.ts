@@ -17,6 +17,12 @@ import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 import { resolveSupabaseAdminConfig } from '../supabase/admin-client.ts';
+import {
+  computeSupabaseRepoCacheFingerprint,
+  hasSupabaseServerConfig as hasSharedSupabaseServerConfig,
+  isNonPlaceholderServerSecret,
+  isValidSupabaseServerUrl as isSharedValidSupabaseServerUrl,
+} from '../supabase/config-validator.ts';
 import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
 import { CANONICAL_PERMISSION_KEYS } from '../types/foundation.ts';
 import { createGeminiLiveEphemeralToken, GeminiLiveProvisioningError, resolveGeminiLiveModel } from './gemini-live.ts';
@@ -14313,61 +14319,31 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   }
 }
 
-function isNonPlaceholderServerSecret(value: string | undefined): boolean {
-  const trimmed = (value ?? '').trim();
-  if (!trimmed) return false;
-  const upper = trimmed.toUpperCase();
-  if (
-    upper.startsWith('YOUR_') ||
-    upper.startsWith('MY_') ||
-    trimmed.startsWith('<') ||
-    upper === 'CHANGEME' ||
-    upper === 'PLACEHOLDER' ||
-    upper.includes('REPLACE_WITH')
-  ) {
-    return false;
-  }
-  return true;
-}
-
-export function isValidSupabaseServerUrl(value: string | undefined): boolean {
-  if (!isNonPlaceholderServerSecret(value)) return false;
-  try {
-    const parsed = new URL((value ?? '').trim());
-    if (parsed.protocol === 'https:') {
-      return Boolean(parsed.hostname && parsed.hostname.includes('.'));
-    }
-    if (
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
-    ) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-export function hasSupabaseServerConfig(env: ServerEnvironmentMap): boolean {
-  return (
-    isValidSupabaseServerUrl(env.SUPABASE_URL) &&
-    isNonPlaceholderServerSecret(env.SUPABASE_SERVICE_ROLE_KEY)
-  );
-}
+export const isValidSupabaseServerUrl = isSharedValidSupabaseServerUrl;
+export const hasSupabaseServerConfig = (env: ServerEnvironmentMap): boolean =>
+  hasSharedSupabaseServerConfig(env);
 
 let sharedSandboxRepo: InMemoryV1DomainRepository | null = null;
 let sharedSupabaseRepo: SupabaseV1DomainRepository | null = null;
-let sharedSupabaseRepoKey: string | null = null;
+let sharedSupabaseRepoFingerprint: string | null = null;
+
+export function resetSharedV1DomainRepositoryCacheForTests(): void {
+  sharedSandboxRepo = null;
+  sharedSupabaseRepo = null;
+  sharedSupabaseRepoFingerprint = null;
+}
 
 export function getDefaultV1DomainRepository(
   env: ServerEnvironmentMap = process.env as ServerEnvironmentMap,
 ): V1DomainRepository {
   if (hasSupabaseServerConfig(env)) {
-    const cacheKey = `${(env.SUPABASE_URL ?? '').trim()}::${(env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim().length}`;
-    if (!sharedSupabaseRepo || sharedSupabaseRepoKey !== cacheKey) {
+    const cacheFingerprint = computeSupabaseRepoCacheFingerprint(
+      env.SUPABASE_URL ?? '',
+      env.SUPABASE_SERVICE_ROLE_KEY ?? '',
+    );
+    if (!sharedSupabaseRepo || sharedSupabaseRepoFingerprint !== cacheFingerprint) {
       sharedSupabaseRepo = new SupabaseV1DomainRepository({ overrideEnv: env });
-      sharedSupabaseRepoKey = cacheKey;
+      sharedSupabaseRepoFingerprint = cacheFingerprint;
     }
     return sharedSupabaseRepo;
   }
@@ -14379,15 +14355,11 @@ export function getDefaultV1DomainRepository(
     return sharedSandboxRepo;
   }
 
-  const missingVars: string[] = [];
-  if (!isValidSupabaseServerUrl(env.SUPABASE_URL)) missingVars.push('SUPABASE_URL');
-  if (!isNonPlaceholderServerSecret(env.SUPABASE_SERVICE_ROLE_KEY)) {
-    missingVars.push('SUPABASE_SERVICE_ROLE_KEY');
-  }
+  void isNonPlaceholderServerSecret;
 
   throw new V1AuthError(
     503,
     'V1_STORAGE_UNAVAILABLE',
-    `پایگاه داده عملیاتی Supabase Staging در سرور تنظیم نشده (${missingVars.join(', ')}) و حالت Sandbox نیز به صورت امن غیرفعال است. برای اتصال واقعی، متغیرهای Staging را در تنظیمات محیط سرور وارد کنید.`,
+    'پایگاه داده عملیاتی Supabase در سرور تنظیم نشده و حالت Sandbox نیز به صورت امن غیرفعال است. در محیط پیش‌نمایش (Preview) مسیرهای وابسته به پایگاه داده با کد ۵۰۳ محافظت می‌شوند.',
   );
 }

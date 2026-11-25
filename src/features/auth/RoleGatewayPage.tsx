@@ -11,7 +11,10 @@ import {
   Clock,
 } from 'lucide-react';
 import {
+  classifyPublicTenantBrandingFailure,
   fetchPublicTenantBranding,
+  PublicTenantBrandingError,
+  type PublicTenantBrandingErrorKind,
   type V1PublicTenantBrandingDto,
 } from '../../lib/api/v1-client.ts';
 
@@ -24,7 +27,10 @@ export function RoleGatewayPage(props: {
   const effectiveSlug = tenantSlug.trim() || 'arasb-diesel';
   const [slugInput, setSlugInput] = useState<string>(effectiveSlug);
   const [branding, setBranding] = useState<V1PublicTenantBrandingDto | null>(null);
-  const [brandingError, setBrandingError] = useState<string | null>(null);
+  const [brandingStatus, setBrandingStatus] = useState<{
+    readonly kind: PublicTenantBrandingErrorKind;
+    readonly messageFa: string;
+  } | null>(null);
 
   useEffect(() => {
     setSlugInput(effectiveSlug);
@@ -33,12 +39,19 @@ export function RoleGatewayPage(props: {
       .then((res) => {
         if (!active) return;
         setBranding(res);
-        setBrandingError(null);
+        setBrandingStatus(null);
       })
       .catch((err) => {
         if (!active) return;
         setBranding(null);
-        setBrandingError(err instanceof Error ? err.message : 'سازمان یافت نشد');
+        const classified =
+          err instanceof PublicTenantBrandingError
+            ? err
+            : classifyPublicTenantBrandingFailure({ rawError: err });
+        setBrandingStatus({
+          kind: classified.kind,
+          messageFa: classified.userMessageFa,
+        });
       });
     return () => {
       active = false;
@@ -111,10 +124,19 @@ export function RoleGatewayPage(props: {
               محیط اختصاصی تیم‌های کسب‌وکار و درگاه خدمات مشتریان به صورت مستقل و ایمن از یکدیگر جدا شده‌اند.
             </p>
 
-            {brandingError ? (
-              <p role="alert" className="text-xs text-amber-300">
-                {brandingError}
-              </p>
+            {brandingStatus ? (
+              <div
+                role="status"
+                data-testid="gateway-branding-status"
+                data-status-kind={brandingStatus.kind}
+                className={`inline-flex items-center justify-center rounded-xl border px-4 py-2 text-xs leading-relaxed ${
+                  brandingStatus.kind === 'backend_unconfigured'
+                    ? 'border-white/[0.12] bg-[#12161F] text-[#CBD5E1]'
+                    : 'border-amber-500/25 bg-amber-500/10 text-amber-200'
+                }`}
+              >
+                {brandingStatus.messageFa}
+              </div>
             ) : null}
           </div>
 
