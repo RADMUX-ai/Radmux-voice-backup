@@ -5,19 +5,19 @@
 **Environment:** Production (owner-confirmed) · PostgreSQL 17.11  
 **Release decision:** `NO-GO` until the backup/restore and release gates are satisfied.
 
-> This matrix supersedes the November 23 count of 17 remote / 8 pending. Three migrations have since been applied to Production under server-generated timestamps. The current live inventory is **25 local / 20 remote / 5 genuinely pending / 12 history mappings requiring reconciliation**. Do not execute commands from an older version of this matrix.
+> This matrix supersedes the November 23 count of 17 remote / 8 pending. Three migrations have since been applied to Production under server-generated timestamps. The current live inventory is **26 local / 20 remote / 6 genuinely pending / 12 history mappings requiring reconciliation**. Do not execute commands from an older version of this matrix.
 
 ## 1. Inventory summary
 
 | State | Count | Interpretation |
 |---|---:|---|
-| Local sequential migration files | 25 | Files on current `main` |
+| Local sequential migration files | 26 | Files on current `main` |
 | Remote history records | 20 | Direct Supabase CLI migration-list result |
 | Foundation history aligned | 8 | Already correctly named and timestamped |
 | Applied local migrations with 9 earlier server timestamps | 9 | SQL already present; history needs mapping |
 | Applied local migrations with 3 new server timestamps | 3 | SQL now present; history needs mapping |
 | Remote-generated timestamps to reconcile | 12 | History-only reconciliation; never replay SQL |
-| Truly pending local migrations | **5** | These SQL files are not applied remotely |
+| Truly pending local migrations | **6** | These SQL files are not applied remotely |
 
 ## 2. Eight aligned foundation migrations
 
@@ -56,7 +56,7 @@ Live object evidence for the newest three applied migrations:
 - Quota reserve/settle/release functions and `private.quota_reservations`.
 - Webhook enqueue/claim/complete functions, `private.webhook_outbox_deliveries`, and triggers on conversations, customers, privacy requests, messages and tickets.
 
-## 4. Exactly five pending migrations
+## 4. Exactly six pending migrations
 
 | Local version | Filename | Critical objects / behavior still missing |
 |---|---|---|
@@ -65,6 +65,7 @@ Live object evidence for the newest three applied migrations:
 | `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | Atomic voice-turn finalization, checkpoints and crash recovery |
 | `20261123000000` | `20261123000000_first_owner_operator_api.sql` | Transactional, service-role-only first tenant-owner provisioning RPC |
 | `20261123010000` | `20261123010000_private_operational_tables_rls_hardening.sql` | Private operational table RLS and direct API-role privilege hardening |
+| `20261125090000` | `20261125090000_pilot_registration_atomicity_and_rate_limits.sql` | Atomic employer pilot registration, distributed rate limits, and privacy-safe hashed UID idempotency/erasure |
 
 ## 5. Current remote schema cross-check
 
@@ -94,8 +95,8 @@ The three private operational tables currently return no private-schema table po
 2. Obtain a full PostgreSQL logical backup, export Storage bytes, and prove restore on isolated PostgreSQL 17. The organization is on Free; do not assume managed backup/PITR.
 3. Run authenticated `supabase migration list --remote` and compare all 20 exact records with Sections 2–4.
 4. Use Supabase CLI migration repair for exactly the twelve mappings in Section 3. Do not edit migration history with SQL.
-5. Run `supabase db push --dry-run --remote`. It must propose **exactly the five** files in Section 4 and nothing else.
-6. Obtain explicit Production release authorization, then apply and verify only those five migrations.
+5. Run `supabase db push --dry-run --remote`. It must propose **exactly the six** files in Section 4 and nothing else.
+6. Obtain explicit Production release authorization, then apply and verify only those six migrations.
 7. Run read-only schema, RLS, grants, RPC, Storage and safe smoke checks.
 
 Any deviation in count, names, mappings, schema or dry-run is a hard stop. Never replay the twelve already-applied SQL migrations.
