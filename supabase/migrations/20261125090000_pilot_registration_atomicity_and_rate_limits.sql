@@ -52,6 +52,14 @@ BEGIN
     );
     DELETE FROM private.business_registration_idempotency
      WHERE firebase_uid_hash = v_firebase_uid_hash;
+
+    -- Remove the UID-derived abuse-control key while preserving any IP-derived
+    -- keys, whose ownership cannot be inferred from the privacy deletion job.
+    DELETE FROM private.business_registration_rate_limits
+     WHERE rate_limit_key_hash = encode(
+       pg_catalog.sha256(pg_catalog.convert_to('uid:' || OLD.firebase_uid, 'UTF8')),
+       'hex'
+     );
   END IF;
   RETURN NEW;
 END;
