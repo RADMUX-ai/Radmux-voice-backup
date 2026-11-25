@@ -2511,11 +2511,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const fullName = (input.fullName ?? '').trim();
     const phone = (input.phone ?? '').trim();
-    if (!fullName || !phone) {
+    if (!fullName) {
       throw new V1AuthError(
         400,
         'INVALID_CUSTOMER_INPUT',
-        'نام کامل و شماره تماس مشتری الزامی است.',
+        'نام کامل مشتری الزامی است؛ شماره تماس اختیاری است.',
       );
     }
 
@@ -2526,7 +2526,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: caller.tenantId,
       externalRef: `CRM-${id.slice(-5).toUpperCase()}`,
       fullName,
-      companyName: (input.companyName ?? '').trim() || 'مشتری حقیقی / مستقل',
+      companyName: (input.companyName ?? '').trim(),
       phone,
       email: (input.email ?? '').trim(),
       city: (input.city ?? '').trim(),
@@ -8328,11 +8328,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
     const fullName = (input.fullName ?? '').trim();
     const phone = (input.phone ?? '').trim();
-    if (!fullName || !phone) {
+    if (!fullName) {
       throw new V1AuthError(
         400,
         'INVALID_CUSTOMER_INPUT',
-        'نام کامل و شماره تماس مشتری الزامی است.',
+        'نام کامل مشتری الزامی است؛ شماره تماس اختیاری است.',
       );
     }
 
@@ -8347,8 +8347,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         tenant_id: caller.tenantId,
         external_ref: `CRM-${id.slice(0, 6).toUpperCase()}`,
         full_name: fullName,
-        company_name: (input.companyName ?? '').trim() || 'مشتری حقیقی / مستقل',
-        phone,
+        company_name: (input.companyName ?? '').trim() || null,
+        phone: phone || null,
         email: (input.email ?? '').trim() || null,
         city: (input.city ?? '').trim(),
         segment: input.segment ?? 'general',
