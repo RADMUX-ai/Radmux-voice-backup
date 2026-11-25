@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateV1ApiRequest } from './api-router';
 import { InMemoryV1DomainRepository } from './domain-repository';
+import { detectUnsupportedLiveBusinessDataIntent, synthesizePersianSpeechWavBase64 } from './ai-orchestrator';
 import { resolveGeminiTextModel } from './ai-orchestrator';
 
 const SANDBOX_ENV = {
@@ -249,4 +250,27 @@ test('RADMUX text orchestration defaults to Gemini 3.8 Flash and honors explicit
     resolveGeminiTextModel('gemini-3.8-pro', {}),
     'gemini-3.8-pro',
   );
+});
+
+
+test('static RAG never substitutes for current price, inventory or order systems', () => {
+  const tenantId = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+  assert.ok(detectUnsupportedLiveBusinessDataIntent('قیمت روز کشنده امپاور BD500 چقدر است؟', { tenantId }));
+  assert.ok(detectUnsupportedLiveBusinessDataIntent('آیا فیلتر اصلی کامینز موجود است؟', { tenantId }));
+  assert.ok(detectUnsupportedLiveBusinessDataIntent('وضعیت سفارش شماره ۱۲۳۴۵۶ چیست؟', { tenantId }));
+  assert.equal(detectUnsupportedLiveBusinessDataIntent('حجم موتور کشنده امپاور BD500 چقدر است؟', { tenantId }), null);
+});
+
+test('Persian TTS fails closed instead of returning a non-speech placeholder WAV', async () => {
+  const missingKey = await synthesizePersianSpeechWavBase64(
+    'سلام، به آراسب دیزل خوش آمدید.',
+    { GEMINI_API_KEY: '' },
+  );
+  assert.equal(missingKey, null);
+
+  const forcedFallback = await synthesizePersianSpeechWavBase64(
+    'سلام، به آراسب دیزل خوش آمدید.',
+    { GEMINI_API_KEY: 'test-key', RADMUX_FORCE_DETERMINISTIC_AI: 'true' },
+  );
+  assert.equal(forcedFallback, null);
 });

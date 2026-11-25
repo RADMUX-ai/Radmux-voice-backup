@@ -2192,7 +2192,7 @@ test('FI-05, FI-06, FI-07, FI-08, FI-09 Failures inside atomic DB finalization (
             confidence: null,
             retrievalSimilarityScore: 0,
             groundingStatus: 'abstained',
-            executedTools: ['request_human_handoff', 'create_support_ticket'],
+            executedTools: ['search_knowledge'],
             abstained: true,
             handoffTriggered: true,
             handoffReason: 'درخواست مستقیم کارشناس انسانی',
@@ -2210,7 +2210,7 @@ test('FI-05, FI-06, FI-07, FI-08, FI-09 Failures inside atomic DB finalization (
           confidence: null,
           retrievalSimilarityScore: 0,
           groundingStatus: 'abstained',
-          executedTools: ['request_human_handoff', 'create_support_ticket'],
+          executedTools: ['search_knowledge'],
           abstained: true,
           handoffTriggered: true,
           handoffReason: 'درخواست مستقیم کارشناس انسانی',
@@ -2223,7 +2223,7 @@ test('FI-05, FI-06, FI-07, FI-08, FI-09 Failures inside atomic DB finalization (
       },
       ttsAdapter: async () => {
         ttsCalls += 1;
-        return { audioBase64Wav: 'UklGRlRU', audioMimeType: 'audio/wav', synthesizedBy: 'local_acoustic_wav' };
+        return { audioBase64Wav: 'UklGRlRU', audioMimeType: 'audio/wav', synthesizedBy: 'gemini_tts' };
       },
     });
     const caller = makeCaller(TENANT_A);
@@ -2334,7 +2334,7 @@ test('FI-10 Failure AFTER finalization commits in DB (lost HTTP response): catch
     },
     ttsAdapter: async () => {
       ttsCalls += 1;
-      return { audioBase64Wav: 'UklGRk9L', audioMimeType: 'audio/wav', synthesizedBy: 'local_acoustic_wav' };
+      return { audioBase64Wav: 'UklGRk9L', audioMimeType: 'audio/wav', synthesizedBy: 'gemini_tts' };
     },
   });
   const caller = makeCaller(TENANT_A);
@@ -2650,7 +2650,7 @@ test('FI-15 Concurrent turns with TWO DIFFERENT keys on the SAME voice session s
       ttsAdapter: async () => ({
         audioBase64Wav: 'UklGRjE1',
         audioMimeType: 'audio/wav',
-        synthesizedBy: 'local_acoustic_wav',
+        synthesizedBy: 'gemini_tts',
       }),
     });
 

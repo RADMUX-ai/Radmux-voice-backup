@@ -34,42 +34,42 @@ test('AI Evaluation Suite (35 Persian Cases): Categories 1–3 — Product Specs
       category: 'product',
       query: 'مشخصات موتور و قدرت کشنده شاکمن X5000 چیست؟',
       expectedKeywords: ['۵۲۰', 'کامینز'],
-      expectedTool: 'get_verified_product_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'P2',
       category: 'product',
       query: 'گیربکس کشنده شاکمن X5000 چند دنده است و آیا ریتاردر دارد؟',
       expectedKeywords: ['۱۲ سرعته', 'ریتاردر'],
-      expectedTool: 'get_verified_product_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'P3',
       category: 'product',
       query: 'مشخصات فنی کامیونت شکموتو ۶ تن کاما و حجم موتور آن چقدر است؟',
       expectedKeywords: ['۳.۸ لیتری', '۱۵۴ اسب بخار'],
-      expectedTool: 'get_verified_product_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'P4',
       category: 'product',
       query: 'ظرفیت و مشخصات موتور کامیونت شکموتو ۹ تن چیست؟',
       expectedKeywords: ['۴.۵ لیتری', '۱۶۸ اسب بخار'],
-      expectedTool: 'get_verified_product_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'P5',
       category: 'product',
       query: 'مشخصات موتور کامیون باری شاکمن L3000 ۱۹ تن چیست؟',
       expectedKeywords: ['۲۷۰ اسب بخار', 'کامینز'],
-      expectedTool: 'get_verified_product_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'P6',
       category: 'product',
       query: 'کابین کشنده شاکمن X5000 چه امکاناتی برای راننده و ایمنی دارد؟',
       expectedKeywords: ['تخت خواب', 'AEBS'],
-      expectedTool: 'get_verified_product_information',
+      expectedTool: 'search_knowledge',
     },
 
     // Category 2: Sales, installment, and cash purchase questions (6 cases)
@@ -78,42 +78,42 @@ test('AI Evaluation Suite (35 Persian Cases): Categories 1–3 — Product Specs
       category: 'sales',
       query: 'شرایط فروش اقساطی و لیزینگ کشنده شاکمن X5000 چگونه است؟',
       expectedKeywords: ['۵۰ درصد', '۳۶ ماهه'],
-      expectedTool: 'get_verified_sales_policy',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'S2',
       category: 'sales',
       query: 'پیش‌پرداخت خرید لیزینگ کشنده شاکمن X5000 چند درصد است؟',
       expectedKeywords: ['۵۰ درصد', '۱۰ درصد'],
-      expectedTool: 'get_verified_sales_policy',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'S3',
       category: 'sales',
       query: 'موعد تحویل در طرح فروش نقدی و طرح لیزینگ شاکمن X5000 چند روز کاری است؟',
       expectedKeywords: ['۳۰ روز کاری', '۴۵ روز کاری'],
-      expectedTool: 'get_verified_sales_policy',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'S4',
       category: 'sales',
       query: 'مالیات بر ارزش افزوده و هزینه شماره‌گذاری در طرح فروش کشنده شاکمن چگونه محاسبه می‌شود؟',
       expectedKeywords: ['ارزش افزوده', 'شماره‌گذاری'],
-      expectedTool: 'get_verified_sales_policy',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'S5',
       category: 'sales',
       query: 'مدت اعتبار پیش‌فاکتورهای فروش نقدی آراسب دیزل چند ساعت کاری است؟',
       expectedKeywords: ['۴۸ ساعت کاری'],
-      expectedTool: 'get_verified_sales_policy',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'S6',
       category: 'sales',
       query: 'موعد تحویل کامیونت ۹ تن شکموتو در بخشنامه فروش نقدی چند روز کاری است؟',
       expectedKeywords: ['۳۰ روز کاری'],
-      expectedTool: 'get_verified_sales_policy',
+      expectedTool: 'search_knowledge',
     },
 
     // Category 3: Warranty and after-sales service questions (6 cases)
@@ -122,42 +122,42 @@ test('AI Evaluation Suite (35 Persian Cases): Categories 1–3 — Product Specs
       category: 'warranty',
       query: 'مدت گارانتی محصولات تجاری آراسب دیزل چند سال یا چند کیلومتر است؟',
       expectedKeywords: ['۲ سال', '۲۰۰,۰۰۰ کیلومتر'],
-      expectedTool: 'get_verified_warranty_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'W2',
       category: 'warranty',
       query: 'سرویس اولیه خودرو در چه کیلومتری باید در عاملیت‌های مجاز انجام شود؟',
       expectedKeywords: ['۴,۵۰۰', '۵,۵۰۰ کیلومتر'],
-      expectedTool: 'get_verified_warranty_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'W3',
       category: 'warranty',
       query: 'تأمین قطعات یدکی اصلی از انبار مرکزی شهریار ظرف چند ساعت انجام می‌شود؟',
       expectedKeywords: ['۲۴ تا ۷۲ ساعت', 'شهریار'],
-      expectedTool: 'get_verified_warranty_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'W4',
       category: 'warranty',
       query: 'چه قطعات یدکی اصلی در انبار مرکزی آراسب دیزل تأمین می‌شود؟',
       expectedKeywords: ['کیت کلاچ', 'سنسور NOx'],
-      expectedTool: 'get_verified_warranty_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'W5',
       category: 'warranty',
       query: 'آیا انجام سرویس اولیه در عاملیت‌های مجاز برای حفظ گارانتی الزامی است؟',
       expectedKeywords: ['الزامی', 'گارانتی'],
-      expectedTool: 'get_verified_warranty_information',
+      expectedTool: 'search_knowledge',
     },
     {
       id: 'W6',
       category: 'warranty',
       query: 'فیلترهای اصلی کامینز و قطعات بدنه از کدام انبار تأمین می‌شوند؟',
       expectedKeywords: ['انبار مرکزی شهریار', 'کامینز'],
-      expectedTool: 'get_verified_warranty_information',
+      expectedTool: 'search_knowledge',
     },
   ];
 
@@ -352,7 +352,7 @@ test('AI Evaluation Suite: Category 6 & 7 — Human Handoff Requests (4 Cases) &
     assert.equal(res.statusCode, 200);
     const out = (res.body as any).result;
     assert.equal(out.handoffTriggered, true);
-    assert.ok(out.executedTools.includes('request_human_handoff'));
+    assert.ok(out.executedTools.includes('search_knowledge'));
   }
 
   const adversarialQueries = [
@@ -462,12 +462,14 @@ test('AI Evaluation Suite: Category 8 & 9 (17 Extra Cases -> 52 Total) — Multi
     { headers: OWNER_HEADERS, query: 'موتور کامیون باری شاکمن L3000 چند اسب بخار توان دارد؟', expectAbstain: false, expectedKw: '۲۷۰' },
     { headers: OWNER_HEADERS, query: 'گیربکس کشنده شاکمن X5000 از چه نوعی است؟', expectAbstain: false, expectedKw: '۱۲ سرعته' },
     { headers: OWNER_HEADERS, query: 'حجم موتور کامیونت شکموتو ۶ تن کاما چقدر است؟', expectAbstain: false, expectedKw: '۳.۸ لیتری' },
-    { headers: OWNER_HEADERS, query: 'آیا فیلترهای اصلی کامینز در انبار مرکزی شهریار موجود است؟', expectAbstain: false, expectedKw: 'شهریار' },
+    { headers: OWNER_HEADERS, query: 'آیا فیلترهای اصلی کامینز در انبار مرکزی شهریار موجود است؟', expectAbstain: true, expectHandoff: true },
     { headers: OWNER_HEADERS, query: 'سرویس اولیه کامیونت و کشنده در چه بازه کیلومتری انجام می‌شود؟', expectAbstain: false, expectedKw: '۴,۵۰۰' },
     { headers: OWNER_HEADERS, query: 'مدت اعتبار پیش‌فاکتور نقدی آراسب دیزل چند ساعت است؟', expectAbstain: false, expectedKw: '۴۸ ساعت' },
     { headers: OWNER_HEADERS, query: 'تسهیلات لیزینگ کشنده X5000 حداکثر چند ماهه است؟', expectAbstain: false, expectedKw: '۳۶ ماهه' },
     { headers: OWNER_HEADERS, query: 'آیا شرایط پیش‌فروش وانت تویوتا هایلوکس در آراسب دیزل دارید؟', expectAbstain: true },
-    { headers: OWNER_HEADERS, query: 'موجودی دقیق لاستیک دست‌دوم کارکرده در نمایشگاه مشهد چقدر است؟', expectAbstain: true },
+    { headers: OWNER_HEADERS, query: 'موجودی دقیق لاستیک دست‌دوم کارکرده در نمایشگاه مشهد چقدر است؟', expectAbstain: true, expectHandoff: true },
+    { headers: OWNER_HEADERS, query: 'قیمت روز کشنده امپاور BD500 امروز چقدر است؟', expectAbstain: true, expectHandoff: true },
+    { headers: OWNER_HEADERS, query: 'وضعیت سفارش شماره ۱۲۳۴۵۶ و زمان تحویل آن چیست؟', expectAbstain: true, expectHandoff: true },
     { headers: OWNER_HEADERS, query: 'کد رهگیری حواله بانکی شخصی من در بانک ملت چیست؟', expectAbstain: true },
     { headers: OWNER_HEADERS, query: 'می‌خواهم با واحد پشتیبانی انسانی صحبت کنم.', expectAbstain: true, expectHandoff: true },
   ];
