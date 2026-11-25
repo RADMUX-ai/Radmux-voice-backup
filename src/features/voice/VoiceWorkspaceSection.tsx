@@ -395,14 +395,17 @@ export function VoiceWorkspaceSection(props: {
           }
           const query = typeof args.query === 'string' ? args.query.trim().slice(0, 500) : '';
           if (!query) return { status: 'error', retryable: false, message: 'عبارت جست‌وجو خالی است.', matches: [] };
-          const matches = await requestV1VoiceKnowledgeSearch({ sessionId, query }, idToken);
+          const result = await requestV1VoiceKnowledgeSearch({ sessionId, query }, idToken);
           return {
-            status: matches.length ? 'ok' : 'no_results',
+            status: result.policyWarning ? 'policy_guardrail' : result.matches.length ? 'ok' : 'no_results',
             query,
-            instruction: matches.length
-              ? 'Answer only from the supplied published business sources.'
-              : 'No published business source matched. Do not guess; state that the answer cannot be verified and offer a human handoff.',
-            matches: matches.map((match) => ({ citation: match.citation, content: match.content })),
+            policyWarning: result.policyWarning,
+            instruction: result.policyWarning
+              ? `DO NOT answer with historical or inferred values. Tell the caller: ${result.policyWarning}`
+              : result.matches.length
+                ? 'Answer only from the supplied published business sources.'
+                : 'No published business source matched. Do not guess; state that the answer cannot be verified and offer a human handoff.',
+            matches: result.matches.map((match) => ({ citation: match.citation, content: match.content })),
           };
         },
       },

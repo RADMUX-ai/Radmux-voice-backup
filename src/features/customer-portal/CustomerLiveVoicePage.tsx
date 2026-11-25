@@ -492,14 +492,17 @@ export function CustomerLiveVoicePage(props: {
             const query = typeof args.query === 'string' ? args.query.trim().slice(0, 500) : '';
             if (!query) return { status: 'error', retryable: false, message: 'عبارت جست‌وجو خالی است.', matches: [] };
             lastLiveKnowledgeQueryRef.current = query;
-            const matches = await requestV1PortalVoiceKnowledgeSearch({ sessionId, query }, callerOptions);
+            const result = await requestV1PortalVoiceKnowledgeSearch({ sessionId, query }, callerOptions);
             return {
-              status: matches.length > 0 ? 'ok' : 'no_results',
+              status: result.policyWarning ? 'policy_guardrail' : result.matches.length > 0 ? 'ok' : 'no_results',
               query,
-              instruction: matches.length > 0
-                ? 'Answer only from the supplied published business sources.'
-                : 'No approved source was found. Do not guess; state that you cannot verify the answer and offer a human agent.',
-              matches: matches.map((match) => ({
+              policyWarning: result.policyWarning,
+              instruction: result.policyWarning
+                ? `DO NOT answer with historical or inferred values. Tell the caller: ${result.policyWarning}`
+                : result.matches.length > 0
+                  ? 'Answer only from the supplied published business sources.'
+                  : 'No approved source was found. Do not guess; state that you cannot verify the answer and offer a human agent.',
+              matches: result.matches.map((match) => ({
                 sourceCode: match.citation.sourceCode,
                 sourceTitle: match.citation.sourceTitle,
                 documentId: match.citation.documentId,

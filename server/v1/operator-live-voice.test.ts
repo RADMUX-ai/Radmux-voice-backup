@@ -92,6 +92,19 @@ test('Operator Gemini Live endpoints enforce tenant ownership and reject Text-Re
   );
   assert.equal(ownKnowledgeSearch.statusCode, 200);
 
+  const dynamicInventorySearch = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/knowledge-search',
+      headers: operatorHeaders('tenant-alpha'),
+      body: { sessionId: sessionA, query: 'آیا فیلتر اصلی در انبار موجود است؟' },
+    },
+    { repo, env: ENV },
+  );
+  assert.equal(dynamicInventorySearch.statusCode, 200);
+  assert.equal(dynamicInventorySearch.body.policyWarning !== null, true);
+  assert.deepEqual(dynamicInventorySearch.body.matches, []);
+
   const foreignKnowledgeSearch = await evaluateV1ApiRequest(
     {
       method: 'POST',
