@@ -30,7 +30,7 @@ export const GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL = {
     {
       name: 'search_tenant_knowledge',
       description:
-        'Search only the authenticated customer\'s business-approved, published knowledge base. Use this for business-specific products, services, prices, warranties, policies, procedures, and technical facts. Never guess.',
+        'Search only the authenticated tenant\'s approved, published static knowledge documents for product specifications, service descriptions, warranty text, company policies and procedures. This tool does NOT query live prices, inventory, orders, payment status, current campaign validity or delivery status. For those requests, do not infer from documents; explain that a human must verify the operational system.',
       parameters: {
         type: 'OBJECT',
         properties: {

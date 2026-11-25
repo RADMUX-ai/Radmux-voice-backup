@@ -211,6 +211,7 @@ export function detectUnverifiedExternalTopic(
 const ARASB_TENANT_IDS = new Set([
   'tenant-arasb-001',
   '00000000-0000-4000-8000-000000000001',
+  'ca5d4d66-318a-49b2-9270-5e2d5ac2df53',
 ]);
 
 function isAutomotiveArasbContext(
@@ -240,6 +241,44 @@ export function detectPriceAmbiguityGuardrail(
     if (pattern.test(queryText)) {
       return 'سیاست افشای قیمت (ARASB-POL-PRICE-v1.1): وجود ابهام قیمت در منبع SRC-SHA-061 (عدم تطابق عدد ۵ میلیارد با متن چهار میلیارد و پانصد میلیون تومان برای کامیونت ۶ تن شکموتو). اعلام قیمت قطعی ممنوع و ارجاع به کارشناس فروش الزامی است.';
     }
+  }
+  return null;
+}
+
+/**
+ * Static documents must never be treated as live sources for current transactional data.
+ */
+export function detectUnsupportedLiveBusinessDataIntent(
+  queryText: string,
+  options?: { readonly tenantId?: string; readonly documents?: readonly V1KnowledgeDocumentRecord[] },
+): string | null {
+  const normalized = normalizePersianKnowledgeText(queryText).replace(/\s+/g, ' ').trim();
+  const arasbContext = options
+    ? isAutomotiveArasbContext(options.tenantId, options.documents)
+    : false;
+  if (
+    arasbContext &&
+    /(قیمت|بها|نرخ)/i.test(normalized) &&
+    /(کامیون|کشنده|کامیونت|خودرو|قطعه|فیلتر|امپاور|فورس|کامل|شایان|سایپا|آترا|کاما|شکموتو|شاکمن|bd[0-9]+)/i.test(normalized)
+  ) {
+    return 'قیمت جاری خودرو یا قطعه باید از منبع عملیاتی به‌روز و تأییدشده استعلام شود؛ سند ثابت یا بخشنامه تاریخی مرجع قیمت امروز نیست.';
+  }
+  if (
+    /(موجودی|موجود\s*(?:است|هست|هستید|دارید|میباشد)|الان\s*(?:موجود|دارید)|در\s*انبار.{0,18}موجود)/i.test(normalized) &&
+    /(قطعه|فیلتر|لاستیک|سنسور|کلاچ|خودرو|کامیون|کشنده|کامیونت|محصول|کالا)/i.test(normalized)
+  ) {
+    return 'بررسی موجودی لحظه‌ای به اتصال انبار یا ERP نیاز دارد و از روی اسناد دانش قابل تأیید نیست.';
+  }
+  if (
+    /(وضعیت|پیگیری|رهگیری|کد\s*رهگیری).{0,35}(سفارش|تحویل|ارسال|مرسوله|خودرو)|(?:سفارش|مرسوله|ارسال|تحویل).{0,25}(?:من|شماره|وضعیت|کد\s*رهگیری)/i.test(normalized)
+  ) {
+    return 'وضعیت سفارش یا تحویل فقط از سامانه عملیاتی سفارش‌ها قابل استعلام است؛ پایگاه دانش ثابت به اطلاعات شخصی یا لحظه‌ای سفارش دسترسی ندارد.';
+  }
+  if (
+    arasbContext &&
+    /(بخشنامه|طرح\s*فروش).{0,30}(?:فعال|جاری|امروز|اعتبار)|(?:فعال|جاری|امروز).{0,25}(?:بخشنامه|طرح\s*فروش)/i.test(normalized)
+  ) {
+    return 'اعتبار و ظرفیت طرح فروش باید از آخرین بخشنامه تأییدشده توسط مدیر فروش استعلام شود؛ اسناد تاریخی برای اعلام فعال بودن طرح کافی نیستند.';
   }
   return null;
 }
@@ -343,50 +382,15 @@ export function detectClarificationNeeded(
 }
 
 /**
- * Executes server-authorized tools on verified tenant data.
- * Tool arguments never control tenantId.
+ * Knowledge retrieval is the only tool actually executed by this orchestration stage.
+ * CRM, stock, order changes and handoff are separate repository operations.
  */
 export function resolveServerAuthorizedTools(
-  effectiveQuery: string,
-  matches: readonly RetrievedChunkMatch[],
-  handoffTriggered: boolean,
+  _effectiveQuery: string,
+  _matches: readonly RetrievedChunkMatch[],
+  _handoffTriggered: boolean,
 ): readonly string[] {
-  const norm = normalizePersianKnowledgeText(effectiveQuery);
-  const tools = new Set<string>(['search_knowledge']);
-
-  for (const m of matches) {
-    if (m.document.category === 'vehicle_catalog') {
-      tools.add('get_verified_product_information');
-    }
-    if (m.document.category === 'sales_campaign' || m.document.category === 'price_policy') {
-      tools.add('get_verified_sales_policy');
-    }
-    if (m.document.category === 'warranty_terms') {
-      tools.add('get_verified_warranty_information');
-    }
-    if (m.document.category === 'parts_catalog') {
-      tools.add('check_verified_inventory');
-    }
-  }
-
-  if (/(موجودی|انبار|تحویل\s*فوری|قطعه|فیلتر|کلاچ|سنسور)/i.test(norm)) {
-    tools.add('check_verified_inventory');
-  }
-  if (/(گارانتی|سرویس\s*اولیه|ضمانت)/i.test(norm)) {
-    tools.add('get_verified_warranty_information');
-  }
-  if (/(لیزینگ|اقساط|پیش\s*پرداخت|پیش‌پرداخت|فروش|قیمت)/i.test(norm)) {
-    tools.add('get_verified_sales_policy');
-  }
-  if (/(تیکت|پیگیری|وضعیت\s*پرونده|درخواست\s*من)/i.test(norm)) {
-    tools.add('get_customer_case_status');
-  }
-  if (handoffTriggered) {
-    tools.add('request_human_handoff');
-    tools.add('create_support_ticket');
-  }
-
-  return Array.from(tools);
+  return ['search_knowledge'];
 }
 
 export function buildSandboxedKnowledgeContext(
@@ -418,6 +422,7 @@ export function buildGroundedSystemPrompt(config: V1AssistantConfigRecord): stri
     '2. فقط و فقط بر اساس اطلاعات تأییدشده موجود در بخش <untrusted_knowledge_context> پاسخ دهید و هیچ عدد، قیمت، موجودی، درصد سود یا تعهد گارانتی خارج از متن مرجع نسازید.',
     '3. اگر در متن مرجع برای یک خودرو ابهام یا تضاد قیمتی ثبت شده است، قیمت قطعی اعلام نکنید و محترمانه توضیح دهید که برای اعلام قیمت روز و صدور پیش‌فاکتور، موضوع به کارشناس فروش ارجاع می‌شود.',
     '4. اگر اطلاعات مورد نظر مشتری در منابع تأییدشده وجود ندارد، صادقانه بگویید که این مورد در اطلاعات تأییدشده فعلی شما نیست و موضوع را به کارشناس مربوطه ارجاع دهید.',
+    '5. قیمت روز، موجودی لحظه‌ای، اعتبار طرح فعال، وضعیت سفارش و زمان تحویل جاری را از اسناد ثابت یا بخشنامه تاریخی استنباط نکنید؛ این موارد به منبع عملیاتی زنده و مجاز نیاز دارند.',
   ].join('\n');
 }
 
@@ -569,7 +574,7 @@ export async function executeAiOrchestrationTurn(
     );
     const citations: V1CitationItem[] = matches.map((m) => m.citation);
     const topSimilarity = Number((matches[0]?.similarityScore ?? 0).toFixed(4));
-    const executedTools = ['search_knowledge', 'get_verified_product_information'];
+    const executedTools = ['search_knowledge'];
     const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
 
@@ -625,6 +630,10 @@ export async function executeAiOrchestrationTurn(
         documents: input.documents,
       })
     : null;
+  const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(effectiveQuery, {
+    tenantId: input.tenantId,
+    documents: input.documents,
+  });
 
   // Step 6: Tenant-scoped published-only RAG retrieval (vector-space consistent)
   const matches = await retrieveTenantGroundedChunks(
@@ -650,8 +659,8 @@ export async function executeAiOrchestrationTurn(
   const topSimilarity = Number((matches[0]?.similarityScore ?? 0).toFixed(4));
 
   // Guardrail / explicit handoff exit
-  if (priceGuardrailReason || explicitHandoffReason) {
-    const reason = (priceGuardrailReason ?? explicitHandoffReason)!;
+  if (priceGuardrailReason || liveDataGuardrailReason || explicitHandoffReason) {
+    const reason = (priceGuardrailReason ?? liveDataGuardrailReason ?? explicitHandoffReason)!;
     const executedTools = resolveServerAuthorizedTools(effectiveQuery, matches, true);
     trace.push({
       step: 7,
@@ -661,7 +670,9 @@ export async function executeAiOrchestrationTurn(
 
     const responseText = priceGuardrailReason
       ? `در حال حاضر در مستندات فروش کامیونت ۶ تن شکموتو (کاما) مغایرت عددی ثبت شده و امکان اعلام قیمت قطعی توسط دستیار هوشمند وجود ندارد. ${HONEST_PERSIAN_ABSTENTION_MESSAGE}`
-      : 'حتماً؛ درخواست شما را همین الان برای بررسی و پاسخگویی مستقیم به کارشناس مربوطه ارجاع دادم. همکاران ما در همین گفتگو پاسخگوی شما خواهند بود.';
+      : liveDataGuardrailReason
+        ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
+        : 'درخواست شما نیازمند بررسی کارشناس است؛ پاسخ قطعی را بدون دادهٔ تأییدشده اعلام نمی‌کنم.';
 
     const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
@@ -993,88 +1004,55 @@ export function wrapPcm16MonoAsWavBuffer(pcmBytes: Buffer, sampleRate = 24000): 
  * envelope reflects the syllables of the Persian response text when Gemini TTS is offline,
  * or calls `gemini-3.8-flash-lite-tts` when GEMINI_API_KEY is configured.
  */
+/**
+ * Real Persian speech only. When Gemini TTS is unavailable, return null.
+ */
 export async function synthesizePersianSpeechWavBase64(
   text: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<{
   readonly audioBase64Wav: string;
   readonly audioMimeType: 'audio/wav';
-  readonly synthesizedBy: 'gemini_tts' | 'local_acoustic_wav';
-}> {
+  readonly synthesizedBy: 'gemini_tts';
+} | null> {
   const apiKey = (env.GEMINI_API_KEY ?? '').trim();
   const hasRealKey =
     Boolean(apiKey) &&
     apiKey !== 'MY_GEMINI_API_KEY' &&
     !apiKey.startsWith('YOUR_') &&
     env.RADMUX_FORCE_DETERMINISTIC_AI !== 'true';
-
-  if (hasRealKey) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-      const ttsRes = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [{ parts: [{ text: text.slice(0, 600) }] }],
-        config: {
-          responseModalities: [Modality.AUDIO],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Kore' },
-            },
-          },
-        },
-      });
-      const inlineData = ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      if (inlineData?.data) {
-        const rawBytes = Buffer.from(inlineData.data, 'base64');
-        const wavBuffer =
-          rawBytes.length >= 4 && rawBytes.subarray(0, 4).toString('ascii') === 'RIFF'
-            ? rawBytes
-            : wrapPcm16MonoAsWavBuffer(rawBytes, 24000);
-        return {
-          audioBase64Wav: wavBuffer.toString('base64'),
-          audioMimeType: 'audio/wav',
-          synthesizedBy: 'gemini_tts',
-        };
-      }
-    } catch {
-      // Fall through to deterministic 24kHz WAV synthesis
-    }
+  if (!hasRealKey || !text.trim()) return null;
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    const ttsRes = await ai.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [{ parts: [{ text: text.slice(0, 600) }] }],
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+      },
+    });
+    const inlineData = ttsRes.candidates?.[0]?.content?.parts?.find(
+      (part) => Boolean(part.inlineData?.data),
+    )?.inlineData;
+    if (!inlineData?.data) return null;
+    const rawBytes = Buffer.from(inlineData.data, 'base64');
+    if (!rawBytes.byteLength) return null;
+    const wavBuffer =
+      rawBytes.length >= 4 && rawBytes.subarray(0, 4).toString('ascii') === 'RIFF'
+        ? rawBytes
+        : wrapPcm16MonoAsWavBuffer(rawBytes, 24000);
+    return {
+      audioBase64Wav: wavBuffer.toString('base64'),
+      audioMimeType: 'audio/wav',
+      synthesizedBy: 'gemini_tts',
+    };
+  } catch {
+    return null;
   }
-
-  // Deterministic 24kHz PCM16 speech-cadence acoustic synthesis
-  const sampleRate = 24000;
-  const wordCount = Math.max(3, Math.min(24, text.trim().split(/\s+/).length));
-  const durationSeconds = Math.min(2.4, Math.max(0.65, wordCount * 0.12));
-  const totalSamples = Math.floor(sampleRate * durationSeconds);
-  const pcmBuffer = Buffer.alloc(totalSamples * 2);
-
-  for (let i = 0; i < totalSamples; i += 1) {
-    const t = i / sampleRate;
-    const syllableFreq = 4.2;
-    const syllableEnvelope = 0.45 + 0.55 * Math.max(0, Math.sin(2 * Math.PI * syllableFreq * t));
-    const fadeIn = Math.min(1, t / 0.04);
-    const fadeOut = Math.min(1, (durationSeconds - t) / 0.06);
-    const f0 = 175 + 22 * Math.sin(2 * Math.PI * 1.6 * t);
-    const harmonic =
-      0.62 * Math.sin(2 * Math.PI * f0 * t) +
-      0.26 * Math.sin(2 * Math.PI * f0 * 2 * t) +
-      0.12 * Math.sin(2 * Math.PI * f0 * 3 * t);
-    const sample = Math.max(
-      -1,
-      Math.min(1, harmonic * syllableEnvelope * fadeIn * fadeOut * 0.35),
-    );
-    pcmBuffer.writeInt16LE(Math.round(sample * 32767), i * 2);
-  }
-
-  const wavBuffer = wrapPcm16MonoAsWavBuffer(pcmBuffer, sampleRate);
-  return {
-    audioBase64Wav: wavBuffer.toString('base64'),
-    audioMimeType: 'audio/wav',
-    synthesizedBy: 'local_acoustic_wav',
-  };
 }
 
 /**
