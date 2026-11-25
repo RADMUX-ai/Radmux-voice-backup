@@ -943,3 +943,45 @@ Required next sequence:
 9. Pass current-main CI, controlled Preview and end-to-end workflows A–S before a deliberate Production deployment.
 
 End of authoritative snapshot. Older sections above remain historical and must not be used as current operational instructions.
+
+
+### 24.9 Production Follow-up — 2026-11-25 (supersedes 24.3–24.8 for live counts and operational secret state)
+
+**Execution branch:** `fix/privacy-safe-pilot-registration-20261125` / PR #7  
+**Production database:** `elsnfkftiyxutdcsswee` — PostgreSQL 17.11 — `ACTIVE_HEALTHY`  
+**Release state:** `NO-GO`; no Production schema or migration-history mutation was made in this follow-up.
+
+#### Current migration inventory
+
+- Repository `main` contains 26 ordered migration files; Production history still contains 20 records.
+- Eight foundation migrations are aligned. Twelve prior local migrations are already applied under Supabase-generated remote timestamps and must be reconciled by CLI history repair only; never replay their SQL.
+- Six local migrations remain genuinely pending: `20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, `20261123010000`, and `20261125090000`.
+- `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md` and `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md` have been updated to six pending migrations. The required backup/restore and exact CLI dry-run gates remain in force.
+
+#### Database security snapshot
+
+- All 41 public tables have RLS enabled and FORCE RLS.
+- The three existing private operational tables — `privacy_deletion_jobs`, `quota_reservations`, and `webhook_outbox_deliveries` — still have RLS disabled and FORCE RLS disabled. The live table/catalog listing exposed a Critical RLS-disabled warning; direct table ACL inspection showed no direct DML grants to anon, authenticated, or service_role, but this does not replace the dedicated hardening migration.
+- `private.voice_turn_idempotency`, business-registration idempotency/rate-limit tables, initial-owner RPC, and durable voice-turn RPC family are not present in Production because their migrations are pending.
+- One tenant exists, no real app user or owner membership exists, and the four existing knowledge documents remain Draft. Do not publish them or seed production business/customer data.
+
+#### DB code hardening in PR #7
+
+- The pending pilot-registration migration now stores only SHA-256 Firebase UID digests in the business-registration idempotency ledger instead of raw UIDs.
+- Privacy deletion removes that digest and the UID-derived rate-limit digest only when the worker has verified that global Firebase identity deletion is permitted; shared identities that still have an active operator/portal relationship retain their business idempotency binding.
+- NULL rate-limit configuration is rejected explicitly.
+- SQL regressions cover the shared-identity and fully-erased-identity branches, atomic tenant+owner registration, replay behavior, conflicting payloads, and service-role-only access.
+- Run #452 passed its `verify` job on commit `c7bbeafe3671cf12da8b7aff9862e48e5191201f`; its UI acceptance/artifact stage was still in progress at the last check. The current PR head has advanced since that run; do not treat PR #7 as fully CI-verified until checks on the latest head complete successfully.
+
+#### Vercel Production operations
+
+- Added sensitive, Production-only environment records for `RADMUX_WORKER_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY`, and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET`. Their presence, sensitivity and Production-only targets were verified with decryption disabled; values are intentionally not recorded here.
+- `CRON_SECRET` was not created; `RADMUX_WORKER_SECRET` is the selected worker credential.
+- `vercel.json` on current `main` already includes the `internal` API route allowlist and rewrites it to `/api/v1/router`. The current Production deployment is still on older commit `4ee893b63db0c197744761f428c7db79168f1099`; the route will not be live until a later deployment.
+- External scheduler is not configured or observed; workers remain disabled. First owner has not been provisioned. Firebase/Gemini secret contents and actual runtime round trips remain unverified.
+- Production-only sandbox flags were set to `false` in Vercel in the preceding hardening step; they take effect only on a future deployment.
+
+#### Changes deliberately not made
+
+- No Production DDL, schema mutation, migration push, migration-history repair, data seed, Storage mutation, owner provisioning, scheduler deployment, worker activation, Vercel deployment/promotion, alias change, or SSO change.
+- The project's Production backup/restore gate remains unmet. Do not remove it or bypass it when applying remote schema/history changes.

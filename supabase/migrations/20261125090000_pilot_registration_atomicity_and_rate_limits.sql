@@ -16,18 +16,65 @@ CREATE INDEX IF NOT EXISTS business_registration_rate_limits_window_idx
   ON private.business_registration_rate_limits (window_started_at);
 
 CREATE TABLE IF NOT EXISTS private.business_registration_idempotency (
-  firebase_uid TEXT NOT NULL CHECK (btrim(firebase_uid) <> ''),
+  firebase_uid_hash TEXT NOT NULL CHECK (firebase_uid_hash ~ '^[a-f0-9]{64}$'),
   idempotency_key_hash TEXT NOT NULL CHECK (idempotency_key_hash ~ '^[a-f0-9]{64}$'),
   request_hash TEXT NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
   tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (firebase_uid, idempotency_key_hash)
+  PRIMARY KEY (firebase_uid_hash, idempotency_key_hash)
 );
 ALTER TABLE private.business_registration_idempotency OWNER TO postgres;
 ALTER TABLE private.business_registration_idempotency ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE private.business_registration_idempotency FROM PUBLIC, anon, authenticated, service_role;
 CREATE INDEX IF NOT EXISTS business_registration_idempotency_tenant_idx
   ON private.business_registration_idempotency (tenant_id);
+
+-- Privacy deletion is account-wide only when the worker has verified that no
+-- other active portal/operator binding still needs this Firebase identity.
+-- Business registration replay keys keep a one-way UID digest, and that digest
+-- is removed only when Firebase deletion is actually permitted and completed.
+CREATE OR REPLACE FUNCTION private.scrub_business_registration_idempotency_on_privacy_completion()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, private
+AS $$
+DECLARE
+  v_firebase_uid_hash TEXT;
+BEGIN
+  IF OLD.status IS DISTINCT FROM 'completed'
+     AND NEW.status = 'completed'
+     AND OLD.firebase_uid IS NOT NULL
+     AND COALESCE(NEW.stage_checkpoints_json ->> 'firebaseDeleteAllowed', 'false') = 'true' THEN
+    v_firebase_uid_hash := encode(
+      pg_catalog.sha256(pg_catalog.convert_to(OLD.firebase_uid, 'UTF8')),
+      'hex'
+    );
+    DELETE FROM private.business_registration_idempotency
+     WHERE firebase_uid_hash = v_firebase_uid_hash;
+
+    -- Remove the UID-derived abuse-control key while preserving any IP-derived
+    -- keys, whose ownership cannot be inferred from the privacy deletion job.
+    DELETE FROM private.business_registration_rate_limits
+     WHERE rate_limit_key_hash = encode(
+       pg_catalog.sha256(pg_catalog.convert_to('uid:' || OLD.firebase_uid, 'UTF8')),
+       'hex'
+     );
+  END IF;
+  RETURN NEW;
+END;
+$$;
+ALTER FUNCTION private.scrub_business_registration_idempotency_on_privacy_completion() OWNER TO postgres;
+REVOKE ALL ON FUNCTION private.scrub_business_registration_idempotency_on_privacy_completion()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS privacy_completion_scrubs_business_registration_idempotency
+  ON private.privacy_deletion_jobs;
+CREATE TRIGGER privacy_completion_scrubs_business_registration_idempotency
+AFTER UPDATE OF status ON private.privacy_deletion_jobs
+FOR EACH ROW
+WHEN (OLD.status IS DISTINCT FROM 'completed' AND NEW.status = 'completed')
+EXECUTE FUNCTION private.scrub_business_registration_idempotency_on_privacy_completion();
 
 CREATE OR REPLACE FUNCTION public.radmux_consume_business_registration_rate_limit(
   p_rate_limit_key_hash TEXT,
@@ -52,9 +99,9 @@ BEGIN
     RAISE EXCEPTION 'service_role is required for business registration rate limits'
       USING ERRCODE = '42501';
   END IF;
-  IF p_rate_limit_key_hash !~ '^[a-f0-9]{64}$'
-     OR p_window_seconds < 60 OR p_window_seconds > 3600
-     OR p_max_attempts < 1 OR p_max_attempts > 100 THEN
+  IF p_rate_limit_key_hash IS NULL OR p_rate_limit_key_hash !~ '^[a-f0-9]{64}$'
+     OR p_window_seconds IS NULL OR p_window_seconds < 60 OR p_window_seconds > 3600
+     OR p_max_attempts IS NULL OR p_max_attempts < 1 OR p_max_attempts > 100 THEN
     RAISE EXCEPTION 'invalid business registration rate limit input'
       USING ERRCODE = '22023';
   END IF;
@@ -130,6 +177,7 @@ AS $$
 DECLARE
   v_role TEXT;
   v_existing private.business_registration_idempotency%ROWTYPE;
+  v_firebase_uid_hash TEXT;
   v_tenant_json JSONB;
   v_owner_json JSONB;
   v_tenant_id UUID;
@@ -143,8 +191,8 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
   IF btrim(COALESCE(p_firebase_uid, '')) = ''
-     OR p_idempotency_key_hash !~ '^[a-f0-9]{64}$'
-     OR p_request_hash !~ '^[a-f0-9]{64}$'
+     OR p_idempotency_key_hash IS NULL OR p_idempotency_key_hash !~ '^[a-f0-9]{64}$'
+     OR p_request_hash IS NULL OR p_request_hash !~ '^[a-f0-9]{64}$'
      OR p_tenant_id IS NULL OR p_app_user_id IS NULL
      OR btrim(COALESCE(p_verified_email, '')) = ''
      OR btrim(COALESCE(p_owner_full_name, '')) = ''
@@ -153,9 +201,12 @@ BEGIN
     RAISE EXCEPTION 'invalid business registration input' USING ERRCODE = '22023';
   END IF;
 
+  -- Persist only a one-way UID digest; never retain the raw Firebase UID in this replay ledger.
+  v_firebase_uid_hash := encode(pg_catalog.sha256(pg_catalog.convert_to(p_firebase_uid, 'UTF8')), 'hex');
+
   -- Serialize same-key retries and same-slug concurrent registrations.
   PERFORM pg_advisory_xact_lock(
-    hashtextextended('radmux:business-registration:key:' || p_firebase_uid || ':' || p_idempotency_key_hash, 0)
+    hashtextextended('radmux:business-registration:key:' || v_firebase_uid_hash || ':' || p_idempotency_key_hash, 0)
   );
   PERFORM pg_advisory_xact_lock(
     hashtextextended('radmux:business-registration:slug:' || lower(btrim(p_slug)), 0)
@@ -164,7 +215,7 @@ BEGIN
   SELECT *
     INTO v_existing
     FROM private.business_registration_idempotency
-   WHERE firebase_uid = p_firebase_uid
+   WHERE firebase_uid_hash = v_firebase_uid_hash
      AND idempotency_key_hash = p_idempotency_key_hash
    FOR UPDATE;
 
@@ -245,9 +296,9 @@ BEGIN
 
   v_tenant_id := (v_tenant_json ->> 'id')::uuid;
   INSERT INTO private.business_registration_idempotency (
-    firebase_uid, idempotency_key_hash, request_hash, tenant_id
+    firebase_uid_hash, idempotency_key_hash, request_hash, tenant_id
   )
-  VALUES (p_firebase_uid, p_idempotency_key_hash, p_request_hash, v_tenant_id);
+  VALUES (v_firebase_uid_hash, p_idempotency_key_hash, p_request_hash, v_tenant_id);
 
   SELECT jsonb_build_object(
     'appUserId', m.app_user_id,

@@ -24,7 +24,7 @@ This section supersedes every earlier Cloud, migration, credential and deploymen
 | Supabase organization | Free plan; full backup and successful restore not yet proven |
 | Public schema | 41 tables; RLS and FORCE RLS enabled on all 41 |
 | Private operational schema | 3 tables; RLS disabled on all 3; final private-table hardening migration pending |
-| Migration history | 25 local, 20 remote, 12 timestamp mappings to reconcile, exactly 5 pending |
+| Migration history | 26 local, 20 remote, 12 timestamp mappings to reconcile, exactly 6 pending |
 | Storage | Two private buckets; 0 objects observed |
 | Extensions | `vector` 0.8.2 installed; `pg_cron` not installed |
 | Vercel Production | READY deployment remains on old commit `4ee893b63db0c197744761f428c7db79168f1099` |
@@ -39,7 +39,7 @@ The first three migrations previously counted as pending are now present in Prod
 - `20261119040000` → `20261125085352`
 - `20261119050000` → `20261125085415`
 
-They must not be replayed. Twelve remote timestamp records (nine earlier + three new) require CLI history reconciliation. The exact five pending migrations and the required dry-run contract are documented in:
+They must not be replayed. Twelve remote timestamp records (nine earlier + three new) require CLI history reconciliation. The exact six pending migrations, including `20261125090000_pilot_registration_atomicity_and_rate_limits.sql`, and the required dry-run contract are documented in:
 - `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`
 - `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`
 
@@ -49,7 +49,7 @@ No history repair or pending migration push was performed in this session. A ver
 
 Vercel Production has sensitive records named `GEMINI_API_KEY`, `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`; the API only exposed encrypted metadata, not their values. Their contents and runtime validity are therefore unverified. These variables are Production-targeted only; Preview does not have the same set.
 
-Worker-related variables `RADMUX_WORKER_SECRET` / `CRON_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY` and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` were not present in the current Vercel environment inventory. `pg_cron` is not installed and no live scheduler execution was verified. Workers remain `BLOCKED`.
+`RADMUX_WORKER_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY`, and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` are now configured as sensitive, Production-only Vercel environment variables; presence and target scope were verified without decrypting values. `CRON_SECRET` is not configured because `RADMUX_WORKER_SECRET` is the selected credential. `pg_cron` is not installed; no external scheduler has been configured or observed. Workers remain `BLOCKED`.
 
 ### Knowledge and ARASB commercial data
 
@@ -57,7 +57,7 @@ Four ARASB Knowledge documents and 482 deterministic-hybrid-64d chunks exist in 
 
 ### Production static-asset hardening
 
-The Production source commit contains internal AI Studio corpus and commercial-facts files under `public/assets/aistudio`; Vite's former default public-directory build behavior copied the public folder into build output. A corrective change has now been committed to `main`: production builds disable automatic public-directory copying and emit only an allowlisted set of public assets, excluding `assets/aistudio/**` and ZIP archives while retaining `widget/radmux-loader.js`. A unit test and CI artifact assertions were added. This fix is not considered verified until current-main CI passes and a new deployment is inspected. The current Production deployment remains unchanged.
+The Production source commit contains internal AI Studio corpus and commercial-facts files under `public/assets/aistudio`; Vite's former default public-directory build behavior copied the public folder into build output. A corrective change has now been committed to `main`: production builds disable automatic public-directory copying and emit only an allowlisted set of public assets, excluding `assets/aistudio/**` and ZIP archives while retaining `widget/radmux-loader.js`. A unit test and CI artifact assertions were added. Current `main` public-asset allowlist checks passed in GitHub Actions Run #449 on SHA `7f93d46dabe8d80e565d873dcb17e8efa8844b3d`. The current Production deployment remains unchanged; its emitted artifact still needs inspection after a controlled deployment.
 
 ### Changes made during this reconciliation
 
@@ -65,7 +65,7 @@ The Production source commit contains internal AI Studio corpus and commercial-f
 - Build/CI assertions for excluded internal assets: commit `30246f638b4be86e6c651f6be45f67f234d54e30`.
 - Production migration-history runbook and matrix corrected: commits `36872e7afa3e9226137dd0929882181ca8903bd7` and `2f87d81c458b428dc8a9926da3d5c204b23549b0`.
 
-No Production migration, secret mutation, deployment, owner provisioning, worker activation or knowledge publication was performed.
+No Production migration, migration-history repair, owner provisioning, worker activation, scheduler configuration or knowledge publication was performed. Three new sensitive variables were provisioned in Vercel Production; no deployment, promotion, alias change or SSO change was performed.
 
 ### Mandatory next sequence
 

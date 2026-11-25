@@ -23,26 +23,26 @@ This section supersedes the earlier November 23 cloud counts. All SQL observatio
 ### Storage, extensions and advisors
 - Private buckets knowledge-documents and portal-attachments exist; zero storage.objects rows were observed.
 - vector 0.8.2 is installed; pg_cron is not installed.
-- Security Advisor and Health Advisor returned no findings; Performance Advisor returned 52 informational unindexed-foreign-key findings.
+- The live table/catalog audit flags a critical RLS-disabled issue on the three private operational tables; the project Health Advisor returned no health findings. Performance Advisor returned 52 informational unindexed-foreign-key findings.
 
 ### Migration risk
-- Current inventory: 25 local migration files, 20 remote history rows, 12 server-generated timestamp mappings to reconcile, and exactly five genuinely pending migrations.
+- Current inventory: 26 local migration files, 20 remote history rows, 12 server-generated timestamp mappings to reconcile, and exactly six genuinely pending migrations.
 - The local migrations 20261119030000, 20261119040000 and 20261119050000 are already represented remotely as 20261125085333, 20261125085352 and 20261125085415. They must not be replayed.
-- Five pending migrations: 20261119060000, 20261119070000, 20261120000000, 20261123000000 and 20261123010000.
+- Six pending migrations: 20261119060000, 20261119070000, 20261120000000, 20261123000000, 20261123010000 and 20261125090000.
 - The repair/dry-run procedure is documented in docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md. A complete backup and isolated restore are not yet proven, so no Production history repair or migration push was performed.
 
 ### Provider and deployment security
 - Vercel Production contains sensitive records for GEMINI_API_KEY, FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY, but the API returned metadata only with decrypted=false. Their values, formats and runtime validity are unverified. Do not describe them as empty or valid.
-- Worker/operator secrets RADMUX_WORKER_SECRET / CRON_SECRET, RADMUX_WEBHOOK_ENCRYPTION_KEY and RADMUX_FIRST_OWNER_PROVISIONING_SECRET were not present in the environment inventory.
+- Sensitive Production-only Vercel secrets RADMUX_WORKER_SECRET, RADMUX_WEBHOOK_ENCRYPTION_KEY and RADMUX_FIRST_OWNER_PROVISIONING_SECRET were provisioned on 2026-11-25 and verified present without decrypting values. CRON_SECRET is not configured because RADMUX_WORKER_SECRET is the preferred worker credential. External scheduler configuration and end-to-end worker invocation remain unverified.
 - Production deployment remains on commit 4ee893b63db0c197744761f428c7db79168f1099; automatic Git deployments remain disabled and current main is not deployed.
 
 ### Production static-asset surface
 - The old Production source commit includes internal AI Studio documents, the ARASB commercial-facts JSON and source corpus under public/assets/aistudio. The previous Vite config used the default public directory behavior. The Vercel project is SSO protected; direct anonymous retrieval was not independently established, so this is a verified build-artifact-surface risk, not a confirmed anonymous exploit.
-- Main now includes a production public-asset allowlist that disables Vite automatic publicDir copying and excludes assets/aistudio/** plus ZIP archives while retaining the public widget loader. Unit and CI checks were added. This change is CODE_COMMITTED / CI_NOT_YET_VERIFIED / NOT_DEPLOYED until current-main CI passes and a new artifact is inspected.
+- Main now includes a production public-asset allowlist that disables Vite automatic publicDir copying and excludes assets/aistudio/** plus ZIP archives while retaining the public widget loader. Unit and CI checks were added. This main-branch asset correction passed the current-main verification workflow (Run #449) but has not been deployed; the emitted artifact still requires inspection after the new deployment.
 
 ### Current decision
 
-**Production Security / Release: NO-GO.** Existing public-table RLS is a strong control, but incomplete private operational hardening, absent owner membership, unverified provider values, missing Worker secrets/scheduler, five pending migrations, lack of restore-tested backup, and stale Production deployment prevent release approval.
+**Production Security / Release: NO-GO.** Public-table RLS is enabled and forced on all 41 tables, but three private operational tables still lack RLS, no first owner exists, Firebase/Gemini provider values remain unverified, external scheduling and worker execution remain unverified, six migrations and twelve history mappings remain open, the verified backup/restore gate is unmet, and Production still runs an older deployment.
 
 ## 0. Latest Verified Snapshot — 2026-11-23
 

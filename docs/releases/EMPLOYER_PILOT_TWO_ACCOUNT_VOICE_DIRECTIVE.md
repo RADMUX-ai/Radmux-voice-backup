@@ -301,9 +301,9 @@ Add or update unit, API, database and browser tests. Reuse the existing Playwrig
 
 The latest cloud audit reported:
 - Supabase project `elsnfkftiyxutdcsswee` is the existing owner-confirmed Production project.
-- The latest reviewed migration inventory was 25 local / 20 remote / 5 pending, with 12 historical timestamp mappings documented in the migration runbook. Recheck current live state before acting; do not assume this snapshot is still current.
+- The latest reviewed migration inventory is 26 local / 20 remote / 6 pending, with 12 historical timestamp mappings documented in the migration runbook. The six pending files include `20261125090000_pilot_registration_atomicity_and_rate_limits.sql`; recheck the live list and schema before any write.
 - Vercel Production has records for `GEMINI_API_KEY`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`, but their values were masked and runtime validity was not verified.
-- Worker secrets were absent from the last environment inventory; workers are not required for this minimal pilot unless a required workflow depends on them.
+- The server-only `RADMUX_WORKER_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY`, and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` now exist as sensitive Vercel Production-only variables. No external scheduler has been configured, no workers have been activated, and the secrets must not be copied into source, chat or logs.
 - Vercel Git auto-deployment is disabled; the current Production deployment may be on an older commit.
 
 The owner prioritizes speed and prefers reusing the existing Supabase project rather than waiting for a separate separate Staging project. **Do not block code implementation or the pilot solely because a second Supabase project does not exist.**
