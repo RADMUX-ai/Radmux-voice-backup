@@ -423,7 +423,11 @@ export function VoiceWorkspaceSection(props: {
       !tokenPayload.wsEndpointHint ||
       !/^gemini-[a-z0-9.-]{3,80}$/.test(tokenPayload.model)
     ) {
-      throw new Error('Backend توکن یک‌بارمصرف معتبر Gemini Live صادر نکرد.');
+      throw new Error(
+        tokenPayload.mode === 'server_relay_webrtc'
+          ? 'این محیط در حالت Sandbox/Server Relay اجرا می‌شود و توکن واقعی Gemini Live ندارد. برای تماس زندهٔ دوطرفه، Backend باید با Supabase Staging و GEMINI_API_KEY سروری تنظیم‌شده اجرا شود؛ تماس شبیه‌سازی‌شده جایگزین نمی‌شود.'
+          : 'Backend توکن یک‌بارمصرف معتبر Gemini Live صادر نکرد؛ پیکربندی Gemini Live و گزارش خطای API سرور را بررسی کنید.',
+      );
     }
     const audioContext = audioContextRef.current;
     if (!audioContext) throw new Error('AudioContext برای تماس زنده ساخته نشد.');
