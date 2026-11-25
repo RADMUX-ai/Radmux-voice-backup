@@ -3,6 +3,35 @@
  * Connects the React RTL workspace and Embeddable Website Widget to `/api/v1/*` serverless routes.
  */
 
+import {
+  buildTypedPortalApiFailure,
+  createSafeCorrelationId,
+  CustomerPortalApiError,
+  isNetworkFetchError,
+  isWebKitDomSyntaxError,
+  readSafeJsonApiResponse,
+  sanitizeAsciiHeaderValue,
+  type ApiResponseOrigin,
+  type CustomerRegistrationStage,
+  type ResponseBodyClassification,
+} from './portal-diagnostics.ts';
+
+export {
+  classifyCustomerAuthFailure,
+  createSafeCorrelationId,
+  CustomerPortalApiError,
+  isWebKitDomSyntaxError,
+  readSafeJsonApiResponse,
+  sanitizeAsciiHeaderValue,
+  type ApiResponseOrigin,
+  type ClassifiedCustomerAuthError,
+  type CustomerAuthDiagnosticTrace,
+  type CustomerAuthErrorCategory,
+  type CustomerAuthStageRecord,
+  type CustomerRegistrationStage,
+  type ResponseBodyClassification,
+} from './portal-diagnostics.ts';
+
 export interface V1WidgetConfigDto {
   readonly id: string;
   readonly tenantId?: string;
@@ -549,6 +578,8 @@ export interface PortalCallerSessionOptions {
   readonly fullName?: string;
   readonly phone?: string;
   readonly companyName?: string;
+  readonly correlationId?: string;
+  readonly fetchImpl?: typeof fetch;
 }
 
 let activeV1TenantContext: { tenantId?: string; tenantSlug?: string } = {};
@@ -582,49 +613,165 @@ export function isClientDevSandboxHeaderEnabled(
 
 function buildWorkspaceHeaders(idToken?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
+    Accept: 'application/json',
     'Content-Type': 'application/json',
   };
-  if (idToken && idToken.trim()) {
-    headers.Authorization = `Bearer ${idToken.trim()}`;
+  const safeToken = sanitizeAsciiHeaderValue(idToken, { encodeNonAscii: false });
+  if (safeToken) {
+    headers.Authorization = `Bearer ${safeToken}`;
   } else if (isClientDevSandboxHeaderEnabled()) {
     headers['x-radmux-dev-sandbox'] = 'true';
   }
-  if (activeV1TenantContext.tenantId) {
-    headers['x-radmux-tenant-id'] = activeV1TenantContext.tenantId;
+  const safeTenantId = sanitizeAsciiHeaderValue(activeV1TenantContext.tenantId, {
+    encodeNonAscii: true,
+  });
+  if (safeTenantId) {
+    headers['x-radmux-tenant-id'] = safeTenantId;
   }
-  if (activeV1TenantContext.tenantSlug) {
-    headers['x-radmux-tenant-slug'] = activeV1TenantContext.tenantSlug;
+  const safeTenantSlug = sanitizeAsciiHeaderValue(activeV1TenantContext.tenantSlug, {
+    encodeNonAscii: true,
+  });
+  if (safeTenantSlug) {
+    headers['x-radmux-tenant-slug'] = safeTenantSlug;
   }
   return headers;
 }
 
-function buildCustomerPortalHeaders(
+export function buildCustomerPortalHeaders(
   options?: PortalCallerSessionOptions,
+  correlationId?: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {
+    Accept: 'application/json',
     'Content-Type': 'application/json',
   };
-  if (options?.idToken && options.idToken.trim()) {
-    headers.Authorization = `Bearer ${options.idToken.trim()}`;
+  const safeRequestId = sanitizeAsciiHeaderValue(correlationId ?? options?.correlationId, {
+    encodeNonAscii: false,
+  });
+  if (safeRequestId) {
+    headers['X-Request-Id'] = safeRequestId;
+  }
+  const safeToken = sanitizeAsciiHeaderValue(options?.idToken, { encodeNonAscii: false });
+  if (safeToken) {
+    headers.Authorization = `Bearer ${safeToken}`;
   } else if (isClientDevSandboxHeaderEnabled() && options?.portalUid) {
     headers['x-radmux-dev-sandbox'] = 'true';
-    headers['x-radmux-portal-uid'] = encodeURIComponent(options.portalUid);
-    if (options.email) headers['x-radmux-portal-email'] = encodeURIComponent(options.email);
+    const safeUid = sanitizeAsciiHeaderValue(options.portalUid, { encodeNonAscii: true });
+    if (safeUid) headers['x-radmux-portal-uid'] = safeUid;
+    const safeEmail = sanitizeAsciiHeaderValue(options.email, { encodeNonAscii: true });
+    if (safeEmail) headers['x-radmux-portal-email'] = safeEmail;
   }
-  if (options?.tenantId) {
-    headers['x-radmux-tenant-id'] = options.tenantId;
+  const safeTenantId = sanitizeAsciiHeaderValue(options?.tenantId, { encodeNonAscii: true });
+  if (safeTenantId) {
+    headers['x-radmux-tenant-id'] = safeTenantId;
   }
-  if (options?.tenantSlug) {
-    headers['x-radmux-tenant-slug'] = options.tenantSlug;
+  const safeTenantSlug = sanitizeAsciiHeaderValue(options?.tenantSlug, { encodeNonAscii: true });
+  if (safeTenantSlug) {
+    headers['x-radmux-tenant-slug'] = safeTenantSlug;
   }
-  if (options?.claimToken) {
-    headers['x-radmux-portal-claim-token'] = encodeURIComponent(options.claimToken);
+  const safeClaim = sanitizeAsciiHeaderValue(options?.claimToken, { encodeNonAscii: true });
+  if (safeClaim) {
+    headers['x-radmux-portal-claim-token'] = safeClaim;
   }
-  if (options?.fullName) headers['x-radmux-portal-name'] = encodeURIComponent(options.fullName);
-  if (options?.phone) headers['x-radmux-portal-phone'] = encodeURIComponent(options.phone);
-  if (options?.companyName)
-    headers['x-radmux-portal-company'] = encodeURIComponent(options.companyName);
+  const safeName = sanitizeAsciiHeaderValue(options?.fullName, { encodeNonAscii: true });
+  if (safeName) headers['x-radmux-portal-name'] = safeName;
+  const safePhone = sanitizeAsciiHeaderValue(options?.phone, { encodeNonAscii: true });
+  if (safePhone) headers['x-radmux-portal-phone'] = safePhone;
+  const safeCompany = sanitizeAsciiHeaderValue(options?.companyName, { encodeNonAscii: true });
+  if (safeCompany) headers['x-radmux-portal-company'] = safeCompany;
   return headers;
+}
+
+async function fetchCustomerPortalJson<T extends Record<string, unknown>>(params: {
+  readonly url: string;
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  readonly options?: PortalCallerSessionOptions;
+  readonly extraHeaders?: Record<string, string>;
+  readonly body?: unknown;
+  readonly stage: CustomerRegistrationStage;
+  readonly operation: string;
+  readonly defaultFailureCategory:
+    | 'portal_association_failure'
+    | 'profile_update_failure'
+    | 'unknown_internal_failure';
+  readonly defaultFailureMessageFa: string;
+}): Promise<T> {
+  const correlationId = params.options?.correlationId?.trim() || createSafeCorrelationId('rmx');
+  const fetchFn = params.options?.fetchImpl ?? fetch;
+
+  let headers: Record<string, string>;
+  try {
+    headers = {
+      ...buildCustomerPortalHeaders(params.options, correlationId),
+      ...(params.extraHeaders ?? {}),
+    };
+  } catch (headerErr) {
+    throw new CustomerPortalApiError({
+      category: isWebKitDomSyntaxError(headerErr)
+        ? 'webkit_dom_syntax_error'
+        : 'unknown_internal_failure',
+      stage: params.stage,
+      operation: params.operation,
+      errorClass: headerErr instanceof Error ? headerErr.constructor.name : 'HeaderError',
+      safeErrorCode: isWebKitDomSyntaxError(headerErr)
+        ? 'WEBKIT_HEADER_SYNTAX_ERROR'
+        : 'PORTAL_HEADER_BUILD_ERROR',
+      correlationId,
+      userMessageFa:
+        'آماده‌سازی درخواست برای ارسال به درگاه مشتریان با خطا مواجه شد. لطفاً صفحه را تازه‌سازی کنید.',
+    });
+  }
+
+  let res: Response;
+  try {
+    res = await fetchFn(params.url, {
+      method: params.method,
+      headers,
+      body: params.body !== undefined ? JSON.stringify(params.body) : undefined,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+  } catch (fetchErr) {
+    if (isWebKitDomSyntaxError(fetchErr)) {
+      throw new CustomerPortalApiError({
+        category: 'webkit_dom_syntax_error',
+        stage: params.stage,
+        operation: params.operation,
+        errorClass: fetchErr instanceof Error ? fetchErr.constructor.name : 'DOMException',
+        safeErrorCode: 'WEBKIT_FETCH_SYNTAX_ERROR',
+        correlationId,
+        userMessageFa: `مرورگر نتوانست درخواست را به سرویس API ارسال کند (خطای سازگاری WebKit/Safari). لطفاً صفحه را تازه‌سازی کرده و دوباره تلاش نمایید (کد پیگیری: ${correlationId}).`,
+      });
+    }
+    throw new CustomerPortalApiError({
+      category: isNetworkFetchError(fetchErr) ? 'fetch_network_failure' : 'fetch_network_failure',
+      stage: params.stage,
+      operation: params.operation,
+      errorClass: fetchErr instanceof Error ? fetchErr.constructor.name : 'NetworkError',
+      safeErrorCode: 'API_NETWORK_UNREACHABLE',
+      correlationId,
+      userMessageFa:
+        'امکان برقراری ارتباط با سرویس درگاه مشتریان در این لحظه وجود ندارد. اتصال اینترنت خود را بررسی کرده و دوباره تلاش کنید.',
+    });
+  }
+
+  const parsed = await readSafeJsonApiResponse<T>(res, {
+    correlationId,
+    stage: params.stage,
+    operation: params.operation,
+  });
+
+  if (!parsed.ok || !parsed.data || parsed.data.ok !== true) {
+    throw buildTypedPortalApiFailure({
+      parsed,
+      stage: params.stage,
+      operation: params.operation,
+      defaultFailureCategory: params.defaultFailureCategory,
+      defaultFailureMessageFa: params.defaultFailureMessageFa,
+    });
+  }
+
+  return parsed.data;
 }
 
 export async function fetchV1DashboardMetrics(
@@ -1639,15 +1786,19 @@ export async function markV1OperatorNotificationReadApi(
 export async function fetchV1CustomerPortalOverview(
   options?: PortalCallerSessionOptions,
 ): Promise<V1CustomerPortalOverviewDto> {
-  const res = await fetch('/api/v1/portal/me', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly overview: V1CustomerPortalOverviewDto;
+  }>({
+    url: '/api/v1/portal/me',
     method: 'GET',
-    headers: buildCustomerPortalHeaders(options),
+    options,
+    stage: 'CUSTOMER_PORTAL_ASSOCIATE',
+    operation: 'GET /api/v1/portal/me',
+    defaultFailureCategory: 'portal_association_failure',
+    defaultFailureMessageFa: 'خطا در دریافت اطلاعات حساب پرتال مشتری.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در دریافت اطلاعات حساب پرتال مشتری');
-  }
-  return data.overview as V1CustomerPortalOverviewDto;
+  return data.overview;
 }
 
 export async function associateV1CustomerPortalAccount(
@@ -1660,22 +1811,26 @@ export async function associateV1CustomerPortalAccount(
   },
   options?: PortalCallerSessionOptions,
 ): Promise<V1CustomerPortalOverviewDto> {
-  const res = await fetch('/api/v1/portal/auth/associate', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly overview: V1CustomerPortalOverviewDto;
+  }>({
+    url: '/api/v1/portal/auth/associate',
     method: 'POST',
-    headers: buildCustomerPortalHeaders({
+    options: {
       ...options,
       claimToken: input.claimToken ?? options?.claimToken,
       fullName: input.fullName ?? options?.fullName,
       phone: input.phone ?? options?.phone,
       companyName: input.companyName ?? options?.companyName,
-    }),
-    body: JSON.stringify(input),
+    },
+    body: input,
+    stage: 'CUSTOMER_PORTAL_ASSOCIATE',
+    operation: 'POST /api/v1/portal/auth/associate',
+    defaultFailureCategory: 'portal_association_failure',
+    defaultFailureMessageFa: 'خطا در همگام‌سازی و ثبت حساب مشتری در سرور.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در همگام‌سازی و ثبت حساب مشتری در سرور');
-  }
-  return data.overview as V1CustomerPortalOverviewDto;
+  return data.overview;
 }
 
 export async function updateV1CustomerPortalProfile(
@@ -1693,30 +1848,38 @@ export async function updateV1CustomerPortalProfile(
   },
   options?: PortalCallerSessionOptions,
 ): Promise<V1CustomerPortalAccountDto> {
-  const res = await fetch('/api/v1/portal/profile', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly account: V1CustomerPortalAccountDto;
+  }>({
+    url: '/api/v1/portal/profile',
     method: 'PATCH',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(patch),
+    options,
+    body: patch,
+    stage: 'CUSTOMER_PROFILE_UPDATE',
+    operation: 'PATCH /api/v1/portal/profile',
+    defaultFailureCategory: 'profile_update_failure',
+    defaultFailureMessageFa: 'خطا در بروزرسانی پروفایل پرتال مشتری.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در بروزرسانی پروفایل پرتال مشتری');
-  }
-  return data.account as V1CustomerPortalAccountDto;
+  return data.account;
 }
 
 export async function fetchV1CustomerPortalConversations(
   options?: PortalCallerSessionOptions,
 ): Promise<readonly V1ConversationServerDto[]> {
-  const res = await fetch('/api/v1/portal/conversations', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly conversations: V1ConversationServerDto[];
+  }>({
+    url: '/api/v1/portal/conversations',
     method: 'GET',
-    headers: buildCustomerPortalHeaders(options),
+    options,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'GET /api/v1/portal/conversations',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در دریافت گفتگوهای مشتری.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در دریافت گفتگوهای مشتری');
-  }
-  return data.conversations as V1ConversationServerDto[];
+  return data.conversations;
 }
 
 export async function createV1CustomerPortalConversation(
@@ -1727,18 +1890,23 @@ export async function createV1CustomerPortalConversation(
   },
   options?: PortalCallerSessionOptions,
 ): Promise<{ readonly conversation: V1ConversationServerDto; readonly aiTurn?: V1AiTurnDto }> {
-  const res = await fetch('/api/v1/portal/conversations', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly conversation: V1ConversationServerDto;
+    readonly aiTurn?: V1AiTurnDto;
+  }>({
+    url: '/api/v1/portal/conversations',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(input),
+    options,
+    body: input,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/conversations',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در ثبت گفتگوی جدید در پرتال.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در ثبت گفتگوی جدید در پرتال');
-  }
   return {
-    conversation: data.conversation as V1ConversationServerDto,
-    aiTurn: data.aiTurn as V1AiTurnDto | undefined,
+    conversation: data.conversation,
+    aiTurn: data.aiTurn,
   };
 }
 
@@ -1753,19 +1921,25 @@ export async function sendV1CustomerPortalMessage(
   readonly addedMessage: V1ConversationMessageDto;
   readonly aiTurn?: V1AiTurnDto;
 }> {
-  const res = await fetch('/api/v1/portal/conversations/messages', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly conversation: V1ConversationServerDto;
+    readonly addedMessage: V1ConversationMessageDto;
+    readonly aiTurn?: V1AiTurnDto;
+  }>({
+    url: '/api/v1/portal/conversations/messages',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(input),
+    options,
+    body: input,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/conversations/messages',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در ارسال پیام در پرتال مشتریان.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در ارسال پیام در پرتال مشتریان');
-  }
   return {
-    conversation: data.conversation as V1ConversationServerDto,
-    addedMessage: data.addedMessage as V1ConversationMessageDto,
-    aiTurn: data.aiTurn as V1AiTurnDto | undefined,
+    conversation: data.conversation,
+    addedMessage: data.addedMessage,
+    aiTurn: data.aiTurn,
   };
 }
 
@@ -1777,30 +1951,38 @@ export async function updateV1CustomerPortalConversationStatus(
   },
   options?: PortalCallerSessionOptions,
 ): Promise<V1ConversationServerDto> {
-  const res = await fetch('/api/v1/portal/conversations', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly conversation: V1ConversationServerDto;
+  }>({
+    url: '/api/v1/portal/conversations',
     method: 'PATCH',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(input),
+    options,
+    body: input,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'PATCH /api/v1/portal/conversations',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در تغییر وضعیت گفتگو در پرتال.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در تغییر وضعیت گفتگو در پرتال');
-  }
-  return data.conversation as V1ConversationServerDto;
+  return data.conversation;
 }
 
 export async function fetchV1CustomerPortalTickets(
   options?: PortalCallerSessionOptions,
 ): Promise<readonly V1TicketServerDto[]> {
-  const res = await fetch('/api/v1/portal/tickets', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly tickets: V1TicketServerDto[];
+  }>({
+    url: '/api/v1/portal/tickets',
     method: 'GET',
-    headers: buildCustomerPortalHeaders(options),
+    options,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'GET /api/v1/portal/tickets',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در دریافت تیکت‌های مشتری.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در دریافت تیکت‌های مشتری');
-  }
-  return data.tickets as V1TicketServerDto[];
+  return data.tickets;
 }
 
 export async function createV1CustomerPortalTicket(
@@ -1813,16 +1995,20 @@ export async function createV1CustomerPortalTicket(
   },
   options?: PortalCallerSessionOptions,
 ): Promise<V1TicketServerDto> {
-  const res = await fetch('/api/v1/portal/tickets', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly ticket: V1TicketServerDto;
+  }>({
+    url: '/api/v1/portal/tickets',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(input),
+    options,
+    body: input,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/tickets',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در ثبت تیکت پشتیبانی در پرتال.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در ثبت تیکت پشتیبانی در پرتال');
-  }
-  return data.ticket as V1TicketServerDto;
+  return data.ticket;
 }
 
 export async function replyV1CustomerPortalTicket(
@@ -1833,30 +2019,38 @@ export async function replyV1CustomerPortalTicket(
   },
   options?: PortalCallerSessionOptions,
 ): Promise<V1TicketServerDto> {
-  const res = await fetch('/api/v1/portal/tickets/reply', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly ticket: V1TicketServerDto;
+  }>({
+    url: '/api/v1/portal/tickets/reply',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(input),
+    options,
+    body: input,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/tickets/reply',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در ثبت پاسخ روی تیکت.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در ثبت پاسخ روی تیکت');
-  }
-  return data.ticket as V1TicketServerDto;
+  return data.ticket;
 }
 
 export async function fetchV1CustomerPortalVoiceSessions(
   options?: PortalCallerSessionOptions,
 ): Promise<readonly V1VoiceSessionDto[]> {
-  const res = await fetch('/api/v1/portal/voice/sessions', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly sessions: V1VoiceSessionDto[];
+  }>({
+    url: '/api/v1/portal/voice/sessions',
     method: 'GET',
-    headers: buildCustomerPortalHeaders(options),
+    options,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'GET /api/v1/portal/voice/sessions',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در دریافت نشست‌های صوتی مشتری.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در دریافت نشست‌های صوتی مشتری');
-  }
-  return data.sessions as V1VoiceSessionDto[];
+  return data.sessions;
 }
 
 export async function startV1CustomerPortalVoiceSession(
@@ -1868,23 +2062,27 @@ export async function startV1CustomerPortalVoiceSession(
   },
 ): Promise<V1VoiceSessionDto> {
   const idempotencyKey = input?.idempotencyKey?.trim() || globalThis.crypto.randomUUID();
-  const res = await fetch('/api/v1/portal/voice/sessions', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly session: V1VoiceSessionDto;
+  }>({
+    url: '/api/v1/portal/voice/sessions',
     method: 'POST',
-    headers: {
-      ...buildCustomerPortalHeaders(options),
+    options,
+    extraHeaders: {
       'Idempotency-Key': idempotencyKey,
     },
-    body: JSON.stringify({
+    body: {
       conversationId: input?.conversationId ?? null,
       connectionMode: input?.connectionMode ?? 'live_webrtc',
       idempotencyKey,
-    }),
+    },
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/voice/sessions',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در شروع تماس صوتی هوشمند در پرتال.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در شروع تماس صوتی هوشمند در پرتال');
-  }
-  return data.session as V1VoiceSessionDto;
+  return data.session;
 }
 
 export interface V1PortalVoiceKnowledgeMatch {
@@ -1901,17 +2099,22 @@ export async function requestV1PortalVoiceKnowledgeSearch(
   input: { readonly sessionId: string; readonly query: string },
   options?: PortalCallerSessionOptions,
 ): Promise<V1PortalVoiceKnowledgeSearchResult> {
-  const res = await fetch('/api/v1/portal/voice/knowledge-search', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly matches?: V1PortalVoiceKnowledgeMatch[];
+    readonly policyWarning?: string | null;
+  }>({
+    url: '/api/v1/portal/voice/knowledge-search',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(input),
+    options,
+    body: input,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/voice/knowledge-search',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در جست‌وجوی پایگاه دانش کسب‌وکار.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در جست‌وجوی پایگاه دانش کسب‌وکار');
-  }
   return {
-    matches: Array.isArray(data.matches) ? data.matches as V1PortalVoiceKnowledgeMatch[] : [],
+    matches: Array.isArray(data.matches) ? data.matches : [],
     policyWarning: typeof data.policyWarning === 'string' ? data.policyWarning : null,
   };
 }
@@ -1935,18 +2138,25 @@ export async function sendV1CustomerPortalVoiceTurn(
   readonly audioOutputBase64Wav?: string | null;
   readonly audioMimeType?: string | null;
 }> {
-  const res = await fetch('/api/v1/portal/voice/turns', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly session: V1VoiceSessionDto;
+    readonly aiTurn?: V1AiTurnDto;
+    readonly audioOutputBase64Wav?: string | null;
+    readonly audioMimeType?: string | null;
+  }>({
+    url: '/api/v1/portal/voice/turns',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify(input),
+    options,
+    body: input,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/voice/turns',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در پردازش نوبت صوتی پرتال.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در پردازش نوبت صوتی پرتال');
-  }
   return {
-    session: data.session as V1VoiceSessionDto,
-    aiTurn: data.aiTurn as V1AiTurnDto | undefined,
+    session: data.session,
+    aiTurn: data.aiTurn,
     audioOutputBase64Wav: (data.audioOutputBase64Wav ??
       data.session?.audioOutputBase64Wav ??
       null) as string | null,
@@ -1959,30 +2169,35 @@ export async function sendV1CustomerPortalVoiceTurn(
 export async function fetchV1CustomerPortalNotifications(
   options?: PortalCallerSessionOptions,
 ): Promise<readonly V1NotificationDto[]> {
-  const res = await fetch('/api/v1/portal/notifications', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly notifications: V1NotificationDto[];
+  }>({
+    url: '/api/v1/portal/notifications',
     method: 'GET',
-    headers: buildCustomerPortalHeaders(options),
+    options,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'GET /api/v1/portal/notifications',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در دریافت اعلان‌های پرتال مشتری.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در دریافت اعلان‌های پرتال مشتری');
-  }
-  return data.notifications as V1NotificationDto[];
+  return data.notifications;
 }
 
 export async function markV1CustomerPortalNotificationRead(
   id: string | 'all',
   options?: PortalCallerSessionOptions,
 ): Promise<void> {
-  const res = await fetch('/api/v1/portal/notifications', {
+  await fetchCustomerPortalJson<{ readonly ok: true }>({
+    url: '/api/v1/portal/notifications',
     method: 'PATCH',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify({ id }),
+    options,
+    body: { id },
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'PATCH /api/v1/portal/notifications',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در علامت‌گذاری اعلان پرتال مشتری.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در علامت‌گذاری اعلان پرتال مشتری');
-  }
 }
 
 // ============================================================================
@@ -2215,12 +2430,22 @@ export class PublicTenantBrandingError extends Error {
   public readonly kind: PublicTenantBrandingErrorKind;
   public readonly httpStatus: number | null;
   public readonly safeErrorCode: string | null;
+  public readonly contentType: string | null;
+  public readonly bodyClassification: ResponseBodyClassification;
+  public readonly apiOrigin: ApiResponseOrigin;
+  public readonly isHtmlProxyResponse: boolean;
+  public readonly correlationId: string;
   public readonly userMessageFa: string;
 
   constructor(params: {
     readonly kind: PublicTenantBrandingErrorKind;
     readonly httpStatus: number | null;
     readonly safeErrorCode: string | null;
+    readonly contentType?: string | null;
+    readonly bodyClassification?: ResponseBodyClassification;
+    readonly apiOrigin?: ApiResponseOrigin;
+    readonly isHtmlProxyResponse?: boolean;
+    readonly correlationId?: string;
     readonly userMessageFa: string;
   }) {
     super(params.userMessageFa);
@@ -2228,6 +2453,11 @@ export class PublicTenantBrandingError extends Error {
     this.kind = params.kind;
     this.httpStatus = params.httpStatus;
     this.safeErrorCode = params.safeErrorCode;
+    this.contentType = params.contentType ?? null;
+    this.bodyClassification = params.bodyClassification ?? 'unknown';
+    this.apiOrigin = params.apiOrigin ?? 'upstream_proxy_or_unknown';
+    this.isHtmlProxyResponse = params.isHtmlProxyResponse ?? false;
+    this.correlationId = params.correlationId ?? createSafeCorrelationId('rmx');
     this.userMessageFa = params.userMessageFa;
   }
 }
@@ -2237,13 +2467,39 @@ export function classifyPublicTenantBrandingFailure(input: {
   readonly safeErrorCode?: string | null;
   readonly invalidJson?: boolean;
   readonly contentType?: string | null;
+  readonly bodyClassification?: ResponseBodyClassification;
+  readonly apiOrigin?: ApiResponseOrigin;
+  readonly correlationId?: string;
   readonly rawError?: unknown;
 }): PublicTenantBrandingError {
   const httpStatus = input.httpStatus ?? null;
   const safeErrorCode = input.safeErrorCode?.trim() || null;
+  const contentType = input.contentType ?? null;
+  const apiOrigin = input.apiOrigin ?? 'upstream_proxy_or_unknown';
+  const correlationId = input.correlationId?.trim() || createSafeCorrelationId('rmx');
 
+  const isHtmlBody =
+    input.bodyClassification === 'html_document' ||
+    Boolean(contentType && contentType.toLowerCase().includes('text/html'));
+
+  // Upstream HTML proxy response (e.g., AI Studio Cloud Run 302/HTML auth gateway) MUST NOT be confused with JSON 503
+  if (isHtmlBody) {
+    return new PublicTenantBrandingError({
+      kind: 'invalid_response',
+      httpStatus,
+      safeErrorCode: safeErrorCode ?? 'UPSTREAM_HTML_PROXY_RESPONSE',
+      contentType,
+      bodyClassification: 'html_document',
+      apiOrigin,
+      isHtmlProxyResponse: true,
+      correlationId,
+      userMessageFa: `پاسخ غیرمعتبر از درگاه میانی (HTML/Proxy) دریافت شد و درخواست به سرویس API نرسید؛ اطلاعات زنده سازمان در این محیط در دسترس نیست (کد پیگیری: ${correlationId}).`,
+    });
+  }
+
+  // Structured JSON 503 / V1_STORAGE_UNAVAILABLE
   if (
-    httpStatus === 503 ||
+    (httpStatus === 503 && input.invalidJson !== true) ||
     safeErrorCode === 'V1_STORAGE_UNAVAILABLE' ||
     safeErrorCode === 'SUPABASE_CONFIG_MISSING'
   ) {
@@ -2251,6 +2507,11 @@ export function classifyPublicTenantBrandingFailure(input: {
       kind: 'backend_unconfigured',
       httpStatus: httpStatus ?? 503,
       safeErrorCode: safeErrorCode ?? 'V1_STORAGE_UNAVAILABLE',
+      contentType,
+      bodyClassification: input.bodyClassification ?? 'valid_json',
+      apiOrigin,
+      isHtmlProxyResponse: false,
+      correlationId,
       userMessageFa:
         'در محیط پیش‌نمایش فعلی، پایگاه داده عملیاتی متصل نیست؛ اطلاعات زنده سازمان نمایش داده نمی‌شود، اما دسترسی به صفحات ورود فعال است.',
     });
@@ -2261,33 +2522,55 @@ export function classifyPublicTenantBrandingFailure(input: {
       kind: 'tenant_not_found',
       httpStatus: httpStatus ?? 404,
       safeErrorCode: safeErrorCode ?? 'TENANT_NOT_FOUND',
+      contentType,
+      bodyClassification: input.bodyClassification ?? 'valid_json',
+      apiOrigin,
+      isHtmlProxyResponse: false,
+      correlationId,
       userMessageFa: 'سازمانی با این شناسه در سامانه یافت نشد.',
     });
   }
 
   const rawMessage =
-    input.rawError instanceof Error ? input.rawError.message : typeof input.rawError === 'string' ? input.rawError : '';
+    input.rawError instanceof Error
+      ? input.rawError.message
+      : typeof input.rawError === 'string'
+        ? input.rawError
+        : '';
   const looksLikeSyntaxOrPatternError =
     input.invalidJson === true ||
-    (input.rawError instanceof SyntaxError) ||
+    input.bodyClassification === 'malformed_json' ||
+    input.bodyClassification === 'empty_body' ||
+    input.bodyClassification === 'non_json_text' ||
+    isWebKitDomSyntaxError(input.rawError) ||
+    input.rawError instanceof SyntaxError ||
     /did not match the expected pattern|unexpected token|json/i.test(rawMessage) ||
-    (Boolean(input.contentType) && !input.contentType!.toLowerCase().includes('application/json'));
+    (Boolean(contentType) && !contentType!.toLowerCase().includes('application/json'));
 
   if (looksLikeSyntaxOrPatternError) {
     return new PublicTenantBrandingError({
       kind: 'invalid_response',
       httpStatus,
       safeErrorCode: safeErrorCode ?? 'INVALID_API_RESPONSE',
-      userMessageFa:
-        'پاسخ معتبری از سرویس API دریافت نشد؛ اطلاعات زنده سازمان در این محیط در دسترس نیست.',
+      contentType,
+      bodyClassification: input.bodyClassification ?? 'malformed_json',
+      apiOrigin,
+      isHtmlProxyResponse: false,
+      correlationId,
+      userMessageFa: `پاسخ معتبری از سرویس API دریافت نشد؛ اطلاعات زنده سازمان در این محیط در دسترس نیست (کد پیگیری: ${correlationId}).`,
     });
   }
 
-  if (httpStatus === null || input.rawError instanceof TypeError) {
+  if (httpStatus === null || isNetworkFetchError(input.rawError) || input.rawError instanceof TypeError) {
     return new PublicTenantBrandingError({
       kind: 'network_unreachable',
       httpStatus: null,
       safeErrorCode: safeErrorCode ?? 'API_NETWORK_UNREACHABLE',
+      contentType,
+      bodyClassification: 'unknown',
+      apiOrigin,
+      isHtmlProxyResponse: false,
+      correlationId,
       userMessageFa:
         'امکان برقراری ارتباط با سرویس API در این لحظه وجود ندارد. اتصال شبکه یا وضعیت سرور را بررسی کنید.',
     });
@@ -2297,7 +2580,12 @@ export function classifyPublicTenantBrandingFailure(input: {
     kind: 'server_error',
     httpStatus,
     safeErrorCode: safeErrorCode ?? `HTTP_${httpStatus}`,
-    userMessageFa: 'دریافت اطلاعات عمومی سازمان در این لحظه امکان‌پذیر نیست.',
+    contentType,
+    bodyClassification: input.bodyClassification ?? 'unknown',
+    apiOrigin,
+    isHtmlProxyResponse: false,
+    correlationId,
+    userMessageFa: `دریافت اطلاعات عمومی سازمان در این لحظه امکان‌پذیر نیست (کد پیگیری: ${correlationId}).`,
   });
 }
 
@@ -2305,67 +2593,65 @@ export async function fetchPublicTenantBranding(params?: {
   readonly slug?: string;
   readonly tenantId?: string;
   readonly domain?: string;
+  readonly fetchImpl?: typeof fetch;
 }): Promise<V1PublicTenantBrandingDto> {
   const qs = new URLSearchParams();
   if (params?.slug) qs.set('slug', params.slug);
   if (params?.tenantId) qs.set('tenantId', params.tenantId);
   if (params?.domain) qs.set('domain', params.domain);
   const queryStr = qs.toString();
+  const correlationId = createSafeCorrelationId('rmx');
+  const fetchFn = params?.fetchImpl ?? fetch;
 
   let res: Response;
   try {
-    res = await fetch(`/api/v1/public/tenant${queryStr ? `?${queryStr}` : ''}`, {
+    res = await fetchFn(`/api/v1/public/tenant${queryStr ? `?${queryStr}` : ''}`, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
+        'X-Request-Id': correlationId,
       },
+      credentials: 'same-origin',
+      cache: 'no-store',
     });
   } catch (err) {
-    throw classifyPublicTenantBrandingFailure({ rawError: err });
+    throw classifyPublicTenantBrandingFailure({ correlationId, rawError: err });
   }
 
-  const contentType = res.headers.get('content-type');
-  let rawText = '';
+  let parsed;
   try {
-    rawText = await res.text();
+    parsed = await readSafeJsonApiResponse<{
+      readonly ok?: boolean;
+      readonly code?: string;
+      readonly tenant?: V1PublicTenantBrandingDto;
+      readonly error?: { readonly code?: string; readonly message?: string };
+    }>(res, {
+      correlationId,
+      stage: 'CUSTOMER_AUTH_INITIALIZATION',
+      operation: 'GET /api/v1/public/tenant',
+    });
   } catch (err) {
     throw classifyPublicTenantBrandingFailure({
       httpStatus: res.status,
-      contentType,
+      contentType: res.headers.get('content-type'),
+      correlationId,
       rawError: err,
     });
   }
 
-  interface PublicTenantBrandingApiResponse {
-    readonly ok?: boolean;
-    readonly code?: string;
-    readonly tenant?: V1PublicTenantBrandingDto;
-    readonly error?: { readonly code?: string; readonly message?: string };
-  }
-  let data: PublicTenantBrandingApiResponse | null = null;
-
-  try {
-    data = rawText ? (JSON.parse(rawText) as PublicTenantBrandingApiResponse) : null;
-  } catch (err) {
+  if (!parsed.ok || !parsed.data?.ok || !parsed.data.tenant) {
     throw classifyPublicTenantBrandingFailure({
-      httpStatus: res.status,
-      contentType,
-      invalidJson: true,
-      rawError: err,
+      httpStatus: parsed.httpStatus,
+      safeErrorCode: parsed.safeErrorCode,
+      contentType: parsed.contentType,
+      bodyClassification: parsed.bodyClassification,
+      apiOrigin: parsed.apiOrigin,
+      correlationId: parsed.correlationId,
+      invalidJson: parsed.bodyClassification !== 'valid_json',
     });
   }
 
-  if (!res.ok || !data?.ok || !data.tenant) {
-    const safeCode = data?.error?.code ?? data?.code ?? null;
-    throw classifyPublicTenantBrandingFailure({
-      httpStatus: res.status,
-      safeErrorCode: safeCode,
-      contentType,
-      invalidJson: data === null,
-    });
-  }
-
-  return data.tenant;
+  return parsed.data.tenant;
 }
 
 export async function fetchV1Tenants(
@@ -2939,14 +3225,18 @@ export async function updateV1TenantSubscriptionApi(
 export async function exportV1CustomerPortalData(
   options?: PortalCallerSessionOptions,
 ): Promise<Record<string, unknown>> {
-  const res = await fetch('/api/v1/portal/account/export', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly exportData?: Record<string, unknown>;
+  }>({
+    url: '/api/v1/portal/account/export',
     method: 'GET',
-    headers: buildCustomerPortalHeaders(options),
+    options,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'GET /api/v1/portal/account/export',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در استخراج فایل داده‌های شخصی.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در استخراج فایل داده‌های شخصی');
-  }
   return (data.exportData ?? data) as Record<string, unknown>;
 }
 
@@ -2954,31 +3244,39 @@ export async function requestV1CustomerPortalDeletion(
   reason: string,
   options?: PortalCallerSessionOptions,
 ): Promise<V1DataPrivacyRequestDto> {
-  const res = await fetch('/api/v1/portal/account/deletion-request', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly request: V1DataPrivacyRequestDto;
+  }>({
+    url: '/api/v1/portal/account/deletion-request',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify({ reason }),
+    options,
+    body: { reason },
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/account/deletion-request',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در ثبت درخواست حذف حساب.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در ثبت درخواست حذف حساب');
-  }
-  return data.request as V1DataPrivacyRequestDto;
+  return data.request;
 }
 
 export async function requestV1PortalVoiceLiveToken(
   sessionId?: string | null,
   options?: PortalCallerSessionOptions,
 ): Promise<V1VoiceLiveTokenDto> {
-  const res = await fetch('/api/v1/portal/voice/live-token', {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly liveToken?: V1VoiceLiveTokenDto;
+  }>({
+    url: '/api/v1/portal/voice/live-token',
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
-    body: JSON.stringify({ sessionId: sessionId ?? null }),
+    options,
+    body: { sessionId: sessionId ?? null },
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'POST /api/v1/portal/voice/live-token',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در دریافت توکن تماس صوتی زنده.',
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error?.message || 'خطا در دریافت توکن تماس صوتی زنده');
-  }
   return (data.liveToken ?? data) as V1VoiceLiveTokenDto;
 }
 

@@ -30,6 +30,9 @@ export function RoleGatewayPage(props: {
   const [brandingStatus, setBrandingStatus] = useState<{
     readonly kind: PublicTenantBrandingErrorKind;
     readonly messageFa: string;
+    readonly safeErrorCode: string | null;
+    readonly apiOrigin: string;
+    readonly correlationId: string;
   } | null>(null);
 
   useEffect(() => {
@@ -51,6 +54,9 @@ export function RoleGatewayPage(props: {
         setBrandingStatus({
           kind: classified.kind,
           messageFa: classified.userMessageFa,
+          safeErrorCode: classified.safeErrorCode,
+          apiOrigin: classified.apiOrigin,
+          correlationId: classified.correlationId,
         });
       });
     return () => {
@@ -129,6 +135,9 @@ export function RoleGatewayPage(props: {
                 role="status"
                 data-testid="gateway-branding-status"
                 data-status-kind={brandingStatus.kind}
+                data-error-code={brandingStatus.safeErrorCode ?? ''}
+                data-api-origin={brandingStatus.apiOrigin}
+                data-correlation-id={brandingStatus.correlationId}
                 className={`inline-flex items-center justify-center rounded-xl border px-4 py-2 text-xs leading-relaxed ${
                   brandingStatus.kind === 'backend_unconfigured'
                     ? 'border-white/[0.12] bg-[#12161F] text-[#CBD5E1]'

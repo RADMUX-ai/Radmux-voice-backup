@@ -155,7 +155,16 @@ const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = {
   'Content-Type': 'application/json; charset=utf-8',
   'Cache-Control': 'no-store, max-age=0',
   'X-Content-Type-Options': 'nosniff',
+  'X-Radmux-Api-Origin': 'radmux-v1-router',
 };
+
+function sanitizeIncomingRequestId(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (trimmed && /^[A-Za-z0-9_.-]{4,64}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return `rmx-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+}
 
 function buildPublicCorsHeaders(req: V1ApiHttpRequest): Readonly<Record<string, string>> {
   const originHeader = readHeader(req.headers, 'origin')?.trim();
@@ -165,7 +174,8 @@ function buildPublicCorsHeaders(req: V1ApiHttpRequest): Readonly<Record<string, 
     ...DEFAULT_JSON_HEADERS,
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Radmux-Widget-Key',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Radmux-Widget-Key, X-Request-Id',
+    'Access-Control-Expose-Headers': 'X-Radmux-Api-Origin, X-Radmux-Request-Id',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -841,7 +851,11 @@ export async function evaluateV1ApiRequest(
   const parsedUrl = new URL(rawUrl, 'http://localhost:3000');
   const pathname = parsedUrl.pathname.replace(/\/+$/, '');
   const isPublicEndpoint = pathname.startsWith('/api/v1/public/');
-  const responseHeaders = isPublicEndpoint ? buildPublicCorsHeaders(req) : DEFAULT_JSON_HEADERS;
+  const requestCorrelationId = sanitizeIncomingRequestId(readHeader(req.headers, 'x-request-id'));
+  const responseHeaders: Readonly<Record<string, string>> = {
+    ...(isPublicEndpoint ? buildPublicCorsHeaders(req) : DEFAULT_JSON_HEADERS),
+    'X-Radmux-Request-Id': requestCorrelationId,
+  };
 
   try {
     // ------------------------------------------------------------------------

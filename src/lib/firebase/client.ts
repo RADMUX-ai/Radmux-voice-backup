@@ -153,6 +153,23 @@ export function createGoogleAuthProvider(): GoogleAuthProvider {
   return provider;
 }
 
+export function isLikelyWebKitPopupRestricted(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/i.test(ua) || (ua.includes('Macintosh') && typeof document !== 'undefined' && 'ontouchend' in document);
+  const isInAppWebView = /(FBAN|FBAV|Instagram|Line|MicroMessenger|CriOS|FxiOS)/i.test(ua);
+  const isIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+  return isIOS || isInAppWebView || isIframe;
+}
+
 export function shouldFallbackPopupToRedirect(error: unknown): boolean {
   const code = extractFirebaseErrorCode(error);
   return (
@@ -201,6 +218,38 @@ export function classifyFirebaseAuthError(
 ): Omit<FirebaseSignInAttemptResult, 'user'> {
   const rawCode = extractFirebaseErrorCode(error);
   const rawMessage = extractFirebaseErrorMessage(error);
+
+  if (
+    /did not match the expected pattern/i.test(rawMessage) ||
+    (typeof DOMException !== 'undefined' &&
+      error instanceof DOMException &&
+      error.name === 'SyntaxError')
+  ) {
+    return {
+      status: 'ERROR',
+      method,
+      code: 'FIREBASE_WEBKIT_SYNTAX_ERROR',
+      messageFa:
+        'مرورگر در پردازش درخواست احراز هویت با خطای سازگاری WebKit/Safari مواجه شد. لطفاً صفحه را تازه‌سازی کنید یا دوباره تلاش نمایید.',
+      technicalDetail: 'WebKit DOMException SyntaxError classified safely.',
+    };
+  }
+
+  if (
+    rawCode === 'auth/invalid-api-key' ||
+    rawCode === 'auth/app-not-authorized' ||
+    rawCode === 'auth/configuration-not-found' ||
+    rawMessage.includes('پیکربندی عمومی Firebase Web کامل نیست')
+  ) {
+    return {
+      status: 'BLOCKED',
+      method,
+      code: rawCode === 'auth/unknown-error' ? 'FIREBASE_INIT_ERROR' : rawCode,
+      messageFa:
+        'راه‌اندازی پیکربندی سرویس احراز هویت Firebase در مرورگر کامل نیست یا مسدود شده است.',
+      technicalDetail: rawMessage,
+    };
+  }
 
   if (
     rawCode === 'PASSWORD_LOGIN_DISABLED' ||
@@ -329,12 +378,28 @@ export async function signInWithGoogleWithRedirectFallback(options?: {
   signInPopupFn?: typeof signInWithPopup;
   signInRedirectFn?: typeof signInWithRedirect;
 }): Promise<FirebaseSignInAttemptResult> {
-  const auth = options?.auth ?? getFirebaseWebAuth();
-  const provider = createGoogleAuthProvider();
+  let auth: Auth;
+  let provider: GoogleAuthProvider;
+  try {
+    auth = options?.auth ?? getFirebaseWebAuth();
+    provider = createGoogleAuthProvider();
+  } catch (initErr) {
+    return {
+      ...classifyFirebaseAuthError(initErr, 'google-popup'),
+      code:
+        extractFirebaseErrorCode(initErr) === 'auth/unknown-error'
+          ? 'FIREBASE_INIT_ERROR'
+          : extractFirebaseErrorCode(initErr),
+      user: null,
+    };
+  }
+
   const popupFn = options?.signInPopupFn ?? signInWithPopup;
   const redirectFn = options?.signInRedirectFn ?? signInWithRedirect;
+  const shouldPreferRedirect =
+    options?.preferRedirect ?? (!options?.signInPopupFn && isLikelyWebKitPopupRestricted());
 
-  if (options?.preferRedirect) {
+  if (shouldPreferRedirect) {
     try {
       await redirectFn(auth, provider);
       return {
@@ -343,7 +408,7 @@ export async function signInWithGoogleWithRedirectFallback(options?: {
         user: null,
         code: 'REDIRECT_INITIATED',
         messageFa: 'در حال انتقال به صفحه احراز هویت Google (Redirect)...',
-        technicalDetail: 'signInWithRedirect initiated explicitly.',
+        technicalDetail: 'signInWithRedirect initiated safely for current browser runtime.',
       };
     } catch (redirectErr) {
       return {
@@ -361,7 +426,7 @@ export async function signInWithGoogleWithRedirectFallback(options?: {
       user: credential.user,
       code: 'AUTHENTICATED',
       messageFa: 'احراز هویت Google با موفقیت انجام شد.',
-      technicalDetail: `Authenticated UID: ${credential.user.uid}`,
+      technicalDetail: 'Authenticated via Google popup.',
     };
   } catch (popupErr) {
     if (shouldFallbackPopupToRedirect(popupErr)) {
@@ -395,7 +460,19 @@ export async function consumeGoogleRedirectResult(options?: {
   auth?: Auth;
   getRedirectResultFn?: typeof getRedirectResult;
 }): Promise<FirebaseSignInAttemptResult | null> {
-  const auth = options?.auth ?? getFirebaseWebAuth();
+  let auth: Auth;
+  try {
+    auth = options?.auth ?? getFirebaseWebAuth();
+  } catch (initErr) {
+    return {
+      ...classifyFirebaseAuthError(initErr, 'google-redirect'),
+      code:
+        extractFirebaseErrorCode(initErr) === 'auth/unknown-error'
+          ? 'FIREBASE_INIT_ERROR'
+          : extractFirebaseErrorCode(initErr),
+      user: null,
+    };
+  }
   const redirectResultFn = options?.getRedirectResultFn ?? getRedirectResult;
 
   try {
@@ -409,7 +486,7 @@ export async function consumeGoogleRedirectResult(options?: {
       user: credential.user,
       code: 'AUTHENTICATED_FROM_REDIRECT',
       messageFa: 'احراز هویت Google پس از بازگشت از Redirect تکمیل شد.',
-      technicalDetail: `Redirect authenticated UID: ${credential.user.uid}`,
+      technicalDetail: 'Authenticated via Google redirect result.',
     };
   } catch (err) {
     return {
@@ -439,7 +516,19 @@ export async function signInWithEmailPassword(
     };
   }
 
-  const auth = options?.auth ?? getFirebaseWebAuth();
+  let auth: Auth;
+  try {
+    auth = options?.auth ?? getFirebaseWebAuth();
+  } catch (initErr) {
+    return {
+      ...classifyFirebaseAuthError(initErr, 'email-password'),
+      code:
+        extractFirebaseErrorCode(initErr) === 'auth/unknown-error'
+          ? 'FIREBASE_INIT_ERROR'
+          : extractFirebaseErrorCode(initErr),
+      user: null,
+    };
+  }
   const emailFn = options?.signInEmailFn ?? signInWithEmailAndPassword;
 
   try {
@@ -450,7 +539,7 @@ export async function signInWithEmailPassword(
       user: credential.user,
       code: 'AUTHENTICATED',
       messageFa: 'احراز هویت با ایمیل و رمز عبور با موفقیت انجام شد.',
-      technicalDetail: `Authenticated UID: ${credential.user.uid}`,
+      technicalDetail: 'Authenticated via Email/Password.',
     };
   } catch (err) {
     return {
@@ -492,7 +581,19 @@ export async function registerWithEmailPassword(
     };
   }
 
-  const auth = options?.auth ?? getFirebaseWebAuth();
+  let auth: Auth;
+  try {
+    auth = options?.auth ?? getFirebaseWebAuth();
+  } catch (initErr) {
+    return {
+      ...classifyFirebaseAuthError(initErr, 'email-password'),
+      code:
+        extractFirebaseErrorCode(initErr) === 'auth/unknown-error'
+          ? 'FIREBASE_INIT_ERROR'
+          : extractFirebaseErrorCode(initErr),
+      user: null,
+    };
+  }
   const createFn = options?.createEmailFn ?? createUserWithEmailAndPassword;
   const profileFn = options?.updateProfileFn ?? updateProfile;
 
@@ -516,7 +617,7 @@ export async function registerWithEmailPassword(
       user: credential.user,
       code: 'AUTHENTICATED',
       messageFa: 'حساب کاربری شما با موفقیت ایجاد شد و ایمیل تایید ارسال گردید.',
-      technicalDetail: `Registered UID: ${credential.user.uid}`,
+      technicalDetail: 'Registered via Email/Password.',
     };
   } catch (err) {
     return {
@@ -529,7 +630,15 @@ export async function registerWithEmailPassword(
 export async function sendVerificationEmailToCurrentUser(
   userOverride?: User | null,
 ): Promise<{ sent: boolean; messageFa: string }> {
-  const user = userOverride ?? getFirebaseWebAuth().currentUser;
+  let user: User | null;
+  try {
+    user = userOverride ?? getFirebaseWebAuth().currentUser;
+  } catch {
+    return {
+      sent: false,
+      messageFa: 'راه‌اندازی سرویس احراز هویت برای ارسال ایمیل تایید ممکن نشد.',
+    };
+  }
   if (!user) {
     return {
       sent: false,
@@ -546,12 +655,13 @@ export async function sendVerificationEmailToCurrentUser(
     await sendEmailVerification(user);
     return {
       sent: true,
-      messageFa: `لینک تایید ایمیل به نشانی ${user.email ?? 'ثبت‌شده'} ارسال شد.`,
+      messageFa: 'لینک تایید ایمیل به نشانی ثبت‌شده شما ارسال شد.',
     };
   } catch (err) {
+    const classified = classifyFirebaseAuthError(err, 'email-password');
     return {
       sent: false,
-      messageFa: `امکان ارسال ایمیل تایید وجود نداشت: ${extractFirebaseErrorMessage(err)}`,
+      messageFa: classified.messageFa || 'امکان ارسال ایمیل تایید در این لحظه وجود نداشت.',
     };
   }
 }
@@ -568,13 +678,23 @@ export async function sendPasswordReset(
       messageFa: 'لطفاً یک نشانی ایمیل معتبر وارد کنید.',
     };
   }
-  const auth = options?.auth ?? getFirebaseWebAuth();
+  let auth: Auth;
+  try {
+    auth = options?.auth ?? getFirebaseWebAuth();
+  } catch (initErr) {
+    const classified = classifyFirebaseAuthError(initErr, 'email-password');
+    return {
+      ok: false,
+      code: classified.code === 'auth/unknown-error' ? 'FIREBASE_INIT_ERROR' : classified.code,
+      messageFa: classified.messageFa,
+    };
+  }
   try {
     await sendPasswordResetEmail(auth, normalized);
     return {
       ok: true,
       code: 'RESET_EMAIL_SENT',
-      messageFa: `لینک بازیابی رمز عبور به نشانی ${normalized} ارسال شد.`,
+      messageFa: 'لینک بازیابی رمز عبور به ایمیل واردشده ارسال شد.',
     };
   } catch (err) {
     const code = extractFirebaseErrorCode(err);

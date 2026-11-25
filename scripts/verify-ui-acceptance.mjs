@@ -83,9 +83,19 @@ async function runLiveHttpFailClosedChecks() {
     throw new Error('Secret/URL leak detected in /api/v1/diagnostics/env');
   }
 
-  const tenantRes = await fetch(`${BASE_URL}/api/v1/public/tenant?slug=arasb-diesel`);
+  const tenantRes = await fetch(`${BASE_URL}/api/v1/public/tenant?slug=arasb-diesel`, {
+    headers: { Accept: 'application/json', 'X-Request-Id': 'ui-acc-tenant-503' },
+  });
   if (tenantRes.status !== 503) {
     throw new Error(`Expected 503 from /api/v1/public/tenant in unconfigured Preview, got ${tenantRes.status}`);
+  }
+  const tenantOrigin = tenantRes.headers.get('x-radmux-api-origin');
+  if (tenantOrigin !== 'radmux-v1-router') {
+    throw new Error(`Expected X-Radmux-Api-Origin=radmux-v1-router on /api/v1/public/tenant, got ${tenantOrigin}`);
+  }
+  const tenantReqId = tenantRes.headers.get('x-radmux-request-id');
+  if (tenantReqId !== 'ui-acc-tenant-503') {
+    throw new Error(`Expected echoed X-Radmux-Request-Id=ui-acc-tenant-503, got ${tenantReqId}`);
   }
   const tenantJson = await tenantRes.json();
   if (tenantJson?.code !== 'V1_STORAGE_UNAVAILABLE') {
@@ -95,6 +105,9 @@ async function runLiveHttpFailClosedChecks() {
   const invalidRouteRes = await fetch(`${BASE_URL}/api/v1/nonexistent`);
   if (invalidRouteRes.status !== 404) {
     throw new Error(`Expected 404 from /api/v1/nonexistent, got ${invalidRouteRes.status}`);
+  }
+  if (invalidRouteRes.headers.get('x-radmux-api-origin') !== 'radmux-v1-router') {
+    throw new Error('Expected X-Radmux-Api-Origin=radmux-v1-router on 404 /api/v1/nonexistent');
   }
   const invalidPublicRes = await fetch(`${BASE_URL}/api/v1/public/tenants/branding?slug=arasb-diesel`);
   if (invalidPublicRes.status !== 404) {
@@ -169,6 +182,8 @@ try {
       const statusEl = document.querySelector('[data-testid="gateway-branding-status"]');
       return {
         statusKind: statusEl?.getAttribute('data-status-kind') ?? null,
+        errorCode: statusEl?.getAttribute('data-error-code') ?? null,
+        apiOrigin: statusEl?.getAttribute('data-api-origin') ?? null,
         statusText: statusEl?.textContent?.trim() ?? '',
         hasPatternError: bodyText.includes('The string did not match the expected pattern'),
         hasRawEnvLeak: bodyText.includes('SUPABASE_SERVICE_ROLE_KEY') || bodyText.includes('SUPABASE_URL'),
@@ -232,6 +247,8 @@ try {
   }
   if (
     p1.gatewayCheck.statusKind !== 'backend_unconfigured' ||
+    p1.gatewayCheck.errorCode !== 'V1_STORAGE_UNAVAILABLE' ||
+    p1.gatewayCheck.apiOrigin !== 'radmux-v1-router' ||
     p1.gatewayCheck.hasPatternError ||
     p1.gatewayCheck.hasRawEnvLeak ||
     !p1.gatewayCheck.hasBusinessCard ||

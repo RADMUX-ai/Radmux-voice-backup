@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   ArrowRight,
@@ -13,33 +13,30 @@ import {
   User,
 } from 'lucide-react';
 import {
-  associateV1CustomerPortalAccount,
+  classifyCustomerAuthFailure,
+  classifyPublicTenantBrandingFailure,
+  createSafeCorrelationId,
   fetchPublicTenantBranding,
-  fetchV1CustomerPortalOverview,
   isClientDevSandboxHeaderEnabled,
-  updateV1CustomerPortalProfile,
+  PublicTenantBrandingError,
+  type ClassifiedCustomerAuthError,
+  type CustomerAuthDiagnosticTrace,
+  type PublicTenantBrandingErrorKind,
   type V1PublicTenantBrandingDto,
 } from '../../lib/api/v1-client.ts';
 import {
   consumeGoogleRedirectResult,
-  registerWithEmailPassword,
   sendPasswordReset,
-  signInWithEmailPassword,
   signInWithGoogleWithRedirectFallback,
 } from '../../lib/firebase/client.ts';
+import {
+  CustomerAuthFlightGuard,
+  executeCustomerEmailPasswordFlow,
+  executeVerifiedPortalSessionFlow,
+  type CustomerSessionCandidate,
+} from './customer-registration-flow.ts';
 
-export interface AuthorizedCustomerSession {
-  readonly idToken?: string | null;
-  readonly portalUid: string;
-  readonly customerId: string;
-  readonly email: string;
-  readonly fullName: string;
-  readonly phone: string;
-  readonly companyName: string;
-  readonly tenantSlug: string;
-  readonly identityKey: 'firebase_google' | 'firebase_email' | 'sandbox_isolated' | 'custom';
-  readonly verifiedAtIso: string;
-}
+export type AuthorizedCustomerSession = CustomerSessionCandidate;
 
 async function computeIsolatedSandboxUid(email: string): Promise<string> {
   const normalized = email.trim().toLowerCase();
@@ -69,7 +66,18 @@ export function CustomerLoginPage(props: {
   const { tenantSlug, onEstablishCustomerSession, onNavigate, accessDeniedNotice } = props;
   const effectiveSlug = tenantSlug.trim() || 'arasb-diesel';
 
+  const flightGuardRef = useRef<CustomerAuthFlightGuard>(new CustomerAuthFlightGuard());
+  const redirectEffectStartedRef = useRef<boolean>(false);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+
   const [branding, setBranding] = useState<V1PublicTenantBrandingDto | null>(null);
+  const [brandingStatus, setBrandingStatus] = useState<{
+    readonly kind: PublicTenantBrandingErrorKind;
+    readonly messageFa: string;
+    readonly safeErrorCode: string | null;
+    readonly correlationId: string;
+  } | null>(null);
+
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
@@ -86,8 +94,17 @@ export function CustomerLoginPage(props: {
 
   const [busy, setBusy] = useState<boolean>(false);
   const [googleBusy, setGoogleBusy] = useState<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [validationErrorMsg, setValidationErrorMsg] = useState<string | null>(null);
+  const [classifiedError, setClassifiedError] = useState<ClassifiedCustomerAuthError | null>(null);
+  const [lastDiagnosticTrace, setLastDiagnosticTrace] =
+    useState<CustomerAuthDiagnosticTrace | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const clearFeedback = () => {
+    setValidationErrorMsg(null);
+    setClassifiedError(null);
+    setStatusNotice(null);
+  };
 
   useEffect(() => {
     let active = true;
@@ -95,112 +112,99 @@ export function CustomerLoginPage(props: {
       .then((res) => {
         if (!active) return;
         setBranding(res);
+        setBrandingStatus(null);
         if (res.customerPortalRegistrationEnabled === false) {
           setShowClaimInput(true);
         }
       })
-      .catch(() => {
-        if (active) setBranding(null);
+      .catch((err) => {
+        if (!active) return;
+        setBranding(null);
+        const classified =
+          err instanceof PublicTenantBrandingError
+            ? err
+            : classifyPublicTenantBrandingFailure({ rawError: err });
+        setBrandingStatus({
+          kind: classified.kind,
+          messageFa: classified.userMessageFa,
+          safeErrorCode: classified.safeErrorCode,
+          correlationId: classified.correlationId,
+        });
       });
     return () => {
       active = false;
     };
   }, [effectiveSlug]);
 
-  const finalizeVerifiedPortalSession = async (params: {
-    idToken?: string | null;
-    portalUid?: string;
-    email: string;
-    fullName?: string;
-    phone?: string;
-    companyName?: string;
-    claimToken?: string;
-    identityKey: AuthorizedCustomerSession['identityKey'];
-    applyConsents?: boolean;
-  }) => {
-    const trimmedClaim = params.claimToken?.trim() || undefined;
-    const overview =
-      params.fullName || params.phone || params.companyName || trimmedClaim
-        ? await associateV1CustomerPortalAccount(
-            {
-              claimToken: trimmedClaim,
-              fullName: params.fullName?.trim() || undefined,
-              phone: params.phone?.trim() || undefined,
-              companyName: params.companyName?.trim() || undefined,
-            },
-            {
-              idToken: params.idToken,
-              portalUid: params.portalUid,
-              tenantSlug: effectiveSlug,
-              claimToken: trimmedClaim,
-              email: params.email,
-              fullName: params.fullName,
-              phone: params.phone,
-              companyName: params.companyName,
-            },
-          )
-        : await fetchV1CustomerPortalOverview({
-            idToken: params.idToken,
-            portalUid: params.portalUid,
-            tenantSlug: effectiveSlug,
-            email: params.email,
-          });
-
-    if (params.applyConsents) {
-      await updateV1CustomerPortalProfile(
-        {
-          privacyConsent,
-          recordingConsent,
-          consentPreferences: {
-            aiConversationStorage,
-            voiceTranscriptStorage: recordingConsent,
-          },
-        },
-        {
-          idToken: params.idToken,
-          portalUid: params.portalUid ?? overview.account.firebaseUid,
-          tenantSlug: effectiveSlug,
-          email: params.email,
-        },
-      ).catch(() => null);
+  const applyFlowResult = (
+    result: Awaited<ReturnType<typeof executeVerifiedPortalSessionFlow>>,
+  ) => {
+    setLastDiagnosticTrace(result.trace);
+    if (result.ok) {
+      setClassifiedError(null);
+      setValidationErrorMsg(null);
+      onEstablishCustomerSession(result.session);
+      onNavigate(`/portal/${effectiveSlug}/chat`);
+      return;
     }
-
-    onEstablishCustomerSession({
-      idToken: params.idToken ?? null,
-      portalUid: overview.account.firebaseUid,
-      customerId: overview.account.customerId,
-      email: overview.account.email || params.email,
-      fullName: overview.account.fullName || params.fullName || 'مشتری درگاه آنلاین',
-      phone: overview.account.phone || params.phone || '',
-      companyName: overview.account.companyName || params.companyName || '',
-      tenantSlug: effectiveSlug,
-      identityKey: params.identityKey,
-      verifiedAtIso: new Date().toISOString(),
-    });
-    onNavigate(`/portal/${effectiveSlug}/chat`);
+    setClassifiedError(result.error);
   };
 
   useEffect(() => {
+    if (redirectEffectStartedRef.current) return;
+    redirectEffectStartedRef.current = true;
+
     let active = true;
+    const correlationId = createSafeCorrelationId('rmx');
+
     void (async () => {
       try {
         const redirectResult = await consumeGoogleRedirectResult();
         if (!active || !redirectResult) return;
+
         if (redirectResult.status === 'AUTHENTICATED' && redirectResult.user) {
+          const redirectKey = `google-redirect:${effectiveSlug}:${redirectResult.user.email ? 'present' : 'anon'}`;
+          if (!flightGuardRef.current.claimRedirectKeyOnce(redirectKey)) {
+            return;
+          }
           setGoogleBusy(true);
-          setErrorMsg(null);
-          const idToken = await redirectResult.user.getIdToken(true);
-          await finalizeVerifiedPortalSession({
-            idToken,
-            email: redirectResult.user.email ?? '',
-            fullName: redirectResult.user.displayName ?? undefined,
-            identityKey: 'firebase_google',
-          });
+          clearFeedback();
+          const flowResult = await flightGuardRef.current.runExclusive(() =>
+            executeVerifiedPortalSessionFlow({
+              flow: 'redirect_recovery',
+              tenantSlug: effectiveSlug,
+              firebaseUser: redirectResult.user,
+              email: redirectResult.user?.email ?? '',
+              fullName: redirectResult.user?.displayName ?? undefined,
+              identityKey: 'firebase_google',
+              correlationId,
+            }),
+          );
+          if (!active) return;
+          applyFlowResult(flowResult);
         } else if (redirectResult.status === 'ERROR' || redirectResult.status === 'BLOCKED') {
-          setErrorMsg(redirectResult.messageFa);
+          if (!active) return;
+          setClassifiedError(
+            classifyCustomerAuthFailure({
+              error: new Error(redirectResult.code),
+              stage: 'FIREBASE_REDIRECT_RECOVERY',
+              operation: 'consumeGoogleRedirectResult',
+              correlationId,
+              firebaseCode: redirectResult.code,
+              firebaseMessageFa: redirectResult.messageFa,
+            }),
+          );
         }
-      } catch {
-        // Ignore when no redirect is pending
+      } catch (err) {
+        if (!active) return;
+        setClassifiedError(
+          classifyCustomerAuthFailure({
+            error: err,
+            stage: 'FIREBASE_REDIRECT_RECOVERY',
+            operation: 'consumeGoogleRedirectResult',
+            correlationId,
+          }),
+        );
       } finally {
         if (active) setGoogleBusy(false);
       }
@@ -208,12 +212,13 @@ export function CustomerLoginPage(props: {
     return () => {
       active = false;
     };
-  }, []);
+  }, [effectiveSlug]);
 
   const handleGoogleAuth = async () => {
+    if (flightGuardRef.current.isRunning() || busy || googleBusy) return;
+    const correlationId = createSafeCorrelationId('rmx');
     setGoogleBusy(true);
-    setErrorMsg(null);
-    setStatusNotice(null);
+    clearFeedback();
     try {
       const res = await signInWithGoogleWithRedirectFallback();
       if (res.status === 'REDIRECT_INITIATED') {
@@ -221,24 +226,47 @@ export function CustomerLoginPage(props: {
         return;
       }
       if (res.status === 'AUTHENTICATED' && res.user) {
-        const idToken = await res.user.getIdToken(true);
-        await finalizeVerifiedPortalSession({
-          idToken,
-          email: res.user.email ?? '',
-          fullName: fullName.trim() || res.user.displayName || undefined,
-          phone: phone.trim() || undefined,
-          companyName: companyName.trim() || undefined,
-          claimToken: claimToken.trim() || undefined,
-          identityKey: 'firebase_google',
-        });
+        const flowResult = await flightGuardRef.current.runExclusive(() =>
+          executeVerifiedPortalSessionFlow({
+            flow: 'google',
+            tenantSlug: effectiveSlug,
+            firebaseUser: res.user,
+            email: res.user?.email ?? '',
+            fullName: fullName.trim() || res.user?.displayName || undefined,
+            phone: phone.trim() || undefined,
+            companyName: companyName.trim() || undefined,
+            claimToken: claimToken.trim() || undefined,
+            identityKey: 'firebase_google',
+            applyConsents: mode === 'register',
+            consents: {
+              privacyConsent,
+              recordingConsent,
+              aiConversationStorage,
+            },
+            correlationId,
+          }),
+        );
+        applyFlowResult(flowResult);
         return;
       }
-      setErrorMsg(res.messageFa);
+      setClassifiedError(
+        classifyCustomerAuthFailure({
+          error: new Error(res.code),
+          stage: 'FIREBASE_GOOGLE_AUTH',
+          operation: 'signInWithGoogleWithRedirectFallback',
+          correlationId,
+          firebaseCode: res.code,
+          firebaseMessageFa: res.messageFa,
+        }),
+      );
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'خطا در احراز هویت با حساب Google. لطفاً دوباره تلاش کنید.',
+      setClassifiedError(
+        classifyCustomerAuthFailure({
+          error: err,
+          stage: 'FIREBASE_GOOGLE_AUTH',
+          operation: 'signInWithGoogleWithRedirectFallback',
+          correlationId,
+        }),
       );
     } finally {
       setGoogleBusy(false);
@@ -247,20 +275,40 @@ export function CustomerLoginPage(props: {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (flightGuardRef.current.isRunning() || busy || googleBusy) return;
+
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail) return;
 
     if (mode === 'reset') {
+      const correlationId = createSafeCorrelationId('rmx');
       setBusy(true);
-      setErrorMsg(null);
-      setStatusNotice(null);
+      clearFeedback();
       try {
         const res = await sendPasswordReset(normalizedEmail);
         if (res.ok) {
           setStatusNotice(res.messageFa);
         } else {
-          setErrorMsg(res.messageFa);
+          setClassifiedError(
+            classifyCustomerAuthFailure({
+              error: new Error(res.code),
+              stage: 'FIREBASE_SIGN_IN',
+              operation: 'sendPasswordReset',
+              correlationId,
+              firebaseCode: res.code,
+              firebaseMessageFa: res.messageFa,
+            }),
+          );
         }
+      } catch (err) {
+        setClassifiedError(
+          classifyCustomerAuthFailure({
+            error: err,
+            stage: 'FIREBASE_SIGN_IN',
+            operation: 'sendPasswordReset',
+            correlationId,
+          }),
+        );
       } finally {
         setBusy(false);
       }
@@ -269,71 +317,86 @@ export function CustomerLoginPage(props: {
 
     if (!password) return;
     if (mode === 'register' && !fullName.trim()) {
-      setErrorMsg('لطفاً نام و نام خانوادگی خود را برای ایجاد حساب وارد کنید.');
+      setClassifiedError(null);
+      setValidationErrorMsg('لطفاً نام و نام خانوادگی خود را برای ایجاد حساب وارد کنید.');
       return;
     }
     if (mode === 'register' && password.length < 6) {
-      setErrorMsg('رمز عبور باید حداقل ۶ کاراکتر باشد.');
+      setClassifiedError(null);
+      setValidationErrorMsg('رمز عبور باید حداقل ۶ کاراکتر باشد.');
       return;
     }
 
+    const correlationId = createSafeCorrelationId('rmx');
     setBusy(true);
-    setErrorMsg(null);
-    setStatusNotice(null);
+    clearFeedback();
 
     try {
-      const firebaseAttempt =
-        mode === 'register'
-          ? await registerWithEmailPassword(normalizedEmail, password, fullName.trim())
-          : await signInWithEmailPassword(normalizedEmail, password);
-
-      if (firebaseAttempt.status === 'AUTHENTICATED' && firebaseAttempt.user) {
-        const idToken = await firebaseAttempt.user.getIdToken(true);
-        await finalizeVerifiedPortalSession({
-          idToken,
-          email: firebaseAttempt.user.email ?? normalizedEmail,
-          fullName:
-            mode === 'register'
-              ? fullName.trim()
-              : firebaseAttempt.user.displayName || undefined,
-          phone: mode === 'register' ? phone.trim() : undefined,
-          companyName: mode === 'register' ? companyName.trim() : undefined,
+      const flowResult = await flightGuardRef.current.runExclusive(() =>
+        executeCustomerEmailPasswordFlow({
+          mode,
+          tenantSlug: effectiveSlug,
+          email: normalizedEmail,
+          password,
+          fullName: fullName.trim() || undefined,
+          phone: phone.trim() || undefined,
+          companyName: companyName.trim() || undefined,
           claimToken: claimToken.trim() || undefined,
-          identityKey: 'firebase_email',
-          applyConsents: mode === 'register',
-        });
-        return;
-      }
+          consents: {
+            privacyConsent,
+            recordingConsent,
+            aiConversationStorage,
+          },
+          correlationId,
+        }),
+      );
 
       if (
+        !flowResult.ok &&
+        !flowResult.firebaseUserAuthenticated &&
         isClientDevSandboxHeaderEnabled() &&
-        (firebaseAttempt.code === 'PASSWORD_LOGIN_DISABLED' ||
-          firebaseAttempt.code === 'auth/unauthorized-domain' ||
-          firebaseAttempt.code === 'auth/network-request-failed')
+        (flowResult.error.safeErrorCode === 'PASSWORD_LOGIN_DISABLED' ||
+          flowResult.error.safeErrorCode === 'auth/unauthorized-domain' ||
+          flowResult.error.safeErrorCode === 'auth/network-request-failed')
       ) {
         const isolatedUid = await computeIsolatedSandboxUid(normalizedEmail);
-        await finalizeVerifiedPortalSession({
-          portalUid: isolatedUid,
-          email: normalizedEmail,
-          fullName:
-            mode === 'register'
-              ? fullName.trim()
-              : normalizedEmail.split('@')[0] || 'مشتری درگاه آنلاین',
-          phone: mode === 'register' ? phone.trim() : undefined,
-          companyName: mode === 'register' ? companyName.trim() : undefined,
-          claimToken: claimToken.trim() || undefined,
-          identityKey: 'sandbox_isolated',
-          applyConsents: mode === 'register',
-        });
+        const sandboxResult = await flightGuardRef.current.runExclusive(() =>
+          executeVerifiedPortalSessionFlow({
+            flow: mode,
+            tenantSlug: effectiveSlug,
+            presetPortalUid: isolatedUid,
+            email: normalizedEmail,
+            fullName:
+              mode === 'register'
+                ? fullName.trim()
+                : normalizedEmail.split('@')[0] || 'مشتری درگاه آنلاین',
+            phone: mode === 'register' ? phone.trim() : undefined,
+            companyName: mode === 'register' ? companyName.trim() : undefined,
+            claimToken: claimToken.trim() || undefined,
+            identityKey: 'sandbox_isolated',
+            applyConsents: mode === 'register',
+            consents: {
+              privacyConsent,
+              recordingConsent,
+              aiConversationStorage,
+            },
+            correlationId,
+          }),
+        );
+        applyFlowResult(sandboxResult);
         return;
       }
 
-      setErrorMsg(firebaseAttempt.messageFa);
+      applyFlowResult(flowResult);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'خطا در برقراری ارتباط با درگاه مشتریان. لطفاً دوباره تلاش کنید.',
+      setClassifiedError(
+        classifyCustomerAuthFailure({
+          error: err,
+          stage:
+            mode === 'register' ? 'FIREBASE_CREATE_ACCOUNT' : 'FIREBASE_SIGN_IN',
+          operation: 'handleSubmit',
+          correlationId,
+        }),
       );
     } finally {
       setBusy(false);
@@ -341,6 +404,19 @@ export function CustomerLoginPage(props: {
   };
 
   const tenantTitle = branding?.displayNameFa || effectiveSlug;
+  const displayedErrorFa = classifiedError?.userMessageFa ?? validationErrorMsg;
+
+  useEffect(() => {
+    if (!displayedErrorFa) return;
+    const banner = errorBannerRef.current;
+    if (!banner) return;
+    try {
+      banner.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch {
+      // Fallback for older WebKit implementations without options object
+      banner.scrollIntoView();
+    }
+  }, [displayedErrorFa, classifiedError?.correlationId]);
 
   return (
     <div
@@ -381,6 +457,23 @@ export function CustomerLoginPage(props: {
             </p>
           </div>
 
+          {brandingStatus ? (
+            <div
+              role="status"
+              data-testid="customer-login-branding-status"
+              data-status-kind={brandingStatus.kind}
+              data-error-code={brandingStatus.safeErrorCode ?? ''}
+              data-correlation-id={brandingStatus.correlationId}
+              className={`rounded-xl border p-3 text-[11px] leading-relaxed ${
+                brandingStatus.kind === 'backend_unconfigured'
+                  ? 'border-slate-200 bg-slate-50 text-slate-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {brandingStatus.messageFa}
+            </div>
+          ) : null}
+
           {accessDeniedNotice ? (
             <div
               role="alert"
@@ -392,14 +485,42 @@ export function CustomerLoginPage(props: {
             </div>
           ) : null}
 
-          {errorMsg ? (
+          {displayedErrorFa ? (
             <div
+              ref={errorBannerRef}
+              tabIndex={-1}
               role="alert"
               data-testid="customer-auth-error-banner"
-              className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 flex items-start gap-2.5"
+              data-error-category={classifiedError?.category ?? 'validation_error'}
+              data-error-stage={classifiedError?.stage ?? 'CUSTOMER_AUTH_INITIALIZATION'}
+              data-error-code={classifiedError?.safeErrorCode ?? 'VALIDATION_ERROR'}
+              data-http-status={classifiedError?.httpStatus ?? ''}
+              data-correlation-id={classifiedError?.correlationId ?? ''}
+              data-trace-stages={
+                lastDiagnosticTrace
+                  ? lastDiagnosticTrace.stages.map((s) => `${s.stage}:${s.status}`).join(',')
+                  : ''
+              }
+              className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 space-y-1.5"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-              <span>{errorMsg}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span className="leading-relaxed">{displayedErrorFa}</span>
+              </div>
+              {classifiedError ? (
+                <div
+                  dir="ltr"
+                  data-testid="customer-auth-error-diagnostic-meta"
+                  className="pt-1 border-t border-rose-200/70 font-mono text-[10px] text-rose-700/80 flex flex-wrap gap-x-2 gap-y-0.5"
+                >
+                  <span>stage={classifiedError.stage}</span>
+                  <span>code={classifiedError.safeErrorCode}</span>
+                  {classifiedError.httpStatus !== null ? (
+                    <span>http={classifiedError.httpStatus}</span>
+                  ) : null}
+                  <span>ref={classifiedError.correlationId}</span>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -470,8 +591,7 @@ export function CustomerLoginPage(props: {
               data-testid="customer-mode-login-btn"
               onClick={() => {
                 setMode('login');
-                setErrorMsg(null);
-                setStatusNotice(null);
+                clearFeedback();
               }}
               className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'login'
@@ -486,8 +606,7 @@ export function CustomerLoginPage(props: {
               data-testid="customer-mode-register-btn"
               onClick={() => {
                 setMode('register');
-                setErrorMsg(null);
-                setStatusNotice(null);
+                clearFeedback();
                 if (branding?.customerPortalRegistrationEnabled === false) {
                   setShowClaimInput(true);
                 }
@@ -505,8 +624,7 @@ export function CustomerLoginPage(props: {
               data-testid="customer-mode-reset-btn"
               onClick={() => {
                 setMode('reset');
-                setErrorMsg(null);
-                setStatusNotice(null);
+                clearFeedback();
               }}
               className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'reset'
@@ -731,31 +849,46 @@ export function CustomerLoginPage(props: {
                 data-testid="customer-dev-sandbox-btn"
                 disabled={busy || googleBusy}
                 onClick={async () => {
+                  if (flightGuardRef.current.isRunning() || busy || googleBusy) return;
                   const targetEmail =
                     email.trim().toLowerCase() || 'm.rezaei@setarehtarabar.ir';
+                  const correlationId = createSafeCorrelationId('rmx');
                   setBusy(true);
-                  setErrorMsg(null);
-                  setStatusNotice(null);
+                  clearFeedback();
                   try {
                     const isolatedUid = await computeIsolatedSandboxUid(targetEmail);
-                    await finalizeVerifiedPortalSession({
-                      portalUid: isolatedUid,
-                      email: targetEmail,
-                      fullName:
-                        fullName.trim() ||
-                        targetEmail.split('@')[0] ||
-                        'مشتری درگاه آنلاین',
-                      phone: phone.trim() || undefined,
-                      companyName: companyName.trim() || undefined,
-                      claimToken: claimToken.trim() || undefined,
-                      identityKey: 'sandbox_isolated',
-                      applyConsents: mode === 'register',
-                    });
+                    const flowResult = await flightGuardRef.current.runExclusive(() =>
+                      executeVerifiedPortalSessionFlow({
+                        flow: mode === 'register' ? 'register' : 'login',
+                        tenantSlug: effectiveSlug,
+                        presetPortalUid: isolatedUid,
+                        email: targetEmail,
+                        fullName:
+                          fullName.trim() ||
+                          targetEmail.split('@')[0] ||
+                          'مشتری درگاه آنلاین',
+                        phone: phone.trim() || undefined,
+                        companyName: companyName.trim() || undefined,
+                        claimToken: claimToken.trim() || undefined,
+                        identityKey: 'sandbox_isolated',
+                        applyConsents: mode === 'register',
+                        consents: {
+                          privacyConsent,
+                          recordingConsent,
+                          aiConversationStorage,
+                        },
+                        correlationId,
+                      }),
+                    );
+                    applyFlowResult(flowResult);
                   } catch (err) {
-                    setErrorMsg(
-                      err instanceof Error
-                        ? err.message
-                        : 'خطا در ورود آزمایشی محیط توسعه.',
+                    setClassifiedError(
+                      classifyCustomerAuthFailure({
+                        error: err,
+                        stage: 'CUSTOMER_PORTAL_ASSOCIATE',
+                        operation: 'devSandboxLogin',
+                        correlationId,
+                      }),
                     );
                   } finally {
                     setBusy(false);

@@ -41,6 +41,29 @@ function radmuxLocalApiHealthPlugin(): Plugin {
       ) => void,
     ) => void;
   }) => {
+    const sendMiddlewareJsonFallback = (res: SseResponseLike) => {
+      if ((res as { writableEnded?: boolean }).writableEnded) return;
+      res.statusCode = 500;
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Radmux-Api-Origin', 'radmux-vite-middleware');
+      }
+      if (typeof res.end === 'function') {
+        res.end(
+          JSON.stringify({
+            ok: false,
+            code: 'INTERNAL_API_DISPATCH_ERROR',
+            error: {
+              code: 'INTERNAL_API_DISPATCH_ERROR',
+              message: 'خطای داخلی در پردازش درخواست API رخ داد.',
+            },
+          }),
+        );
+      }
+    };
+
     middlewares.use((req, res, next) => {
       const requestPath = (req.url ?? '').split('?')[0];
       if (requestPath === '/api/health' || requestPath === '/api/health/') {
@@ -51,22 +74,30 @@ function radmuxLocalApiHealthPlugin(): Plugin {
         requestPath === '/api/v1/identity/bootstrap' ||
         requestPath === '/api/v1/identity/bootstrap/'
       ) {
-        void identityBootstrapHandler(req, res);
+        void Promise.resolve(identityBootstrapHandler(req, res)).catch(() =>
+          sendMiddlewareJsonFallback(res),
+        );
         return;
       }
       if (requestPath === '/api/v1/identity/me' || requestPath === '/api/v1/identity/me/') {
-        void identityMeHandler(req, res);
+        void Promise.resolve(identityMeHandler(req, res)).catch(() =>
+          sendMiddlewareJsonFallback(res),
+        );
         return;
       }
       if (
         requestPath === '/api/v1/events/stream' ||
         requestPath === '/api/v1/events/stream/'
       ) {
-        void eventsStreamHandler(req, res);
+        void Promise.resolve(eventsStreamHandler(req, res)).catch(() =>
+          sendMiddlewareJsonFallback(res),
+        );
         return;
       }
       if (requestPath.startsWith('/api/v1/')) {
-        void v1RouterHandler(req, res);
+        void Promise.resolve(v1RouterHandler(req, res)).catch(() =>
+          sendMiddlewareJsonFallback(res),
+        );
         return;
       }
       next();
