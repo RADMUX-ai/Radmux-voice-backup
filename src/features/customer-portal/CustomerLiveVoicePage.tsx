@@ -497,13 +497,19 @@ export function CustomerLiveVoicePage(props: {
         !/^gemini-[a-z0-9.-]{3,80}$/.test(tokenPayload.model)
       ) {
         throw new Error(
-          'سرویس Gemini Live هنوز توکن یک‌بارمصرف معتبر با مدل مجاز صادر نکرده است؛ تماس متنی/شبیه‌سازی‌شده جایگزین نمی‌شود.',
+          tokenPayload.mode === 'server_relay_webrtc'
+            ? 'این محیط فقط حالت Sandbox/Server Relay را برگرداند و تماس واقعی Gemini Live در آن فعال نیست. برای تماس واقعی باید Backend با Supabase Staging و GEMINI_API_KEY سروری تنظیم‌شده اجرا شود؛ تماس شبیه‌سازی‌شده جایگزین نمی‌شود.'
+            : 'سرویس Gemini Live توکن یک‌بارمصرف معتبر با مدل مجاز صادر نکرد؛ جزئیات در تنظیمات سرور یا گزارش خطای API باید بررسی شود.',
         );
       }
       setLiveTokenInfo(tokenPayload);
       const audioContext = audioContextRef.current;
       if (!audioContext) throw new Error('AudioContext مرورگر برای پخش صدای زنده ساخته نشد.');
-      if (audioContext.state === 'suspended') await audioContext.resume();
+      if (audioContext.state !== 'running') {
+        throw new Error(
+          'AudioContext پس از دریافت توکن در حالت فعال نیست. برای جلوگیری از تماس بی‌صدا، اتصال متوقف شد؛ دوباره روی شروع تماس بزنید تا مجوز صوتی از تعامل مستقیم شما فعال شود.',
+        );
+      }
 
       const client = new GeminiLiveBrowserSession({
         token: tokenPayload.ephemeralToken,
@@ -600,7 +606,8 @@ export function CustomerLiveVoicePage(props: {
       // This must be the first asynchronous work initiated by the button click:
       // unlock AudioContext and acquire the microphone before creating a server session.
       if (!(await startMicrophoneStreamAndMonitor())) {
-        throw new Error('میکروفن آماده نشد؛ نشست صوتی ساخته نشد.');
+        setVoiceState('disconnected');
+        return;
       }
 
       const startIdempotencyKey = globalThis.crypto.randomUUID();

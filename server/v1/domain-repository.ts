@@ -3981,9 +3981,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       const welcomeText = isLiveModeRequested
         ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
         : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. اتصال جریان صوتی دوطرفه میکروفون هنوز فعال نشده است.';
-      const welcomeSpeech = isLiveModeRequested
-        ? await synthesizePersianSpeechWavBase64(welcomeText)
-        : null;
+      // Sandbox voice sessions are explicitly PARTIAL and never synthesize a fake welcome audio clip.
+      const welcomeSpeech = null;
 
       const record: V1VoiceSessionRecord = {
         id,
