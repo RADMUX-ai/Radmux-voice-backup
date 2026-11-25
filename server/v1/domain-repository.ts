@@ -19,7 +19,7 @@ import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 import { resolveSupabaseAdminConfig } from '../supabase/admin-client.ts';
 import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
 import { CANONICAL_PERMISSION_KEYS } from '../types/foundation.ts';
-import { createGeminiLiveEphemeralToken, GeminiLiveProvisioningError } from './gemini-live.ts';
+import { createGeminiLiveEphemeralToken, GeminiLiveProvisioningError, resolveGeminiLiveModel } from './gemini-live.ts';
 import {
   executeAiOrchestrationTurn,
   HONEST_PERSIAN_ABSTENTION_MESSAGE,
@@ -13180,7 +13180,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     let token;
     try {
       token = await createGeminiLiveEphemeralToken({
-        model: 'gemini-3.8-live',
+        model: resolveGeminiLiveModel(this.env.GEMINI_LIVE_MODEL),
         systemInstruction,
       });
     } catch (error) {

@@ -440,10 +440,10 @@ export function CustomerLiveVoicePage(props: {
         tokenPayload.mode !== 'gemini_live_ephemeral' ||
         !tokenPayload.ephemeralToken ||
         !tokenPayload.wsEndpointHint ||
-        tokenPayload.model !== 'gemini-3.8-live'
+        !/^gemini-[a-z0-9.-]{3,80}$/.test(tokenPayload.model)
       ) {
         throw new Error(
-          'سرویس Gemini 3.8 Live هنوز توکن یک‌بارمصرف معتبر صادر نکرده است؛ تماس متنی/شبیه‌سازی‌شده جایگزین نمی‌شود.',
+          'سرویس Gemini Live هنوز توکن یک‌بارمصرف معتبر با مدل مجاز صادر نکرده است؛ تماس متنی/شبیه‌سازی‌شده جایگزین نمی‌شود.',
         );
       }
       setLiveTokenInfo(tokenPayload);
@@ -462,7 +462,7 @@ export function CustomerLiveVoicePage(props: {
           if (
             renewed.mode !== 'gemini_live_ephemeral' ||
             !renewed.ephemeralToken ||
-            renewed.model !== 'gemini-3.8-live'
+            renewed.model !== tokenPayload.model
           ) {
             throw new Error('صدور توکن تازه برای ادامه‌ی نشست Gemini Live معتبر نبود.');
           }

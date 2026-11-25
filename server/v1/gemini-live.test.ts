@@ -4,7 +4,24 @@ import {
   createGeminiLiveEphemeralToken,
   GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL,
   GeminiLiveProvisioningError,
+  resolveGeminiLiveModel,
 } from './gemini-live';
+
+
+test('Gemini Live model resolution defaults to 3.8 and accepts the supported 3.1 fallback', () => {
+  assert.equal(resolveGeminiLiveModel(undefined), 'gemini-3.8-live');
+  assert.equal(resolveGeminiLiveModel(' gemini-3.1-flash-live-preview '), 'gemini-3.1-flash-live-preview');
+});
+
+test('Gemini Live model resolution rejects unapproved model identifiers', () => {
+  assert.throws(
+    () => resolveGeminiLiveModel('gemini-unknown-live'),
+    (error: unknown) =>
+      error instanceof GeminiLiveProvisioningError &&
+      error.code === 'GEMINI_LIVE_MODEL_INVALID' &&
+      error.statusCode === 500,
+  );
+});
 
 test('Gemini Live token provisioning requires a server-only API key', async () => {
   await assert.rejects(
@@ -20,7 +37,7 @@ test('Gemini Live token provisioning requires a server-only API key', async () =
   );
 });
 
-test('Gemini Live token provisioning locks the 3.8 Live model and issues a single-use short-lived token', async () => {
+test('Gemini Live token provisioning locks the selected Live model and issues a single-use short-lived token', async () => {
   let requestUrl = '';
   let requestInit: RequestInit | undefined;
   const token = await createGeminiLiveEphemeralToken({
