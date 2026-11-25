@@ -128,6 +128,8 @@ DECLARE
   v_conv_tags TEXT[];
   v_audit_meta JSONB;
   v_turn_cache_count INTEGER;
+  v_business_idem_shared_count INTEGER;
+  v_business_idem_p05_count INTEGER;
   -- P0-02 Voice idempotency variables
   v_vs1 JSONB;
   v_vs1_replay JSONB;
@@ -229,6 +231,17 @@ BEGIN
     (v_req_delete, v_tenant_a, v_cust_a1, v_portal_a1, v_shared_uid, 'deletion', 'pending',
      'Delete everything for a1@example.test', 'Approved for Customer A1 Secret');
 
+  -- This identity is still bound to an active operator membership, so its
+  -- registration replay digest must survive customer-only erasure.
+  RESET ROLE;
+  INSERT INTO private.business_registration_idempotency (
+    firebase_uid_hash, idempotency_key_hash, request_hash, tenant_id
+  ) VALUES (
+    encode(pg_catalog.sha256(pg_catalog.convert_to(v_shared_uid, 'UTF8')), 'hex'),
+    repeat('d', 64), repeat('e', 64), v_tenant_a
+  );
+  SET LOCAL ROLE service_role;
+
   -- 1. Enqueue and claim deletion job
   SELECT result_json INTO v_queue
     FROM public.radmux_queue_customer_deletion(v_tenant_a, v_req_delete, NULL, 'Operator approved A1');
@@ -303,12 +316,18 @@ BEGIN
   SELECT count(*)::integer INTO v_turn_cache_count
     FROM private.voice_turn_idempotency
    WHERE tenant_id = v_tenant_a AND voice_session_id = v_voice_a1;
+  SELECT count(*)::integer INTO v_business_idem_shared_count
+    FROM private.business_registration_idempotency
+   WHERE firebase_uid_hash = encode(pg_catalog.sha256(pg_catalog.convert_to(v_shared_uid, 'UTF8')), 'hex');
   SET LOCAL ROLE service_role;
   IF v_job_uid IS NOT NULL THEN
     RAISE EXCEPTION 'TEST_FAILURE: completed privacy deletion job still retains firebase_uid=%', v_job_uid;
   END IF;
   IF v_turn_cache_count <> 0 THEN
     RAISE EXCEPTION 'TEST_FAILURE: private.voice_turn_idempotency retained % cached PII rows for redacted session', v_turn_cache_count;
+  END IF;
+  IF v_business_idem_shared_count <> 1 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: shared Firebase identity replay digest was removed although another active operator binding still exists';
   END IF;
 
   -- Assert P0-01.2: A1 voice session redacted; A2, B1, and unowned legacy sessions UNTOUCHED
@@ -1076,6 +1095,17 @@ BEGIN
     jsonb_build_object('responseText', 'پاسخ محرمانه P05')
   );
 
+  -- This identity has no other active portal/operator binding. Once Firebase
+  -- deletion completes, its business registration replay digest must be erased.
+  RESET ROLE;
+  INSERT INTO private.business_registration_idempotency (
+    firebase_uid_hash, idempotency_key_hash, request_hash, tenant_id
+  ) VALUES (
+    encode(pg_catalog.sha256(pg_catalog.convert_to('fb-p05-unique-uid', 'UTF8')), 'hex'),
+    repeat('f', 64), repeat('a', 64), v_tenant_a
+  );
+  SET LOCAL ROLE service_role;
+
   INSERT INTO public.data_privacy_requests (id, tenant_id, customer_id, firebase_uid, request_type, status, reason)
   VALUES (v_req_del_p5, v_tenant_a, v_cust_p5, 'fb-p05-unique-uid', 'deletion', 'pending', 'درخواست حذف کامل P05');
 
@@ -1153,12 +1183,16 @@ BEGIN
   SELECT count(*)::integer INTO v_idem_remaining
     FROM private.voice_turn_idempotency
    WHERE tenant_id = v_tenant_a AND voice_session_id = v_sess_p5;
+  SELECT count(*)::integer INTO v_business_idem_p05_count
+    FROM private.business_registration_idempotency
+   WHERE firebase_uid_hash = encode(pg_catalog.sha256(pg_catalog.convert_to('fb-p05-unique-uid', 'UTF8')), 'hex');
   SET LOCAL ROLE service_role;
 
   SELECT query_text, response_text INTO v_ai_run_query, v_ai_run_response
     FROM public.ai_runs WHERE id = v_ai_run_1;
 
   IF v_idem_remaining <> 0
+     OR v_business_idem_p05_count <> 0
      OR v_ai_run_query LIKE '%P05%'
      OR v_ai_run_response LIKE '%P05%' THEN
     RAISE EXCEPTION 'TEST_FAILURE: privacy deletion left checkpoint PII or unredacted ai_runs! idem=% q=% r=%',
