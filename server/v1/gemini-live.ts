@@ -8,6 +8,23 @@
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.8-live';
 
+export const SUPPORTED_GEMINI_LIVE_MODELS = [
+  'gemini-3.8-live',
+  'gemini-3.1-flash-live-preview',
+] as const;
+
+export function resolveGeminiLiveModel(configuredModel?: string): string {
+  const model = configuredModel?.trim() || DEFAULT_GEMINI_LIVE_MODEL;
+  if (!(SUPPORTED_GEMINI_LIVE_MODELS as readonly string[]).includes(model)) {
+    throw new GeminiLiveProvisioningError(
+      'GEMINI_LIVE_MODEL_INVALID',
+      'مدل انتخاب‌شده Gemini Live در فهرست مدل‌های پشتیبانی‌شده RADMUX نیست.',
+      500,
+    );
+  }
+  return model;
+}
+
 export const GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL = {
   functionDeclarations: [
     {
@@ -76,14 +93,7 @@ export async function createGeminiLiveEphemeralToken(
     );
   }
 
-  const model = (options.model ?? process.env.GEMINI_LIVE_MODEL ?? DEFAULT_GEMINI_LIVE_MODEL).trim();
-  if (!/^gemini-[a-z0-9.-]{3,80}$/.test(model)) {
-    throw new GeminiLiveProvisioningError(
-      'GEMINI_LIVE_MODEL_INVALID',
-      'شناسه مدل Gemini Live معتبر نیست.',
-      500,
-    );
-  }
+  const model = resolveGeminiLiveModel(options.model ?? process.env.GEMINI_LIVE_MODEL);
 
   const systemInstruction = options.systemInstruction.trim();
   if (!systemInstruction || systemInstruction.length > 16_000) {
