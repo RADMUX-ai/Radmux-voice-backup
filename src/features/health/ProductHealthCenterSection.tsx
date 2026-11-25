@@ -15,8 +15,10 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  fetchV1EnvironmentDiagnostics,
   fetchV1ProductReadinessMatrix,
   type V1CapabilityLayerStateDto,
+  type V1EnvironmentDiagnosticsDto,
   type V1ProductCapabilityStatus,
   type V1ProductHealthCapabilityItemDto,
   type V1ProductHealthReadinessMatrixDto,
@@ -110,6 +112,7 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
   idToken,
 }) => {
   const [matrix, setMatrix] = useState<V1ProductHealthReadinessMatrixDto | null>(null);
+  const [envDiag, setEnvDiag] = useState<V1EnvironmentDiagnosticsDto | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [domainFilter, setDomainFilter] = useState<
@@ -122,12 +125,22 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await fetchV1ProductReadinessMatrix(idToken);
-      setMatrix(res);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'خطا در بارگذاری ماتریس سلامت محصول',
-      );
+      const [matrixResult, diagResult] = await Promise.allSettled([
+        fetchV1ProductReadinessMatrix(idToken),
+        fetchV1EnvironmentDiagnostics(idToken),
+      ]);
+      if (diagResult.status === 'fulfilled') {
+        setEnvDiag(diagResult.value);
+      }
+      if (matrixResult.status === 'fulfilled') {
+        setMatrix(matrixResult.value);
+      } else {
+        setErrorMessage(
+          matrixResult.reason instanceof Error
+            ? matrixResult.reason.message
+            : 'خطا در بارگذاری ماتریس سلامت محصول',
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -301,6 +314,80 @@ export const ProductHealthCenterSection: React.FC<ProductHealthCenterSectionProp
           </div>
         )}
       </div>
+
+      {/* Safe Runtime Infrastructure Diagnostics (Zero Secrets Exposed) */}
+      {envDiag && (
+        <section
+          aria-label="تشخیص امن محیط اجرایی سرور"
+          data-testid="runtime-env-diagnostics-card"
+          className="rounded-xl border border-white/[0.08] bg-[#14171D] p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#F5F6F8]">
+                وضعیت امن محیط اجرایی و مخزن داده (GET /api/v1/diagnostics/env)
+              </h3>
+              <p className="text-[11px] text-[#A2A7B2] mt-0.5">
+                گزارش فقط وضعیت‌های بولی و کدهای امن خطا را نمایش می‌دهد و هرگز مقدار کلیدها یا اسرار را افشا نمی‌کند.
+              </p>
+            </div>
+            <span
+              dir="ltr"
+              className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold ${
+                envDiag.dataMode === 'live_supabase'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : envDiag.dataMode === 'sandbox_memory'
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              {envDiag.dataMode} · {envDiag.selectedRepositoryType}
+            </span>
+          </div>
+
+          <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
+              <dt className="text-[11px] text-[#737A87]">محیط و سیاست Sandbox</dt>
+              <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
+                {envDiag.runtimeEnvironment.nodeEnv} · sandbox={String(envDiag.sandboxEnabled)}
+              </dd>
+              <p className="text-[11px] text-[#A2A7B2]">{envDiag.sandboxPolicy}</p>
+            </div>
+
+            <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
+              <dt className="text-[11px] text-[#737A87]">Supabase Staging و سلامت DB</dt>
+              <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
+                config={String(envDiag.supabaseDatabase.configured)} · db={envDiag.databaseHealth.status}
+              </dd>
+              <p className="text-[11px] text-[#A2A7B2]">
+                {envDiag.databaseHealth.safeErrorCode ??
+                  envDiag.supabaseDatabase.safeErrorCode ??
+                  'آماده اتصال'}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
+              <dt className="text-[11px] text-[#737A87]">Firebase Auth و Gemini Live</dt>
+              <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
+                fb={String(envDiag.firebaseAuth.configured)} · live={envDiag.geminiLiveTokenProvisioning.status}
+              </dd>
+              <p className="text-[11px] text-[#A2A7B2]">
+                model: {envDiag.geminiLiveTokenProvisioning.model ?? '—'}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-white/[0.08] bg-[#101216] p-3 space-y-1">
+              <dt className="text-[11px] text-[#737A87]">Storage و کارگر پس‌زمینه</dt>
+              <dd dir="ltr" className="font-mono font-semibold text-[#F5F6F8] text-right">
+                storage={envDiag.storageAvailability.status} · worker={String(envDiag.workerScheduling.workerSecretConfigured)}
+              </dd>
+              <p className="text-[11px] text-[#A2A7B2]">
+                scheduler: {envDiag.workerScheduling.schedulerStatus}
+              </p>
+            </div>
+          </dl>
+        </section>
+      )}
 
       {/* Filters Bar */}
       <div className="rounded-xl border border-white/[0.08] bg-[#14171D] p-4">

@@ -10282,6 +10282,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     let token;
     try {
       token = await createGeminiLiveEphemeralToken({
+        apiKey: this.env.GEMINI_API_KEY,
         model: resolveGeminiLiveModel(this.env.GEMINI_LIVE_MODEL),
         systemInstruction,
       });
@@ -14280,6 +14281,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     let token;
     try {
       token = await createGeminiLiveEphemeralToken({
+        apiKey: this.env.GEMINI_API_KEY,
         model: resolveGeminiLiveModel(this.env.GEMINI_LIVE_MODEL),
         systemInstruction,
       });
@@ -14311,21 +14313,61 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   }
 }
 
-function hasSupabaseServerConfig(env: ServerEnvironmentMap): boolean {
-  const url = (env.SUPABASE_URL ?? '').trim();
-  const key = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
-  return Boolean(url && key && !url.startsWith('YOUR_') && !key.startsWith('YOUR_'));
+function isNonPlaceholderServerSecret(value: string | undefined): boolean {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed) return false;
+  const upper = trimmed.toUpperCase();
+  if (
+    upper.startsWith('YOUR_') ||
+    upper.startsWith('MY_') ||
+    trimmed.startsWith('<') ||
+    upper === 'CHANGEME' ||
+    upper === 'PLACEHOLDER' ||
+    upper.includes('REPLACE_WITH')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isValidSupabaseServerUrl(value: string | undefined): boolean {
+  if (!isNonPlaceholderServerSecret(value)) return false;
+  try {
+    const parsed = new URL((value ?? '').trim());
+    if (parsed.protocol === 'https:') {
+      return Boolean(parsed.hostname && parsed.hostname.includes('.'));
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function hasSupabaseServerConfig(env: ServerEnvironmentMap): boolean {
+  return (
+    isValidSupabaseServerUrl(env.SUPABASE_URL) &&
+    isNonPlaceholderServerSecret(env.SUPABASE_SERVICE_ROLE_KEY)
+  );
 }
 
 let sharedSandboxRepo: InMemoryV1DomainRepository | null = null;
 let sharedSupabaseRepo: SupabaseV1DomainRepository | null = null;
+let sharedSupabaseRepoKey: string | null = null;
 
 export function getDefaultV1DomainRepository(
   env: ServerEnvironmentMap = process.env as ServerEnvironmentMap,
 ): V1DomainRepository {
   if (hasSupabaseServerConfig(env)) {
-    if (!sharedSupabaseRepo) {
+    const cacheKey = `${(env.SUPABASE_URL ?? '').trim()}::${(env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim().length}`;
+    if (!sharedSupabaseRepo || sharedSupabaseRepoKey !== cacheKey) {
       sharedSupabaseRepo = new SupabaseV1DomainRepository({ overrideEnv: env });
+      sharedSupabaseRepoKey = cacheKey;
     }
     return sharedSupabaseRepo;
   }
@@ -14337,9 +14379,15 @@ export function getDefaultV1DomainRepository(
     return sharedSandboxRepo;
   }
 
+  const missingVars: string[] = [];
+  if (!isValidSupabaseServerUrl(env.SUPABASE_URL)) missingVars.push('SUPABASE_URL');
+  if (!isNonPlaceholderServerSecret(env.SUPABASE_SERVICE_ROLE_KEY)) {
+    missingVars.push('SUPABASE_SERVICE_ROLE_KEY');
+  }
+
   throw new V1AuthError(
     503,
     'V1_STORAGE_UNAVAILABLE',
-    'پایگاه داده عملیاتی Supabase در سرور تنظیم نشده و حالت Sandbox نیز غیرفعال است (RADMUX_ENABLE_V1_SANDBOX=true فعال نیست).',
+    `پایگاه داده عملیاتی Supabase Staging در سرور تنظیم نشده (${missingVars.join(', ')}) و حالت Sandbox نیز به صورت امن غیرفعال است. برای اتصال واقعی، متغیرهای Staging را در تنظیمات محیط سرور وارد کنید.`,
   );
 }

@@ -25,7 +25,7 @@ import {
   type FirstOwnerProvisioningRepositoryPort,
 } from '../identity/first-owner-provisioning.ts';
 import { FirebaseAuthConfigError } from '../auth/firebase-admin.ts';
-import { evaluateEnvironmentDiagnostics } from '../config/env-diagnostics.ts';
+import { evaluateEnvironmentDiagnosticsWithProbes } from '../config/env-diagnostics.ts';
 import {
   type FoundationRepositoryPort,
   SupabaseAdminRestRepository,
@@ -779,7 +779,12 @@ export async function evaluateV1ApiRequest(
     // 0. Environment & Provider Diagnostics (GET /api/v1/diagnostics/env)
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/diagnostics/env' && method === 'GET') {
-      const report = evaluateEnvironmentDiagnostics(env);
+      const probeLive = parsedUrl.searchParams.get('probe') !== 'false';
+      const report = await evaluateEnvironmentDiagnosticsWithProbes(env, {
+        probeLive,
+        authorizationHeader: readHeader(req.headers, 'authorization'),
+        verifyToken: deps.verifyToken,
+      });
       return {
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,

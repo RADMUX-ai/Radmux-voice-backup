@@ -22,6 +22,7 @@ import {
   acceptV1TeamInvitationApi,
   fetchV1TeamMembers,
   fetchV1WorkspaceSettings,
+  isClientDevSandboxHeaderEnabled,
   registerV1BusinessAccountApi,
   setActiveV1TenantContext,
 } from '../../lib/api/v1-client.ts';
@@ -278,7 +279,7 @@ export function BusinessLoginPage(props: {
       return;
     }
 
-    if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false') {
+    if (isClientDevSandboxHeaderEnabled()) {
       await resolveServerVerifiedMembership(normalizedEmail);
     }
   };
@@ -755,7 +756,7 @@ export function BusinessLoginPage(props: {
                   ورود با حساب سازمانی Google Workspace
                 </button>
 
-                {import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' ? (
+                {isClientDevSandboxHeaderEnabled() ? (
                   <button
                     type="button"
                     data-testid="admin-dev-sandbox-btn"

@@ -16,6 +16,7 @@ import {
   associateV1CustomerPortalAccount,
   fetchPublicTenantBranding,
   fetchV1CustomerPortalOverview,
+  isClientDevSandboxHeaderEnabled,
   updateV1CustomerPortalProfile,
   type V1PublicTenantBrandingDto,
 } from '../../lib/api/v1-client.ts';
@@ -305,8 +306,7 @@ export function CustomerLoginPage(props: {
       }
 
       if (
-        import.meta.env.DEV &&
-        import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' &&
+        isClientDevSandboxHeaderEnabled() &&
         (firebaseAttempt.code === 'PASSWORD_LOGIN_DISABLED' ||
           firebaseAttempt.code === 'auth/unauthorized-domain' ||
           firebaseAttempt.code === 'auth/network-request-failed')
@@ -725,7 +725,7 @@ export function CustomerLoginPage(props: {
               </span>
             </button>
 
-            {import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' ? (
+            {isClientDevSandboxHeaderEnabled() ? (
               <button
                 type="button"
                 data-testid="customer-dev-sandbox-btn"

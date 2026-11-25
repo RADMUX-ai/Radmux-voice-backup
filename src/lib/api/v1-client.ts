@@ -570,16 +570,23 @@ export function getActiveV1TenantContext(): {
   return activeV1TenantContext;
 }
 
+export function isClientDevSandboxHeaderEnabled(
+  envOverride?: Readonly<{ DEV?: boolean; VITE_ENABLE_SANDBOX_HEADER?: string }>,
+): boolean {
+  const metaEnv =
+    envOverride ??
+    ((import.meta as unknown as { env?: { DEV?: boolean; VITE_ENABLE_SANDBOX_HEADER?: string } })
+      .env ?? {});
+  return Boolean(metaEnv.DEV && metaEnv.VITE_ENABLE_SANDBOX_HEADER === 'true');
+}
+
 function buildWorkspaceHeaders(idToken?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
   if (idToken && idToken.trim()) {
     headers.Authorization = `Bearer ${idToken.trim()}`;
-  } else if (
-    import.meta.env.DEV &&
-    import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false'
-  ) {
+  } else if (isClientDevSandboxHeaderEnabled()) {
     headers['x-radmux-dev-sandbox'] = 'true';
   }
   if (activeV1TenantContext.tenantId) {
@@ -599,11 +606,7 @@ function buildCustomerPortalHeaders(
   };
   if (options?.idToken && options.idToken.trim()) {
     headers.Authorization = `Bearer ${options.idToken.trim()}`;
-  } else if (
-    import.meta.env.DEV &&
-    import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false' &&
-    options?.portalUid
-  ) {
+  } else if (isClientDevSandboxHeaderEnabled() && options?.portalUid) {
     headers['x-radmux-dev-sandbox'] = 'true';
     headers['x-radmux-portal-uid'] = encodeURIComponent(options.portalUid);
     if (options.email) headers['x-radmux-portal-email'] = encodeURIComponent(options.email);
@@ -638,6 +641,105 @@ export async function fetchV1DashboardMetrics(
   } catch {
     return null;
   }
+}
+
+export interface V1EnvironmentDiagnosticsDto {
+  readonly timestamp: string;
+  readonly nodeEnv: string;
+  readonly runtimeEnvironment: {
+    readonly nodeEnv: string;
+    readonly isProduction: boolean;
+    readonly appUrlConfigured: boolean;
+  };
+  readonly allowDevSandbox: boolean;
+  readonly sandboxEnabled: boolean;
+  readonly sandboxPolicy: 'disabled_fail_closed' | 'explicit_local_opt_in';
+  readonly selectedRepositoryType:
+    | 'SupabaseV1DomainRepository'
+    | 'InMemoryV1DomainRepository'
+    | 'none';
+  readonly dataMode: 'live_supabase' | 'sandbox_memory' | 'unconfigured';
+  readonly apiReachability: {
+    readonly reachable: boolean;
+    readonly endpoint: string;
+  };
+  readonly firebaseAuth: {
+    readonly configured: boolean;
+    readonly jwksProjectIdConfigured: boolean;
+    readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
+    readonly safeErrorCode: string | null;
+    readonly missingVariables: readonly string[];
+    readonly summaryFa: string;
+  };
+  readonly authenticationState: {
+    readonly requestAuthenticated: boolean;
+    readonly status: 'verified_firebase_bearer' | 'unauthenticated' | 'invalid_or_unverified_bearer';
+    readonly safeErrorCode: string | null;
+  };
+  readonly supabaseDatabase: {
+    readonly configured: boolean;
+    readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
+    readonly safeErrorCode: string | null;
+    readonly missingVariables: readonly string[];
+    readonly summaryFa: string;
+  };
+  readonly databaseHealth: {
+    readonly status: 'healthy' | 'unreachable' | 'unconfigured' | 'not_probed';
+    readonly httpStatus: number | null;
+    readonly safeErrorCode: string | null;
+    readonly probedAt: string | null;
+  };
+  readonly geminiAi: {
+    readonly configured: boolean;
+    readonly operationalMode: 'live' | 'sandbox_fallback' | 'unconfigured';
+    readonly safeErrorCode: string | null;
+    readonly missingVariables: readonly string[];
+    readonly textModel: string;
+    readonly liveModel: string | null;
+    readonly embeddingModel: string;
+    readonly summaryFa: string;
+  };
+  readonly geminiLiveTokenProvisioning: {
+    readonly status: 'configured_unverified' | 'invalid_model' | 'unconfigured' | 'sandbox_relay_only';
+    readonly model: string | null;
+    readonly safeErrorCode: string | null;
+    readonly summaryFa: string;
+  };
+  readonly storageAvailability: {
+    readonly status: 'healthy' | 'configured_unverified' | 'unreachable' | 'unconfigured';
+    readonly bucketName: string;
+    readonly httpStatus: number | null;
+    readonly safeErrorCode: string | null;
+  };
+  readonly workerScheduling: {
+    readonly workerSecretConfigured: boolean;
+    readonly cronFallbackConfigured: boolean;
+    readonly webhookEncryptionKeyConfigured: boolean;
+    readonly firstOwnerProvisioningSecretConfigured: boolean;
+    readonly sessionEncryptionKeyConfigured: boolean;
+    readonly schedulerStatus: 'not_verified_external';
+    readonly summaryFa: string;
+  };
+}
+
+export async function fetchV1EnvironmentDiagnostics(
+  idToken?: string | null,
+  options?: { readonly probeLive?: boolean },
+): Promise<V1EnvironmentDiagnosticsDto> {
+  const query = options?.probeLive === false ? '?probe=false' : '';
+  const headers: Record<string, string> = {};
+  if (idToken && idToken.trim()) {
+    headers.Authorization = `Bearer ${idToken.trim()}`;
+  }
+  const res = await fetch(`/api/v1/diagnostics/env${query}`, {
+    method: 'GET',
+    headers,
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok || !data.diagnostics) {
+    throw new Error(data.error?.message || 'خطا در دریافت تشخیص محیط اجرایی سرور');
+  }
+  return data.diagnostics as V1EnvironmentDiagnosticsDto;
 }
 
 export async function fetchV1ProductReadinessMatrix(
@@ -2404,7 +2506,7 @@ export async function acceptV1TeamInvitationApi(input: {
   };
   if (input.idToken && input.idToken.trim()) {
     headers.Authorization = `Bearer ${input.idToken.trim()}`;
-  } else if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_SANDBOX_HEADER !== 'false') {
+  } else if (isClientDevSandboxHeaderEnabled()) {
     headers['x-radmux-dev-sandbox'] = 'true';
     headers['x-radmux-sandbox-uid'] =
       input.sandboxUid?.trim() || `fb-invite-${input.email.trim().toLowerCase()}`;

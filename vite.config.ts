@@ -77,12 +77,10 @@ function radmuxLocalApiHealthPlugin(): Plugin {
     name: 'radmux-local-api-health',
     configureServer(server) {
       ensureLocalFirebaseProjectEnv();
-      if (
-        process.env.NODE_ENV !== 'production' &&
-        process.env.RADMUX_ENABLE_V1_SANDBOX === undefined
-      ) {
-        process.env.RADMUX_ENABLE_V1_SANDBOX = 'true';
-      }
+      // Fail-closed Preview/Dev security contract:
+      // NEVER auto-enable RADMUX_ENABLE_V1_SANDBOX in Google AI Studio Preview or local dev.
+      // Sandbox mode is strictly explicit opt-in (`RADMUX_ENABLE_V1_SANDBOX=true`) for
+      // isolated local automated tests only.
       if (process.env.NODE_ENV !== 'production') {
         const fixturesDir = path.resolve(import.meta.dirname, 'tests', 'fixtures');
         const widgetFixturePath = path.resolve(fixturesDir, 'widget-external-host.html');
