@@ -6,6 +6,7 @@ on:
       - feat/firebase-auth-ui-integration
       - fix/u0-2-schema-security-remediation
       - main
+      - fix/pilot-hardening-live-voice-2026-11-25
   pull_request:
     branches:
       - main

@@ -157,7 +157,9 @@ export function CustomerLiveVoicePage(props: {
   const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
   const muteSinkGainRef = useRef<GainNode | null>(null);
   const liveClientRef = useRef<GeminiLiveBrowserSession | null>(null);
-  const activeVoiceSessionIdRef = useRef<string | null>(activeSession?.id ?? null);
+  const activeVoiceSessionIdRef = useRef<string | null>(
+    activeSession?.status === 'active' ? activeSession.id : null,
+  );
   const lastLiveKnowledgeQueryRef = useRef<string>('');
   const liveTurnQueueRef = useRef<Promise<void>>(Promise.resolve());
   const animFrameRef = useRef<number | null>(null);
@@ -166,8 +168,11 @@ export function CustomerLiveVoicePage(props: {
   const callStartInFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
-    activeVoiceSessionIdRef.current = activeSession?.id ?? null;
-  }, [activeSession?.id]);
+    // Historical/completed sessions must never block a new call.
+    // An active persisted session can be reconnected after a page reload or socket close.
+    activeVoiceSessionIdRef.current =
+      activeSession?.status === 'active' ? activeSession.id : null;
+  }, [activeSession?.id, activeSession?.status]);
 
   const stopActiveAiAudioPlayback = useCallback((markInterrupted = false) => {
     if (markInterrupted) {
@@ -591,7 +596,11 @@ export function CustomerLiveVoicePage(props: {
   );
 
   const handleStartLiveVoiceCall = async () => {
-    if (callStartInFlightRef.current || activeVoiceSessionIdRef.current) return;
+    if (callStartInFlightRef.current || liveClientRef.current?.ready) return;
+    const resumableSessionId =
+      activeSession?.status === 'active'
+        ? activeSession.id
+        : activeVoiceSessionIdRef.current;
     callStartInFlightRef.current = true;
     setIsStartingCall(true);
     activeVoiceSessionIdRef.current = null;
@@ -610,17 +619,24 @@ export function CustomerLiveVoicePage(props: {
         return;
       }
 
-      const startIdempotencyKey = globalThis.crypto.randomUUID();
       setVoiceState('connecting');
-      const created = await startV1CustomerPortalVoiceSession(callerOptions, {
-        conversationId: activeConversationId,
-        connectionMode: 'live_webrtc',
-        idempotencyKey: startIdempotencyKey,
-      });
-      activeVoiceSessionIdRef.current = created.id;
+      let sessionId = resumableSessionId;
+      if (!sessionId) {
+        const startIdempotencyKey = globalThis.crypto.randomUUID();
+        const created = await startV1CustomerPortalVoiceSession(callerOptions, {
+          conversationId: activeConversationId,
+          connectionMode: 'live_webrtc',
+          idempotencyKey: startIdempotencyKey,
+        });
+        sessionId = created.id;
+        onSessionUpdated(created);
+      } else {
+        // Reuse the same active server session; do not create a duplicate conversation after reload.
+        setErrorBanner(null);
+      }
+      activeVoiceSessionIdRef.current = sessionId;
       callStartedAtMsRef.current = Date.now();
-      onSessionUpdated(created);
-      await connectNativeGeminiLive(created.id);
+      await connectNativeGeminiLive(sessionId);
     } catch (error) {
       callStartedAtMsRef.current = null;
       teardownMicrophoneAndAudio();
@@ -688,9 +704,10 @@ export function CustomerLiveVoicePage(props: {
   ).padStart(2, '0')}`;
 
   const isCallActive =
-    (activeSession?.status === 'active' || Boolean(activeVoiceSessionIdRef.current)) &&
+    Boolean(activeVoiceSessionIdRef.current) &&
     voiceState !== 'idle' &&
-    voiceState !== 'ended';
+    voiceState !== 'ended' &&
+    voiceState !== 'disconnected';
 
   return (
     <div
@@ -897,7 +914,13 @@ export function CustomerLiveVoicePage(props: {
               className="px-6 py-3 min-h-[44px] rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-xs transition-colors cursor-pointer flex items-center gap-2 shadow-sm disabled:opacity-55 disabled:cursor-wait"
             >
               <Mic className="w-4 h-4" />
-              <span>{isStartingCall ? 'در حال آماده‌سازی میکروفن و اتصال...' : 'شروع مکالمه صوتی'}</span>
+              <span>
+                {isStartingCall
+                  ? 'در حال آماده‌سازی میکروفن و اتصال...'
+                  : activeSession?.status === 'active'
+                    ? 'اتصال مجدد به تماس صوتی'
+                    : 'شروع مکالمه صوتی'}
+              </span>
             </button>
           </div>
         ) : (

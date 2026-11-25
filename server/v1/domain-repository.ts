@@ -5026,9 +5026,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         matchedCustomer = await this.createCustomer(sysCaller, {
           fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
           companyName: input.companyName?.trim() || '',
-          phone: cleanPhone || '09120000000',
+          phone: cleanPhone || '',
           email: cleanEmail || `${firebaseUid}@portal.radmux.ir`,
-          city: input.city?.trim() || 'تهران',
+          city: input.city?.trim() || '',
           segment: 'owner_operator',
           leadStage: 'new_lead',
           interestedProduct: 'استعلام از درگاه مشتری',
@@ -5794,7 +5794,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         portalAccountId: portalCaller.portalAccountId,
         firebaseUid: portalCaller.firebaseUid,
         customerName: (portalCaller.fullName ?? '').trim() || 'مشتری تماس صوتی',
-        customerPhone: (portalCaller.phone ?? '').trim() || '09120000000',
+        customerPhone: (portalCaller.phone ?? '').trim(),
         direction: 'web_rtc',
         status: 'active',
         modelUsed: 'gemini-3.8-live',
@@ -12597,7 +12597,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       'portal-voice-start',
     );
     const normalizedCustomerName = (portalCaller.fullName ?? '').trim() || 'مشتری تماس صوتی';
-    const normalizedCustomerPhone = (portalCaller.phone ?? '').trim() || '09120000000';
+    const normalizedCustomerPhone = (portalCaller.phone ?? '').trim();
     const isLiveMode = options?.connectionMode !== 'partial_text_relay';
     const normalizedConnectionMode: 'live_webrtc' | 'partial_text_relay' = isLiveMode
       ? 'live_webrtc'
