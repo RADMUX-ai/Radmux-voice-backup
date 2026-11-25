@@ -844,12 +844,6 @@ export async function evaluateV1ApiRequest(
         );
       }
 
-      const clientIp = extractClientIp(req);
-      assertBusinessRegistrationRateLimit(`uid:${verified.sub}`);
-      if (clientIp) {
-        assertBusinessRegistrationRateLimit(`ip:${clientIp}`);
-      }
-
       const body = parseJsonBody(req.body);
       const ownerFullName =
         typeof body.ownerFullName === 'string' && body.ownerFullName.trim()
@@ -857,6 +851,22 @@ export async function evaluateV1ApiRequest(
           : (verified.name ?? '').trim();
 
       const repo = deps.repo ?? getDefaultV1DomainRepository(env);
+      const clientIp = extractClientIp(req);
+      const rateLimitKeys = [`uid:${verified.sub}`, ...(clientIp ? [`ip:${clientIp}`] : [])];
+      for (const key of rateLimitKeys) {
+        const allowed =
+          repo instanceof SupabaseV1DomainRepository
+            ? await repo.consumeBusinessRegistrationRateLimit(key)
+            : (assertBusinessRegistrationRateLimit(key), true);
+        if (!allowed) {
+          throw new V1AuthError(
+            429,
+            'BUSINESS_REGISTRATION_RATE_LIMITED',
+            'تعداد درخواست‌های ثبت کسب‌وکار بیش از حد مجاز است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.',
+          );
+        }
+      }
+
       let appUserId = `app-user-${verified.sub}`;
       if (deps.foundationRepo || repo instanceof SupabaseV1DomainRepository) {
         let foundationRepo: FoundationRepositoryPort;

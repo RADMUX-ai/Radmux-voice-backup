@@ -278,7 +278,7 @@ test('POST /api/v1/onboarding/register-business enforces rate limiting per UID',
   resetBusinessRegistrationRateLimitsForTest();
 });
 
-test('SupabaseV1DomainRepository.registerBusinessTenant invokes atomic Service Role RPC radmux_create_tenant_with_owner', async () => {
+test('SupabaseV1DomainRepository.registerBusinessTenant invokes atomic idempotent Service Role RPC and distributed rate limiter', async () => {
   const rpcCalls: Array<{ url: string; method: string; body: any }> = [];
   const fakeFetch: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -289,7 +289,13 @@ test('SupabaseV1DomainRepository.registerBusinessTenant invokes atomic Service R
     if (url.includes('/rest/v1/tenants?select=') && url.includes('slug=eq.')) {
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    if (url.includes('/rest/v1/rpc/radmux_create_tenant_with_owner')) {
+    if (url.includes('/rest/v1/rpc/radmux_consume_business_registration_rate_limit')) {
+      return new Response(JSON.stringify([{ allowed: true }]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('/rest/v1/rpc/radmux_create_tenant_with_owner_idempotent')) {
       return new Response(
         JSON.stringify([
           {
@@ -302,6 +308,8 @@ test('SupabaseV1DomainRepository.registerBusinessTenant invokes atomic Service R
               created_at: '2026-11-25T00:00:00.000Z',
               updated_at: '2026-11-25T00:00:00.000Z',
             },
+            owner_membership_json: { roleSlug: 'tenant_owner' },
+            idempotent_replay: false,
           },
         ]),
         { status: 200, headers: { 'content-type': 'application/json' } },
@@ -330,14 +338,22 @@ test('SupabaseV1DomainRepository.registerBusinessTenant invokes atomic Service R
     tenantSlug: 'supabase-pilot-co',
     termsAccepted: true,
     customerPortalRegistrationEnabled: false,
+    idempotencyKey: 'supabase-test-key-0001',
   });
 
   assert.equal(result.tenant.id, '11111111-1111-4111-8111-111111111111');
   assert.equal(result.tenant.slug, 'supabase-pilot-co');
   assert.equal(result.ownerMembership.roleSlug, 'tenant_owner');
   assert.equal(result.customerPortalRegistrationEnabled, false);
-  const rpcCall = rpcCalls.find((c) => c.url.includes('/rest/v1/rpc/radmux_create_tenant_with_owner'));
-  assert.ok(rpcCall, 'Expected atomic radmux_create_tenant_with_owner RPC call');
+  const rpcCall = rpcCalls.find((c) => c.url.includes('/rest/v1/rpc/radmux_create_tenant_with_owner_idempotent'));
+  assert.ok(rpcCall, 'Expected atomic radmux_create_tenant_with_owner_idempotent RPC call');
   assert.equal(rpcCall.body.p_slug, 'supabase-pilot-co');
   assert.equal(rpcCall.body.p_app_user_id, '33333333-3333-4333-8333-333333333333');
+  assert.match(rpcCall.body.p_idempotency_key_hash, /^[a-f0-9]{64}$/);
+  assert.match(rpcCall.body.p_request_hash, /^[a-f0-9]{64}$/);
+  assert.equal(rpcCall.body.p_settings_json.registrationTerms.accepted, true);
+
+  const limiterResult = await repo.consumeBusinessRegistrationRateLimit('uid:verified-owner');
+  assert.equal(limiterResult, true);
+  assert.ok(rpcCalls.some((c) => c.url.includes('/rest/v1/rpc/radmux_consume_business_registration_rate_limit')));
 });

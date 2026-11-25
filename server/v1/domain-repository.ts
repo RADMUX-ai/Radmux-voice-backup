@@ -154,7 +154,7 @@ export function computeVoiceSessionStartRequestHash(input: {
     conversationId: input.conversationId?.trim() || null,
     customerId: input.customerId?.trim() || null,
     customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
-    customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
+    customerPhone: (input.customerPhone ?? '').trim(),
     direction:
       input.direction === 'inbound' || input.direction === 'outbound' || input.direction === 'web_rtc'
         ? input.direction
@@ -188,7 +188,7 @@ export function computePortalVoiceSessionStartRequestHash(input: {
     conversationId: input.conversationId?.trim() || null,
     customerId: input.customerId.trim(),
     customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
-    customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
+    customerPhone: (input.customerPhone ?? '').trim(),
     firebaseUid: input.firebaseUid?.trim() || null,
     op: 'startCustomerPortalVoiceSession',
     portalAccountId: input.portalAccountId.trim(),
@@ -2511,11 +2511,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const fullName = (input.fullName ?? '').trim();
     const phone = (input.phone ?? '').trim();
-    if (!fullName || !phone) {
+    if (!fullName) {
       throw new V1AuthError(
         400,
         'INVALID_CUSTOMER_INPUT',
-        'نام کامل و شماره تماس مشتری الزامی است.',
+        'نام کامل مشتری الزامی است؛ شماره تماس اختیاری است.',
       );
     }
 
@@ -2526,10 +2526,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: caller.tenantId,
       externalRef: `CRM-${id.slice(-5).toUpperCase()}`,
       fullName,
-      companyName: (input.companyName ?? '').trim() || 'مشتری حقیقی / مستقل',
+      companyName: (input.companyName ?? '').trim(),
       phone,
       email: (input.email ?? '').trim(),
-      city: (input.city ?? '').trim() || 'تهران',
+      city: (input.city ?? '').trim(),
       segment: input.segment ?? 'general',
       leadStage: input.leadStage ?? 'new_lead',
       interestedProduct: (input.interestedProduct ?? '').trim() || 'استعلام عمومی محصولات',
@@ -3981,9 +3981,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       const welcomeText = isLiveModeRequested
         ? 'سلام، به بخش مکالمه زنده صوتی خوش آمدید. در خدمت شما هستم؛ بفرمایید.'
         : 'نشست ثبت نوبت صوتی (حالت PARTIAL Text-Relay) آماده است. اتصال جریان صوتی دوطرفه میکروفون هنوز فعال نشده است.';
-      const welcomeSpeech = isLiveModeRequested
-        ? await synthesizePersianSpeechWavBase64(welcomeText)
-        : null;
+      // Sandbox voice sessions are explicitly PARTIAL and never synthesize a fake welcome audio clip.
+      const welcomeSpeech = null;
 
       const record: V1VoiceSessionRecord = {
         id,
@@ -3993,7 +3992,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         portalAccountId: input.portalAccountId ?? null,
         firebaseUid: input.firebaseUid ?? null,
         customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
-        customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
+        customerPhone: (input.customerPhone ?? '').trim(),
         direction: input.direction ?? 'web_rtc',
         status: 'active',
         modelUsed: 'gemini-3.8-live',
@@ -4018,13 +4017,13 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
               minute: '2-digit',
               second: '2-digit',
             }),
-            audioBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
+            audioBase64Wav: null,
           },
         ],
         detectedEntities: [],
         groundedCitations: [],
-        audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
-        audioMimeType: welcomeSpeech?.audioMimeType ?? null,
+        audioOutputBase64Wav: null,
+        audioMimeType: null,
         startedAt: nowIso,
         endedAt: null,
       };
@@ -5026,10 +5025,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         );
         matchedCustomer = await this.createCustomer(sysCaller, {
           fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
-          companyName: input.companyName?.trim() || 'مشتری حقیقی / مستقل',
-          phone: cleanPhone || '09120000000',
+          companyName: input.companyName?.trim() || '',
+          phone: cleanPhone || '',
           email: cleanEmail || `${firebaseUid}@portal.radmux.ir`,
-          city: input.city?.trim() || 'تهران',
+          city: input.city?.trim() || '',
           segment: 'owner_operator',
           leadStage: 'new_lead',
           interestedProduct: 'استعلام از درگاه مشتری',
@@ -5795,7 +5794,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         portalAccountId: portalCaller.portalAccountId,
         firebaseUid: portalCaller.firebaseUid,
         customerName: (portalCaller.fullName ?? '').trim() || 'مشتری تماس صوتی',
-        customerPhone: (portalCaller.phone ?? '').trim() || '09120000000',
+        customerPhone: (portalCaller.phone ?? '').trim(),
         direction: 'web_rtc',
         status: 'active',
         modelUsed: 'gemini-3.8-live',
@@ -7242,6 +7241,24 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     this.voiceTurnInProgressPollDelayMs = options.voiceTurnInProgressPollDelayMs ?? 60;
   }
 
+  public async consumeBusinessRegistrationRateLimit(key: string): Promise<boolean> {
+    const rateKey = key.trim();
+    if (!rateKey) throw new V1AuthError(400, 'INVALID_RATE_LIMIT_KEY', 'کلید محدودیت درخواست معتبر نیست.');
+    const rows = await this.restRequest<Array<{ allowed: boolean }>>(
+      'rpc/radmux_consume_business_registration_rate_limit',
+      {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_rate_limit_key_hash: computeSha256Hex(rateKey),
+          p_window_seconds: 600,
+          p_max_attempts: 8,
+        }),
+      },
+    );
+    return rows[0]?.allowed === true;
+  }
+
   /**
    * Uses caller's Firebase ID Token + Supabase Publishable Key (RLS-enforced) whenever available;
    * NEVER silently falls back to service-role when a user-scoped caller token is provided.
@@ -7370,6 +7387,21 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             }
             if (parsed.message.includes('IDEMPOTENCY_CONFLICT')) {
               throw new V1AuthError(409, 'IDEMPOTENCY_CONFLICT', 'کلید یکتایی (Idempotency-Key) قبلاً با مقدار یا محتوای متفاوتی ثبت شده است.');
+            }
+            if (parsed.message.includes('TENANT_SLUG_CONFLICT')) {
+              throw new V1AuthError(409, 'TENANT_SLUG_CONFLICT', 'این شناسه یکتای شرکت قبلاً ثبت شده است. لطفاً شناسه دیگری انتخاب کنید.');
+            }
+            if (parsed.message.includes('INVALID_CUSTOMER_CLAIM_TOKEN')) {
+              throw new V1AuthError(403, 'INVALID_CUSTOMER_CLAIM_TOKEN', 'کد دعوت پرونده مشتری نامعتبر، منقضی یا قبلاً مصرف شده است.');
+            }
+            if (parsed.message.includes('CLAIM_TOKEN_EMAIL_MISMATCH')) {
+              throw new V1AuthError(403, 'CLAIM_TOKEN_EMAIL_MISMATCH', 'ایمیل حساب شما با ایمیل ثبت‌شده در دعوت‌نامه پرونده مطابقت ندارد.');
+            }
+            if (parsed.message.includes('CUSTOMER_CLAIM_ALREADY_USED') || parsed.message.includes('CUSTOMER_OWNERSHIP_VIOLATION')) {
+              throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'این پرونده مشتری قبلاً به حساب دیگری متصل شده است.');
+            }
+            if (parsed.message.includes('CUSTOMER_NOT_FOUND')) {
+              throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری دعوت‌شده دیگر در دسترس نیست.');
             }
             if (parsed.message.includes('RESERVATION_EXPIRED')) {
               throw new V1AuthError(409, 'RESERVATION_EXPIRED', 'رزرو سهمیه مرتبط با این کلید یکتایی منقضی شده است و قابل استفاده مجدد نیست.');
@@ -8296,11 +8328,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
     const fullName = (input.fullName ?? '').trim();
     const phone = (input.phone ?? '').trim();
-    if (!fullName || !phone) {
+    if (!fullName) {
       throw new V1AuthError(
         400,
         'INVALID_CUSTOMER_INPUT',
-        'نام کامل و شماره تماس مشتری الزامی است.',
+        'نام کامل مشتری الزامی است؛ شماره تماس اختیاری است.',
       );
     }
 
@@ -8315,10 +8347,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         tenant_id: caller.tenantId,
         external_ref: `CRM-${id.slice(0, 6).toUpperCase()}`,
         full_name: fullName,
-        company_name: (input.companyName ?? '').trim() || 'مشتری حقیقی / مستقل',
-        phone,
+        company_name: (input.companyName ?? '').trim() || null,
+        phone: phone || null,
         email: (input.email ?? '').trim() || null,
-        city: (input.city ?? '').trim() || 'تهران',
+        city: (input.city ?? '').trim(),
         segment: input.segment ?? 'general',
         lead_stage: input.leadStage ?? 'new_lead',
         interested_product: (input.interestedProduct ?? '').trim() || 'استعلام عمومی محصولات',
@@ -10307,7 +10339,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
     const validatedKey = this.normalizeQuotaIdempotencyKey(input.idempotencyKey, 'voice-start');
     const normalizedCustomerName = (input.customerName ?? '').trim() || 'مشتری تماس صوتی';
-    const normalizedCustomerPhone = (input.customerPhone ?? '').trim() || '09120000000';
+    const normalizedCustomerPhone = (input.customerPhone ?? '').trim();
     const normalizedDirection: 'inbound' | 'outbound' | 'web_rtc' =
       input.direction === 'inbound' || input.direction === 'outbound' || input.direction === 'web_rtc'
         ? input.direction
@@ -10394,15 +10426,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       return mapped;
     }
 
-    const welcomeSpeech = await synthesizePersianSpeechWavBase64(
-      welcomeText,
-      this.env as Record<string, string | undefined>,
-    );
-    return {
-      ...mapped,
-      audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
-      audioMimeType: welcomeSpeech?.audioMimeType ?? null,
-    };
+    // Native Gemini Live owns the greeting audio after the browser WebSocket is ready.
+    // Do not block microphone call setup on an unrelated server-side TTS request.
+    return mapped;
   }
 
   private hydrateVoiceTurnResponse(raw: any): {
@@ -11973,7 +11999,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             updated_at: seenIso,
           }),
         },
-      ).catch(() => []);
+      );
       accountRow = {
         ...accountRow,
         last_login_at: seenIso,
@@ -11989,62 +12015,34 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       const trustedTestCustId = (input.trustedTestCustomerId ?? '').trim();
 
       if (rawClaimToken) {
-        const tokenHash = computeSha256Hex(rawClaimToken);
-        const invRows = await this.restRequest<any[]>(
-          `customer_claim_invitations?tenant_id=eq.${tenantId}&claim_token_hash=eq.${encodeURIComponent(tokenHash)}&status=eq.pending&select=*&limit=1`,
-          { preferServiceRole: true },
-        );
-        const inv = invRows[0];
-        if (!inv || new Date(inv.expires_at).getTime() <= Date.now()) {
+        const claimRows = await this.restRequest<Array<{
+          portal_account_json: Record<string, any>;
+          customer_json: Record<string, any>;
+        }>>('rpc/radmux_claim_customer_portal_account', {
+          method: 'POST',
+          preferServiceRole: true,
+          body: JSON.stringify({
+            p_tenant_id: tenantId,
+            p_claim_token_hash: computeSha256Hex(rawClaimToken),
+            p_firebase_uid: firebaseUid,
+            p_email: cleanEmail,
+            p_email_verified: Boolean(input.emailVerified),
+            p_full_name: input.fullName?.trim() || '',
+            p_company_name: input.companyName?.trim() || '',
+            p_phone: input.phone?.trim() || '',
+          }),
+        });
+        const claim = claimRows[0];
+        if (!claim?.portal_account_json?.id || !claim?.customer_json?.id) {
           throw new V1AuthError(
-            403,
-            'INVALID_CUSTOMER_CLAIM_TOKEN',
-            'کد دعوت اختصاصی پرونده مشتری نامعتبر یا منقضی شده است.',
+            502,
+            'CUSTOMER_CLAIM_PROVISIONING_FAILED',
+            'اتصال یک‌باره پرونده مشتری به حساب پرتال به‌صورت اتمیک کامل نشد.',
           );
         }
-        if (
-          inv.invited_email &&
-          cleanEmail &&
-          String(inv.invited_email).trim().toLowerCase() !== cleanEmail
-        ) {
-          throw new V1AuthError(
-            403,
-            'CLAIM_TOKEN_EMAIL_MISMATCH',
-            'ایمیل حساب شما با ایمیل ثبت‌شده در دعوت‌نامه پرونده مطابقت ندارد.',
-          );
-        }
-        const existingClaims = await this.restRequest<any[]>(
-          `customer_portal_accounts?tenant_id=eq.${tenantId}&customer_id=eq.${encodeURIComponent(inv.customer_id)}&select=id,firebase_uid&limit=1`,
-          { preferServiceRole: true },
-        );
-        if (existingClaims[0] && existingClaims[0].firebase_uid !== firebaseUid) {
-          throw new V1AuthError(
-            403,
-            'CUSTOMER_OWNERSHIP_VIOLATION',
-            'این پرونده مشتری قبلاً به حساب کاربری دیگری متصل شده است.',
-          );
-        }
-        const custRows = await this.restRequest<any[]>(
-          `customers?id=eq.${encodeURIComponent(inv.customer_id)}&tenant_id=eq.${tenantId}&deleted_at=is.null&select=*&limit=1`,
-          { preferServiceRole: true },
-        );
-        customerRow = custRows[0];
-        if (!customerRow) {
-          throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری هدف یافت نشد.');
-        }
-        customerId = customerRow.id;
-        await this.restRequest<any[]>(
-          `customer_claim_invitations?id=eq.${encodeURIComponent(inv.id)}`,
-          {
-            method: 'PATCH',
-            preferServiceRole: true,
-            body: JSON.stringify({
-              status: 'redeemed',
-              redeemed_by_firebase_uid: firebaseUid,
-              redeemed_at: new Date().toISOString(),
-            }),
-          },
-        );
+        accountRow = claim.portal_account_json;
+        customerRow = claim.customer_json;
+        customerId = String(customerRow.id);
       } else if (trustedTestCustId) {
         const custRows = await this.restRequest<any[]>(
           `customers?id=eq.${encodeURIComponent(trustedTestCustId)}&tenant_id=eq.${tenantId}&deleted_at=is.null&select=*&limit=1`,
@@ -12078,9 +12076,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         const createdCustomer = await this.createCustomer(gatewayCaller, {
           fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
           companyName: input.companyName?.trim() || 'مشتری حقیقی / مستقل',
-          phone: input.phone?.trim() || '09120000000',
+          phone: input.phone?.trim() || '',
           email: cleanEmail || `${firebaseUid}@portal.radmux.ir`,
-          city: input.city?.trim() || 'تهران',
+          city: input.city?.trim() || '',
           segment: 'owner_operator',
           leadStage: 'new_lead',
           interestedProduct: 'استعلام از درگاه مشتری',
@@ -12095,12 +12093,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         customerRow = reloaded[0];
       }
 
-      const createdAccRows = await this.restRequest<any[]>('customer_portal_accounts', {
-        method: 'POST',
-        preferServiceRole: true,
-        extraHeaders: { Prefer: 'return=representation' },
-        body: JSON.stringify({
-          id: randomUUID(),
+      if (!accountRow) {
+        const createdAccRows = await this.restRequest<any[]>('customer_portal_accounts', {
+          method: 'POST',
+          preferServiceRole: true,
+          extraHeaders: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            id: randomUUID(),
           tenant_id: tenantId,
           customer_id: customerId,
           firebase_uid: firebaseUid,
@@ -12118,10 +12117,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           },
           consent_version: 'v1.0',
           consent_source: 'portal_registration',
-          status: 'active',
-        }),
-      });
-      accountRow = createdAccRows[0];
+            status: 'active',
+          }),
+        });
+        accountRow = createdAccRows[0];
+      }
     }
 
     const account = this.mapPortalAccountRow({
@@ -12597,7 +12597,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       'portal-voice-start',
     );
     const normalizedCustomerName = (portalCaller.fullName ?? '').trim() || 'مشتری تماس صوتی';
-    const normalizedCustomerPhone = (portalCaller.phone ?? '').trim() || '09120000000';
+    const normalizedCustomerPhone = (portalCaller.phone ?? '').trim();
     const isLiveMode = options?.connectionMode !== 'partial_text_relay';
     const normalizedConnectionMode: 'live_webrtc' | 'partial_text_relay' = isLiveMode
       ? 'live_webrtc'
@@ -13040,62 +13040,37 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!validated.ok) {
       throw new V1AuthError(400, validated.error.code, validated.error.message);
     }
-    const clean = validated.value;
 
-    // Check existing tenant by slug for safe idempotent replay vs conflict
-    const existingRows = await this.restRequest<any[]>(
-      `tenants?slug=eq.${encodeURIComponent(clean.tenantSlug)}&select=id,name,slug,status,plan_id,primary_domain,domain_verified_at,created_at,updated_at&limit=1`,
-      { preferServiceRole: true },
-    );
-    const existingTenant = existingRows[0];
-    if (existingTenant) {
-      const memRows = await this.restRequest<any[]>(
-        `memberships?tenant_id=eq.${encodeURIComponent(existingTenant.id)}&app_user_id=eq.${encodeURIComponent(input.appUserId)}&status=eq.active&select=id,role_id,roles(slug)&limit=1`,
-        { preferServiceRole: true },
-      ).catch(() => []);
-      const existingRoleSlug = memRows[0]?.roles?.slug ?? null;
-      if (input.idempotencyKey && existingRoleSlug === 'tenant_owner') {
-        const settingsRows = await this.restRequest<any[]>(
-          `tenant_settings?tenant_id=eq.${encodeURIComponent(existingTenant.id)}&select=settings_json&limit=1`,
-          { preferServiceRole: true },
-        ).catch(() => []);
-        const s = settingsRows[0]?.settings_json ?? {};
-        return {
-          tenant: {
-            id: existingTenant.id,
-            name: existingTenant.name,
-            slug: existingTenant.slug,
-            status: existingTenant.status,
-            planId: existingTenant.plan_id ?? clean.planCode,
-            primaryDomain: existingTenant.primary_domain ?? clean.primaryDomain,
-            domainVerifiedAt: existingTenant.domain_verified_at ?? null,
-            displayNameFa: s.displayNameFa ?? existingTenant.name,
-            supportPhone: s.supportPhone ?? clean.supportPhone,
-            supportEmail: s.supportEmail ?? clean.supportEmail,
-            workingHoursFa: s.workingHoursFa ?? clean.workingHoursFa,
-            createdAt: existingTenant.created_at,
-            updatedAt: existingTenant.updated_at,
-          },
-          ownerMembership: {
-            appUserId: input.appUserId,
-            email: input.verifiedEmail.trim().toLowerCase(),
-            displayName: clean.ownerDisplayName,
-            roleSlug: 'tenant_owner',
-            status: 'active',
-          },
-          customerPortalRegistrationEnabled: Boolean(s.customerPortalRegistrationEnabled),
-          idempotentReplay: true,
-        };
-      }
+    const clean = validated.value;
+    const rawIdempotencyKey = (input.idempotencyKey ?? '').trim();
+    if (rawIdempotencyKey.length < 8 || rawIdempotencyKey.length > 200) {
       throw new V1AuthError(
-        409,
-        'TENANT_SLUG_CONFLICT',
-        'این شناسه یکتای شرکت قبلاً ثبت شده است. لطفاً شناسه دیگری انتخاب کنید.',
+        400,
+        'IDEMPOTENCY_KEY_REQUIRED',
+        'برای ثبت مطمئن شرکت، کلید یکتای درخواست معتبر الزامی است. صفحه را تازه‌سازی و دوباره تلاش کنید.',
       );
     }
 
-    const newTenantId = randomUUID();
+    const requestHash = computeSha256Hex(JSON.stringify({
+      firebaseUid: input.verifiedFirebaseUid,
+      verifiedEmail: input.verifiedEmail.trim().toLowerCase(),
+      appUserId: input.appUserId,
+      ownerFullName: clean.ownerDisplayName,
+      companyName: clean.companyName,
+      tenantSlug: clean.tenantSlug,
+      primaryDomain: clean.primaryDomain,
+      supportPhone: clean.supportPhone,
+      supportEmail: clean.supportEmail,
+      workingHoursFa: clean.workingHoursFa,
+      planCode: clean.planCode,
+      termsAccepted: true,
+      customerPortalRegistrationEnabled: clean.customerPortalRegistrationEnabled,
+    }));
+    const idempotencyKeyHash = computeSha256Hex(
+      `${input.verifiedFirebaseUid}:${rawIdempotencyKey}`,
+    );
     const plan = PLAN_CATALOG[clean.planCode] ?? PLAN_CATALOG.growth;
+    const acceptedAt = new Date().toISOString();
     const settingsJson = {
       displayNameFa: clean.companyName,
       legalNameFa: clean.companyName,
@@ -13104,16 +13079,28 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       workingHoursFa: clean.workingHoursFa,
       primaryDomain: clean.primaryDomain,
       customerPortalRegistrationEnabled: clean.customerPortalRegistrationEnabled,
-      registrationIdempotencyKey: input.idempotencyKey?.trim() || null,
+      registrationTerms: {
+        accepted: true,
+        version: '2026-11-25',
+        acceptedAt,
+        acceptedByFirebaseUidHash: computeSha256Hex(input.verifiedFirebaseUid),
+      },
     };
 
-    const rows = await this.restRequest<any[]>(
-      'rpc/radmux_create_tenant_with_owner',
+    const rows = await this.restRequest<Array<{
+      tenant_json: Record<string, any>;
+      owner_membership_json: Record<string, any>;
+      idempotent_replay: boolean;
+    }>>(
+      'rpc/radmux_create_tenant_with_owner_idempotent',
       {
         method: 'POST',
         preferServiceRole: true,
         body: JSON.stringify({
-          p_tenant_id: newTenantId,
+          p_firebase_uid: input.verifiedFirebaseUid,
+          p_idempotency_key_hash: idempotencyKeyHash,
+          p_request_hash: requestHash,
+          p_tenant_id: randomUUID(),
           p_name: clean.companyName,
           p_slug: clean.tenantSlug,
           p_primary_domain: clean.primaryDomain,
@@ -13124,32 +13111,37 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           p_knowledge_docs_limit: plan.knowledgeDocsQuota,
           p_seats_limit: plan.seatsQuota,
           p_settings_json: settingsJson,
+          p_verified_email: input.verifiedEmail.trim().toLowerCase(),
+          p_owner_full_name: clean.ownerDisplayName,
         }),
       },
     );
-    const tenant = rows[0]?.tenant_json;
+
+    const row = rows[0];
+    const tenant = row?.tenant_json;
     if (!tenant?.id) {
       throw new V1AuthError(
         502,
         'TENANT_PROVISIONING_FAILED',
-        'عملیات اتمیک ایجاد شرکت و مالک اولیه نتیجه معتبری برنگرداند.',
+        'عملیات اتمیک ایجاد شرکت، مالک و ثبت کلید یکتای درخواست نتیجه معتبری برنگرداند.',
       );
     }
+
     return {
       tenant: {
         id: tenant.id,
         name: tenant.name,
         slug: tenant.slug,
         status: tenant.status,
-        planId: clean.planCode,
+        planId: tenant.plan_id ?? clean.planCode,
         primaryDomain: tenant.primary_domain ?? clean.primaryDomain,
-        domainVerifiedAt: null,
-        displayNameFa: clean.companyName,
-        supportPhone: clean.supportPhone,
-        supportEmail: clean.supportEmail,
-        workingHoursFa: clean.workingHoursFa,
-        createdAt: tenant.created_at ?? new Date().toISOString(),
-        updatedAt: tenant.updated_at ?? new Date().toISOString(),
+        domainVerifiedAt: tenant.domain_verified_at ?? null,
+        displayNameFa: tenant.display_name_fa ?? clean.companyName,
+        supportPhone: tenant.support_phone ?? clean.supportPhone,
+        supportEmail: tenant.support_email ?? clean.supportEmail,
+        workingHoursFa: tenant.working_hours_fa ?? clean.workingHoursFa,
+        createdAt: tenant.created_at ?? acceptedAt,
+        updatedAt: tenant.updated_at ?? acceptedAt,
       },
       ownerMembership: {
         appUserId: input.appUserId,
@@ -13159,7 +13151,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         status: 'active',
       },
       customerPortalRegistrationEnabled: clean.customerPortalRegistrationEnabled,
-      idempotentReplay: false,
+      idempotentReplay: row.idempotent_replay === true,
     };
   }
 

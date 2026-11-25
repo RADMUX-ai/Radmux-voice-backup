@@ -69,6 +69,14 @@ class RadmuxOperatorPcmCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('radmux-operator-pcm-capture', RadmuxOperatorPcmCaptureProcessor);
 `;
 
+async function ensureOperatorAudioContextRunning(
+  context: AudioContext,
+  failureMessage: string,
+): Promise<void> {
+  if (context.state === 'suspended') await context.resume();
+  if (context.state !== 'running') throw new Error(failureMessage);
+}
+
 function downsampleOperatorPcmTo16kHz(samples: Float32Array, sourceRate: number): Float32Array {
   if (!Number.isFinite(sourceRate) || sourceRate <= 0 || sourceRate === 16000) {
     return new Float32Array(samples);
@@ -217,29 +225,62 @@ export function VoiceWorkspaceSection(props: {
   const startMicrophoneCapture = useCallback(async (): Promise<boolean> => {
     setMicPermission('requesting');
     setFeedback(null);
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+
+    if (typeof window === 'undefined' || !window.isSecureContext) {
       setMicPermission('unsupported');
-      setFeedback({ tone: 'danger', message: 'این مرورگر از getUserMedia پشتیبانی نمی‌کند؛ تماس زنده به میکروفون واقعی نیاز دارد.' });
+      setFeedback({
+        tone: 'danger',
+        message: 'برای تماس صوتی واقعی، صفحه باید از طریق HTTPS یا localhost باز شود؛ اتصال ناامن اجازه دسترسی میکروفن نمی‌دهد.',
+      });
       return false;
     }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setMicPermission('unsupported');
+      setFeedback({
+        tone: 'danger',
+        message: 'مرورگر API میکروفن را ارائه نمی‌کند؛ تماس صوتی را در مرورگر اصلی و با HTTPS باز کنید.',
       });
-      mediaStreamRef.current = stream;
+      return false;
+    }
+
+    try {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) throw new Error('AudioContext در این مرورگر پشتیبانی نمی‌شود.');
+
+      // Must happen directly from the user gesture before permission UI/network awaits.
       const context = new AudioCtx();
       audioContextRef.current = context;
-      if (context.state === 'suspended') await context.resume();
+      await ensureOperatorAudioContextRunning(
+        context,
+        'مرورگر اجازه فعال‌سازی AudioContext را نداد؛ یک بار روی صفحه لمس کنید و دوباره تماس را شروع نمایید.',
+      );
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      mediaStreamRef.current = stream;
+      await ensureOperatorAudioContextRunning(
+        context,
+        'AudioContext پس از دریافت مجوز میکروفن فعال نماند؛ تماس صوتی شروع نشد.',
+      );
 
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
       analyser.fftSize = 256;
       source.connect(analyser);
       analyserRef.current = analyser;
+
       const muteSink = context.createGain();
       muteSink.gain.value = 0;
       muteSink.connect(context.destination);
@@ -263,25 +304,35 @@ export function VoiceWorkspaceSection(props: {
           captureReady = true;
         } catch {
           captureReady = false;
+          if (workletBlobUrlRef.current) {
+            URL.revokeObjectURL(workletBlobUrlRef.current);
+            workletBlobUrlRef.current = null;
+          }
         }
       }
+
       if (!captureReady && typeof context.createScriptProcessor === 'function') {
         const processor = context.createScriptProcessor(4096, 1, 1);
-        processor.onaudioprocess = (event) => appendPcmFrame(event.inputBuffer.getChannelData(0), context.sampleRate);
+        processor.onaudioprocess = (event) =>
+          appendPcmFrame(event.inputBuffer.getChannelData(0), context.sampleRate);
         source.connect(processor);
         processor.connect(muteSink);
         processorNodeRef.current = processor;
         setCaptureEngine('scriptprocessor');
         captureReady = true;
       }
-      if (!captureReady) throw new Error('AudioWorklet و ScriptProcessor در این مرورگر در دسترس نیستند.');
+      if (!captureReady) {
+        throw new Error('AudioWorklet و ScriptProcessor هر دو در این مرورگر در دسترس نیستند.');
+      }
 
       const meterData = new Uint8Array(analyser.frequencyBinCount);
       const updateMeter = () => {
         if (!analyserRef.current || !mediaStreamRef.current) return;
         analyser.getByteFrequencyData(meterData);
         let total = 0;
-        for (let index = 0; index < meterData.length; index += 1) total += meterData[index] ?? 0;
+        for (let index = 0; index < meterData.length; index += 1) {
+          total += meterData[index] ?? 0;
+        }
         setAudioLevel(total / Math.max(1, meterData.length) / 255);
         animationFrameRef.current = requestAnimationFrame(updateMeter);
       };
@@ -290,12 +341,24 @@ export function VoiceWorkspaceSection(props: {
       return true;
     } catch (error) {
       stopLiveAudioPipeline(false);
-      setMicPermission('denied');
-      setFeedback({ tone: 'danger', message: error instanceof Error ? error.message : 'اتصال میکروفون ناموفق بود.' });
+      const name = error instanceof DOMException ? error.name : '';
+      setMicPermission(name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'unsupported');
+      setFeedback({
+        tone: 'danger',
+        message:
+          name === 'NotAllowedError' || name === 'SecurityError'
+            ? 'مجوز میکروفن رد شد؛ در تنظیمات سایت Microphone را روی Allow قرار دهید.'
+            : name === 'NotFoundError' || name === 'DevicesNotFoundError'
+              ? 'هیچ میکروفن فعالی روی دستگاه پیدا نشد.'
+              : name === 'NotReadableError' || name === 'TrackStartError'
+                ? 'میکروفن توسط برنامه دیگری در حال استفاده است یا سیستم‌عامل اجازه خواندن آن را نمی‌دهد.'
+                : error instanceof Error
+                  ? error.message
+                  : 'راه‌اندازی میکروفن و موتور صوتی مرورگر ناموفق بود.',
+      });
       return false;
     }
   }, [appendPcmFrame, stopLiveAudioPipeline]);
-
   const persistLiveTurn = useCallback((turn: {
     readonly inputText: string;
     readonly outputText: string;
@@ -335,7 +398,7 @@ export function VoiceWorkspaceSection(props: {
     return queued;
   }, [idToken]);
 
-  const connectLiveSession = useCallback(async (sessionId: string) => {
+  const prepareLiveMicrophone = useCallback(async (): Promise<boolean> => {
     stopLiveAudioPipeline(true);
     isMutedRef.current = false;
     setMicrophoneMuted(false);
@@ -343,10 +406,16 @@ export function VoiceWorkspaceSection(props: {
     setFeedback(null);
     setLiveInputTranscript('');
     setLiveOutputTranscript('');
+    return startMicrophoneCapture();
+  }, [startMicrophoneCapture, stopLiveAudioPipeline]);
+
+  const connectLiveSession = useCallback(async (sessionId: string) => {
+    // The click handler has already activated AudioContext and acquired the microphone.
+    liveClientRef.current?.close();
+    liveClientRef.current = null;
+    setConnectionState('connecting');
+    setFeedback(null);
     liveSessionIdRef.current = sessionId;
-    if (!(await startMicrophoneCapture())) {
-      throw new Error('برای تماس زنده باید دسترسی واقعی میکروفون فعال شود.');
-    }
     const tokenPayload = await requestV1VoiceLiveToken(sessionId, idToken);
     if (
       tokenPayload.mode !== 'gemini_live_ephemeral' ||
@@ -354,11 +423,18 @@ export function VoiceWorkspaceSection(props: {
       !tokenPayload.wsEndpointHint ||
       !/^gemini-[a-z0-9.-]{3,80}$/.test(tokenPayload.model)
     ) {
-      throw new Error('Backend توکن یک‌بارمصرف معتبر Gemini Live صادر نکرد.');
+      throw new Error(
+        tokenPayload.mode === 'server_relay_webrtc'
+          ? 'این محیط در حالت Sandbox/Server Relay اجرا می‌شود و توکن واقعی Gemini Live ندارد. برای تماس زندهٔ دوطرفه، Backend باید با Supabase Staging و GEMINI_API_KEY سروری تنظیم‌شده اجرا شود؛ تماس شبیه‌سازی‌شده جایگزین نمی‌شود.'
+          : 'Backend توکن یک‌بارمصرف معتبر Gemini Live صادر نکرد؛ پیکربندی Gemini Live و گزارش خطای API سرور را بررسی کنید.',
+      );
     }
     const audioContext = audioContextRef.current;
     if (!audioContext) throw new Error('AudioContext برای تماس زنده ساخته نشد.');
-    if (audioContext.state === 'suspended') await audioContext.resume();
+    await ensureOperatorAudioContextRunning(
+      audioContext,
+      'AudioContext در زمان دریافت توکن غیرفعال شده است؛ برای جلوگیری از تماس بی‌صدا، دوباره روی اتصال بزنید.',
+    );
 
     const client = new GeminiLiveBrowserSession({
       token: tokenPayload.ephemeralToken,
@@ -420,14 +496,22 @@ export function VoiceWorkspaceSection(props: {
     liveClientRef.current = client;
     await client.connect();
     setLiveTokenModel(tokenPayload.model);
-  }, [idToken, persistLiveTurn, startMicrophoneCapture, stopLiveAudioPipeline]);
+  }, [idToken, persistLiveTurn]);
 
   const handleConnectSelectedSession = async () => {
     if (!activeSession) {
       setFeedback({ tone: 'warning', message: 'ابتدا یک نشست صوتی ایجاد یا انتخاب کنید.' });
       return;
     }
+    if (activeSession.status !== 'active') {
+      setFeedback({ tone: 'warning', message: 'این نشست پایان یافته است؛ برای تماس جدید یک نشست تازه ایجاد کنید.' });
+      return;
+    }
     try {
+      if (!(await prepareLiveMicrophone())) {
+        setConnectionState('failed');
+        return;
+      }
       await connectLiveSession(activeSession.id);
     } catch (error) {
       stopLiveAudioPipeline(false);
@@ -479,8 +563,14 @@ export function VoiceWorkspaceSection(props: {
   const handleStartNewSession = async () => {
     setBusy(true);
     setFeedback(null);
-    setConnectionState('connecting');
+    let createdSessionId: string | null = null;
     try {
+      // Browser audio activation and permission must precede the server/network round-trip.
+      if (!(await prepareLiveMicrophone())) {
+        setConnectionState('failed');
+        return;
+      }
+
       const created = await startV1VoiceSession(
         {
           customerName: customerNameInput.trim() || 'مشتری تماس صوتی',
@@ -490,18 +580,39 @@ export function VoiceWorkspaceSection(props: {
         },
         idToken,
       );
+      createdSessionId = created.id;
+      liveSessionIdRef.current = created.id;
+      await connectLiveSession(created.id);
       await refreshSessions();
       setSelectedSessionId(created.id);
-      await connectLiveSession(created.id);
       setFeedback({
         tone: 'success',
         message: `تماس زنده برای «${created.customerName}» ایجاد و متصل شد.`,
       });
     } catch (err) {
+      stopLiveAudioPipeline(false);
       setConnectionState('failed');
+      let cleanupError = '';
+      if (createdSessionId) {
+        try {
+          const ended = await sendV1VoiceTurn({
+            sessionId: createdSessionId,
+            spokenText: '',
+            endSession: true,
+            idempotencyKey: globalThis.crypto.randomUUID(),
+          }, idToken);
+          setSessions((current) => [ended.session, ...current.filter((item) => item.id !== ended.session.id)]);
+          liveSessionIdRef.current = null;
+        } catch (endError) {
+          cleanupError =
+            endError instanceof Error
+              ? ` پایان خودکار نشست ناموفق بود: ${endError.message}`
+              : ' پایان خودکار نشست نیز ناموفق بود.';
+        }
+      }
       setFeedback({
         tone: 'danger',
-        message: err instanceof Error ? err.message : 'خطا در ایجاد نشست صوتی',
+        message: `${err instanceof Error ? err.message : 'خطا در ایجاد نشست صوتی'}${cleanupError}`,
       });
     } finally {
       setBusy(false);

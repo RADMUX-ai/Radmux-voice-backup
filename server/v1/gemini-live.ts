@@ -6,7 +6,11 @@
  * the server-owned system instruction.
  */
 
-export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.8-live';
+// 3.8 Live is GA, but its Developer API realtimeInput audio path has had a
+// recent upstream regression report. Use 3.1 Live for realtime microphone
+// streaming by default until the 3.8 realtime-input path is verified stable.
+// Deployments can explicitly opt into 3.8 with GEMINI_LIVE_MODEL.
+export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.1-flash-live-preview';
 
 export const SUPPORTED_GEMINI_LIVE_MODELS = [
   'gemini-3.8-live',

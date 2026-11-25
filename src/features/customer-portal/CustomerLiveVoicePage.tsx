@@ -85,6 +85,15 @@ class RadmuxPcmCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('radmux-pcm-capture', RadmuxPcmCaptureProcessor);
 `;
 
+async function ensureAudioContextRunning(context: AudioContext, failureMessage: string): Promise<void> {
+  if (context.state === 'suspended') {
+    await context.resume();
+  }
+  if (context.state !== 'running') {
+    throw new Error(failureMessage);
+  }
+}
+
 function downsampleSamplesTo16kHz(samples: Float32Array, sourceRate: number): Float32Array {
   if (!Number.isFinite(sourceRate) || sourceRate <= 0 || sourceRate === 16000) {
     return new Float32Array(samples);
@@ -133,6 +142,7 @@ export function CustomerLiveVoicePage(props: {
   } = props;
 
   const [consentSaving, setConsentSaving] = useState<boolean>(false);
+  const [isStartingCall, setIsStartingCall] = useState<boolean>(false);
   const [voiceState, setVoiceState] = useState<LiveVoiceConnectionState>(() =>
     activeSession && activeSession.status === 'active' ? 'disconnected' : 'idle',
   );
@@ -156,16 +166,22 @@ export function CustomerLiveVoicePage(props: {
   const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
   const muteSinkGainRef = useRef<GainNode | null>(null);
   const liveClientRef = useRef<GeminiLiveBrowserSession | null>(null);
-  const activeVoiceSessionIdRef = useRef<string | null>(activeSession?.id ?? null);
+  const activeVoiceSessionIdRef = useRef<string | null>(
+    activeSession?.status === 'active' ? activeSession.id : null,
+  );
   const lastLiveKnowledgeQueryRef = useRef<string>('');
   const liveTurnQueueRef = useRef<Promise<void>>(Promise.resolve());
   const animFrameRef = useRef<number | null>(null);
   const isMutedRef = useRef<boolean>(false);
   const callStartedAtMsRef = useRef<number | null>(null);
+  const callStartInFlightRef = useRef<boolean>(false);
 
   useEffect(() => {
-    activeVoiceSessionIdRef.current = activeSession?.id ?? null;
-  }, [activeSession?.id]);
+    // Historical/completed sessions must never block a new call.
+    // An active persisted session can be reconnected after a page reload or socket close.
+    activeVoiceSessionIdRef.current =
+      activeSession?.status === 'active' ? activeSession.id : null;
+  }, [activeSession?.id, activeSession?.status]);
 
   const stopActiveAiAudioPlayback = useCallback((markInterrupted = false) => {
     if (markInterrupted) {
@@ -268,6 +284,14 @@ export function CustomerLiveVoicePage(props: {
     setVoiceState('requesting_mic');
     setErrorBanner(null);
 
+    if (typeof window === 'undefined' || !window.isSecureContext) {
+      setMicPermission('denied');
+      setErrorBanner(
+        'برای تماس صوتی واقعی، صفحه باید در HTTPS باز شده باشد (یا روی localhost اجرا شود). اتصال ناامن اجازه دسترسی میکروفن نمی‌دهد.',
+      );
+      return false;
+    }
+
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -275,115 +299,147 @@ export function CustomerLiveVoicePage(props: {
     ) {
       setMicPermission('denied');
       setErrorBanner(
-        'مرورگر فعلی از دسترسی مستقیم به میکروفن (AudioWorklet / getUserMedia) پشتیبانی نمی‌کند. می‌توانید جملات خود را در کادر صوتی زیر وارد کنید.',
+        'مرورگر به API میکروفن دسترسی ندارد. صفحه را در مرورگر اصلی و در HTTPS باز کنید و مجوز Microphone را فعال نمایید.',
       );
       return false;
     }
 
     try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        throw new Error('مرورگر شما از AudioContext لازم برای صدای زنده پشتیبانی نمی‌کند.');
+      }
+
+      // IMPORTANT: Create/resume AudioContext synchronously from the call button gesture,
+      // before either getUserMedia permission UI or any network request can consume activation.
+      if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+        audioContextRef.current = new AudioCtx();
+      }
+      const ctx = audioContextRef.current;
+      await ensureAudioContextRunning(
+        ctx,
+        'مرورگر اجازه فعال‌سازی AudioContext را نداد. یک بار روی صفحه لمس کنید، صدای مرورگر را فعال کنید و تماس را دوباره شروع نمایید.',
+      );
+
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
+          channelCount: 1,
         },
       });
       mediaStreamRef.current = stream;
       setMicPermission('granted');
 
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) {
-        throw new Error('مرورگر شما از AudioContext لازم برای صدای زنده پشتیبانی نمی‌کند.');
-      }
-      {
-        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-          audioContextRef.current = new AudioCtx();
-        }
-        const ctx = audioContextRef.current;
-        if (ctx.state === 'suspended') {
-          await ctx.resume().catch(() => undefined);
-        }
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        source.connect(analyser);
-        analyserRef.current = analyser;
-
-        const muteSink = ctx.createGain();
-        muteSink.gain.value = 0;
-        muteSink.connect(ctx.destination);
-        muteSinkGainRef.current = muteSink;
-
-        let workletInitialized = false;
-        if (typeof AudioWorkletNode !== 'undefined' && ctx.audioWorklet) {
-          try {
-            const blob = new Blob([AUDIO_WORKLET_PROCESSOR_CODE], {
-              type: 'application/javascript',
-            });
-            const blobUrl = URL.createObjectURL(blob);
-            workletBlobUrlRef.current = blobUrl;
-            await ctx.audioWorklet.addModule(blobUrl);
-            const workletNode = new AudioWorkletNode(ctx, 'radmux-pcm-capture');
-            workletNode.port.onmessage = (ev: MessageEvent<{ pcm: ArrayBuffer; rms: number; sampleRate: number }>) => {
-              const floatSamples = new Float32Array(ev.data.pcm);
-              appendPcmFrame(floatSamples, ev.data.sampleRate || ctx.sampleRate, ev.data.rms);
-            };
-            source.connect(workletNode);
-            workletNode.connect(muteSink);
-            workletNodeRef.current = workletNode;
-            setCaptureEngine('audioworklet');
-            workletInitialized = true;
-          } catch {
-            workletInitialized = false;
-          }
-        }
-
-        if (!workletInitialized && typeof ctx.createScriptProcessor === 'function') {
-          const processor = ctx.createScriptProcessor(4096, 1, 1);
-          source.connect(processor);
-          processor.connect(muteSink);
-          processorNodeRef.current = processor;
-          setCaptureEngine('scriptprocessor');
-
-          processor.onaudioprocess = (audioEvent) => {
-            const channel = audioEvent.inputBuffer.getChannelData(0);
-            let sumSquares = 0;
-            for (let i = 0; i < channel.length; i += 1) {
-              sumSquares += channel[i] * channel[i];
-            }
-            const rms = Math.sqrt(sumSquares / Math.max(1, channel.length));
-            appendPcmFrame(channel, ctx.sampleRate, rms);
-          };
-        }
-
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-        const updateMeter = () => {
-          if (!analyserRef.current || !mediaStreamRef.current) return;
-          analyserRef.current.getByteFrequencyData(dataArray);
-          let sum = 0;
-          for (let i = 0; i < dataArray.length; i++) {
-            sum += dataArray[i];
-          }
-          const avg = sum / dataArray.length / 255;
-          setAudioLevel(avg);
-
-          animFrameRef.current = requestAnimationFrame(updateMeter);
-        };
-        animFrameRef.current = requestAnimationFrame(updateMeter);
-      }
-
-      return true;
-    } catch {
-      setMicPermission('denied');
-      setErrorBanner(
-        'دسترسی به میکروفن توسط مرورگر یا سیستم‌عامل رد شد. لطفاً مجوز میکروفن را در نوار آدرس مرورگر فعال کنید یا جمله خود را ارسال نمایید.',
+      // Some mobile browsers suspend audio while the permission sheet is open.
+      // Resume explicitly and fail visibly instead of silently building a dead graph.
+      await ensureAudioContextRunning(
+        ctx,
+        'AudioContext پس از دریافت مجوز میکروفن فعال نماند؛ تماس صوتی شروع نشد.',
       );
+
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      analyserRef.current = analyser;
+
+      const muteSink = ctx.createGain();
+      muteSink.gain.value = 0;
+      muteSink.connect(ctx.destination);
+      muteSinkGainRef.current = muteSink;
+
+      let workletInitialized = false;
+      if (typeof AudioWorkletNode !== 'undefined' && ctx.audioWorklet) {
+        try {
+          const blob = new Blob([AUDIO_WORKLET_PROCESSOR_CODE], {
+            type: 'application/javascript',
+          });
+          const blobUrl = URL.createObjectURL(blob);
+          workletBlobUrlRef.current = blobUrl;
+          await ctx.audioWorklet.addModule(blobUrl);
+          const workletNode = new AudioWorkletNode(ctx, 'radmux-pcm-capture');
+          workletNode.port.onmessage = (
+            ev: MessageEvent<{ pcm: ArrayBuffer; rms: number; sampleRate: number }>,
+          ) => {
+            const floatSamples = new Float32Array(ev.data.pcm);
+            appendPcmFrame(floatSamples, ev.data.sampleRate || ctx.sampleRate, ev.data.rms);
+          };
+          source.connect(workletNode);
+          workletNode.connect(muteSink);
+          workletNodeRef.current = workletNode;
+          setCaptureEngine('audioworklet');
+          workletInitialized = true;
+        } catch {
+          // AudioWorklet may be unavailable under a restrictive mobile/CSP environment.
+          // ScriptProcessor is the explicit legacy fallback, not a silent no-audio success.
+          workletInitialized = false;
+          if (workletBlobUrlRef.current) {
+            URL.revokeObjectURL(workletBlobUrlRef.current);
+            workletBlobUrlRef.current = null;
+          }
+        }
+      }
+
+      if (!workletInitialized && typeof ctx.createScriptProcessor === 'function') {
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        source.connect(processor);
+        processor.connect(muteSink);
+        processorNodeRef.current = processor;
+        setCaptureEngine('scriptprocessor');
+
+        processor.onaudioprocess = (audioEvent) => {
+          const channel = audioEvent.inputBuffer.getChannelData(0);
+          let sumSquares = 0;
+          for (let i = 0; i < channel.length; i += 1) {
+            sumSquares += channel[i] * channel[i];
+          }
+          const rms = Math.sqrt(sumSquares / Math.max(1, channel.length));
+          appendPcmFrame(channel, ctx.sampleRate, rms);
+        };
+      }
+
+      if (!workletInitialized && !processorNodeRef.current) {
+        throw new Error(
+          'میکروفن مجاز شد اما موتور دریافت صدا در این مرورگر قابل راه‌اندازی نیست؛ AudioWorklet و ScriptProcessor هر دو در دسترس نیستند.',
+        );
+      }
+
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      const updateMeter = () => {
+        if (!analyserRef.current || !mediaStreamRef.current) return;
+        analyserRef.current.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+          sum += dataArray[i];
+        }
+        setAudioLevel(sum / dataArray.length / 255);
+        animFrameRef.current = requestAnimationFrame(updateMeter);
+      };
+      animFrameRef.current = requestAnimationFrame(updateMeter);
+      return true;
+    } catch (error) {
+      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+      setMicPermission('denied');
+      const name = error instanceof DOMException ? error.name : '';
+      const message =
+        name === 'NotAllowedError' || name === 'SecurityError'
+          ? 'مجوز میکروفن رد شد. در تنظیمات سایت، Microphone را روی Allow قرار دهید و تماس را دوباره شروع کنید.'
+          : name === 'NotFoundError' || name === 'DevicesNotFoundError'
+            ? 'هیچ میکروفن فعالی روی دستگاه پیدا نشد.'
+            : name === 'NotReadableError' || name === 'TrackStartError'
+              ? 'میکروفن توسط برنامه دیگری در حال استفاده است یا سیستم‌عامل اجازه خواندن آن را نمی‌دهد.'
+              : error instanceof Error
+                ? error.message
+                : 'راه‌اندازی میکروفن و موتور صوتی مرورگر ناموفق بود.';
+      setErrorBanner(message);
       return false;
     }
-  }, [appendPcmFrame, stopActiveAiAudioPlayback]);
-
+  }, [appendPcmFrame]);
   const persistGeminiLiveTurn = useCallback(
     (turn: { inputText: string; outputText: string; knowledgeQuery: string }): Promise<void> => {
       const persist = async () => {
@@ -437,8 +493,11 @@ export function CustomerLiveVoicePage(props: {
   const connectNativeGeminiLive = useCallback(
     async (sessionId: string) => {
       setVoiceState('connecting');
-      if (!(await startMicrophoneStreamAndMonitor())) {
-        throw new Error('برای مکالمه زنده، دسترسی واقعی به میکروفن لازم است.');
+      if (!mediaStreamRef.current || !audioContextRef.current) {
+        throw new Error('میکروفن و AudioContext پیش از ساخت نشست صوتی آماده نشده‌اند.');
+      }
+      if (audioContextRef.current.state !== 'running') {
+        throw new Error('AudioContext فعال نیست؛ تماس صوتی بدون مسیر صوتی اجرا نخواهد شد.');
       }
       // Request the one-minute session-start token only after microphone permission
       // is granted, so a slow browser permission prompt cannot consume its TTL.
@@ -450,13 +509,19 @@ export function CustomerLiveVoicePage(props: {
         !/^gemini-[a-z0-9.-]{3,80}$/.test(tokenPayload.model)
       ) {
         throw new Error(
-          'سرویس Gemini Live هنوز توکن یک‌بارمصرف معتبر با مدل مجاز صادر نکرده است؛ تماس متنی/شبیه‌سازی‌شده جایگزین نمی‌شود.',
+          tokenPayload.mode === 'server_relay_webrtc'
+            ? 'این محیط فقط حالت Sandbox/Server Relay را برگرداند و تماس واقعی Gemini Live در آن فعال نیست. برای تماس واقعی باید Backend با Supabase Staging و GEMINI_API_KEY سروری تنظیم‌شده اجرا شود؛ تماس شبیه‌سازی‌شده جایگزین نمی‌شود.'
+            : 'سرویس Gemini Live توکن یک‌بارمصرف معتبر با مدل مجاز صادر نکرد؛ جزئیات در تنظیمات سرور یا گزارش خطای API باید بررسی شود.',
         );
       }
       setLiveTokenInfo(tokenPayload);
       const audioContext = audioContextRef.current;
       if (!audioContext) throw new Error('AudioContext مرورگر برای پخش صدای زنده ساخته نشد.');
-      if (audioContext.state === 'suspended') await audioContext.resume();
+      if (audioContext.state !== 'running') {
+        throw new Error(
+          'AudioContext پس از دریافت توکن در حالت فعال نیست. برای جلوگیری از تماس بی‌صدا، اتصال متوقف شد؛ دوباره روی شروع تماس بزنید تا مجوز صوتی از تعامل مستقیم شما فعال شود.',
+        );
+      }
 
       const client = new GeminiLiveBrowserSession({
         token: tokenPayload.ephemeralToken,
@@ -534,30 +599,66 @@ export function CustomerLiveVoicePage(props: {
       await client.connect();
       setVoiceState('listening');
     },
-    [callerOptions, persistGeminiLiveTurn, speakerEnabled, startMicrophoneStreamAndMonitor],
+    [callerOptions, persistGeminiLiveTurn, speakerEnabled],
   );
 
   const handleStartLiveVoiceCall = async () => {
+    if (callStartInFlightRef.current || liveClientRef.current?.ready) return;
+    const resumableSessionId =
+      activeSession?.status === 'active'
+        ? activeSession.id
+        : activeVoiceSessionIdRef.current;
+    callStartInFlightRef.current = true;
+    setIsStartingCall(true);
+    activeVoiceSessionIdRef.current = null;
     setErrorBanner(null);
     setElapsedSeconds(0);
     setLiveInputTranscript('');
     setLiveOutputTranscript('');
     lastLiveKnowledgeQueryRef.current = '';
-    callStartedAtMsRef.current = Date.now();
-    setVoiceState('connecting');
+    callStartedAtMsRef.current = null;
+
     try {
-      const created = await startV1CustomerPortalVoiceSession(callerOptions, {
-        conversationId: activeConversationId,
-        connectionMode: 'live_webrtc',
-      });
-      onSessionUpdated(created);
-      activeVoiceSessionIdRef.current = created.id;
-      await connectNativeGeminiLive(created.id);
+      // A reconnect may follow a dead WebSocket with a still-open microphone graph.
+      // Tear down the previous graph before creating a fresh one to avoid duplicate tracks/worklets.
+      teardownMicrophoneAndAudio();
+
+      // This must be the first asynchronous work initiated by the button click:
+      // unlock AudioContext and acquire the microphone before creating a server session.
+      if (!(await startMicrophoneStreamAndMonitor())) {
+        teardownMicrophoneAndAudio();
+        setVoiceState('disconnected');
+        return;
+      }
+
+      setVoiceState('connecting');
+      let sessionId = resumableSessionId;
+      if (!sessionId) {
+        const startIdempotencyKey = globalThis.crypto.randomUUID();
+        const created = await startV1CustomerPortalVoiceSession(callerOptions, {
+          conversationId: activeConversationId,
+          connectionMode: 'live_webrtc',
+          idempotencyKey: startIdempotencyKey,
+        });
+        sessionId = created.id;
+        onSessionUpdated(created);
+      } else {
+        // Reuse the same active server session; do not create a duplicate conversation after reload.
+        setErrorBanner(null);
+      }
+      activeVoiceSessionIdRef.current = sessionId;
+      callStartedAtMsRef.current = Date.now();
+      await connectNativeGeminiLive(sessionId);
     } catch (error) {
       callStartedAtMsRef.current = null;
       teardownMicrophoneAndAudio();
       setVoiceState('disconnected');
-      setErrorBanner(error instanceof Error ? error.message : 'اتصال واقعی Gemini 3.8 Live برقرار نشد.');
+      setErrorBanner(
+        error instanceof Error
+          ? error.message
+          : 'راه‌اندازی تماس صوتی واقعی Gemini Live ناموفق بود.',
+      );
+
       const sessionId = activeVoiceSessionIdRef.current;
       if (sessionId) {
         try {
@@ -567,9 +668,14 @@ export function CustomerLiveVoicePage(props: {
           );
           onSessionUpdated(ended.session);
         } catch {
-          // Session lease/timeout is the safe fallback if finalization cannot reach the database.
+          // Keep the actual failure visible; the backend voice-session lease remains the recovery boundary.
+        } finally {
+          activeVoiceSessionIdRef.current = null;
         }
       }
+    } finally {
+      callStartInFlightRef.current = false;
+      setIsStartingCall(false);
     }
   };
 
@@ -610,9 +716,10 @@ export function CustomerLiveVoicePage(props: {
   ).padStart(2, '0')}`;
 
   const isCallActive =
-    activeSession?.status === 'active' &&
+    Boolean(activeVoiceSessionIdRef.current) &&
     voiceState !== 'idle' &&
-    voiceState !== 'ended';
+    voiceState !== 'ended' &&
+    voiceState !== 'disconnected';
 
   return (
     <div
@@ -815,10 +922,17 @@ export function CustomerLiveVoicePage(props: {
               type="button"
               data-testid="start-live-voice-call-btn"
               onClick={() => void handleStartLiveVoiceCall()}
-              className="px-6 py-3 min-h-[44px] rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-xs transition-colors cursor-pointer flex items-center gap-2 shadow-sm"
+              disabled={isStartingCall}
+              className="px-6 py-3 min-h-[44px] rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-xs transition-colors cursor-pointer flex items-center gap-2 shadow-sm disabled:opacity-55 disabled:cursor-wait"
             >
               <Mic className="w-4 h-4" />
-              <span>شروع مکالمه صوتی</span>
+              <span>
+                {isStartingCall
+                  ? 'در حال آماده‌سازی میکروفن و اتصال...'
+                  : activeSession?.status === 'active'
+                    ? 'اتصال مجدد به تماس صوتی'
+                    : 'شروع مکالمه صوتی'}
+              </span>
             </button>
           </div>
         ) : (

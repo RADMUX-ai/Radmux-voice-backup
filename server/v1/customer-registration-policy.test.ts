@@ -452,3 +452,31 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
   assert.equal(crmB.portalAccount.emailVerified, true);
   assert.equal('firebaseUid' in crmB.portalAccount, false);
 });
+
+test('Portal self-registration without a phone keeps contact data absent instead of fabricating CRM values', async () => {
+  const repo = new InMemoryV1DomainRepository();
+  const business = await repo.registerBusinessTenant({
+    verifiedFirebaseUid: 'firebase-owner-no-phone',
+    verifiedEmail: 'owner@no-phone.example',
+    appUserId: 'app-owner-no-phone',
+    ownerFullName: 'مالک بدون شماره',
+    companyName: 'شرکت بدون شماره',
+    tenantSlug: 'no-phone-registration',
+    termsAccepted: true,
+    customerPortalRegistrationEnabled: true,
+  });
+
+  const overview = await repo.associateOrGetCustomerPortalOverview({
+    tenantId: business.tenant.id,
+    firebaseUid: 'firebase-customer-no-phone',
+    email: 'customer@no-phone.example',
+    emailVerified: true,
+    fullName: 'مشتری بدون شماره',
+  });
+
+  assert.equal(overview.customer.fullName, 'مشتری بدون شماره');
+  assert.equal(overview.customer.phone, '');
+  assert.equal(overview.customer.city, '');
+  assert.equal(overview.customer.companyName, '');
+  assert.equal(overview.account.phone, '');
+});

@@ -1712,14 +1712,20 @@ export async function startV1CustomerPortalVoiceSession(
   input?: {
     readonly conversationId?: string | null;
     readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
+    readonly idempotencyKey?: string;
   },
 ): Promise<V1VoiceSessionDto> {
+  const idempotencyKey = input?.idempotencyKey?.trim() || globalThis.crypto.randomUUID();
   const res = await fetch('/api/v1/portal/voice/sessions', {
     method: 'POST',
-    headers: buildCustomerPortalHeaders(options),
+    headers: {
+      ...buildCustomerPortalHeaders(options),
+      'Idempotency-Key': idempotencyKey,
+    },
     body: JSON.stringify({
       conversationId: input?.conversationId ?? null,
       connectionMode: input?.connectionMode ?? 'live_webrtc',
+      idempotencyKey,
     }),
   });
   const data = await res.json();
