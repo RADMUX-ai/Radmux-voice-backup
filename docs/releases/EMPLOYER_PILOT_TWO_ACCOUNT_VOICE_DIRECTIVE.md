@@ -3,7 +3,7 @@
 **Target:** Fast, controlled employer-test release  
 **Scope:** Existing App A + App B, Firebase Auth, Supabase PostgreSQL, Gemini Live and the existing Vercel project  
 **Execution branch:** main  
-**Release type:** Time-critical controlled employer pilot using the existing Supabase project and a dedicated pilot tenant. No separate Supabase Staging project is required for this pilot.
+**Release type:** Time-critical controlled employer pilot using the existing Supabase project and a dedicated pilot tenant. No separate Supabase separate Staging project is required for this pilot.
 
 ---
 
@@ -101,7 +101,7 @@ Do **not** call the pre-seeded-tenant first-owner operator endpoint from the pub
 
 ### 3.3 Existing tenant / pilot fallback
 
-If general self-service tenant provisioning cannot be completed safely in this sprint, do not create a shortcut. Use a separately authorized operator-created pilot tenant/owner on Staging and still complete the customer/voice test. Clearly report that general company self-registration is PARTIAL/BLOCKED, not LIVE. Do not silently switch to the existing Production arasb-diesel tenant.
+If general self-service tenant provisioning cannot be completed safely in this sprint, do not create a shortcut. Use a separately authorized operator-created pilot tenant/owner against the approved pilot environment and still complete the customer/voice test. Clearly report that general company self-registration is PARTIAL/BLOCKED, not LIVE. Do not silently switch to the existing Production arasb-diesel tenant.
 
 ## 4. Feature B — Personal customer account registration
 
@@ -109,7 +109,7 @@ The customer signup UI already exists. Do not rebuild it. Audit and complete the
 
 1. Firebase registration/login creates a real Firebase UID and verified token.
 2. Resolve the intended tenant using a verified domain or public tenant branding lookup; tenant slug is routing context only, never authorization.
-3. Introduce/verify an explicit tenant-level customer portal registration policy. Default must be disabled unless the tenant owner deliberately enables it. Reuse an existing setting if available; if not, add the smallest backward-compatible setting/migration with a safe default (disabled) and test it on Staging.
+3. Introduce/verify an explicit tenant-level customer portal registration policy. Default must be disabled unless the tenant owner deliberately enables it. Reuse an existing setting if available; if not, add the smallest backward-compatible setting/migration with a safe default (disabled) and test it against the approved pilot environment.
 4. Permit exactly two customer-account creation paths:
    - **Self-registration** only when that tenant's registration policy is enabled; create a new tenant-scoped CRM customer + customer portal account for the authenticated Firebase UID.
    - **Existing CRM customer claim** using the existing single-use, expiring, tenant-scoped claim token, with email match when the invitation specifies an email. Enforce one customer record cannot be claimed by a different Firebase UID.
@@ -186,7 +186,7 @@ Requirements:
 - If Gemini is unavailable, set status to BLOCKED/UNCONFIGURED with a clear error. Never silently fall back to mocked TTS, static audio, deterministic/synthetic waveform or text relay while presenting the call as real.
 
 ### Persian voice quality acceptance
-Run at least 20 scripted Persian conversational scenarios in the actual Staging browser session, covering:
+Run at least 20 scripted Persian conversational scenarios in the actual approved pilot browser session, covering:
 1. natural greeting and introduction;
 2. company/product name pronunciation;
 3. numbers, dates and Persian calendar expressions;
@@ -306,7 +306,7 @@ The latest cloud audit reported:
 - Worker secrets were absent from the last environment inventory; workers are not required for this minimal pilot unless a required workflow depends on them.
 - Vercel Git auto-deployment is disabled; the current Production deployment may be on an older commit.
 
-The owner prioritizes speed and prefers reusing the existing Supabase project rather than waiting for a separate Staging project. **Do not block code implementation or the pilot solely because a second Supabase project does not exist.**
+The owner prioritizes speed and prefers reusing the existing Supabase project rather than waiting for a separate separate Staging project. **Do not block code implementation or the pilot solely because a second Supabase project does not exist.**
 
 Required safe execution:
 1. Reconfirm the exact project ref `elsnfkftiyxutdcsswee` and verify it is the intended project before any write.
@@ -352,7 +352,7 @@ Work in this exact order; parallelize only independent work:
 
 **P4 — Voice completion**
 - Fix actual turn-persistence gaps without inventing RAG queries.
-- Verify live Gemini WebSocket round-trip in Staging.
+- Verify live Gemini WebSocket round-trip against the approved pilot environment.
 - Validate Persian voice quality scenarios.
 - Verify persistence and admin visibility.
 - Do not pass if only text relay, a microphone prompt, or a socket connection is working.
@@ -379,7 +379,7 @@ Return a concise evidence-based report containing:
 9. Transcript/consent persistence result.
 10. Cross-tenant and cross-customer security test results.
 11. CI/build/test results for the exact SHA.
-12. Every remaining blocker requiring user action (e.g. Firebase provider, Staging project, Preview secrets).
+12. Every remaining blocker requiring user action (e.g. Firebase provider, separate Staging project, Preview secrets).
 13. Clearly distinguish LOCAL_VERIFIED, STAGING_VERIFIED, PRODUCTION_VERIFIED, PARTIAL and BLOCKED.
 
 **Do not report success based on code existence, screenshots, mocked tests, a green local build, or the presence of a Vercel secret record. Only report the actual verified environment.**
