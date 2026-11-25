@@ -10,12 +10,19 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
-import { getFirebaseWebAuth, sendPasswordReset } from '../../lib/firebase/client.ts';
+import {
+  getFirebaseWebAuth,
+  registerWithEmailPassword,
+  sendPasswordReset,
+  sendVerificationEmailToCurrentUser,
+  signInWithGoogleWithRedirectFallback,
+} from '../../lib/firebase/client.ts';
 import { completeIdentitySessionHandshake } from '../../auth/identity-bootstrap.ts';
 import {
   acceptV1TeamInvitationApi,
   fetchV1TeamMembers,
   fetchV1WorkspaceSettings,
+  registerV1BusinessAccountApi,
   setActiveV1TenantContext,
 } from '../../lib/api/v1-client.ts';
 
@@ -110,17 +117,46 @@ export function BusinessLoginPage(props: {
     accessDeniedNotice,
   } = props;
 
-  const [mode, setMode] = useState<'signin' | 'recovery' | 'invite'>('signin');
+  const [mode, setMode] = useState<'signin' | 'register' | 'recovery' | 'invite'>('signin');
   const [recoveryEmail, setRecoveryEmail] = useState<string>('');
   const [inviteCode, setInviteCode] = useState<string>('');
   const [inviteEmail, setInviteEmail] = useState<string>('');
   const [inviteFullName, setInviteFullName] = useState<string>('');
   const [inviteBusy, setInviteBusy] = useState<boolean>(false);
+
+  // Self-serve Business Registration state
+  const [regOwnerName, setRegOwnerName] = useState<string>('');
+  const [regEmail, setRegEmail] = useState<string>('');
+  const [regPassword, setRegPassword] = useState<string>('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState<string>('');
+  const [regCompanyName, setRegCompanyName] = useState<string>('');
+  const [regTenantSlug, setRegTenantSlug] = useState<string>('');
+  const [regSupportPhone, setRegSupportPhone] = useState<string>('');
+  const [regSupportEmail, setRegSupportEmail] = useState<string>('');
+  const [regTermsAccepted, setRegTermsAccepted] = useState<boolean>(false);
+  const [regBusy, setRegBusy] = useState<boolean>(false);
+  const [regAwaitingVerification, setRegAwaitingVerification] = useState<boolean>(false);
+  const [regIdempotencyKey, setRegIdempotencyKey] = useState<string>(() =>
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `bizreg-${Date.now()}`,
+  );
+
   const [localNotice, setLocalNotice] = useState<{
     tone: 'success' | 'danger' | 'info';
     text: string;
   } | null>(null);
   const [verifyingWorkspace, setVerifyingWorkspace] = useState<boolean>(false);
+
+  const normalizeSlug = (raw: string): string =>
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-{2,}/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+
+  const normalizedRegSlug = normalizeSlug(regTenantSlug);
 
   const resolveServerVerifiedMembership = async (email: string): Promise<boolean> => {
     const normalizedEmail = email.trim().toLowerCase();
@@ -256,6 +292,206 @@ export function BusinessLoginPage(props: {
     }
   };
 
+  const completeBusinessProvisioningWithUser = async (
+    firebaseUser: NonNullable<ReturnType<typeof getFirebaseWebAuth>['currentUser']>,
+  ): Promise<boolean> => {
+    try {
+      await firebaseUser.reload();
+    } catch {
+      // Non-fatal in offline/test environments
+    }
+
+    if (!firebaseUser.emailVerified) {
+      setRegAwaitingVerification(true);
+      setLocalNotice({
+        tone: 'info',
+        text: `حساب Firebase برای ${firebaseUser.email ?? regEmail} ایجاد شد، اما پیش از ساخت سازمان باید لینک تأیید ارسال‌شده به ایمیل خود را باز کنید و سپس روی «ایمیل را تأیید کردم — تکمیل ثبت شرکت» کلیک نمایید.`,
+      });
+      return false;
+    }
+
+    const freshIdToken = await firebaseUser.getIdToken(true);
+    const result = await registerV1BusinessAccountApi(
+      {
+        ownerFullName: regOwnerName.trim() || firebaseUser.displayName || 'مالک کسب‌وکار',
+        companyName: regCompanyName.trim(),
+        tenantSlug: normalizedRegSlug,
+        supportPhone: regSupportPhone.trim() || undefined,
+        supportEmail: regSupportEmail.trim() || undefined,
+        termsAccepted: regTermsAccepted,
+        customerPortalRegistrationEnabled: false,
+        idempotencyKey: regIdempotencyKey,
+      },
+      freshIdToken,
+    );
+
+    try {
+      await completeIdentitySessionHandshake(firebaseUser, {
+        tenantSlug: result.tenant.slug,
+      });
+    } catch {
+      // Proceed even if optional Supabase bridge claim refresh is unavailable in local dev
+    }
+
+    setActiveV1TenantContext({
+      tenantId: result.tenant.id,
+      tenantSlug: result.tenant.slug,
+    });
+    onEstablishBusinessSession({
+      email: result.ownerMembership.email || firebaseUser.email || regEmail.trim().toLowerCase(),
+      displayNameFa: result.ownerMembership.fullName || regOwnerName.trim(),
+      roleNameFa: mapRoleSlugToPersianTitle('tenant_owner'),
+      roleSlug: 'tenant_owner',
+      tenantId: result.tenant.id,
+      tenantSlug: result.tenant.slug,
+      tenantNameFa: result.tenant.displayNameFa || result.tenant.name,
+      verifiedAtIso: new Date().toISOString(),
+    });
+    onNavigate('/admin/overview');
+    return true;
+  };
+
+  const handleRegisterBusinessSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setLocalNotice(null);
+
+    const trimmedOwner = regOwnerName.trim();
+    const trimmedCompany = regCompanyName.trim();
+    const trimmedEmail = regEmail.trim().toLowerCase();
+    const slug = normalizedRegSlug;
+
+    if (trimmedOwner.length < 2) {
+      setLocalNotice({ tone: 'danger', text: 'لطفاً نام و نام خانوادگی مالک کسب‌وکار را به صورت کامل وارد کنید.' });
+      return;
+    }
+    if (trimmedCompany.length < 2) {
+      setLocalNotice({ tone: 'danger', text: 'لطفاً نام شرکت یا سازمان را به صورت کامل وارد کنید.' });
+      return;
+    }
+    if (!/^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/.test(slug)) {
+      setLocalNotice({
+        tone: 'danger',
+        text: 'شناسه یکتا (Slug) باید ۳ تا ۴۸ کاراکتر شامل حروف کوچک انگلیسی، عدد و خط تیره باشد.',
+      });
+      return;
+    }
+    if (!regTermsAccepted) {
+      setLocalNotice({
+        tone: 'danger',
+        text: 'برای ایجاد حساب کسب‌وکار، پذیرش قوانین و سیاست حریم خصوصی الزامی است.',
+      });
+      return;
+    }
+
+    const currentUser = getFirebaseWebAuth().currentUser;
+    const reuseCurrentVerifiedUser =
+      Boolean(currentUser?.email) &&
+      (!trimmedEmail || currentUser!.email!.trim().toLowerCase() === trimmedEmail);
+
+    if (!reuseCurrentVerifiedUser) {
+      if (!trimmedEmail || !trimmedEmail.includes('@')) {
+        setLocalNotice({ tone: 'danger', text: 'لطفاً نشانی ایمیل سازمانی معتبر وارد کنید.' });
+        return;
+      }
+      if (regPassword.length < 8) {
+        setLocalNotice({ tone: 'danger', text: 'رمز عبور باید حداقل ۸ کاراکتر باشد.' });
+        return;
+      }
+      if (regPassword !== regConfirmPassword) {
+        setLocalNotice({ tone: 'danger', text: 'رمز عبور و تکرار رمز عبور یکسان نیستند.' });
+        return;
+      }
+    }
+
+    setRegBusy(true);
+    try {
+      let targetUser = reuseCurrentVerifiedUser ? currentUser : null;
+      if (!targetUser) {
+        const regAttempt = await registerWithEmailPassword(trimmedEmail, regPassword, trimmedOwner);
+        if (regAttempt.status !== 'AUTHENTICATED' || !regAttempt.user) {
+          setLocalNotice({ tone: 'danger', text: regAttempt.messageFa });
+          return;
+        }
+        targetUser = regAttempt.user;
+      }
+      await completeBusinessProvisioningWithUser(targetUser);
+    } catch (err) {
+      setLocalNotice({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'خطا در ثبت شرکت و ایجاد فضای کاری.',
+      });
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleRegisterWithGoogle = async () => {
+    setLocalNotice(null);
+    setRegBusy(true);
+    try {
+      const res = await signInWithGoogleWithRedirectFallback();
+      if (res.status === 'REDIRECT_INITIATED') {
+        setLocalNotice({ tone: 'info', text: res.messageFa });
+        return;
+      }
+      if (res.status !== 'AUTHENTICATED' || !res.user) {
+        setLocalNotice({ tone: 'danger', text: res.messageFa });
+        return;
+      }
+      if (res.user.email) setRegEmail(res.user.email);
+      if (res.user.displayName && !regOwnerName.trim()) {
+        setRegOwnerName(res.user.displayName);
+      }
+      setLocalNotice({
+        tone: 'success',
+        text: `حساب Google (${res.user.email ?? ''}) احراز هویت شد. اکنون نام شرکت و شناسه یکتا را تکمیل و ثبت شرکت را تأیید کنید.`,
+      });
+    } catch (err) {
+      setLocalNotice({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'خطا در احراز هویت با Google.',
+      });
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleCheckVerificationAndComplete = async () => {
+    const currentUser = getFirebaseWebAuth().currentUser;
+    if (!currentUser) {
+      setLocalNotice({
+        tone: 'danger',
+        text: 'نشست فعالی یافت نشد. لطفاً دوباره با ایمیل و رمز عبور ثبت‌نام یا وارد شوید.',
+      });
+      return;
+    }
+    setRegBusy(true);
+    setLocalNotice(null);
+    try {
+      await completeBusinessProvisioningWithUser(currentUser);
+    } catch (err) {
+      setLocalNotice({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'تکمیل ثبت کسب‌وکار ناموفق بود.',
+      });
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    setRegBusy(true);
+    try {
+      const res = await sendVerificationEmailToCurrentUser();
+      setLocalNotice({
+        tone: res.sent ? 'success' : 'danger',
+        text: res.messageFa,
+      });
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
   const handlePasswordRecovery = async (e: FormEvent) => {
     e.preventDefault();
     if (!recoveryEmail.trim()) return;
@@ -330,16 +566,18 @@ export function BusinessLoginPage(props: {
 
       {/* Main Auth Card */}
       <main className="flex-1 flex items-center justify-center py-8">
-        <div className="max-w-md w-full bg-[#101216] border border-white/[0.09] rounded-2xl p-7 sm:p-8 space-y-6 shadow-2xl">
+        <div className="max-w-lg w-full bg-[#101216] border border-white/[0.09] rounded-2xl p-7 sm:p-8 space-y-6 shadow-2xl">
           <div className="space-y-2">
             <div className="w-10 h-10 rounded-xl bg-[#171A20] border border-white/[0.10] flex items-center justify-center text-[#3B82F6]">
               <Building2 className="w-5 h-5" />
             </div>
             <h1 className="text-xl font-semibold text-[#F5F6F8]">
-              ورود کارفرما و مدیران
+              {mode === 'register' ? 'ایجاد حساب و ثبت کسب‌وکار جدید' : 'ورود کارفرما و مدیران'}
             </h1>
             <p className="text-xs text-[#A2A7B2] leading-relaxed">
-              ورود به مرکز کنترل کسب‌وکار، تنظیمات دستیار هوشمند، پایگاه دانش و صندوق گفتگوها بر پایه عضویت و نقش سازمانی تاییدشده در سرور.
+              {mode === 'register'
+                ? 'فضای کاری اختصاصی سازمان خود را با مالکیت مستقیم، پایگاه دانش مجزا و درگاه مشتریان مستقل ایجاد کنید.'
+                : 'ورود به مرکز کنترل کسب‌وکار، تنظیمات دستیار هوشمند، پایگاه دانش و صندوق گفتگوها بر پایه عضویت و نقش سازمانی تاییدشده در سرور.'}
             </p>
           </div>
 
@@ -382,11 +620,15 @@ export function BusinessLoginPage(props: {
           ) : null}
 
           {/* Mode Tabs */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#090A0D] border border-white/[0.08] text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-[#090A0D] border border-white/[0.08] text-xs">
             <button
               type="button"
-              onClick={() => setMode('signin')}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+              data-testid="admin-mode-signin-btn"
+              onClick={() => {
+                setMode('signin');
+                setLocalNotice(null);
+              }}
+              className={`py-1.5 px-2 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'signin'
                   ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
                   : 'text-[#737A87] hover:text-[#A2A7B2]'
@@ -396,25 +638,48 @@ export function BusinessLoginPage(props: {
             </button>
             <button
               type="button"
-              onClick={() => setMode('recovery')}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+              data-testid="admin-mode-register-btn"
+              onClick={() => {
+                setMode('register');
+                setLocalNotice(null);
+              }}
+              className={`py-1.5 px-2 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                mode === 'register'
+                  ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
+                  : 'text-[#737A87] hover:text-[#A2A7B2]'
+              }`}
+            >
+              ثبت شرکت
+            </button>
+            <button
+              type="button"
+              data-testid="admin-mode-invite-btn"
+              onClick={() => {
+                setMode('invite');
+                setLocalNotice(null);
+              }}
+              className={`py-1.5 px-2 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                mode === 'invite'
+                  ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
+                  : 'text-[#737A87] hover:text-[#A2A7B2]'
+              }`}
+            >
+              دعوت تیم
+            </button>
+            <button
+              type="button"
+              data-testid="admin-mode-recovery-btn"
+              onClick={() => {
+                setMode('recovery');
+                setLocalNotice(null);
+              }}
+              className={`py-1.5 px-2 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'recovery'
                   ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
                   : 'text-[#737A87] hover:text-[#A2A7B2]'
               }`}
             >
               بازیابی رمز
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('invite')}
-              className={`py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                mode === 'invite'
-                  ? 'bg-[#171A20] text-[#F5F6F8] border border-white/[0.08]'
-                  : 'text-[#737A87] hover:text-[#A2A7B2]'
-              }`}
-            >
-              کد دعوت تیم
             </button>
           </div>
 
@@ -514,6 +779,246 @@ export function BusinessLoginPage(props: {
                 </div>
               </div>
             </>
+          ) : null}
+
+          {mode === 'register' ? (
+            <form
+              onSubmit={(e) => void handleRegisterBusinessSubmit(e)}
+              data-testid="business-register-form"
+              className="space-y-3.5 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="business-reg-owner-name"
+                    className="block font-medium text-[#A2A7B2] mb-1"
+                  >
+                    نام و نام خانوادگی مالک <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    id="business-reg-owner-name"
+                    data-testid="business-reg-owner-name"
+                    type="text"
+                    required
+                    value={regOwnerName}
+                    onChange={(e) => setRegOwnerName(e.target.value)}
+                    placeholder="مثال: علی رضایی"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="business-reg-company-name"
+                    className="block font-medium text-[#A2A7B2] mb-1"
+                  >
+                    نام شرکت یا کسب‌وکار <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    id="business-reg-company-name"
+                    data-testid="business-reg-company-name"
+                    type="text"
+                    required
+                    value={regCompanyName}
+                    onChange={(e) => setRegCompanyName(e.target.value)}
+                    placeholder="مثال: گروه صنعتی پارس"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="business-reg-slug"
+                  className="block font-medium text-[#A2A7B2] mb-1"
+                >
+                  شناسه یکتای سازمان (Slug انگلیسی) <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  id="business-reg-slug"
+                  data-testid="business-reg-slug"
+                  type="text"
+                  dir="ltr"
+                  required
+                  value={regTenantSlug}
+                  onChange={(e) => {
+                    setRegTenantSlug(e.target.value);
+                    if (typeof globalThis.crypto?.randomUUID === 'function') {
+                      setRegIdempotencyKey(globalThis.crypto.randomUUID());
+                    }
+                  }}
+                  placeholder="pars-industrial"
+                  className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 font-mono text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                />
+                <p className="mt-1 text-[10px] text-[#737A87]" dir="ltr">
+                  آدرس درگاه مشتریان: /portal/{normalizedRegSlug || 'your-company'}/login
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="business-reg-email"
+                  className="block font-medium text-[#A2A7B2] mb-1"
+                >
+                  ایمیل سازمانی مالک <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  id="business-reg-email"
+                  data-testid="business-reg-email"
+                  type="email"
+                  required
+                  dir="ltr"
+                  value={regEmail}
+                  onChange={(e) => {
+                    setRegEmail(e.target.value);
+                    setRegAwaitingVerification(false);
+                  }}
+                  placeholder="owner@company.ir"
+                  className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="business-reg-password"
+                    className="block font-medium text-[#A2A7B2] mb-1"
+                  >
+                    رمز عبور (حداقل ۸ کاراکتر)
+                  </label>
+                  <input
+                    id="business-reg-password"
+                    data-testid="business-reg-password"
+                    type="password"
+                    dir="ltr"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="business-reg-confirm-password"
+                    className="block font-medium text-[#A2A7B2] mb-1"
+                  >
+                    تکرار رمز عبور
+                  </label>
+                  <input
+                    id="business-reg-confirm-password"
+                    data-testid="business-reg-confirm-password"
+                    type="password"
+                    dir="ltr"
+                    value={regConfirmPassword}
+                    onChange={(e) => setRegConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="business-reg-support-phone"
+                    className="block font-medium text-[#A2A7B2] mb-1"
+                  >
+                    تلفن پشتیبانی (اختیاری)
+                  </label>
+                  <input
+                    id="business-reg-support-phone"
+                    type="tel"
+                    dir="ltr"
+                    value={regSupportPhone}
+                    onChange={(e) => setRegSupportPhone(e.target.value)}
+                    placeholder="021-88000000"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 font-mono text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="business-reg-support-email"
+                    className="block font-medium text-[#A2A7B2] mb-1"
+                  >
+                    ایمیل پشتیبانی (اختیاری)
+                  </label>
+                  <input
+                    id="business-reg-support-email"
+                    type="email"
+                    dir="ltr"
+                    value={regSupportEmail}
+                    onChange={(e) => setRegSupportEmail(e.target.value)}
+                    placeholder="support@company.ir"
+                    className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 font-mono text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 pt-1 text-[11px] text-[#A2A7B2] cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="business-reg-terms-checkbox"
+                  checked={regTermsAccepted}
+                  onChange={(e) => setRegTermsAccepted(e.target.checked)}
+                  className="mt-0.5 rounded border-white/20 bg-[#171A20]"
+                />
+                <span>
+                  قوانین سرویس، سیاست جداسازی داده‌های سازمانی و الزامات تأیید ایمیل مالکیت را مطالعه کرده و می‌پذیرم.
+                </span>
+              </label>
+
+              {regAwaitingVerification ? (
+                <div
+                  data-testid="business-reg-verification-panel"
+                  className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5 space-y-2.5 text-[11px] text-sky-200"
+                >
+                  <p className="leading-relaxed">
+                    لینک تأیید ایمیل ارسال شده است. پس از کلیک روی لینک موجود در صندوق ایمیل خود، دکمه زیر را برای ساخت فضای کاری شرکت بزنید.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="business-reg-complete-verified-btn"
+                      disabled={regBusy}
+                      onClick={() => void handleCheckVerificationAndComplete()}
+                      className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {regBusy ? 'در حال بررسی...' : 'ایمیل را تأیید کردم — تکمیل ثبت شرکت'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={regBusy}
+                      onClick={() => void handleResendVerificationEmail()}
+                      className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#171A20] text-[#F5F6F8] hover:bg-[#1D2128] cursor-pointer disabled:opacity-50"
+                    >
+                      ارسال مجدد ایمیل تأیید
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <button
+                type="submit"
+                data-testid="business-reg-submit-btn"
+                disabled={regBusy || authBusy}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {regBusy ? 'در حال ثبت و ایجاد فضای کاری شرکت...' : 'ایجاد حساب شرکت و فضای کاری اختصاصی'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="business-reg-google-btn"
+                disabled={regBusy || authBusy}
+                onClick={() => void handleRegisterWithGoogle()}
+                className="w-full py-2 px-4 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                احراز هویت سریع با Google برای ثبت شرکت
+              </button>
+
+              <p className="text-[11px] text-[#737A87] leading-relaxed">
+                ثبت‌نام آزاد مشتریان در درگاه آنلاین به صورت پیش‌فرض غیرفعال است و پس از ورود می‌توانید آن را از تنظیمات امنیت سازمان فعال کنید.
+              </p>
+            </form>
           ) : null}
 
           {mode === 'recovery' ? (

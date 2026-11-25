@@ -1781,6 +1781,55 @@ function createStatefulVoiceTurnAtomicHarness(options?: {
       return new Response(JSON.stringify([structuredClone(db.session)]), { status: 200 });
     }
 
+    if (url.includes('/rest/v1/conversations?id=eq.') && (!init?.method || init.method === 'GET')) {
+      if (!db.session.conversation_id) {
+        return new Response('[]', { status: 200 });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            id: db.session.conversation_id,
+            tenant_id: db.session.tenant_id,
+            customer_id: (db.session as { customer_id?: string | null }).customer_id ?? null,
+            customer_name: db.session.customer_name,
+            customer_phone: db.session.customer_phone ?? null,
+            channel: 'voice',
+            status: 'ai_handling',
+            priority: 'normal',
+            subject: 'نشست صوتی آزمایشی',
+            last_message_preview: '',
+            handoff_reason: null,
+            ai_confidence: null,
+            unread_count: 0,
+            assigned_to_user_id: null,
+            created_at: startedAt,
+            updated_at: startedAt,
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+
+    if (url.includes('/rest/v1/messages?conversation_id=eq.') && (!init?.method || init.method === 'GET')) {
+      return new Response(
+        JSON.stringify(
+          db.messages.map((m) => ({
+            id: m.id,
+            tenant_id: m.tenant_id,
+            conversation_id: m.conversation_id,
+            sender_type: m.sender_type,
+            sender_name: m.sender_type === 'customer' ? db.session.customer_name : 'دستیار رادموکس',
+            body: m.body,
+            is_internal_note: false,
+            ai_confidence: null,
+            citations: [],
+            created_at: startedAt,
+          })),
+        ),
+        { status: 200 },
+      );
+    }
+
     if (url.includes('/rest/v1/assistant_configurations')) {
       return new Response(
         JSON.stringify([

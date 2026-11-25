@@ -30,6 +30,19 @@ export type CustomerLeadStage =
   | 'financially_approved'
   | 'after_sales';
 
+export interface V1CustomerPortalAccountSummary {
+  readonly portalAccountId: string;
+  readonly status: 'active' | 'suspended' | 'deletion_requested' | 'pending_verification';
+  readonly emailVerified: boolean;
+  readonly registeredAt: string;
+  readonly lastLoginAt: string | null;
+  readonly lastSeenAt: string | null;
+  readonly privacyConsent: boolean;
+  readonly recordingConsent: boolean;
+  readonly aiConversationStorage: boolean;
+  readonly voiceTranscriptStorage: boolean;
+}
+
 export interface V1CustomerRecord {
   readonly id: string;
   readonly tenantId: string;
@@ -44,6 +57,10 @@ export interface V1CustomerRecord {
   readonly interestedProduct: string;
   readonly tags: readonly string[];
   readonly notesSummary: string;
+  readonly openTicketsCount?: number;
+  readonly totalConversationsCount?: number;
+  readonly voiceSessionsCount?: number;
+  readonly portalAccount?: V1CustomerPortalAccountSummary | null;
   readonly lastInteractionAt: string;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -433,6 +450,7 @@ export interface V1VoiceSessionRecord {
   readonly groundedCitations: readonly V1CitationItem[];
   readonly audioOutputBase64Wav?: string | null;
   readonly audioMimeType?: string | null;
+  readonly transcriptRedactedByConsent?: boolean;
   readonly startedAt: string;
   readonly endedAt: string | null;
 }
@@ -473,6 +491,7 @@ export interface V1WorkspaceSettingsRecord {
   readonly supportEmail: string;
   readonly workingHoursFa: string;
   readonly primaryDomain: string;
+  readonly customerPortalRegistrationEnabled: boolean;
   readonly updatedAt: string;
 }
 
@@ -483,7 +502,7 @@ export interface V1DashboardMetricsSnapshot {
   readonly activeConversations: number;
   readonly aiHandledConversations: number;
   readonly handoffPendingConversations: number;
-  readonly aiResolutionRatePercent: number;
+  readonly aiResolutionRatePercent: number | null;
   readonly openTicketsCount: number;
   readonly urgentTicketsCount: number;
   readonly resolvedTicketsCount: number;
@@ -737,7 +756,21 @@ export interface V1PublicTenantBrandingDto {
   readonly supportPhone: string;
   readonly supportEmail: string;
   readonly workingHoursFa: string;
+  readonly customerPortalRegistrationEnabled?: boolean;
   readonly isDefaultDemo: boolean;
+}
+
+export interface V1BusinessRegistrationResult {
+  readonly tenant: V1TenantSummaryDto;
+  readonly ownerMembership: {
+    readonly appUserId: string;
+    readonly email: string;
+    readonly displayName: string;
+    readonly roleSlug: 'tenant_owner';
+    readonly status: 'active';
+  };
+  readonly customerPortalRegistrationEnabled: boolean;
+  readonly idempotentReplay: boolean;
 }
 
 export interface V1TenantSummaryDto {

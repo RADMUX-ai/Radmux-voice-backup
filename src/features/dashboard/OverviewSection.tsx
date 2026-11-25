@@ -90,19 +90,46 @@ export function OverviewSection(props: {
     tone: 'success' | 'warning' | 'danger' | 'info';
   } | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const loadOverviewData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [metricsRes, convRes, ticketRes, tenantList] = await Promise.all([
+      const [metricsRes, convRes, ticketRes, tenantRes] = await Promise.allSettled([
         fetchV1DashboardMetrics(idToken),
-        fetchV1Conversations(idToken).catch(() => []),
-        fetchV1Tickets(idToken).catch(() => []),
-        fetchV1Tenants(idToken).catch(() => []),
+        fetchV1Conversations(idToken),
+        fetchV1Tickets(idToken),
+        fetchV1Tenants(idToken),
       ]);
-      if (metricsRes) setLiveMetrics(metricsRes);
-      setLiveConversations(convRes);
-      setLiveTickets(ticketRes);
-      setTenants(tenantList);
+
+      const errors: string[] = [];
+      if (metricsRes.status === 'fulfilled' && metricsRes.value) {
+        setLiveMetrics(metricsRes.value);
+      } else {
+        setLiveMetrics(null);
+        errors.push('شاخص‌های داشبورد');
+      }
+
+      if (convRes.status === 'fulfilled') {
+        setLiveConversations(convRes.value);
+      } else {
+        errors.push('فهرست گفتگوها');
+      }
+
+      if (ticketRes.status === 'fulfilled') {
+        setLiveTickets(ticketRes.value);
+      } else {
+        errors.push('فهرست تیکت‌ها');
+      }
+
+      if (tenantRes.status === 'fulfilled') {
+        setTenants(tenantRes.value);
+      }
+
+      if (errors.length > 0) {
+        setLoadError(`دریافت بخشی از داده‌های زنده (${errors.join('، ')}) از سرور ناموفق بود.`);
+      }
     } finally {
       setLoading(false);
     }
@@ -196,7 +223,7 @@ export function OverviewSection(props: {
       : liveTickets.filter((t) => t.priority === 'critical' || t.priority === 'high').length;
     const customersCount = liveMetrics ? liveMetrics.totalCustomersCount : 0;
     const publishedDocs = liveMetrics ? liveMetrics.publishedDocumentsCount : 0;
-    const aiRate = liveMetrics ? liveMetrics.aiResolutionRatePercent : 0;
+    const aiRate = liveMetrics ? liveMetrics.aiResolutionRatePercent : null;
     const handoffPending = liveMetrics
       ? liveMetrics.handoffPendingConversations
       : liveConversations.filter((c) => c.status === 'needs_human').length;
@@ -232,9 +259,12 @@ export function OverviewSection(props: {
       {
         id: 'ai-rate',
         label: 'نرخ پاسخگویی مستند هوش مصنوعی',
-        value: `%${aiRate}`,
-        subtext: `${handoffPending} گفتگوی ارجاع‌شده به کارشناس انسانی`,
-        tone: 'success' as const,
+        value: aiRate === null ? '—' : `%${aiRate}`,
+        subtext:
+          aiRate === null
+            ? 'اطلاعات کافی برای محاسبه نرخ ثبت نشده است'
+            : `${handoffPending} گفتگوی ارجاع‌شده به کارشناس انسانی`,
+        tone: aiRate === null ? ('default' as const) : ('success' as const),
         onClick: () => onNavigate('assistant'),
       },
     ];
@@ -285,36 +315,39 @@ export function OverviewSection(props: {
   }, [liveConversations, liveTickets]);
 
   const liveChannelBreakdown = useMemo(() => {
-    const total = Math.max(liveConversations.length, 1);
-    const webCount = liveConversations.filter((c) => c.channel === 'web_chat').length;
+    const total = liveConversations.length;
+    const webCount = liveConversations.filter(
+      (c) => c.channel === 'web_chat' || c.channel === 'web_widget',
+    ).length;
     const portalCount = liveConversations.filter((c) => c.channel === 'portal').length;
     const voiceCount = liveConversations.filter((c) => c.channel === 'voice').length;
     const aiHandledCount = liveConversations.filter((c) => c.status !== 'needs_human').length;
     const escalatedCount = liveConversations.filter((c) => c.status === 'needs_human').length;
+    const pctOf = (count: number) => (total === 0 ? 0 : Math.round((count / total) * 100));
 
     return [
       {
         labelFa: 'پاسخگویی خودکار دستیار هوشمند (بدون نیاز به ارجاع)',
         count: aiHandledCount,
-        pct: Math.round((aiHandledCount / total) * 100),
+        pct: pctOf(aiHandledCount),
         barClass: 'bg-[#3B82F6]',
       },
       {
         labelFa: 'ارجاع هدفمند به کارشناس فروش و پشتیبانی',
         count: escalatedCount,
-        pct: Math.round((escalatedCount / total) * 100),
+        pct: pctOf(escalatedCount),
         barClass: 'bg-amber-400',
       },
       {
         labelFa: 'گفتگوهای درگاه مشتریان و وب‌سایت',
         count: webCount + portalCount,
-        pct: Math.round(((webCount + portalCount) / total) * 100),
+        pct: pctOf(webCount + portalCount),
         barClass: 'bg-emerald-400',
       },
       {
         labelFa: 'نشست‌های تعامل صوتی ثبت‌شده',
         count: voiceCount,
-        pct: Math.round((voiceCount / total) * 100),
+        pct: pctOf(voiceCount),
         barClass: 'bg-sky-400',
       },
     ];
@@ -358,6 +391,13 @@ export function OverviewSection(props: {
   const resolvedTenantDisplayName =
     activeTenantNameFa || currentTenantObj?.name || activeTenantSlug;
 
+  const dataModeLabel =
+    liveMetrics?.dataMode === 'live_supabase'
+      ? 'پایگاه داده زنده (Supabase)'
+      : liveMetrics?.dataMode === 'sandbox_memory'
+        ? 'حالت آزمایشی حافظه (Sandbox)'
+        : 'در انتظار همگام‌سازی سرور';
+
   return (
     <div className="space-y-6" data-testid="overview-section">
       {/* Page Header */}
@@ -366,8 +406,8 @@ export function OverviewSection(props: {
         subtitle={`پایش لحظه‌ای گفتگوهای مشتریان، صف ارجاع کارشناسان، عملکرد دستیار هوشمند و وضعیت تیکت‌های ${resolvedTenantDisplayName}`}
         metaItems={
           todayPersian
-            ? [todayPersian, resolvedTenantDisplayName, 'داده‌های زنده سرور']
-            : [resolvedTenantDisplayName, 'داده‌های زنده سرور']
+            ? [todayPersian, resolvedTenantDisplayName, dataModeLabel]
+            : [resolvedTenantDisplayName, dataModeLabel]
         }
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -421,6 +461,23 @@ export function OverviewSection(props: {
           </div>
         }
       />
+
+      {loadError ? (
+        <div
+          role="alert"
+          data-testid="overview-load-error-banner"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadOverviewData()}
+            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-medium cursor-pointer"
+          >
+            تلاش مجدد
+          </button>
+        </div>
+      ) : null}
 
       {feedback ? (
         <InlineFeedbackBanner tone={feedback.tone} message={feedback.message} />

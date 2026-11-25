@@ -224,6 +224,31 @@ function extractClientIp(req: V1ApiHttpRequest): string | undefined {
   return realIp || undefined;
 }
 
+const BUSINESS_REGISTRATION_RATE_WINDOW_MS = 10 * 60_000;
+const BUSINESS_REGISTRATION_MAX_ATTEMPTS = 8;
+const businessRegistrationRateBuckets = new Map<string, { windowStartMs: number; count: number }>();
+
+export function resetBusinessRegistrationRateLimitsForTest(): void {
+  businessRegistrationRateBuckets.clear();
+}
+
+function assertBusinessRegistrationRateLimit(key: string): void {
+  const now = Date.now();
+  const bucket = businessRegistrationRateBuckets.get(key);
+  if (!bucket || now - bucket.windowStartMs > BUSINESS_REGISTRATION_RATE_WINDOW_MS) {
+    businessRegistrationRateBuckets.set(key, { windowStartMs: now, count: 1 });
+    return;
+  }
+  if (bucket.count >= BUSINESS_REGISTRATION_MAX_ATTEMPTS) {
+    throw new V1AuthError(
+      429,
+      'BUSINESS_REGISTRATION_RATE_LIMITED',
+      'تعداد درخواست‌های ثبت کسب‌وکار بیش از حد مجاز است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.',
+    );
+  }
+  bucket.count += 1;
+}
+
 function isV1DomainRepo(candidate: unknown): candidate is V1DomainRepository {
   return (
     typeof candidate === 'object' &&
@@ -759,6 +784,134 @@ export async function evaluateV1ApiRequest(
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,
         body: { ok: true, diagnostics: report },
+      };
+    }
+
+    // ------------------------------------------------------------------------
+    // 0.2 Self-Serve Business Account Registration (Authenticated Firebase User -> Atomic Tenant + Owner)
+    // Requires a cryptographically verified Firebase ID token with email_verified === true.
+    // Never trusts client-supplied role, tenantId, or appUserId; never calls the privileged operator API.
+    // ------------------------------------------------------------------------
+    if (
+      (pathname === '/api/v1/onboarding/register-business' ||
+        pathname === '/api/v1/business/register') &&
+      method === 'POST'
+    ) {
+      const authHeader = readHeader(req.headers, 'authorization') ?? '';
+      const firebaseToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+      if (!firebaseToken) {
+        throw new V1AuthError(
+          401,
+          'FIREBASE_ID_TOKEN_REQUIRED',
+          'برای ثبت کسب‌وکار، توکن معتبر احراز هویت Firebase در هدر Authorization الزامی است.',
+        );
+      }
+      if (
+        firebaseToken.startsWith('wsession_') ||
+        firebaseToken.startsWith('wdg_tok_') ||
+        firebaseToken.startsWith('test_portal_token_') ||
+        firebaseToken.startsWith('portal_test_token_')
+      ) {
+        throw new V1AuthError(
+          403,
+          'INVALID_REGISTRATION_TOKEN_TYPE',
+          'این نوع توکن مجاز به ثبت کسب‌وکار جدید نیست.',
+        );
+      }
+
+      const verifyFn = deps.verifyToken ?? verifyFirebaseIdToken;
+      let verified;
+      try {
+        verified = await verifyFn(firebaseToken, { env });
+      } catch (error) {
+        if (error instanceof FirebaseAuthConfigError) {
+          throw new V1AuthError(503, error.code, error.message);
+        }
+        throw new V1AuthError(
+          401,
+          'INVALID_FIREBASE_ID_TOKEN',
+          'توکن احراز هویت Firebase نامعتبر یا منقضی شده است.',
+        );
+      }
+
+      if (verified.email_verified !== true || !verified.email?.trim()) {
+        throw new V1AuthError(
+          403,
+          'EMAIL_VERIFICATION_REQUIRED',
+          'برای ایجاد حساب کسب‌وکار و مالکیت سازمان، ابتدا باید ایمیل خود را در Firebase تأیید کنید.',
+        );
+      }
+
+      const clientIp = extractClientIp(req);
+      assertBusinessRegistrationRateLimit(`uid:${verified.sub}`);
+      if (clientIp) {
+        assertBusinessRegistrationRateLimit(`ip:${clientIp}`);
+      }
+
+      const body = parseJsonBody(req.body);
+      const ownerFullName =
+        typeof body.ownerFullName === 'string' && body.ownerFullName.trim()
+          ? body.ownerFullName.trim()
+          : (verified.name ?? '').trim();
+
+      const repo = deps.repo ?? getDefaultV1DomainRepository(env);
+      let appUserId = `app-user-${verified.sub}`;
+      if (deps.foundationRepo || repo instanceof SupabaseV1DomainRepository) {
+        let foundationRepo: FoundationRepositoryPort;
+        try {
+          foundationRepo = deps.foundationRepo ?? new SupabaseAdminRestRepository(env);
+        } catch (err) {
+          if (err instanceof SupabaseConfigError) {
+            throw new V1AuthError(503, 'V1_STORAGE_UNAVAILABLE', err.message);
+          }
+          throw err;
+        }
+        const bootstrapped = await foundationRepo.upsertAppUserOnBootstrap({
+          firebaseUid: verified.sub,
+          email: verified.email.trim().toLowerCase(),
+          displayName: ownerFullName || verified.email.split('@')[0] || 'مالک کسب‌وکار',
+        });
+        appUserId = bootstrapped.user.id;
+      }
+
+      const idempotencyKey =
+        readHeader(req.headers, 'idempotency-key')?.trim() ||
+        readHeader(req.headers, 'x-idempotency-key')?.trim() ||
+        (typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : undefined);
+
+      const result = await repo.registerBusinessTenant({
+        verifiedFirebaseUid: verified.sub,
+        verifiedEmail: verified.email.trim().toLowerCase(),
+        appUserId,
+        ownerFullName,
+        companyName: typeof body.companyName === 'string' ? body.companyName : '',
+        tenantSlug: typeof body.tenantSlug === 'string' ? body.tenantSlug : '',
+        primaryDomain: typeof body.primaryDomain === 'string' ? body.primaryDomain : undefined,
+        supportPhone: typeof body.supportPhone === 'string' ? body.supportPhone : undefined,
+        supportEmail: typeof body.supportEmail === 'string' ? body.supportEmail : undefined,
+        workingHoursFa: typeof body.workingHoursFa === 'string' ? body.workingHoursFa : undefined,
+        planCode:
+          body.planCode === 'starter' || body.planCode === 'enterprise' || body.planCode === 'growth'
+            ? body.planCode
+            : undefined,
+        termsAccepted: body.termsAccepted === true,
+        customerPortalRegistrationEnabled: body.customerPortalRegistrationEnabled === true,
+        idempotencyKey,
+      });
+
+      return {
+        statusCode: result.idempotentReplay ? 200 : 201,
+        headers: DEFAULT_JSON_HEADERS,
+        body: {
+          ok: true,
+          result,
+          tenant: result.tenant,
+          ownerMembership: result.ownerMembership,
+          customerPortalRegistrationEnabled: result.customerPortalRegistrationEnabled,
+          idempotentReplay: result.idempotentReplay,
+        },
       };
     }
 
@@ -2510,7 +2663,17 @@ export async function evaluateV1ApiRequest(
       }
       if (method === 'PUT' || method === 'PATCH') {
         const body = parseJsonBody(req.body);
-        const settings = await repo.updateWorkspaceSettings(caller, body as any);
+        const sanitizedPatch: Record<string, unknown> = {};
+        if (typeof body.displayNameFa === 'string') sanitizedPatch.displayNameFa = body.displayNameFa.trim();
+        if (typeof body.legalNameFa === 'string') sanitizedPatch.legalNameFa = body.legalNameFa.trim();
+        if (typeof body.supportPhone === 'string') sanitizedPatch.supportPhone = body.supportPhone.trim();
+        if (typeof body.supportEmail === 'string') sanitizedPatch.supportEmail = body.supportEmail.trim();
+        if (typeof body.workingHoursFa === 'string') sanitizedPatch.workingHoursFa = body.workingHoursFa.trim();
+        if (typeof body.primaryDomain === 'string') sanitizedPatch.primaryDomain = body.primaryDomain.trim();
+        if (typeof body.customerPortalRegistrationEnabled === 'boolean') {
+          sanitizedPatch.customerPortalRegistrationEnabled = body.customerPortalRegistrationEnabled;
+        }
+        const settings = await repo.updateWorkspaceSettings(caller, sanitizedPatch as any);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,

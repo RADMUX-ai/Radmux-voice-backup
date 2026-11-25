@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-repository';
+import { isSimplePersianConversationalTurn } from './business-registration-rules';
+import { GeminiLiveBrowserSession } from '../../src/lib/gemini-live-browser';
+import type { V1CallerContext, V1CustomerPortalCallerContext } from './types';
+
+test('isSimplePersianConversationalTurn distinguishes Persian greetings from factual business queries', () => {
+  assert.equal(isSimplePersianConversationalTurn('سلام'), true);
+  assert.equal(isSimplePersianConversationalTurn('سلام، خسته نباشید'), true);
+  assert.equal(isSimplePersianConversationalTurn('ممنون از راهنمایی شما، خداحافظ'), true);
+  assert.equal(isSimplePersianConversationalTurn('مشخصات فنی و قیمت کامیونت کاما ۶ تن چقدر است؟'), false);
+  assert.equal(isSimplePersianConversationalTurn('وضعیت سفارش شماره ۵۴۳۲۱ من چیست؟'), false);
+  assert.equal(isSimplePersianConversationalTurn('شرایط گارانتی و لیزینگ خودرو چیست؟'), false);
+});
+
+test('InMemoryV1DomainRepository persists Persian conversational greetings in Gemini Live without fabricating RAG queries or fake citations', async () => {
+  const repo = new InMemoryV1DomainRepository();
+  const caller: V1CallerContext = {
+    tenantId: 'tenant-arasb-001',
+    appUserId: 'owner-1',
+    firebaseUid: 'fb-owner-1',
+    email: 'owner@arasbdiesel.com',
+    displayName: 'مدیر آزمایشی',
+    roleName: 'tenant_owner',
+    permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+    isSandboxMode: false,
+  };
+
+  const session = await repo.startVoiceSession(caller, {
+    customerName: 'مشتری تماس صوتی',
+    direction: 'web_rtc',
+    connectionMode: 'live_webrtc',
+  });
+
+  const greetingTurn = await repo.processVoiceTurn(caller, session.id, {
+    spokenText: 'سلام، وقت بخیر',
+    liveResponseText: 'سلام و وقت بخیر! در چه موردی می‌توانم کمکتان کنم؟',
+    idempotencyKey: 'voice-greeting-001',
+  });
+
+  assert.equal(greetingTurn.aiTurn?.abstained, false);
+  assert.equal(greetingTurn.aiTurn?.handoffTriggered, false);
+  assert.equal(greetingTurn.aiTurn?.citations.length, 0);
+  assert.equal(
+    greetingTurn.session.transcript.some((t) => t.text.includes('سلام و وقت بخیر')),
+    true,
+  );
+
+  // Factual live-data operational query MUST still trigger live guardrail & handoff even if liveResponseText claims an answer
+  const operationalTurn = await repo.processVoiceTurn(caller, session.id, {
+    spokenText: 'قیمت روز قطعی کامیونت کاما ۶ تن و موجودی لحظه‌ای فیلتر روغن الان چقدر است؟',
+    liveResponseText: 'قیمت الان ۵۰۰ میلیون تومان است.',
+    idempotencyKey: 'voice-operational-002',
+  });
+  assert.equal(operationalTurn.aiTurn?.abstained, true);
+  assert.equal(operationalTurn.aiTurn?.handoffTriggered, true);
+});
+
+test('Customer Portal voice turn enforces voiceTranscriptStorage / recordingConsent redaction when customer disables transcript storage', async () => {
+  const repo = new InMemoryV1DomainRepository();
+
+  // Enable self-registration on a fresh business tenant
+  const biz = await repo.registerBusinessTenant({
+    verifiedFirebaseUid: 'fb-voice-owner',
+    verifiedEmail: 'voice.owner@testco.ir',
+    appUserId: 'app-voice-owner',
+    ownerFullName: 'مالک تست صوتی',
+    companyName: 'شرکت تست صوتی',
+    tenantSlug: 'voice-consent-co',
+    termsAccepted: true,
+    customerPortalRegistrationEnabled: true,
+  });
+
+  // Register customer portal account (default consents: voiceTranscriptStorage = false, recordingConsent = false)
+  const overview = await repo.associateOrGetCustomerPortalOverview({
+    tenantId: biz.tenant.id,
+    firebaseUid: 'fb-voice-customer-1',
+    email: 'voice.customer@personal.ir',
+    emailVerified: true,
+    fullName: 'مشتری بدون رضایت رونوشت',
+  });
+  assert.equal(overview.account.recordingConsent, false);
+  assert.equal(overview.account.consentPreferences.voiceTranscriptStorage, false);
+
+  const portalCaller: V1CustomerPortalCallerContext = {
+    tenantId: biz.tenant.id,
+    customerId: overview.customer.id,
+    portalAccountId: overview.account.id,
+    firebaseUid: 'fb-voice-customer-1',
+    email: 'voice.customer@personal.ir',
+    phone: overview.customer.phone,
+    fullName: overview.customer.fullName,
+    isSandboxMode: false,
+  };
+
+  const session = await repo.startCustomerPortalVoiceSession(portalCaller, {
+    connectionMode: 'live_webrtc',
+  });
+
+  const turn = await repo.processCustomerPortalVoiceTurn(portalCaller, session.id, {
+    spokenText: 'سلام، خسته نباشید',
+    liveResponseText: 'وقتتان بخیر، چطور می‌توانم همراهی‌تان کنم؟',
+    idempotencyKey: 'voice-redacted-001',
+  });
+
+  assert.equal(turn.session.transcriptRedactedByConsent, true);
+  assert.equal(
+    turn.session.transcript.some((t) => t.text.includes('خسته نباشید') || t.text.includes('همراهی‌تان')),
+    false,
+  );
+
+  // Now customer opts in to voice transcript storage -> transcripts persist normally on new session
+  await repo.updateCustomerPortalProfile(portalCaller, {
+    recordingConsent: true,
+    consentPreferences: { voiceTranscriptStorage: true },
+  });
+
+  const optedInSession = await repo.startCustomerPortalVoiceSession(portalCaller, {
+    connectionMode: 'live_webrtc',
+  });
+
+  const optedInTurn = await repo.processCustomerPortalVoiceTurn(portalCaller, optedInSession.id, {
+    spokenText: 'سلام مجدد',
+    liveResponseText: 'سلام! در خدمت شما هستم.',
+    idempotencyKey: 'voice-allowed-002',
+  });
+
+  assert.equal(optedInTurn.session.transcriptRedactedByConsent, false);
+  assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('سلام مجدد')), true);
+  assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('در خدمت شما هستم')), true);
+});
+
+test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTranscription, tracks lastKnowledgeQuery, and plays audio even without onAudioActivity callback', async () => {
+  const completedTurns: Array<{ inputText: string; outputText: string; knowledgeQuery: string }> = [];
+  let audioBufferSourceStarted = 0;
+
+  let lastWs: FakeWebSocket | null = null;
+  class FakeWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    sent: string[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+    constructor(public url: string) {
+      lastWs = this;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(payload: string) {
+      this.sent.push(payload);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  const fakeAudioContext = {
+    currentTime: 0,
+    destination: {},
+    createBuffer: (_channels: number, length: number, _rate: number) => ({
+      getChannelData: () => new Float32Array(length),
+      duration: length / 24000,
+    }),
+    createBufferSource: () => ({
+      buffer: null,
+      onended: null as (() => void) | null,
+      connect: () => undefined,
+      start: () => {
+        audioBufferSourceStarted += 1;
+      },
+      stop: () => undefined,
+    }),
+  } as unknown as AudioContext;
+
+  const session = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/test-ephemeral',
+    model: 'gemini-3.8-live',
+    endpoint: 'wss://generativelanguage.googleapis.com/ws/test',
+    audioContext: fakeAudioContext,
+    outputSampleRateHz: 24000,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    callbacks: {
+      // Intentionally omit onAudioActivity to verify audio playback still runs!
+      onTurnComplete: (turn) => {
+        completedTurns.push(turn);
+      },
+      onFunctionCall: async (_name, args) => ({
+        status: 'ok',
+        query: args.query,
+        matches: [],
+      }),
+    },
+  });
+
+  const connectPromise = session.connect();
+  await new Promise((r) => setTimeout(r, 10));
+  const ws = lastWs as FakeWebSocket | null;
+  assert.ok(ws);
+  ws.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) });
+  await connectPromise;
+
+  // Simulate tool call
+  ws.onmessage?.({
+    data: JSON.stringify({
+      toolCall: {
+        functionCalls: [
+          { id: 'fc-1', name: 'search_tenant_knowledge', args: { query: 'گارانتی کاما ۶ تن' } },
+        ],
+      },
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Simulate serverContent with nested inputTranscription, outputTranscription, audio chunk, and turnComplete
+  const pcmChunkBase64 = Buffer.from(new Int16Array([1000, -1000, 500, -500]).buffer).toString('base64');
+  ws.onmessage?.({
+    data: JSON.stringify({
+      serverContent: {
+        inputTranscription: { text: 'شرایط گارانتی چیست؟' },
+        outputTranscription: { text: 'بر اساس سند منتشرشده، گارانتی ۲ سال است.' },
+        modelTurn: {
+          parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcmChunkBase64 } }],
+        },
+        turnComplete: true,
+      },
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 240));
+
+  assert.equal(audioBufferSourceStarted, 1);
+  assert.equal(completedTurns.length, 1);
+  assert.equal(completedTurns[0].inputText, 'شرایط گارانتی چیست؟');
+  assert.equal(completedTurns[0].outputText, 'بر اساس سند منتشرشده، گارانتی ۲ سال است.');
+  assert.equal(completedTurns[0].knowledgeQuery, 'گارانتی کاما ۶ تن');
+
+  session.close();
+});

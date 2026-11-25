@@ -265,7 +265,8 @@ test('Scenarios 13–18: Complete Cross-Customer Isolation across Conversations,
   assert.equal(aliceVoiceStartRes.statusCode, 201);
   const aliceVoiceSession = (aliceVoiceStartRes.body as any).session;
   assert.equal(aliceVoiceSession.implementationStatus, 'PARTIAL');
-  assert.ok(aliceVoiceSession.audioOutputBase64Wav);
+  assert.equal(aliceVoiceSession.audioOutputBase64Wav, null);
+  assert.ok(Array.isArray(aliceVoiceSession.transcript) && aliceVoiceSession.transcript.length > 0);
   const aliceVoiceSessionId = aliceVoiceSession.id;
 
   // Scenario 13: Bob lists conversations -> must NOT see Alice's conversation

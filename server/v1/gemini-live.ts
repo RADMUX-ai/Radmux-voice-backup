@@ -134,7 +134,7 @@ export async function createGeminiLiveEphemeralToken(
             tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
             toolConfig: {
               functionCallingConfig: {
-                mode: 'ANY',
+                mode: 'AUTO',
                 allowedFunctionNames: ['search_tenant_knowledge'],
               },
             },

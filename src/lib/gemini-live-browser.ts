@@ -301,6 +301,9 @@ export class GeminiLiveBrowserSession {
           ? (call.args as Record<string, unknown>)
           : {};
       if (!id || !name) continue;
+      if (name === 'search_tenant_knowledge' && typeof args.query === 'string' && args.query.trim()) {
+        this.lastKnowledgeQuery = args.query.trim();
+      }
 
       let response: unknown;
       try {
@@ -313,7 +316,7 @@ export class GeminiLiveBrowserSession {
           matches: [],
         };
       }
-      if (this.socket?.readyState !== 1) return;
+      if (this.disposed || this.socket?.readyState !== 1) return;
       this.socket.send(
         JSON.stringify({
           toolResponse: {
@@ -334,7 +337,7 @@ export class GeminiLiveBrowserSession {
   }
 
   private scheduleAudio(base64Pcm: string): void {
-    if (!this.speakerEnabled || !base64Pcm || !this.options.callbacks.onAudioActivity) return;
+    if (this.disposed || !this.speakerEnabled || !base64Pcm) return;
     const context = this.options.audioContext;
     const samples = decodePcm16Base64(base64Pcm);
     if (samples.length === 0) return;
@@ -364,10 +367,12 @@ export class GeminiLiveBrowserSession {
   }
 
   private queueTurnComplete(): void {
+    if (this.disposed) return;
     if (this.pendingTurnTimer) clearTimeout(this.pendingTurnTimer);
     // Transcription events may arrive immediately after the last audio chunk.
     this.pendingTurnTimer = setTimeout(() => {
       this.pendingTurnTimer = null;
+      if (this.disposed) return;
       const turn: GeminiLiveTurnTranscript = {
         inputText: this.inputTranscript.trim(),
         outputText: this.outputTranscript.trim(),
@@ -381,6 +386,7 @@ export class GeminiLiveBrowserSession {
   }
 
   private async handleMessage(raw: unknown): Promise<void> {
+    if (this.disposed) return;
     let message: Record<string, unknown>;
     try {
       const text =
@@ -416,28 +422,35 @@ export class GeminiLiveBrowserSession {
       this.options.callbacks.onError?.(error.message);
     }
 
-    const inputTranscription =
-      message.inputTranscription && typeof message.inputTranscription === 'object'
-        ? (message.inputTranscription as Record<string, unknown>)
+    const serverContent =
+      message.serverContent && typeof message.serverContent === 'object'
+        ? (message.serverContent as Record<string, unknown>)
         : null;
+
+    const inputTranscription =
+      (message.inputTranscription && typeof message.inputTranscription === 'object'
+        ? (message.inputTranscription as Record<string, unknown>)
+        : null) ??
+      (serverContent?.inputTranscription && typeof serverContent.inputTranscription === 'object'
+        ? (serverContent.inputTranscription as Record<string, unknown>)
+        : null);
     if (typeof inputTranscription?.text === 'string') {
       this.inputTranscript = mergeTranscript(this.inputTranscript, inputTranscription.text);
       this.options.callbacks.onInputTranscript?.(this.inputTranscript);
     }
 
     const outputTranscription =
-      message.outputTranscription && typeof message.outputTranscription === 'object'
+      (message.outputTranscription && typeof message.outputTranscription === 'object'
         ? (message.outputTranscription as Record<string, unknown>)
-        : null;
+        : null) ??
+      (serverContent?.outputTranscription && typeof serverContent.outputTranscription === 'object'
+        ? (serverContent.outputTranscription as Record<string, unknown>)
+        : null);
     if (typeof outputTranscription?.text === 'string') {
       this.outputTranscript = mergeTranscript(this.outputTranscript, outputTranscription.text);
       this.options.callbacks.onOutputTranscript?.(this.outputTranscript);
     }
 
-    const serverContent =
-      message.serverContent && typeof message.serverContent === 'object'
-        ? (message.serverContent as Record<string, unknown>)
-        : null;
     if (serverContent) {
       if (serverContent.interrupted === true) this.stopPlayback();
       const modelTurn =

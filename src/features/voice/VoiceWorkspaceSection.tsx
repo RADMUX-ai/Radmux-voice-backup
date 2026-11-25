@@ -13,6 +13,7 @@ import {
   UserCheck,
   Clock,
   Info,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   MicrophonePermissionState,
@@ -100,14 +101,11 @@ export function VoiceWorkspaceSection(props: {
 
   const [sessions, setSessions] = useState<readonly V1VoiceSessionDto[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
-  const [customerNameInput, setCustomerNameInput] = useState<string>(
-    'مهندس حسینی (مدیر ناوگان)',
-  );
-  const [customerPhoneInput, setCustomerPhoneInput] = useState<string>('09121112233');
-  const [spokenInput, setSpokenInput] = useState<string>(
-    'لطفاً مشخصات فنی کامیونت کاما ۶ تن و شرایط گارانتی را بفرمایید.',
-  );
+  const [customerNameInput, setCustomerNameInput] = useState<string>('');
+  const [customerPhoneInput, setCustomerPhoneInput] = useState<string>('');
+  const [spokenInput, setSpokenInput] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
+  const [loadingSessions, setLoadingSessions] = useState<boolean>(false);
   const [micPermission, setMicPermission] = useState<MicrophonePermissionState>('prompt');
   const [connectionState, setConnectionState] =
     useState<VoiceConnectionState>('disconnected');
@@ -117,6 +115,7 @@ export function VoiceWorkspaceSection(props: {
   } | null>(null);
 
   const refreshSessions = useCallback(async () => {
+    setLoadingSessions(true);
     try {
       const list = await listV1VoiceSessions(idToken);
       setSessions(list);
@@ -125,8 +124,16 @@ export function VoiceWorkspaceSection(props: {
           prev && list.some((s) => s.id === prev) ? prev : list[0].id,
         );
       }
-    } catch {
-      // Keep graceful state
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'خطا در دریافت فهرست نشست‌های صوتی از سرور.',
+      });
+    } finally {
+      setLoadingSessions(false);
     }
   }, [idToken]);
 
@@ -298,8 +305,8 @@ export function VoiceWorkspaceSection(props: {
       const sessionId = liveSessionIdRef.current;
       const spokenText = turn.inputText.trim();
       const liveResponseText = turn.outputText.trim();
-      const liveKnowledgeQuery = turn.knowledgeQuery.trim() || spokenText;
-      if (!sessionId || !spokenText || !liveResponseText || !liveKnowledgeQuery) {
+      const liveKnowledgeQuery = turn.knowledgeQuery.trim() || undefined;
+      if (!sessionId || !spokenText || !liveResponseText) {
         setFeedback({ tone: 'warning', message: 'رونوشت یا پاسخ کامل نوبت زنده دریافت نشد؛ از ثبت پاسخ ناقص جلوگیری شد.' });
         setConnectionState('listening');
         return;
@@ -477,7 +484,7 @@ export function VoiceWorkspaceSection(props: {
       const created = await startV1VoiceSession(
         {
           customerName: customerNameInput.trim() || 'مشتری تماس صوتی',
-          customerPhone: customerPhoneInput.trim() || '09120000000',
+          customerPhone: customerPhoneInput.trim() || undefined,
           direction: 'inbound',
           connectionMode: 'live_webrtc',
         },
@@ -536,7 +543,17 @@ export function VoiceWorkspaceSection(props: {
         title="پشتیبانی صوتی"
         subtitle="مدیریت نشست‌های مکالمه صوتی، رونوشت لحظه‌ای، استخراج موجودیت‌های تجاری و استناد به پایگاه دانش"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loadingSessions}
+              data-testid="voice-refresh-sessions-btn"
+              onClick={() => void refreshSessions()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loadingSessions ? 'animate-spin' : ''}`} />
+              <span>بروزرسانی</span>
+            </button>
             <button
               type="button"
               onClick={() => void handleRequestMic()}
@@ -670,17 +687,19 @@ export function VoiceWorkspaceSection(props: {
                   type="text"
                   value={customerNameInput}
                   onChange={(e) => setCustomerNameInput(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                  placeholder="نام مشتری یا تماس‌گیرنده..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-900 placeholder:text-slate-400 focus:border-[#0066CC] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">شماره تماس</label>
+                <label className="block font-medium text-slate-700 mb-1">شماره تماس (اختیاری)</label>
                 <input
                   type="tel"
                   dir="ltr"
                   value={customerPhoneInput}
                   onChange={(e) => setCustomerPhoneInput(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-right text-slate-900 focus:border-[#0066CC] focus:outline-none"
+                  placeholder="0912..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-right text-slate-900 placeholder:text-slate-400 focus:border-[#0066CC] focus:outline-none"
                 />
               </div>
               <button
@@ -780,10 +799,23 @@ export function VoiceWorkspaceSection(props: {
             >
               <div className="space-y-4">
                 {/* Transcript Timeline */}
+                {activeSession.transcriptRedactedByConsent ? (
+                  <div
+                    data-testid="admin-voice-transcript-redacted-notice"
+                    className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+                  >
+                    مشتری رضایت ذخیره رونوشت صوتی را غیرفعال کرده است؛ تنها فراداده نشست و زمان‌بندی تماس ثبت شده است.
+                  </div>
+                ) : null}
                 <div
                   data-testid="voice-transcript-list"
                   className="space-y-3 max-h-[380px] overflow-y-auto p-4 rounded-xl bg-[#FAFAFC] border border-slate-200/80 text-xs"
                 >
+                  {activeSession.transcript.length === 0 ? (
+                    <p className="text-center text-slate-500 py-4">
+                      هنوز نوبت مکالمه‌ای برای این نشست ثبت نشده است.
+                    </p>
+                  ) : null}
                   {activeSession.transcript.map((turn) => {
                     const isCustomer = turn.speaker === 'customer';
                     const isSupervisor = turn.speaker === 'human_supervisor';
@@ -860,7 +892,7 @@ export function VoiceWorkspaceSection(props: {
                     <p className="text-slate-600">
                       {activeSession.detectedEntities.length > 0
                         ? activeSession.detectedEntities.join(' · ')
-                        : 'کامیونت کاما ۶ تن · شرایط گارانتی · فروش سازمانی'}
+                        : 'هنوز موجودیتی از رونوشت استخراج نشده است'}
                     </p>
                   </div>
                   <div>
@@ -872,7 +904,7 @@ export function VoiceWorkspaceSection(props: {
                         ? activeSession.groundedCitations
                             .map((c) => `${c.sourceTitle} (${c.sourceCode})`)
                             .join(' · ')
-                        : 'آماده بازیابی از پایگاه دانش'}
+                        : 'هنوز استنادی به پایگاه دانش در این تماس ثبت نشده است'}
                     </p>
                   </div>
                 </div>

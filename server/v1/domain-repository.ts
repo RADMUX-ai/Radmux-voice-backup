@@ -21,6 +21,11 @@ import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
 import { CANONICAL_PERMISSION_KEYS } from '../types/foundation.ts';
 import { createGeminiLiveEphemeralToken, GeminiLiveProvisioningError, resolveGeminiLiveModel } from './gemini-live.ts';
 import {
+  computeHonestAiResolutionRatePercent,
+  isSimplePersianConversationalTurn,
+  validateBusinessRegistrationPayload,
+} from './business-registration-rules.ts';
+import {
   detectUnsupportedLiveBusinessDataIntent,
   executeAiOrchestrationTurn,
   HONEST_PERSIAN_ABSTENTION_MESSAGE,
@@ -56,6 +61,7 @@ import type {
   V1AnalyticsOverviewDto,
   V1AssistantConfigRecord,
   V1AssistantPromptVersionRecord,
+  V1BusinessRegistrationResult,
   V1CallerContext,
   V1ChannelIntegrationRecord,
   V1ChannelIntegrationType,
@@ -63,6 +69,7 @@ import type {
   V1ConversationChannel,
   V1ConversationRecord,
   V1ConversationStatus,
+  V1CustomerPortalAccountSummary,
   V1CreatedWidgetSessionDto,
   V1CustomerClaimInvitationRecord,
   V1CustomerDataExportDto,
@@ -935,7 +942,7 @@ export interface V1DomainRepository {
       readonly idempotencyKey?: string;
       readonly liveResponseText?: string;
       readonly liveKnowledgeQuery?: string;
-    
+      readonly redactTranscriptByConsent?: boolean;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -1130,7 +1137,7 @@ export interface V1DomainRepository {
       readonly idempotencyKey?: string;
       readonly liveResponseText?: string;
       readonly liveKnowledgeQuery?: string;
-    
+      readonly redactTranscriptByConsent?: boolean;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -1161,8 +1168,25 @@ export interface V1DomainRepository {
       readonly supportEmail?: string;
       readonly workingHoursFa?: string;
       readonly planCode?: 'starter' | 'growth' | 'enterprise';
+      readonly customerPortalRegistrationEnabled?: boolean;
     },
   ): Promise<V1TenantSummaryDto>;
+  registerBusinessTenant(input: {
+    readonly verifiedFirebaseUid: string;
+    readonly verifiedEmail: string;
+    readonly appUserId: string;
+    readonly ownerFullName?: string;
+    readonly companyName: string;
+    readonly tenantSlug: string;
+    readonly primaryDomain?: string;
+    readonly supportPhone?: string;
+    readonly supportEmail?: string;
+    readonly workingHoursFa?: string;
+    readonly planCode?: 'starter' | 'growth' | 'enterprise';
+    readonly termsAccepted: boolean;
+    readonly customerPortalRegistrationEnabled?: boolean;
+    readonly idempotencyKey?: string;
+  }): Promise<V1BusinessRegistrationResult>;
   bulkUpdateConversations(
     caller: V1CallerContext,
     input: {
@@ -1383,6 +1407,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
   private readonly tenantSubscriptions = new Map<string, V1TenantSubscriptionRecord>();
   private readonly seededTenants = new Set<string>();
   private readonly portalRateLimits = new Map<string, { windowStartMs: number; count: number }>();
+  private readonly businessRegistrationIdempotency = new Map<
+    string,
+    { readonly requestHash: string; readonly result: V1BusinessRegistrationResult }
+  >();
 
   constructor(seedDefaultTenant = true) {
     if (seedDefaultTenant) {
@@ -1454,6 +1482,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         supportEmail: 'support@example.ir',
         workingHoursFa: 'شنبه تا چهارشنبه ۰۸:۳۰ تا ۱۷:۰۰',
         primaryDomain: 'localhost',
+        customerPortalRegistrationEnabled: false,
         updatedAt: '2026-11-15T09:00:00Z',
       });
       if (!this.tenantsById.has(tenantId)) {
@@ -2034,6 +2063,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       supportEmail: 'info@arasbdiesel.com',
       workingHoursFa: 'شنبه تا چهارشنبه ۰۸:۰۰ الی ۱۷:۰۰ — پنجشنبه‌ها ۰۸:۰۰ الی ۱۳:۰۰',
       primaryDomain: 'arasbdiesel.com',
+      customerPortalRegistrationEnabled: true,
       updatedAt: '2026-11-15T09:00:00Z',
     });
     this.tenantsById.set(tenantId, {
@@ -2343,10 +2373,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const handoffPendingConversations = tenantConversations.filter(
       (c) => c.status === 'handoff_pending',
     ).length;
-    const aiResolutionRatePercent =
-      tenantConversations.length > 0
-        ? Math.round((aiHandledConversations / tenantConversations.length) * 100)
-        : 100;
+    const aiResolutionRatePercent = computeHonestAiResolutionRatePercent(
+      tenantConversations.length,
+      aiHandledConversations,
+    );
 
     const openTicketsCount = tenantTickets.filter(
       (t) => t.status !== 'resolved' && t.status !== 'closed',
@@ -2381,6 +2411,13 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         subtitle: `وضعیت: ${t.status} · مسئول: ${t.assigneeName}`,
         timestamp: t.updatedAt,
       })),
+      ...tenantVoice.slice(0, 2).map((v) => ({
+        id: `act-voice-${v.id}`,
+        type: 'voice' as const,
+        title: `نشست صوتی ${v.customerName}`,
+        subtitle: `وضعیت: ${v.status} · ${v.turnCount} نوبت`,
+        timestamp: v.endedAt ?? v.startedAt,
+      })),
     ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
     return {
@@ -2403,11 +2440,52 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     };
   }
 
+  private enrichInMemoryCustomer(c: V1CustomerRecord): V1CustomerRecord {
+    const portalAcc = Array.from(this.portalAccounts.values()).find(
+      (a) => a.tenantId === c.tenantId && a.customerId === c.id,
+    );
+    const totalConversationsCount = Array.from(this.conversations.values()).filter(
+      (conv) => conv.tenantId === c.tenantId && conv.customerId === c.id,
+    ).length;
+    const openTicketsCount = Array.from(this.tickets.values()).filter(
+      (t) =>
+        t.tenantId === c.tenantId &&
+        t.customerId === c.id &&
+        t.status !== 'resolved' &&
+        t.status !== 'closed',
+    ).length;
+    const voiceSessionsCount = Array.from(this.voiceSessions.values()).filter(
+      (v) => v.tenantId === c.tenantId && v.customerId === c.id,
+    ).length;
+    const portalAccount: V1CustomerPortalAccountSummary | null = portalAcc
+      ? {
+          portalAccountId: portalAcc.id,
+          status: portalAcc.status,
+          emailVerified: Boolean(portalAcc.emailVerified),
+          registeredAt: portalAcc.createdAt,
+          lastLoginAt: portalAcc.lastLoginAt ?? null,
+          lastSeenAt: portalAcc.lastSeenAt ?? null,
+          privacyConsent: Boolean(portalAcc.privacyConsent),
+          recordingConsent: Boolean(portalAcc.recordingConsent),
+          aiConversationStorage: Boolean(portalAcc.consentPreferences?.aiConversationStorage),
+          voiceTranscriptStorage: Boolean(portalAcc.consentPreferences?.voiceTranscriptStorage),
+        }
+      : null;
+    return {
+      ...c,
+      openTicketsCount,
+      totalConversationsCount,
+      voiceSessionsCount,
+      portalAccount,
+    };
+  }
+
   public async listCustomers(caller: V1CallerContext): Promise<V1CustomerRecord[]> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
     return Array.from(this.customers.values())
       .filter((c) => c.tenantId === caller.tenantId)
+      .map((c) => this.enrichInMemoryCustomer(c))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -3985,7 +4063,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       readonly idempotencyKey?: string;
       readonly liveResponseText?: string;
       readonly liveKnowledgeQuery?: string;
-    
+      readonly redactTranscriptByConsent?: boolean;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -4112,8 +4190,13 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
       }
 
+      const redactByConsent = input.redactTranscriptByConsent === true;
+      const liveResponseText = (input.liveResponseText ?? '').trim();
+      const explicitLiveKnowledgeQuery = (input.liveKnowledgeQuery ?? '').trim().slice(0, 500);
+      const isSimpleGreeting = isSimplePersianConversationalTurn(spokenText);
+
       // Append customer spoken message into the linked conversation so chat & voice share one history
-      if (existing.conversationId) {
+      if (existing.conversationId && !redactByConsent) {
         const conv = this.conversations.get(existing.conversationId);
         if (conv && conv.tenantId === caller.tenantId) {
           const nowIso = new Date().toISOString();
@@ -4139,13 +4222,258 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         }
       }
 
-      const aiTurn = await this.runAiAssistantQuery(caller, {
-        queryText: spokenText,
-        conversationId: existing.conversationId,
-        customerName: existing.customerName,
-      });
+      let aiTurn: OrchestrateAiTurnOutput;
+      if (liveResponseText) {
+        if (existing.connectionMode !== 'live_webrtc') {
+          throw new V1AuthError(
+            409,
+            'LIVE_VOICE_SESSION_REQUIRED',
+            'ثبت پاسخ مدل Live فقط برای نشست WebRTC صوتی مجاز است.',
+          );
+        }
+        if (liveResponseText.length > 8_000) {
+          throw new V1AuthError(
+            400,
+            'LIVE_VOICE_TURN_INVALID',
+            'پاسخ مدل Gemini Live برای ثبت معتبر نیست.',
+          );
+        }
+        const createdAt = new Date().toISOString();
+        const aiRunId = `airun-live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        if (isSimpleGreeting && !explicitLiveKnowledgeQuery) {
+          const aiRun: V1AiRunRecord = {
+            id: aiRunId,
+            tenantId: caller.tenantId,
+            conversationId: existing.conversationId,
+            queryText: spokenText,
+            normalizedQuery: normalizePersianKnowledgeText(spokenText),
+            modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
+            providerMode: 'gemini_live_api',
+            confidence: null,
+            retrievalSimilarityScore: 0,
+            groundingStatus: 'grounded',
+            executedTools: [],
+            abstained: false,
+            handoffTriggered: false,
+            handoffReason: null,
+            promptInjectionDetected: false,
+            responseText: liveResponseText,
+            citations: [],
+            createdTicketId: null,
+            latencyMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            providerError: null,
+            createdAt,
+          };
+          this.aiRuns.set(aiRunId, aiRun);
+          aiTurn = {
+            aiRun,
+            responseText: liveResponseText,
+            confidence: null,
+            retrievalSimilarityScore: 0,
+            groundingStatus: 'grounded',
+            executedTools: [],
+            abstained: false,
+            handoffTriggered: false,
+            handoffReason: null,
+            promptInjectionDetected: false,
+            citations: [],
+            providerMode: 'gemini_live_api',
+            providerError: null,
+            trace: [
+              { step: 1, name: 'gemini_live_audio', outcome: 'conversational Persian greeting persisted without fabricated RAG query' },
+            ],
+          };
+        } else {
+          const effectiveQuery = explicitLiveKnowledgeQuery || spokenText.slice(0, 500);
+          const verifiedMatches = await this.searchVoiceKnowledge(caller, sessionId, effectiveQuery, 5);
+          const citations = verifiedMatches.map((m) => m.citation);
+          const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(spokenText, {
+            tenantId: caller.tenantId,
+          });
+          const hasVerifiedKnowledge = citations.length > 0 && !liveDataGuardrailReason;
+          const groundedResponseText = liveDataGuardrailReason
+            ? 'برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.'
+            : hasVerifiedKnowledge
+              ? liveResponseText
+              : HONEST_PERSIAN_ABSTENTION_MESSAGE;
+          const aiRun: V1AiRunRecord = {
+            id: aiRunId,
+            tenantId: caller.tenantId,
+            conversationId: existing.conversationId,
+            queryText: spokenText,
+            normalizedQuery: normalizePersianKnowledgeText(spokenText),
+            modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
+            providerMode: 'gemini_live_api',
+            confidence: null,
+            retrievalSimilarityScore: citations[0]?.similarityScore ?? 0,
+            groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
+            executedTools: ['search_tenant_knowledge'],
+            abstained: !hasVerifiedKnowledge,
+            handoffTriggered: !hasVerifiedKnowledge,
+            handoffReason: hasVerifiedKnowledge
+              ? null
+              : liveDataGuardrailReason ??
+                'در پایگاه دانش منتشرشده‌ی این کسب‌وکار مدرک معتبر برای پاسخ یافت نشد.',
+            promptInjectionDetected: false,
+            responseText: groundedResponseText,
+            citations,
+            createdTicketId: null,
+            latencyMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            providerError: hasVerifiedKnowledge
+              ? null
+              : liveDataGuardrailReason
+                ? 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED'
+                : 'LIVE_KNOWLEDGE_NO_MATCH',
+            createdAt,
+          };
+          this.aiRuns.set(aiRunId, aiRun);
+          aiTurn = {
+            aiRun,
+            responseText: groundedResponseText,
+            confidence: null,
+            retrievalSimilarityScore: aiRun.retrievalSimilarityScore ?? 0,
+            groundingStatus: aiRun.groundingStatus ?? 'abstained',
+            executedTools: aiRun.executedTools ?? [],
+            abstained: aiRun.abstained,
+            handoffTriggered: aiRun.handoffTriggered,
+            handoffReason: aiRun.handoffReason,
+            promptInjectionDetected: false,
+            citations,
+            providerMode: 'gemini_live_api',
+            providerError: aiRun.providerError ?? null,
+            trace: [
+              { step: 1, name: 'gemini_live_audio', outcome: 'native duplex Live API response received' },
+              {
+                step: 2,
+                name: 'server_knowledge_revalidation',
+                outcome: hasVerifiedKnowledge
+                  ? `verified ${citations.length} published tenant citation(s)`
+                  : 'no published tenant evidence; replaced answer with safe abstention',
+              },
+            ],
+          };
+        }
 
-      const speechOut = await synthesizePersianSpeechWavBase64(aiTurn.responseText);
+        if (existing.conversationId && !redactByConsent) {
+          const conv = this.conversations.get(existing.conversationId);
+          if (conv && conv.tenantId === caller.tenantId) {
+            const nowIso = new Date().toISOString();
+            const aiMsg: V1MessageRecord = {
+              id: `msg-v-${Date.now().toString(36)}-a`,
+              tenantId: caller.tenantId,
+              conversationId: conv.id,
+              senderType: 'ai_assistant',
+              senderName: 'دستیار صوتی رادموکس',
+              body: aiTurn.responseText,
+              isInternalNote: false,
+              confidence: aiTurn.confidence,
+              citations: aiTurn.citations,
+              createdAt: nowIso,
+            };
+            this.conversations.set(conv.id, {
+              ...conv,
+              status: aiTurn.handoffTriggered ? 'handoff_pending' : conv.status,
+              handoffReason: aiTurn.handoffReason ?? conv.handoffReason,
+              messages: [...conv.messages, aiMsg],
+              lastMessagePreview: aiTurn.responseText.slice(0, 120),
+              lastMessageAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+        }
+      } else if (isSimpleGreeting) {
+        const createdAt = new Date().toISOString();
+        const aiRunId = `airun-greet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const greetingReply =
+          /خداحافظ|خدانگهدار|فعلا|بای|bye/i.test(spokenText)
+            ? 'خدانگهدار! هر زمان پرسشی درباره محصولات یا خدمات داشتید، در خدمت شما هستم.'
+            : /ممنون|مرسی|متشکر|سپاس|thanks/i.test(spokenText)
+              ? 'خواهش می‌کنم! اگر سوال دیگری دارید با کمال میل راهنمایی می‌کنم.'
+              : 'سلام، وقت شما بخیر! چطور می‌توانم در مورد محصولات یا خدمات کمکتان کنم؟';
+        const aiRun: V1AiRunRecord = {
+          id: aiRunId,
+          tenantId: caller.tenantId,
+          conversationId: existing.conversationId,
+          queryText: spokenText,
+          normalizedQuery: normalizePersianKnowledgeText(spokenText),
+          modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
+          providerMode: 'deterministic_fallback',
+          confidence: null,
+          retrievalSimilarityScore: 0,
+          groundingStatus: 'grounded',
+          executedTools: [],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          responseText: greetingReply,
+          citations: [],
+          createdTicketId: null,
+          latencyMs: 1,
+          inputTokens: 0,
+          outputTokens: 0,
+          providerError: null,
+          createdAt,
+        };
+        this.aiRuns.set(aiRunId, aiRun);
+        aiTurn = {
+          aiRun,
+          responseText: greetingReply,
+          confidence: null,
+          retrievalSimilarityScore: 0,
+          groundingStatus: 'grounded',
+          executedTools: [],
+          abstained: false,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          citations: [],
+          providerMode: 'deterministic_fallback',
+          providerError: null,
+          trace: [
+            { step: 1, name: 'conversational_greeting', outcome: 'responded naturally to Persian greeting without fabricated RAG query' },
+          ],
+        };
+        if (existing.conversationId && !redactByConsent) {
+          const conv = this.conversations.get(existing.conversationId);
+          if (conv && conv.tenantId === caller.tenantId) {
+            const nowIso = new Date().toISOString();
+            const aiMsg: V1MessageRecord = {
+              id: `msg-v-${Date.now().toString(36)}-a`,
+              tenantId: caller.tenantId,
+              conversationId: conv.id,
+              senderType: 'ai_assistant',
+              senderName: 'دستیار صوتی رادموکس',
+              body: greetingReply,
+              isInternalNote: false,
+              confidence: null,
+              citations: [],
+              createdAt: nowIso,
+            };
+            this.conversations.set(conv.id, {
+              ...conv,
+              messages: [...conv.messages, aiMsg],
+              lastMessagePreview: greetingReply.slice(0, 120),
+              lastMessageAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+        }
+      } else {
+        aiTurn = await this.runAiAssistantQuery(caller, {
+          queryText: spokenText,
+          conversationId: redactByConsent ? null : existing.conversationId,
+          customerName: existing.customerName,
+        });
+      }
+
+      const speechOut = liveResponseText
+        ? null
+        : await synthesizePersianSpeechWavBase64(aiTurn.responseText);
 
       const timeStr = new Date().toLocaleTimeString('fa-IR', {
         hour: '2-digit',
@@ -4209,7 +4537,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           latestSession.durationSeconds,
           Math.max(1, Math.round((Date.now() - Date.parse(latestSession.startedAt)) / 1000)),
         ),
-        transcript: [...prevTranscript, customerTurn, aiVoiceTurn],
+        transcript: redactByConsent
+          ? latestSession.transcript
+          : [...prevTranscript, customerTurn, aiVoiceTurn],
+        transcriptRedactedByConsent: Boolean(redactByConsent || latestSession.transcriptRedactedByConsent),
         groundedCitations: [
           ...latestSession.groundedCitations,
           ...aiTurn.citations.filter(
@@ -4593,6 +4924,18 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const accountKey = `${tenantId}:${firebaseUid}`;
     let account = this.portalAccounts.get(accountKey);
 
+    if (account) {
+      const seenIso = new Date().toISOString();
+      account = {
+        ...account,
+        emailVerified: input.emailVerified !== undefined ? Boolean(input.emailVerified) : account.emailVerified,
+        lastLoginAt: seenIso,
+        lastSeenAt: seenIso,
+        updatedAt: seenIso,
+      };
+      this.portalAccounts.set(accountKey, account);
+    }
+
     if (!account) {
       const cleanEmail = (input.email ?? '').trim().toLowerCase();
       const cleanPhone = (input.phone ?? '').trim();
@@ -4661,20 +5004,20 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           matchedCustomer = targetCust;
         }
       }
-      // Path 3: Verified Firebase email exact match when not already claimed by another UID
-      else if (input.emailVerified === true && cleanEmail) {
-        const emailMatches = Array.from(this.customers.values()).filter(
-          (c) => c.tenantId === tenantId && c.email && c.email.toLowerCase() === cleanEmail,
-        );
-        if (
-          emailMatches.length === 1 &&
-          !this.isCustomerAlreadyClaimedByAnotherUid(tenantId, emailMatches[0]!.id, firebaseUid)
-        ) {
-          matchedCustomer = emailMatches[0];
+      // Path 3: Self-registration requires explicit tenant-level customerPortalRegistrationEnabled === true.
+      // NEVER auto-merge or hijack an existing CRM profile by email, phone, name, company, or customerId!
+      else {
+        const tenantSettings = this.workspaceSettings.get(tenantId);
+        if (!tenantSettings?.customerPortalRegistrationEnabled) {
+          throw new V1AuthError(
+            403,
+            'CUSTOMER_SELF_REGISTRATION_DISABLED',
+            'ثبت‌نام آزاد مشتریان در این شرکت غیرفعال است. برای اتصال به پرونده خود به کد دعوت اختصاصی (Claim Token) از طرف شرکت نیاز دارید.',
+          );
         }
       }
 
-      // Path 4: Self-registration — NEVER link existing CRM customer by phone, name, company, or client customerId!
+      // Path 4: Self-registration — create a brand-new isolated CRM customer row
       if (!matchedCustomer || matchedCustomer.tenantId !== tenantId) {
         const sysCaller = this.buildPortalSystemCaller(
           tenantId,
@@ -5522,7 +5865,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       readonly idempotencyKey?: string;
       readonly liveResponseText?: string;
       readonly liveKnowledgeQuery?: string;
-    
+      readonly redactTranscriptByConsent?: boolean;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -5555,7 +5898,17 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       portalCaller.fullName,
       portalCaller.email,
     );
-    return this.processVoiceTurn(sysCaller, sessionId, input);
+    const account = this.portalAccounts.get(`${portalCaller.tenantId}:${portalCaller.firebaseUid}`);
+    const hasTranscriptConsent = Boolean(
+      account?.consentPreferences?.voiceTranscriptStorage || account?.recordingConsent,
+    );
+    const shouldRedactByConsent =
+      input.redactTranscriptByConsent === true ||
+      (!portalCaller.isSandboxMode && Boolean(account) && !hasTranscriptConsent);
+    return this.processVoiceTurn(sysCaller, sessionId, {
+      ...input,
+      redactTranscriptByConsent: shouldRedactByConsent,
+    });
   }
 
   public async listCustomerPortalNotifications(
@@ -5711,6 +6064,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       supportPhone: ws?.supportPhone ?? found.supportPhone,
       supportEmail: ws?.supportEmail ?? found.supportEmail,
       workingHoursFa: ws?.workingHoursFa ?? found.workingHoursFa,
+      customerPortalRegistrationEnabled: Boolean(ws?.customerPortalRegistrationEnabled),
       isDefaultDemo: found.id === DEFAULT_SANDBOX_TENANT_ID,
     };
   }
@@ -5733,6 +6087,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       readonly supportEmail?: string;
       readonly workingHoursFa?: string;
       readonly planCode?: 'starter' | 'growth' | 'enterprise';
+      readonly customerPortalRegistrationEnabled?: boolean;
     },
   ): Promise<V1TenantSummaryDto> {
     assertTenantOwner(caller);
@@ -5787,6 +6142,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       supportEmail: summary.supportEmail,
       workingHoursFa: summary.workingHoursFa,
       primaryDomain: summary.primaryDomain,
+      customerPortalRegistrationEnabled: Boolean(input.customerPortalRegistrationEnabled),
       updatedAt: nowIso,
     });
     const curConfig = this.assistantConfigs.get(newTenantId)!;
@@ -5796,6 +6152,151 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       updatedAt: nowIso,
     });
     return summary;
+  }
+
+  public async registerBusinessTenant(input: {
+    readonly verifiedFirebaseUid: string;
+    readonly verifiedEmail: string;
+    readonly appUserId: string;
+    readonly ownerFullName?: string;
+    readonly companyName: string;
+    readonly tenantSlug: string;
+    readonly primaryDomain?: string;
+    readonly supportPhone?: string;
+    readonly supportEmail?: string;
+    readonly workingHoursFa?: string;
+    readonly planCode?: 'starter' | 'growth' | 'enterprise';
+    readonly termsAccepted: boolean;
+    readonly customerPortalRegistrationEnabled?: boolean;
+    readonly idempotencyKey?: string;
+  }): Promise<V1BusinessRegistrationResult> {
+    const validated = validateBusinessRegistrationPayload({
+      companyName: input.companyName,
+      tenantSlug: input.tenantSlug,
+      ownerFullName: input.ownerFullName,
+      primaryDomain: input.primaryDomain,
+      supportPhone: input.supportPhone,
+      supportEmail: input.supportEmail,
+      workingHoursFa: input.workingHoursFa,
+      planCode: input.planCode,
+      termsAccepted: input.termsAccepted,
+      customerPortalRegistrationEnabled: input.customerPortalRegistrationEnabled,
+      verifiedEmail: input.verifiedEmail,
+    });
+    if (!validated.ok) {
+      throw new V1AuthError(400, validated.error.code, validated.error.message);
+    }
+    const clean = validated.value;
+    const rawIdemKey = (input.idempotencyKey ?? '').trim();
+    const idemBindingKey = rawIdemKey
+      ? `${input.verifiedFirebaseUid}:${rawIdemKey}`
+      : null;
+    const requestHash = computeSha256Hex(
+      JSON.stringify({
+        uid: input.verifiedFirebaseUid,
+        slug: clean.tenantSlug,
+        companyName: clean.companyName,
+        primaryDomain: clean.primaryDomain,
+      }),
+    );
+
+    if (idemBindingKey) {
+      const existingIdem = this.businessRegistrationIdempotency.get(idemBindingKey);
+      if (existingIdem) {
+        if (existingIdem.requestHash !== requestHash) {
+          throw new V1AuthError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'کلید Idempotency-Key قبلاً با اطلاعات کسب‌وکار متفاوتی استفاده شده است.',
+          );
+        }
+        return { ...existingIdem.result, idempotentReplay: true };
+      }
+    }
+
+    const duplicate = Array.from(this.tenantsById.values()).find(
+      (t) => t.slug.toLowerCase() === clean.tenantSlug,
+    );
+    if (duplicate) {
+      throw new V1AuthError(
+        409,
+        'TENANT_SLUG_CONFLICT',
+        'این شناسه یکتای شرکت قبلاً ثبت شده است. لطفاً شناسه دیگری انتخاب کنید.',
+      );
+    }
+
+    const newTenantId = `tenant-${clean.tenantSlug}-${Date.now().toString(36)}`;
+    const nowIso = new Date().toISOString();
+    const summary: V1TenantSummaryDto = {
+      id: newTenantId,
+      name: clean.companyName,
+      slug: clean.tenantSlug,
+      status: 'active',
+      planId: clean.planCode,
+      primaryDomain: clean.primaryDomain,
+      domainVerifiedAt: null,
+      displayNameFa: clean.companyName,
+      supportPhone: clean.supportPhone,
+      supportEmail: clean.supportEmail,
+      workingHoursFa: clean.workingHoursFa,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.ensureTenantSeeded(newTenantId);
+    this.tenantsById.set(newTenantId, summary);
+    this.workspaceSettings.set(newTenantId, {
+      tenantId: newTenantId,
+      tenantSlug: clean.tenantSlug,
+      displayNameFa: clean.companyName,
+      legalNameFa: clean.companyName,
+      supportPhone: clean.supportPhone,
+      supportEmail: clean.supportEmail,
+      workingHoursFa: clean.workingHoursFa,
+      primaryDomain: clean.primaryDomain,
+      customerPortalRegistrationEnabled: clean.customerPortalRegistrationEnabled,
+      updatedAt: nowIso,
+    });
+    const curConfig = this.assistantConfigs.get(newTenantId)!;
+    this.assistantConfigs.set(newTenantId, {
+      ...curConfig,
+      assistantName: `دستیار هوشمند ${clean.companyName}`,
+      updatedAt: nowIso,
+    });
+    const ownerMemberId = `mem-owner-${newTenantId}`;
+    this.teamMembers.set(ownerMemberId, {
+      id: ownerMemberId,
+      tenantId: newTenantId,
+      fullName: clean.ownerDisplayName,
+      email: input.verifiedEmail.trim().toLowerCase(),
+      roleName: 'tenant_owner',
+      roleTitleFa: 'مالک و مدیر ارشد کسب‌وکار',
+      departmentFa: 'مدیریت اجرایی',
+      status: 'active',
+      permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+      activeConversations: 0,
+      lastActiveAt: nowIso,
+    });
+
+    const result: V1BusinessRegistrationResult = {
+      tenant: summary,
+      ownerMembership: {
+        appUserId: input.appUserId,
+        email: input.verifiedEmail.trim().toLowerCase(),
+        displayName: clean.ownerDisplayName,
+        roleSlug: 'tenant_owner',
+        status: 'active',
+      },
+      customerPortalRegistrationEnabled: clean.customerPortalRegistrationEnabled,
+      idempotentReplay: false,
+    };
+    if (idemBindingKey) {
+      this.businessRegistrationIdempotency.set(idemBindingKey, {
+        requestHash,
+        result,
+      });
+    }
+    return result;
   }
 
   public async bulkUpdateConversations(
@@ -7630,8 +8131,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const handoffPendingConversations = convRows.filter(
       (c) => c.status === 'handoff_pending',
     ).length;
-    const aiResolutionRatePercent =
-      convRows.length > 0 ? Math.round((aiHandledConversations / convRows.length) * 100) : 100;
+    const aiResolutionRatePercent = computeHonestAiResolutionRatePercent(
+      convRows.length,
+      aiHandledConversations,
+    );
 
     const openTicketsCount = ticketRows.filter(
       (t) => t.status !== 'resolved' && t.status !== 'closed',
@@ -7666,6 +8169,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         subtitle: `وضعیت: ${t.status} · مسئول: ${t.assignee_name}`,
         timestamp: t.updated_at,
       })),
+      ...voiceRows.slice(0, 2).map((v) => ({
+        id: `act-voice-${v.id}`,
+        type: 'voice' as const,
+        title: `نشست صوتی ${v.customer_name ?? 'مشتری'}`,
+        subtitle: `وضعیت: ${v.status}`,
+        timestamp: v.ended_at ?? v.started_at ?? new Date().toISOString(),
+      })),
     ].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
 
     return {
@@ -7690,11 +8200,76 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   public async listCustomers(caller: V1CallerContext): Promise<V1CustomerRecord[]> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
-    const rows = await this.restRequest<any[]>(
-      `customers?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=*&order=updated_at.desc`,
-      { caller },
-    );
-    return rows.map((r) => this.mapCustomerRow(r));
+    const [rows, portalRows, convRows, ticketRows, voiceRows] = await Promise.all([
+      this.restRequest<any[]>(
+        `customers?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=*&order=updated_at.desc`,
+        { caller },
+      ),
+      this.restRequest<any[]>(
+        `customer_portal_accounts?tenant_id=eq.${caller.tenantId}&select=id,customer_id,status,email_verified,created_at,last_login_at,last_seen_at,privacy_consent,recording_consent,consent_preferences_json`,
+        { caller, preferServiceRole: true },
+      ).catch(() => []),
+      this.restRequest<any[]>(
+        `conversations?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id,customer_id`,
+        { caller },
+      ).catch(() => []),
+      this.restRequest<any[]>(
+        `tickets?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id,customer_id,status`,
+        { caller },
+      ).catch(() => []),
+      this.restRequest<any[]>(
+        `voice_sessions?tenant_id=eq.${caller.tenantId}&select=id,customer_id`,
+        { caller },
+      ).catch(() => []),
+    ]);
+
+    const portalByCustomerId = new Map<string, V1CustomerPortalAccountSummary>();
+    for (const p of portalRows) {
+      if (!p?.customer_id) continue;
+      const cp = p.consent_preferences_json ?? {};
+      portalByCustomerId.set(String(p.customer_id), {
+        portalAccountId: String(p.id),
+        status: p.status ?? 'active',
+        emailVerified: Boolean(p.email_verified),
+        registeredAt: String(p.created_at ?? ''),
+        lastLoginAt: p.last_login_at ? String(p.last_login_at) : null,
+        lastSeenAt: p.last_seen_at ? String(p.last_seen_at) : null,
+        privacyConsent: Boolean(p.privacy_consent),
+        recordingConsent: Boolean(p.recording_consent),
+        aiConversationStorage: Boolean(cp.aiConversationStorage),
+        voiceTranscriptStorage: Boolean(cp.voiceTranscriptStorage),
+      });
+    }
+
+    const convCounts = new Map<string, number>();
+    for (const c of convRows) {
+      if (!c?.customer_id) continue;
+      const cid = String(c.customer_id);
+      convCounts.set(cid, (convCounts.get(cid) ?? 0) + 1);
+    }
+    const openTicketCounts = new Map<string, number>();
+    for (const t of ticketRows) {
+      if (!t?.customer_id || t.status === 'resolved' || t.status === 'closed') continue;
+      const cid = String(t.customer_id);
+      openTicketCounts.set(cid, (openTicketCounts.get(cid) ?? 0) + 1);
+    }
+    const voiceCounts = new Map<string, number>();
+    for (const v of voiceRows) {
+      if (!v?.customer_id) continue;
+      const cid = String(v.customer_id);
+      voiceCounts.set(cid, (voiceCounts.get(cid) ?? 0) + 1);
+    }
+
+    return rows.map((r) => {
+      const mapped = this.mapCustomerRow(r);
+      return {
+        ...mapped,
+        openTicketsCount: openTicketCounts.get(mapped.id) ?? 0,
+        totalConversationsCount: convCounts.get(mapped.id) ?? 0,
+        voiceSessionsCount: voiceCounts.get(mapped.id) ?? 0,
+        portalAccount: portalByCustomerId.get(mapped.id) ?? null,
+      };
+    });
   }
 
   public async getCustomerById(
@@ -10050,7 +10625,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly idempotencyKey?: string;
       readonly liveResponseText?: string;
       readonly liveKnowledgeQuery?: string;
-    
+      readonly redactTranscriptByConsent?: boolean;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -10393,8 +10968,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           throw new V1AuthError(400, 'EMPTY_VOICE_INPUT', 'متن یا صوت ورودی نوبت مکالمه خالی است.');
         }
 
+        const redactByConsent = input.redactTranscriptByConsent === true;
         const liveResponseText = (input.liveResponseText ?? '').trim();
-        const liveKnowledgeQuery = spokenText.slice(0, 500);
+        const explicitLiveKnowledgeQuery = (input.liveKnowledgeQuery ?? '').trim().slice(0, 500);
+        const isSimpleGreeting = isSimplePersianConversationalTurn(spokenText);
         if (liveResponseText) {
           if (existing.connectionMode !== 'live_webrtc') {
             throw new V1AuthError(
@@ -10410,11 +10987,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
               'برای ثبت نوبت Gemini Live ارسال Idempotency-Key الزامی است.',
             );
           }
-          if (liveResponseText.length > 8_000 || !liveKnowledgeQuery) {
+          if (liveResponseText.length > 8_000) {
             throw new V1AuthError(
               400,
               'LIVE_VOICE_TURN_INVALID',
-              'پاسخ یا عبارت بازیابی دانش برای ثبت نوبت Gemini Live معتبر نیست.',
+              'پاسخ مدل Gemini Live برای ثبت معتبر نیست.',
             );
           }
         }
@@ -10509,88 +11086,148 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
           if (liveResponseText) {
             // Live audio was generated by Gemini's native duplex session in the browser.
-            // Re-run tenant-scoped published-only retrieval on the server before persisting
-            // evidence; never trust citation text or document identifiers from the browser.
-            const [assistantConfig, verifiedMatches] = await Promise.all([
-              this.getAssistantConfig(caller),
-              this.retrieveKnowledgeForTenant(caller, liveKnowledgeQuery, 5),
-            ]);
-            const citations = verifiedMatches.map((match) => match.citation);
-            const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(spokenText, {
-              tenantId: caller.tenantId,
-            });
-            const hasVerifiedKnowledge = citations.length > 0 && !liveDataGuardrailReason;
-            const groundedResponseText = liveDataGuardrailReason
-              ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
-              : hasVerifiedKnowledge
-                ? liveResponseText
-                : HONEST_PERSIAN_ABSTENTION_MESSAGE;
-            const bestSimilarity = verifiedMatches[0]?.similarityScore ?? 0;
+            // Legitimate Persian greetings without a knowledge search persist honestly with zero
+            // fabricated RAG queries or fake citations; factual queries are strictly revalidated
+            // against published tenant knowledge on the server.
+            const assistantConfig = await this.getAssistantConfig(caller);
             const createdAt = new Date().toISOString();
             const aiRunId = randomUUID();
-            const aiRun: V1AiRunRecord = {
-              id: aiRunId,
-              tenantId: caller.tenantId,
-              conversationId: existing.conversationId,
-              queryText: spokenText,
-              normalizedQuery: normalizePersianKnowledgeText(spokenText),
-              modelUsed: existing.modelUsed || 'gemini-3.8-live',
-              providerMode: 'gemini_live_api',
-              confidence: null,
-              retrievalSimilarityScore: bestSimilarity,
-              groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
-              executedTools: ['search_tenant_knowledge'],
-              abstained: !hasVerifiedKnowledge,
-              handoffTriggered: !hasVerifiedKnowledge,
-              handoffReason: hasVerifiedKnowledge
-                ? null
-                : liveDataGuardrailReason ??
-                  'در پایگاه دانش منتشرشده‌ی این کسب‌وکار مدرک معتبر برای پاسخ یافت نشد.',
-              promptInjectionDetected: false,
-              responseText: groundedResponseText,
-              citations,
-              createdTicketId: null,
-              latencyMs: 0,
-              inputTokens: 0,
-              outputTokens: 0,
-              providerError: hasVerifiedKnowledge
-                ? null
-                : liveDataGuardrailReason
-                  ? 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED'
-                  : 'LIVE_KNOWLEDGE_NO_MATCH',
-              createdAt,
-            };
-            const liveAiTurn: OrchestrateAiTurnOutput = {
-              aiRun,
-              responseText: groundedResponseText,
-              confidence: null,
-              retrievalSimilarityScore: bestSimilarity,
-              groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
-              executedTools: ['search_tenant_knowledge'],
-              abstained: !hasVerifiedKnowledge,
-              handoffTriggered: !hasVerifiedKnowledge,
-              handoffReason: aiRun.handoffReason,
-              promptInjectionDetected: false,
-              citations,
-              providerMode: 'gemini_live_api',
-              providerError: aiRun.providerError ?? null,
-              trace: [
-                { step: 1, name: 'gemini_live_audio', outcome: 'native duplex Live API response received' },
-                {
-                  step: 2,
-                  name: 'server_knowledge_revalidation',
-                  outcome: hasVerifiedKnowledge
-                    ? `verified ${citations.length} published tenant citation(s)`
-                    : 'no published tenant evidence; replaced answer with safe abstention',
-                },
-              ],
-            };
-            aiOutcome = {
-              aiTurn: liveAiTurn,
-              assistantName: assistantConfig.assistantName,
-              autoCreateTicketOnHandoff: assistantConfig.autoCreateTicketOnHandoff,
-              aiReservationId,
-            };
+            if (isSimpleGreeting && !explicitLiveKnowledgeQuery) {
+              const aiRun: V1AiRunRecord = {
+                id: aiRunId,
+                tenantId: caller.tenantId,
+                conversationId: existing.conversationId,
+                queryText: spokenText,
+                normalizedQuery: normalizePersianKnowledgeText(spokenText),
+                modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
+                providerMode: 'gemini_live_api',
+                confidence: null,
+                retrievalSimilarityScore: 0,
+                groundingStatus: 'grounded',
+                executedTools: [],
+                abstained: false,
+                handoffTriggered: false,
+                handoffReason: null,
+                promptInjectionDetected: false,
+                responseText: liveResponseText,
+                citations: [],
+                createdTicketId: null,
+                latencyMs: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                providerError: null,
+                createdAt,
+              };
+              const liveAiTurn: OrchestrateAiTurnOutput = {
+                aiRun,
+                responseText: liveResponseText,
+                confidence: null,
+                retrievalSimilarityScore: 0,
+                groundingStatus: 'grounded',
+                executedTools: [],
+                abstained: false,
+                handoffTriggered: false,
+                handoffReason: null,
+                promptInjectionDetected: false,
+                citations: [],
+                providerMode: 'gemini_live_api',
+                providerError: null,
+                trace: [
+                  {
+                    step: 1,
+                    name: 'gemini_live_audio',
+                    outcome: 'conversational Persian greeting persisted without fabricated RAG query',
+                  },
+                ],
+              };
+              aiOutcome = {
+                aiTurn: liveAiTurn,
+                assistantName: assistantConfig.assistantName,
+                autoCreateTicketOnHandoff: assistantConfig.autoCreateTicketOnHandoff,
+                aiReservationId,
+              };
+            } else {
+              const liveKnowledgeQuery = explicitLiveKnowledgeQuery || spokenText.slice(0, 500);
+              const verifiedMatches = await this.retrieveKnowledgeForTenant(
+                caller,
+                liveKnowledgeQuery,
+                5,
+              );
+              const citations = verifiedMatches.map((match) => match.citation);
+              const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(spokenText, {
+                tenantId: caller.tenantId,
+              });
+              const hasVerifiedKnowledge = citations.length > 0 && !liveDataGuardrailReason;
+              const groundedResponseText = liveDataGuardrailReason
+                ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
+                : hasVerifiedKnowledge
+                  ? liveResponseText
+                  : HONEST_PERSIAN_ABSTENTION_MESSAGE;
+              const bestSimilarity = verifiedMatches[0]?.similarityScore ?? 0;
+              const aiRun: V1AiRunRecord = {
+                id: aiRunId,
+                tenantId: caller.tenantId,
+                conversationId: existing.conversationId,
+                queryText: spokenText,
+                normalizedQuery: normalizePersianKnowledgeText(spokenText),
+                modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
+                providerMode: 'gemini_live_api',
+                confidence: null,
+                retrievalSimilarityScore: bestSimilarity,
+                groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
+                executedTools: ['search_tenant_knowledge'],
+                abstained: !hasVerifiedKnowledge,
+                handoffTriggered: !hasVerifiedKnowledge,
+                handoffReason: hasVerifiedKnowledge
+                  ? null
+                  : liveDataGuardrailReason ??
+                    'در پایگاه دانش منتشرشده‌ی این کسب‌وکار مدرک معتبر برای پاسخ یافت نشد.',
+                promptInjectionDetected: false,
+                responseText: groundedResponseText,
+                citations,
+                createdTicketId: null,
+                latencyMs: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                providerError: hasVerifiedKnowledge
+                  ? null
+                  : liveDataGuardrailReason
+                    ? 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED'
+                    : 'LIVE_KNOWLEDGE_NO_MATCH',
+                createdAt,
+              };
+              const liveAiTurn: OrchestrateAiTurnOutput = {
+                aiRun,
+                responseText: groundedResponseText,
+                confidence: null,
+                retrievalSimilarityScore: bestSimilarity,
+                groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
+                executedTools: ['search_tenant_knowledge'],
+                abstained: !hasVerifiedKnowledge,
+                handoffTriggered: !hasVerifiedKnowledge,
+                handoffReason: aiRun.handoffReason,
+                promptInjectionDetected: false,
+                citations,
+                providerMode: 'gemini_live_api',
+                providerError: aiRun.providerError ?? null,
+                trace: [
+                  { step: 1, name: 'gemini_live_audio', outcome: 'native duplex Live API response received' },
+                  {
+                    step: 2,
+                    name: 'server_knowledge_revalidation',
+                    outcome: hasVerifiedKnowledge
+                      ? `verified ${citations.length} published tenant citation(s)`
+                      : 'no published tenant evidence; replaced answer with safe abstention',
+                  },
+                ],
+              };
+              aiOutcome = {
+                aiTurn: liveAiTurn,
+                assistantName: assistantConfig.assistantName,
+                autoCreateTicketOnHandoff: assistantConfig.autoCreateTicketOnHandoff,
+                aiReservationId,
+              };
+            }
           } else {
             const orchestrated = await this.executePureVoiceAiOrchestration(caller, {
               queryText: spokenText,
@@ -10647,11 +11284,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           second: '2-digit',
         });
         const turnSuffix = aiOutcome.aiTurn.aiRun.id.replace(/-/g, '').slice(0, 10);
+        const redactedPlaceholder = '[ذخیره متن رونوشت صوتی به درخواست تنظیمات حریم خصوصی مشتری غیرفعال است]';
         const customerTurnEntry: V1VoiceTurnEntry = {
           id: `vt-c-${turnSuffix}`,
           speaker: 'customer',
           speakerLabel: existing.customerName,
-          text: spokenText,
+          text: redactByConsent ? redactedPlaceholder : spokenText,
           timestamp: timeStr,
         };
         const aiTurnEntry: V1VoiceTurnEntry = {
@@ -10661,23 +11299,23 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             existing.connectionMode === 'live_webrtc'
               ? 'دستیار صوتی رادموکس'
               : 'دستیار رادموکس (Text-Relay)',
-          text: aiOutcome.aiTurn.responseText,
+          text: redactByConsent ? redactedPlaceholder : aiOutcome.aiTurn.responseText,
           timestamp: timeStr,
           confidence: aiOutcome.aiTurn.confidence,
           citations: aiOutcome.aiTurn.citations,
-          audioBase64Wav: liveResponseText ? null : speechOut?.audioBase64Wav ?? null,
+          audioBase64Wav: liveResponseText || redactByConsent ? null : speechOut?.audioBase64Wav ?? null,
         };
 
         const finalElapsedSeconds = computeElapsedSeconds();
 
-        return await finalizeTurnAtomic({
+        const finalized = await finalizeTurnAtomic({
           end_session_only: false,
           end_session: Boolean(input.endSession),
           interrupted: Boolean(input.interrupted),
           duration_seconds: finalElapsedSeconds,
-          spoken_text: spokenText,
-          response_text: aiOutcome.aiTurn.responseText,
-          normalized_query: aiOutcome.aiTurn.aiRun.normalizedQuery,
+          spoken_text: redactByConsent ? redactedPlaceholder : spokenText,
+          response_text: redactByConsent ? redactedPlaceholder : aiOutcome.aiTurn.responseText,
+          normalized_query: redactByConsent ? '' : aiOutcome.aiTurn.aiRun.normalizedQuery,
           assistant_name: aiOutcome.assistantName,
           ai_run_id: aiOutcome.aiTurn.aiRun.id,
           model_used: aiOutcome.aiTurn.aiRun.modelUsed,
@@ -10701,6 +11339,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           audio_output_base64_wav: liveResponseText ? null : speechOut?.audioBase64Wav ?? null,
           audio_mime_type: liveResponseText ? null : speechOut?.audioMimeType ?? null,
         });
+        return redactByConsent
+          ? {
+              ...finalized,
+              session: {
+                ...finalized.session,
+                transcriptRedactedByConsent: true,
+              },
+            }
+          : finalized;
       } catch (err) {
         const errCode =
           err instanceof V1AuthError ? err.errorCode : 'VOICE_TURN_EXECUTION_ERROR';
@@ -10932,6 +11579,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       supportEmail: s.supportEmail ?? '',
       workingHoursFa: s.workingHoursFa ?? '',
       primaryDomain: s.primaryDomain ?? 'localhost',
+      customerPortalRegistrationEnabled: Boolean(s.customerPortalRegistrationEnabled),
       updatedAt: settingsRows[0]?.updated_at ?? t.updated_at,
     };
   }
@@ -10946,6 +11594,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       ...current,
       ...patch,
       tenantId: caller.tenantId,
+      customerPortalRegistrationEnabled:
+        patch.customerPortalRegistrationEnabled !== undefined
+          ? Boolean(patch.customerPortalRegistrationEnabled)
+          : current.customerPortalRegistrationEnabled,
       updatedAt: new Date().toISOString(),
     };
 
@@ -10962,6 +11614,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       supportEmail: merged.supportEmail,
       workingHoursFa: merged.workingHoursFa,
       primaryDomain: merged.primaryDomain,
+      customerPortalRegistrationEnabled: merged.customerPortalRegistrationEnabled,
     };
 
     if (existingSettings[0]) {
@@ -11306,6 +11959,30 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       customerRow = custRows[0];
     }
 
+    if (accountRow) {
+      const seenIso = new Date().toISOString();
+      await this.restRequest<any[]>(
+        `customer_portal_accounts?id=eq.${encodeURIComponent(String(accountRow.id))}&tenant_id=eq.${tenantId}`,
+        {
+          method: 'PATCH',
+          preferServiceRole: true,
+          body: JSON.stringify({
+            last_login_at: seenIso,
+            last_seen_at: seenIso,
+            ...(input.emailVerified !== undefined ? { email_verified: Boolean(input.emailVerified) } : {}),
+            updated_at: seenIso,
+          }),
+        },
+      ).catch(() => []);
+      accountRow = {
+        ...accountRow,
+        last_login_at: seenIso,
+        last_seen_at: seenIso,
+        ...(input.emailVerified !== undefined ? { email_verified: Boolean(input.emailVerified) } : {}),
+        updated_at: seenIso,
+      };
+    }
+
     if (!accountRow) {
       const cleanEmail = (input.email ?? '').trim().toLowerCase();
       const rawClaimToken = (input.claimToken ?? '').trim();
@@ -11323,6 +12000,17 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             403,
             'INVALID_CUSTOMER_CLAIM_TOKEN',
             'کد دعوت اختصاصی پرونده مشتری نامعتبر یا منقضی شده است.',
+          );
+        }
+        if (
+          inv.invited_email &&
+          cleanEmail &&
+          String(inv.invited_email).trim().toLowerCase() !== cleanEmail
+        ) {
+          throw new V1AuthError(
+            403,
+            'CLAIM_TOKEN_EMAIL_MISMATCH',
+            'ایمیل حساب شما با ایمیل ثبت‌شده در دعوت‌نامه پرونده مطابقت ندارد.',
           );
         }
         const existingClaims = await this.restRequest<any[]>(
@@ -11366,21 +12054,22 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           customerRow = custRows[0];
           customerId = customerRow.id;
         }
-      } else if (input.emailVerified === true && cleanEmail) {
-        const emailCustRows = await this.restRequest<any[]>(
-          `customers?tenant_id=eq.${tenantId}&email=eq.${encodeURIComponent(cleanEmail)}&deleted_at=is.null&select=*`,
+      } else {
+        // Self-registration requires explicit tenant-level customerPortalRegistrationEnabled === true.
+        // NEVER auto-merge an existing CRM profile by email, phone, name, company, or customerId!
+        const settingsRows = await this.restRequest<any[]>(
+          `tenant_settings?tenant_id=eq.${encodeURIComponent(tenantId)}&select=settings_json&limit=1`,
           { preferServiceRole: true },
         );
-        if (emailCustRows.length === 1) {
-          const candidateId = emailCustRows[0].id;
-          const existingClaims = await this.restRequest<any[]>(
-            `customer_portal_accounts?tenant_id=eq.${tenantId}&customer_id=eq.${encodeURIComponent(candidateId)}&select=id,firebase_uid&limit=1`,
-            { preferServiceRole: true },
+        const registrationAllowed = Boolean(
+          settingsRows[0]?.settings_json?.customerPortalRegistrationEnabled,
+        );
+        if (!registrationAllowed) {
+          throw new V1AuthError(
+            403,
+            'CUSTOMER_SELF_REGISTRATION_DISABLED',
+            'ثبت‌نام آزاد مشتریان در این شرکت غیرفعال است. برای اتصال به پرونده خود به کد دعوت اختصاصی (Claim Token) از طرف شرکت نیاز دارید.',
           );
-          if (!existingClaims[0] || existingClaims[0].firebase_uid === firebaseUid) {
-            customerRow = emailCustRows[0];
-            customerId = candidateId;
-          }
         }
       }
 
@@ -12023,7 +12712,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly idempotencyKey?: string;
       readonly liveResponseText?: string;
       readonly liveKnowledgeQuery?: string;
-    
+      readonly redactTranscriptByConsent?: boolean;
     },
   ): Promise<{
     readonly session: V1VoiceSessionRecord;
@@ -12050,7 +12739,26 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         'دسترسی به نشست صوتی سایر مشتریان مجاز نیست.',
       );
     }
-    return this.processVoiceTurn(gatewayCaller, sessionId, input);
+    let shouldRedactByConsent = input.redactTranscriptByConsent === true;
+    if (!shouldRedactByConsent && !portalCaller.isSandboxMode) {
+      const accRows = await this.restRequest<any[]>(
+        `customer_portal_accounts?id=eq.${encodeURIComponent(portalCaller.portalAccountId)}&tenant_id=eq.${portalCaller.tenantId}&select=recording_consent,consent_preferences_json&limit=1`,
+        { preferServiceRole: true },
+      ).catch(() => []);
+      const accRow = accRows[0];
+      if (accRow) {
+        const hasConsent = Boolean(
+          accRow.recording_consent || accRow.consent_preferences_json?.voiceTranscriptStorage,
+        );
+        if (!hasConsent) {
+          shouldRedactByConsent = true;
+        }
+      }
+    }
+    return this.processVoiceTurn(gatewayCaller, sessionId, {
+      ...input,
+      redactTranscriptByConsent: shouldRedactByConsent,
+    });
   }
 
   public async listCustomerPortalNotifications(
@@ -12162,6 +12870,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       supportPhone: s.supportPhone ?? '',
       supportEmail: s.supportEmail ?? '',
       workingHoursFa: s.workingHoursFa ?? '',
+      customerPortalRegistrationEnabled: Boolean(s.customerPortalRegistrationEnabled),
       isDefaultDemo: false,
     };
   }
@@ -12225,6 +12934,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly supportEmail?: string;
       readonly workingHoursFa?: string;
       readonly planCode?: 'starter' | 'growth' | 'enterprise';
+      readonly customerPortalRegistrationEnabled?: boolean;
     },
   ): Promise<V1TenantSummaryDto> {
     assertTenantOwner(caller);
@@ -12247,6 +12957,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       supportEmail: input.supportEmail?.trim() || '',
       workingHoursFa: input.workingHoursFa?.trim() || '',
       primaryDomain,
+      customerPortalRegistrationEnabled: Boolean(input.customerPortalRegistrationEnabled),
     };
 
     const rows = await this.restRequest<any[]>(
@@ -12287,6 +12998,168 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       workingHoursFa: settingsJson.workingHoursFa,
       createdAt: tenant.created_at ?? new Date().toISOString(),
       updatedAt: tenant.updated_at ?? new Date().toISOString(),
+    };
+  }
+
+  public async registerBusinessTenant(input: {
+    readonly verifiedFirebaseUid: string;
+    readonly verifiedEmail: string;
+    readonly appUserId: string;
+    readonly ownerFullName?: string;
+    readonly companyName: string;
+    readonly tenantSlug: string;
+    readonly primaryDomain?: string;
+    readonly supportPhone?: string;
+    readonly supportEmail?: string;
+    readonly workingHoursFa?: string;
+    readonly planCode?: 'starter' | 'growth' | 'enterprise';
+    readonly termsAccepted: boolean;
+    readonly customerPortalRegistrationEnabled?: boolean;
+    readonly idempotencyKey?: string;
+  }): Promise<V1BusinessRegistrationResult> {
+    if (!isUuidString(input.appUserId)) {
+      throw new V1AuthError(
+        403,
+        'OWNER_IDENTITY_NOT_PROVISIONED',
+        'حساب مالک باید ابتدا در پایگاه داده ثبت و به Firebase متصل شده باشد.',
+      );
+    }
+    const validated = validateBusinessRegistrationPayload({
+      companyName: input.companyName,
+      tenantSlug: input.tenantSlug,
+      ownerFullName: input.ownerFullName,
+      primaryDomain: input.primaryDomain,
+      supportPhone: input.supportPhone,
+      supportEmail: input.supportEmail,
+      workingHoursFa: input.workingHoursFa,
+      planCode: input.planCode,
+      termsAccepted: input.termsAccepted,
+      customerPortalRegistrationEnabled: input.customerPortalRegistrationEnabled,
+      verifiedEmail: input.verifiedEmail,
+    });
+    if (!validated.ok) {
+      throw new V1AuthError(400, validated.error.code, validated.error.message);
+    }
+    const clean = validated.value;
+
+    // Check existing tenant by slug for safe idempotent replay vs conflict
+    const existingRows = await this.restRequest<any[]>(
+      `tenants?slug=eq.${encodeURIComponent(clean.tenantSlug)}&select=id,name,slug,status,plan_id,primary_domain,domain_verified_at,created_at,updated_at&limit=1`,
+      { preferServiceRole: true },
+    );
+    const existingTenant = existingRows[0];
+    if (existingTenant) {
+      const memRows = await this.restRequest<any[]>(
+        `memberships?tenant_id=eq.${encodeURIComponent(existingTenant.id)}&app_user_id=eq.${encodeURIComponent(input.appUserId)}&status=eq.active&select=id,role_id,roles(slug)&limit=1`,
+        { preferServiceRole: true },
+      ).catch(() => []);
+      const existingRoleSlug = memRows[0]?.roles?.slug ?? null;
+      if (input.idempotencyKey && existingRoleSlug === 'tenant_owner') {
+        const settingsRows = await this.restRequest<any[]>(
+          `tenant_settings?tenant_id=eq.${encodeURIComponent(existingTenant.id)}&select=settings_json&limit=1`,
+          { preferServiceRole: true },
+        ).catch(() => []);
+        const s = settingsRows[0]?.settings_json ?? {};
+        return {
+          tenant: {
+            id: existingTenant.id,
+            name: existingTenant.name,
+            slug: existingTenant.slug,
+            status: existingTenant.status,
+            planId: existingTenant.plan_id ?? clean.planCode,
+            primaryDomain: existingTenant.primary_domain ?? clean.primaryDomain,
+            domainVerifiedAt: existingTenant.domain_verified_at ?? null,
+            displayNameFa: s.displayNameFa ?? existingTenant.name,
+            supportPhone: s.supportPhone ?? clean.supportPhone,
+            supportEmail: s.supportEmail ?? clean.supportEmail,
+            workingHoursFa: s.workingHoursFa ?? clean.workingHoursFa,
+            createdAt: existingTenant.created_at,
+            updatedAt: existingTenant.updated_at,
+          },
+          ownerMembership: {
+            appUserId: input.appUserId,
+            email: input.verifiedEmail.trim().toLowerCase(),
+            displayName: clean.ownerDisplayName,
+            roleSlug: 'tenant_owner',
+            status: 'active',
+          },
+          customerPortalRegistrationEnabled: Boolean(s.customerPortalRegistrationEnabled),
+          idempotentReplay: true,
+        };
+      }
+      throw new V1AuthError(
+        409,
+        'TENANT_SLUG_CONFLICT',
+        'این شناسه یکتای شرکت قبلاً ثبت شده است. لطفاً شناسه دیگری انتخاب کنید.',
+      );
+    }
+
+    const newTenantId = randomUUID();
+    const plan = PLAN_CATALOG[clean.planCode] ?? PLAN_CATALOG.growth;
+    const settingsJson = {
+      displayNameFa: clean.companyName,
+      legalNameFa: clean.companyName,
+      supportPhone: clean.supportPhone,
+      supportEmail: clean.supportEmail,
+      workingHoursFa: clean.workingHoursFa,
+      primaryDomain: clean.primaryDomain,
+      customerPortalRegistrationEnabled: clean.customerPortalRegistrationEnabled,
+      registrationIdempotencyKey: input.idempotencyKey?.trim() || null,
+    };
+
+    const rows = await this.restRequest<any[]>(
+      'rpc/radmux_create_tenant_with_owner',
+      {
+        method: 'POST',
+        preferServiceRole: true,
+        body: JSON.stringify({
+          p_tenant_id: newTenantId,
+          p_name: clean.companyName,
+          p_slug: clean.tenantSlug,
+          p_primary_domain: clean.primaryDomain,
+          p_app_user_id: input.appUserId,
+          p_plan_code: clean.planCode,
+          p_ai_runs_limit: plan.monthlyMessagesQuota,
+          p_voice_minutes_limit: plan.voiceMinutesQuota,
+          p_knowledge_docs_limit: plan.knowledgeDocsQuota,
+          p_seats_limit: plan.seatsQuota,
+          p_settings_json: settingsJson,
+        }),
+      },
+    );
+    const tenant = rows[0]?.tenant_json;
+    if (!tenant?.id) {
+      throw new V1AuthError(
+        502,
+        'TENANT_PROVISIONING_FAILED',
+        'عملیات اتمیک ایجاد شرکت و مالک اولیه نتیجه معتبری برنگرداند.',
+      );
+    }
+    return {
+      tenant: {
+        id: tenant.id,
+        name: tenant.name,
+        slug: tenant.slug,
+        status: tenant.status,
+        planId: clean.planCode,
+        primaryDomain: tenant.primary_domain ?? clean.primaryDomain,
+        domainVerifiedAt: null,
+        displayNameFa: clean.companyName,
+        supportPhone: clean.supportPhone,
+        supportEmail: clean.supportEmail,
+        workingHoursFa: clean.workingHoursFa,
+        createdAt: tenant.created_at ?? new Date().toISOString(),
+        updatedAt: tenant.updated_at ?? new Date().toISOString(),
+      },
+      ownerMembership: {
+        appUserId: input.appUserId,
+        email: input.verifiedEmail.trim().toLowerCase(),
+        displayName: clean.ownerDisplayName,
+        roleSlug: 'tenant_owner',
+        status: 'active',
+      },
+      customerPortalRegistrationEnabled: clean.customerPortalRegistrationEnabled,
+      idempotentReplay: false,
     };
   }
 

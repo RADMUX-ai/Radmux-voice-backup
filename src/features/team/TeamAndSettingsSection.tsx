@@ -1544,6 +1544,7 @@ export function WorkspaceSettingsSection(props: {
     supportEmail: '',
     workingHoursFa: '',
     primaryDomain: '',
+    customerPortalRegistrationEnabled: false,
     updatedAt: new Date().toISOString(),
   });
   const [privacyRequests, setPrivacyRequests] = useState<readonly V1DataPrivacyRequestDto[]>([]);
@@ -1557,16 +1558,33 @@ export function WorkspaceSettingsSection(props: {
 
   const loadSettingsAndGovernance = useCallback(async () => {
     try {
-      const [srv, privacyList, sub] = await Promise.all([
+      const [srv, privacyResult, subResult] = await Promise.allSettled([
         fetchV1WorkspaceSettings(idToken),
-        fetchV1PrivacyRequests(idToken).catch(() => []),
-        fetchV1TenantSubscription(idToken).catch(() => null),
+        fetchV1PrivacyRequests(idToken),
+        fetchV1TenantSubscription(idToken),
       ]);
-      setSettings(srv);
-      setPrivacyRequests(privacyList);
-      setSubscription(sub);
-    } catch {
-      // Keep current state on transient failure
+      if (srv.status === 'fulfilled') {
+        setSettings(srv.value);
+      } else {
+        setFeedback({
+          tone: 'danger',
+          message:
+            srv.reason instanceof Error
+              ? srv.reason.message
+              : 'خطا در دریافت تنظیمات محیط کار از سرور.',
+        });
+      }
+      if (privacyResult.status === 'fulfilled') {
+        setPrivacyRequests(privacyResult.value);
+      }
+      if (subResult.status === 'fulfilled') {
+        setSubscription(subResult.value);
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در بارگذاری تنظیمات محیط کار.',
+      });
     }
   }, [idToken]);
 
@@ -1588,12 +1606,14 @@ export function WorkspaceSettingsSection(props: {
           supportEmail: settings.supportEmail,
           workingHoursFa: settings.workingHoursFa,
           primaryDomain: settings.primaryDomain,
+          customerPortalRegistrationEnabled: Boolean(settings.customerPortalRegistrationEnabled),
         },
         idToken,
       );
       setSettings(updated);
-      if (updated.displayNameFa.trim()) {
-        onTenantNameUpdated?.(updated.displayNameFa.trim());
+      const nextDisplayName = updated.displayNameFa.trim();
+      if (nextDisplayName && nextDisplayName !== (tenantDisplayNameFa || '').trim()) {
+        onTenantNameUpdated?.(nextDisplayName);
       }
       setFeedback({
         tone: 'success',
@@ -1827,6 +1847,37 @@ export function WorkspaceSettingsSection(props: {
               actions={<Lock className="w-4 h-4 text-[#737A87]" />}
             >
               <div className="space-y-3 text-xs">
+                <div className="rounded-xl border border-[#3B82F6]/30 bg-[#101216] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h3 className="font-semibold text-[#F5F6F8]">
+                      اجازه ثبت‌نام آزاد مشتریان در درگاه آنلاین
+                    </h3>
+                    <p className="text-[#A2A7B2] leading-relaxed">
+                      در حالت غیرفعال (پیش‌فرض ایمن)، مشتریان جدید فقط با «کد دعوت یک‌بارمصرف CRM (Claim Token)» می‌توانند حساب بسازند. با فعال‌سازی این گزینه، مشتریان جدید در آدرس{' '}
+                      <code dir="ltr" className="font-mono text-[#60A5FA]">
+                        /portal/{settings.tenantSlug || 'slug'}/login
+                      </code>{' '}
+                      ثبت‌نام می‌کنند (پرونده‌های CRM قبلی هرگز به‌طور خودکار ادغام نمی‌شوند).
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2.5 shrink-0 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="settings-customer-portal-registration-toggle"
+                      checked={Boolean(settings.customerPortalRegistrationEnabled)}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          customerPortalRegistrationEnabled: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 rounded border-white/25 bg-[#171A20] accent-[#2563EB]"
+                    />
+                    <span className="font-medium text-[#F5F6F8]">
+                      {settings.customerPortalRegistrationEnabled ? 'فعال' : 'غیرفعال (فقط کد دعوت)'}
+                    </span>
+                  </label>
+                </div>
                 {[
                   {
                     title: 'جداسازی کامل یادداشت‌های داخلی کارشناسان',
@@ -2099,7 +2150,10 @@ export function WorkspaceSettingsSection(props: {
           </SurfacePanel>
         ) : null}
 
-        {activeTab === 'organization' || activeTab === 'hours_sla' || activeTab === 'notifications' ? (
+        {activeTab === 'organization' ||
+        activeTab === 'hours_sla' ||
+        activeTab === 'security' ||
+        activeTab === 'notifications' ? (
           <div className="flex items-center justify-end">
             <button
               type="submit"

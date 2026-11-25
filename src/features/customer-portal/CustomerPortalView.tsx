@@ -1552,6 +1552,22 @@ export function CustomerPortalView(props: {
             callerOptions={callerOptions()}
             activeConversationId={selectedConvId}
             activeSession={voiceSession}
+            voiceTranscriptStorageAllowed={Boolean(
+              overview?.account.consentPreferences?.voiceTranscriptStorage ||
+                overview?.account.recordingConsent,
+            )}
+            onToggleVoiceTranscriptConsent={async (enabled) => {
+              await updateV1CustomerPortalProfile(
+                {
+                  recordingConsent: enabled,
+                  consentPreferences: {
+                    voiceTranscriptStorage: enabled,
+                  },
+                },
+                callerOptions(),
+              );
+              await refreshPortalData();
+            }}
             onSessionUpdated={(sess) => {
               setVoiceSession(sess);
               if (sess?.conversationId) {

@@ -92,7 +92,7 @@ test('Gemini Live token provisioning applies the configured Live model to the on
   );
   assert.equal(
     body.liveConnectConstraints.config.toolConfig.functionCallingConfig.mode,
-    'ANY',
+    'AUTO',
   );
   assert.deepEqual(
     body.liveConnectConstraints.config.toolConfig.functionCallingConfig.allowedFunctionNames,

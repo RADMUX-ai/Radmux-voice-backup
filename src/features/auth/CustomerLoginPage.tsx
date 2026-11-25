@@ -92,7 +92,11 @@ export function CustomerLoginPage(props: {
     let active = true;
     void fetchPublicTenantBranding({ slug: effectiveSlug })
       .then((res) => {
-        if (active) setBranding(res);
+        if (!active) return;
+        setBranding(res);
+        if (res.customerPortalRegistrationEnabled === false) {
+          setShowClaimInput(true);
+        }
       })
       .catch(() => {
         if (active) setBranding(null);
@@ -399,6 +403,19 @@ export function CustomerLoginPage(props: {
             </div>
           ) : null}
 
+          {branding && branding.customerPortalRegistrationEnabled === false ? (
+            <div
+              role="note"
+              data-testid="customer-self-registration-disabled-banner"
+              className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 flex items-start gap-2.5"
+            >
+              <KeyRound className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <span>
+                ثبت‌نام آزاد مشتریان برای «{tenantTitle}» در حال حاضر غیرفعال است. مشتریان دارای حساب قبلی می‌توانند وارد شوند و مشتریان جدید باید «کد دعوت یک‌بارمصرف CRM (Claim Token)» را وارد کنند.
+              </span>
+            </div>
+          ) : null}
+
           {statusNotice ? (
             <div
               role="status"
@@ -471,6 +488,9 @@ export function CustomerLoginPage(props: {
                 setMode('register');
                 setErrorMsg(null);
                 setStatusNotice(null);
+                if (branding?.customerPortalRegistrationEnabled === false) {
+                  setShowClaimInput(true);
+                }
               }}
               className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'register'

@@ -152,6 +152,7 @@ export interface V1VoiceSessionDto {
   readonly groundedCitations: readonly V1CitationDto[];
   readonly audioOutputBase64Wav?: string | null;
   readonly audioMimeType?: string | null;
+  readonly transcriptRedactedByConsent?: boolean;
   readonly startedAt: string;
   readonly endedAt: string | null;
 }
@@ -163,7 +164,7 @@ export interface V1DashboardMetricsDto {
   readonly activeConversations: number;
   readonly aiHandledConversations: number;
   readonly handoffPendingConversations: number;
-  readonly aiResolutionRatePercent: number;
+  readonly aiResolutionRatePercent: number | null;
   readonly openTicketsCount: number;
   readonly urgentTicketsCount: number;
   readonly resolvedTicketsCount: number;
@@ -217,6 +218,20 @@ export interface V1CustomerMemoryDto {
   readonly updatedAt: string;
 }
 
+export interface V1CustomerPortalAccountSummaryDto {
+  readonly portalAccountId: string;
+  readonly status: 'active' | 'suspended' | 'deletion_requested' | 'pending_verification';
+  readonly email: string;
+  readonly emailVerified: boolean;
+  readonly registeredAt: string;
+  readonly lastLoginAt: string;
+  readonly lastSeenAt: string;
+  readonly privacyConsent: boolean;
+  readonly recordingConsent: boolean;
+  readonly aiConversationStorage: boolean;
+  readonly voiceTranscriptStorage: boolean;
+}
+
 export interface V1CustomerServerDto {
   readonly id: string;
   readonly tenantId: string;
@@ -235,6 +250,8 @@ export interface V1CustomerServerDto {
   readonly memories: readonly V1CustomerMemoryDto[];
   readonly openTicketsCount: number;
   readonly totalConversationsCount: number;
+  readonly voiceSessionsCount?: number;
+  readonly portalAccount?: V1CustomerPortalAccountSummaryDto | null;
   readonly lastContactAt: string;
   readonly createdAt: string;
 }
@@ -377,6 +394,7 @@ export interface V1WorkspaceSettingsDto {
   readonly supportEmail: string;
   readonly workingHoursFa: string;
   readonly primaryDomain: string;
+  readonly customerPortalRegistrationEnabled?: boolean;
   readonly updatedAt: string;
 }
 
@@ -801,6 +819,47 @@ export async function updateV1CustomerApi(
     throw new Error(data.error?.message || 'خطا در بروزرسانی پرونده مشتری');
   }
   return data.customer as V1CustomerServerDto;
+}
+
+export interface V1CustomerClaimInvitationDto {
+  readonly invitationId?: string;
+  readonly customerId: string;
+  readonly invitedEmail?: string | null;
+  readonly claimToken: string;
+  readonly rawClaimToken?: string;
+  readonly expiresAt: string;
+}
+
+export async function createV1CustomerClaimTokenApi(
+  input: {
+    readonly customerId: string;
+    readonly invitedEmail?: string;
+    readonly expiresInHours?: number;
+  },
+  idToken?: string | null,
+): Promise<V1CustomerClaimInvitationDto> {
+  const res = await fetch('/api/v1/customers/claim-token', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در صدور کد دعوت اختصاصی مشتری');
+  }
+  const inv = data.invitation && typeof data.invitation === 'object' ? data.invitation : null;
+  return {
+    invitationId: inv?.id ? String(inv.id) : data.invitationId ? String(data.invitationId) : undefined,
+    customerId: String(inv?.customerId ?? data.customerId ?? input.customerId),
+    invitedEmail: inv?.invitedEmail
+      ? String(inv.invitedEmail)
+      : data.invitedEmail
+        ? String(data.invitedEmail)
+        : input.invitedEmail ?? null,
+    claimToken: String(data.claimToken ?? data.rawClaimToken ?? ''),
+    rawClaimToken: String(data.rawClaimToken ?? data.claimToken ?? ''),
+    expiresAt: String(inv?.expiresAt ?? data.expiresAt ?? ''),
+  };
 }
 
 export async function fetchV1Tickets(
@@ -1782,7 +1841,34 @@ export interface V1PublicTenantBrandingDto {
   readonly supportPhone: string;
   readonly supportEmail: string;
   readonly workingHoursFa: string;
+  readonly customerPortalRegistrationEnabled?: boolean;
   readonly isDefaultDemo: boolean;
+}
+
+export interface V1BusinessRegistrationResultDto {
+  readonly tenant: {
+    readonly id: string;
+    readonly name: string;
+    readonly slug: string;
+    readonly status: 'active' | 'suspended' | 'pending_setup' | 'archived';
+    readonly displayNameFa: string;
+    readonly supportPhone: string;
+    readonly supportEmail: string;
+    readonly workingHoursFa: string;
+    readonly primaryDomain: string;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+  };
+  readonly ownerMembership: {
+    readonly id: string;
+    readonly tenantId: string;
+    readonly email: string;
+    readonly fullName: string;
+    readonly roleName: 'tenant_owner';
+    readonly status: 'active';
+  };
+  readonly customerPortalRegistrationEnabled: boolean;
+  readonly idempotentReplay: boolean;
 }
 
 export interface V1TenantSummaryDto {
@@ -2016,6 +2102,55 @@ export async function createV1TenantProvisioningApi(
     throw new Error(data.error?.message || 'خطا در ایجاد سازمان جدید');
   }
   return data.tenant as V1TenantSummaryDto;
+}
+
+export async function registerV1BusinessAccountApi(
+  input: {
+    readonly ownerFullName: string;
+    readonly companyName: string;
+    readonly tenantSlug: string;
+    readonly primaryDomain?: string;
+    readonly supportPhone?: string;
+    readonly supportEmail?: string;
+    readonly workingHoursFa?: string;
+    readonly planCode?: 'starter' | 'growth' | 'enterprise';
+    readonly termsAccepted: boolean;
+    readonly customerPortalRegistrationEnabled?: boolean;
+    readonly idempotencyKey?: string;
+  },
+  idToken: string,
+): Promise<V1BusinessRegistrationResultDto> {
+  const token = idToken.trim();
+  if (!token) {
+    throw new Error('برای ثبت شرکت جدید، توکن معتبر احراز هویت Firebase الزامی است.');
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+  if (input.idempotencyKey?.trim()) {
+    headers['Idempotency-Key'] = input.idempotencyKey.trim();
+  }
+  const res = await fetch('/api/v1/onboarding/register-business', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    const err = new Error(
+      data.error?.message || 'خطا در ثبت‌نام و ایجاد فضای کاری کسب‌وکار.',
+    ) as Error & { code?: string; status?: number };
+    err.code = data.error?.code;
+    err.status = res.status;
+    throw err;
+  }
+  return (data.result ?? {
+    tenant: data.tenant,
+    ownerMembership: data.ownerMembership,
+    customerPortalRegistrationEnabled: Boolean(data.customerPortalRegistrationEnabled),
+    idempotentReplay: Boolean(data.idempotentReplay),
+  }) as V1BusinessRegistrationResultDto;
 }
 
 export async function fetchV1AnalyticsOverview(

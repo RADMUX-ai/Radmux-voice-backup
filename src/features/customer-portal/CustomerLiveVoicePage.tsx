@@ -13,6 +13,7 @@ import {
   ChevronUp,
   Hand,
   UserCheck,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   requestV1PortalVoiceKnowledgeSearch,
@@ -112,6 +113,8 @@ export function CustomerLiveVoicePage(props: {
   readonly callerOptions: PortalCallerSessionOptions;
   readonly activeConversationId: string | null;
   readonly activeSession: V1VoiceSessionDto | null;
+  readonly voiceTranscriptStorageAllowed?: boolean;
+  readonly onToggleVoiceTranscriptConsent?: (enabled: boolean) => Promise<void>;
   readonly onSessionUpdated: (session: V1VoiceSessionDto | null) => void;
   readonly onSwitchToTextChat: (conversationId: string | null) => void;
   readonly onRequestHumanSupport: (conversationId: string | null) => void;
@@ -122,11 +125,14 @@ export function CustomerLiveVoicePage(props: {
     callerOptions,
     activeConversationId,
     activeSession,
+    voiceTranscriptStorageAllowed = false,
+    onToggleVoiceTranscriptConsent,
     onSessionUpdated,
     onSwitchToTextChat,
     onRequestHumanSupport,
   } = props;
 
+  const [consentSaving, setConsentSaving] = useState<boolean>(false);
   const [voiceState, setVoiceState] = useState<LiveVoiceConnectionState>(() =>
     activeSession && activeSession.status === 'active' ? 'disconnected' : 'idle',
   );
@@ -385,10 +391,10 @@ export function CustomerLiveVoicePage(props: {
         const spokenText = turn.inputText.trim();
         const liveResponseText = turn.outputText.trim();
         const liveKnowledgeQuery =
-          turn.knowledgeQuery.trim() || lastLiveKnowledgeQueryRef.current.trim();
-        if (!sessionId || !spokenText || !liveResponseText || !liveKnowledgeQuery) {
+          (turn.knowledgeQuery.trim() || lastLiveKnowledgeQueryRef.current.trim()) || undefined;
+        if (!sessionId || !spokenText || !liveResponseText) {
           setErrorBanner(
-            'متن کامل نوبت صوتی یا نتیجه جست‌وجوی دانش دریافت نشد؛ این نوبت برای جلوگیری از ثبت پاسخ ناقص ذخیره نشد.',
+            'متن کامل نوبت صوتی دریافت نشد؛ این نوبت برای جلوگیری از ثبت پاسخ ناقص ذخیره نشد.',
           );
           setVoiceState('listening');
           return;
@@ -711,6 +717,51 @@ export function CustomerLiveVoicePage(props: {
           </div>
         ) : null}
 
+        <div
+          data-testid="voice-transcript-consent-card"
+          className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-3 text-right shadow-xs"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <ShieldCheck
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                voiceTranscriptStorageAllowed ? 'text-teal-700' : 'text-amber-600'
+              }`}
+            />
+            <span className="leading-relaxed">
+              {voiceTranscriptStorageAllowed
+                ? 'ذخیره رونوشت مکالمات صوتی با رضایت شما فعال است و در تاریخچه حسابتان ثبت می‌شود.'
+                : 'ذخیره متن مکالمه صوتی غیرفعال است — در صورت تماس، فقط فراداده و زمان نشست ثبت می‌شود و رونوشت متنی ذخیره نخواهد شد.'}
+            </span>
+          </div>
+          {onToggleVoiceTranscriptConsent ? (
+            <label className="inline-flex items-center gap-2 shrink-0 cursor-pointer font-medium text-slate-800">
+              <input
+                type="checkbox"
+                data-testid="voice-transcript-consent-toggle"
+                disabled={consentSaving}
+                checked={voiceTranscriptStorageAllowed}
+                onChange={async (e) => {
+                  setConsentSaving(true);
+                  setErrorBanner(null);
+                  try {
+                    await onToggleVoiceTranscriptConsent(e.target.checked);
+                  } catch (err) {
+                    setErrorBanner(
+                      err instanceof Error
+                        ? err.message
+                        : 'بروزرسانی رضایت ذخیره رونوشت صوتی ناموفق بود.',
+                    );
+                  } finally {
+                    setConsentSaving(false);
+                  }
+                }}
+                className="w-4 h-4 rounded border-slate-300 accent-[#0F766E]"
+              />
+              <span>{consentSaving ? 'در حال ذخیره...' : 'اجازه ذخیره رونوشت'}</span>
+            </label>
+          ) : null}
+        </div>
+
         {/* Central Reactive Voice Orb */}
         <div className="relative flex items-center justify-center py-4">
           <div
@@ -869,6 +920,14 @@ export function CustomerLiveVoicePage(props: {
             data-testid="live-voice-transcript-list"
             className="px-4 pb-4 max-h-56 overflow-y-auto space-y-2 border-t border-slate-200 pt-3 bg-[#F8FAFC]"
           >
+            {activeSession?.transcriptRedactedByConsent ? (
+              <div
+                data-testid="voice-transcript-redacted-notice"
+                className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900 text-right"
+              >
+                به دلیل غیرفعال بودن رضایت ذخیره رونوشت صوتی، متن این نشست ذخیره نشده و صرفاً فراداده تماس ثبت گردیده است.
+              </div>
+            ) : null}
             {!activeSession || activeSession.transcript.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-4">
                 هنوز نوبتی در این تماس صوتی ثبت نشده است.

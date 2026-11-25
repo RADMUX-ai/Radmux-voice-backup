@@ -172,8 +172,14 @@ export function ConversationsInboxSection(props: {
           prev && mapped.some((c) => c.id === prev) ? prev : mapped[0].id,
         );
       }
-    } catch {
-      // Fallback to existing state
+    } catch (err) {
+      setFeedbackBanner({
+        tone: 'danger',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'خطا در دریافت فهرست گفتگوها از سرور. لطفاً دوباره تلاش کنید.',
+      });
     }
   }, [idToken]);
 

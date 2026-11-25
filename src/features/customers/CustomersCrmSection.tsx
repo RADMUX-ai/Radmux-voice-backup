@@ -13,6 +13,10 @@ import {
   Download,
   Upload,
   CopyCheck,
+  KeyRound,
+  ShieldCheck,
+  Copy,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   CustomerCrmRecord,
@@ -23,9 +27,11 @@ import { SAMPLE_CUSTOMERS } from '../fixtures/arasb-sample-data.ts';
 import { filterCustomers } from '../../utils/workspace-domain.ts';
 import {
   createV1CustomerApi,
+  createV1CustomerClaimTokenApi,
   fetchV1Customers,
   scanV1CrmDuplicates,
   updateV1CustomerApi,
+  type V1CustomerClaimInvitationDto,
   type V1CustomerServerDto,
   type V1DuplicateCustomerGroupDto,
 } from '../../lib/api/v1-client.ts';
@@ -85,25 +91,28 @@ function mapServerCustomerToUiRecord(srv: V1CustomerServerDto): CustomerCrmRecor
     cityFa: srv.city || 'تهران',
     lifecycleStatus,
     assignedOwnerFa: srv.assignedOwnerName || 'واحد فروش سازمانی',
-    tagsFa: srv.tags.length > 0 ? srv.tags : ['مشتری تجاری', srv.interestedProduct],
-    totalConversations: srv.totalConversationsCount,
-    openTicketsCount: srv.openTicketsCount,
-    lastInteractionFa: new Date(srv.lastContactAt).toLocaleDateString('fa-IR'),
-    interestedProductsFa: [srv.interestedProduct || 'کامیونت کاما ۶ تن'],
-    publicSummaryFa:
-      srv.notesSummary ||
-      `مشتری متقاضی ${srv.interestedProduct} با ظرفیت ناوگان ${srv.estimatedFleetSize} دستگاه.`,
-    internalOperatorNotesFa: [
-      {
-        id: `note-${srv.id}`,
-        authorFa: srv.assignedOwnerName || 'کارشناس فروش',
-        createdAtFa: new Date(srv.lastContactAt || srv.createdAt).toLocaleDateString('fa-IR'),
-        bodyFa:
-          srv.notesSummary ||
-          'پرونده تجاری تایید شده و آماده ارسال پیش‌فاکتور رسمی بر اساس آخرین بخشنامه فعال.',
-      },
-    ],
-    memories: srv.memories.map((m) => ({
+    tagsFa:
+      (srv.tags ?? []).length > 0
+        ? (srv.tags ?? [])
+        : srv.interestedProduct
+          ? [srv.interestedProduct]
+          : ['پرونده CRM'],
+    totalConversations: srv.totalConversationsCount ?? 0,
+    openTicketsCount: srv.openTicketsCount ?? 0,
+    lastInteractionFa: new Date(srv.lastContactAt || srv.createdAt).toLocaleDateString('fa-IR'),
+    interestedProductsFa: srv.interestedProduct ? [srv.interestedProduct] : [],
+    publicSummaryFa: srv.notesSummary || 'یادداشت عمومی برای این پرونده ثبت نشده است.',
+    internalOperatorNotesFa: srv.notesSummary
+      ? [
+          {
+            id: `note-${srv.id}`,
+            authorFa: srv.assignedOwnerName || 'کارشناس CRM',
+            createdAtFa: new Date(srv.lastContactAt || srv.createdAt).toLocaleDateString('fa-IR'),
+            bodyFa: srv.notesSummary,
+          },
+        ]
+      : [],
+    memories: (srv.memories ?? []).map((m) => ({
       id: m.id,
       category:
         m.memoryType === 'fact'
@@ -119,16 +128,18 @@ function mapServerCustomerToUiRecord(srv: V1CustomerServerDto): CustomerCrmRecor
             : 'واقعیت ثبت‌شده',
       valueFa: m.content,
       verificationStatus: m.confidence >= 0.8 ? 'verified' : 'unverified',
-      provenance: 'تحلیل مکالمات مشتری',
+      provenance: 'پرونده واقعی CRM',
       updatedAtFa: new Date(m.updatedAt).toLocaleDateString('fa-IR'),
     })),
     timeline: [
       {
         id: `tl-${srv.id}-1`,
         type: 'conversation',
-        titleFa: `ثبت و بروزرسانی پرونده (${srv.interestedProduct})`,
-        summaryFa: srv.notesSummary || 'مشاوره فروش و بررسی شرایط لیزینگ',
-        timestampFa: new Date(srv.lastContactAt).toLocaleDateString('fa-IR'),
+        titleFa: srv.interestedProduct
+          ? `ثبت و بروزرسانی پرونده (${srv.interestedProduct})`
+          : 'ثبت و بروزرسانی پرونده مشتری',
+        summaryFa: srv.notesSummary || 'ثبت در سیستم مدیریت ارتباط با مشتریان',
+        timestampFa: new Date(srv.lastContactAt || srv.createdAt).toLocaleDateString('fa-IR'),
         actorFa: srv.assignedOwnerName || 'سیستم CRM',
         isInternalOnly: false,
       },
@@ -148,9 +159,13 @@ export function CustomersCrmSection(props: {
   const [lifecycleFilter, setLifecycleFilter] = useState<CustomerLifecycleStatus | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [liveCustomers, setLiveCustomers] = useState<readonly CustomerCrmRecord[]>([]);
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
-    SAMPLE_CUSTOMERS[0]?.id ?? '',
+  const [rawCustomerById, setRawCustomerById] = useState<Record<string, V1CustomerServerDto>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [issuingClaimToken, setIssuingClaimToken] = useState<boolean>(false);
+  const [issuedClaimToken, setIssuedClaimToken] = useState<V1CustomerClaimInvitationDto | null>(
+    null,
   );
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [profileTab, setProfileTab] = useState<'overview' | 'memory' | 'timeline'>('overview');
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
@@ -164,8 +179,8 @@ export function CustomersCrmSection(props: {
   const [newCompany, setNewCompany] = useState<string>('');
   const [newPhone, setNewPhone] = useState<string>('');
   const [newEmail, setNewEmail] = useState<string>('');
-  const [newCity, setNewCity] = useState<string>('تهران');
-  const [newProduct, setNewProduct] = useState<string>('کامیونت کاما ۶ تن');
+  const [newCity, setNewCity] = useState<string>('');
+  const [newProduct, setNewProduct] = useState<string>('');
   const [newNotes, setNewNotes] = useState<string>('');
 
   // Add memory / note state
@@ -181,8 +196,14 @@ export function CustomersCrmSection(props: {
   const [importingCsv, setImportingCsv] = useState<boolean>(false);
 
   const refreshCustomers = useCallback(async () => {
+    setLoadError(null);
     try {
       const rows = await fetchV1Customers(idToken);
+      const rawMap: Record<string, V1CustomerServerDto> = {};
+      for (const r of rows) {
+        rawMap[r.id] = r;
+      }
+      setRawCustomerById(rawMap);
       const mapped = rows.map(mapServerCustomerToUiRecord);
       setLiveCustomers(mapped);
       if (mapped.length > 0) {
@@ -190,8 +211,10 @@ export function CustomersCrmSection(props: {
           prev && mapped.some((c) => c.id === prev) ? prev : mapped[0].id,
         );
       }
-    } catch {
-      // Keep fallback
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : 'خطا در دریافت فهرست مشتریان از سرور.',
+      );
     }
   }, [idToken]);
 
@@ -240,11 +263,11 @@ export function CustomersCrmSection(props: {
       const created = await createV1CustomerApi(
         {
           fullName: newFullName.trim(),
-          companyName: newCompany.trim() || 'مشتری تجاری',
+          companyName: newCompany.trim() || undefined,
           phone: newPhone.trim(),
           email: newEmail.trim() || undefined,
-          city: newCity.trim() || 'تهران',
-          interestedProduct: newProduct.trim() || 'کامیونت کاما ۶ تن',
+          city: newCity.trim() || undefined,
+          interestedProduct: newProduct.trim() || undefined,
           notesSummary: newNotes.trim() || undefined,
         },
         idToken,
@@ -324,6 +347,39 @@ export function CustomersCrmSection(props: {
       });
     } finally {
       setScanningDuplicates(false);
+    }
+  };
+
+  const handleIssueClaimToken = async () => {
+    if (!activeCustomer || issuingClaimToken) return;
+    setIssuingClaimToken(true);
+    setFeedback(null);
+    setIssuedClaimToken(null);
+    try {
+      const invitedEmail =
+        activeCustomer.email && activeCustomer.email.includes('@')
+          ? activeCustomer.email.trim().toLowerCase()
+          : undefined;
+      const result = await createV1CustomerClaimTokenApi(
+        {
+          customerId: activeCustomer.id,
+          invitedEmail,
+          expiresInHours: 48,
+        },
+        idToken,
+      );
+      setIssuedClaimToken(result);
+      setFeedback({
+        tone: 'success',
+        message: `کد دعوت یک‌بارمصرف درگاه مشتریان برای «${activeCustomer.fullNameFa}» صادر شد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در صدور کد دعوت اختصاصی مشتری',
+      });
+    } finally {
+      setIssuingClaimToken(false);
     }
   };
 
@@ -423,8 +479,8 @@ export function CustomersCrmSection(props: {
         companyName: companyName.trim(),
         phone: phone.trim(),
         email: email.trim(),
-        city: city.trim() || 'تهران',
-        interestedProduct: interestedProduct.trim() || 'کامیونت کاما ۶ تن',
+        city: city.trim() || '',
+        interestedProduct: interestedProduct.trim() || '',
         isDuplicate,
         isValid,
       };
@@ -551,6 +607,24 @@ export function CustomersCrmSection(props: {
           </div>
         }
       />
+
+      {loadError ? (
+        <div
+          role="alert"
+          data-testid="crm-load-error-banner"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void refreshCustomers()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-medium cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>تلاش مجدد</span>
+          </button>
+        </div>
+      ) : null}
 
       {feedback ? (
         <InlineFeedbackBanner
@@ -722,7 +796,19 @@ export function CustomersCrmSection(props: {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="crm-generate-claim-token-btn"
+                      disabled={issuingClaimToken}
+                      onClick={() => void handleIssueClaimToken()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-xs font-medium text-sky-800 cursor-pointer disabled:opacity-50"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-sky-700" />
+                      <span>
+                        {issuingClaimToken ? 'در حال صدور...' : 'صدور کد دعوت پورتال (Claim Token)'}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => onNavigate('conversations')}
@@ -741,6 +827,46 @@ export function CustomersCrmSection(props: {
                     </button>
                   </div>
                 </div>
+
+                {issuedClaimToken && issuedClaimToken.customerId === activeCustomer.id ? (
+                  <div
+                    data-testid="crm-claim-token-result"
+                    className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-emerald-300 font-semibold">
+                      <span className="inline-flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>کد دعوت یک‌بارمصرف درگاه مشتریان صادر شد</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                            void navigator.clipboard.writeText(issuedClaimToken.claimToken);
+                          }
+                          setFeedback({
+                            tone: 'info',
+                            message: 'کد دعوت یک‌بارمصرف در حافظه کپی شد.',
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171A20] border border-emerald-500/40 text-emerald-200 hover:bg-[#1E222B] cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>کپی کد</span>
+                      </button>
+                    </div>
+                    <code
+                      dir="ltr"
+                      data-testid="crm-claim-token-value"
+                      className="block w-full rounded-lg bg-[#090A0D] border border-white/15 px-3 py-2 font-mono text-[11px] text-[#F5F6F8] break-all"
+                    >
+                      {issuedClaimToken.claimToken}
+                    </code>
+                    <p className="text-[11px] text-emerald-200/85">
+                      این کد فقط یک‌بار قابل استفاده است{issuedClaimToken.invitedEmail ? ` و مخصوص ایمیل ${issuedClaimToken.invitedEmail} صادر شده است` : ''}.
+                    </p>
+                  </div>
+                ) : null}
 
                 {/* Contact & Metadata Grid */}
                 <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-200/75 text-xs">
@@ -798,6 +924,88 @@ export function CustomersCrmSection(props: {
               <div className="p-5 space-y-5">
                 {profileTab === 'overview' ? (
                   <>
+                    {(() => {
+                      const rawCust = rawCustomerById[activeCustomer.id];
+                      const portalAcc = rawCust?.portalAccount ?? null;
+                      return (
+                        <div
+                          data-testid="crm-portal-account-summary"
+                          className="rounded-xl border border-white/[0.10] bg-[#101216] p-3.5 space-y-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#F5F6F8]">
+                              <ShieldCheck className="w-3.5 h-3.5 text-teal-400" />
+                              <span>وضعیت حساب درگاه مشتریان (Customer Portal)</span>
+                            </span>
+                            <StatusDotText
+                              label={
+                                !portalAcc
+                                  ? 'بدون حساب پورتال'
+                                  : portalAcc.status === 'active'
+                                    ? 'حساب پورتال فعال'
+                                    : portalAcc.status === 'suspended'
+                                      ? 'حساب معلق'
+                                      : 'در انتظار تأیید'
+                              }
+                              tone={
+                                !portalAcc
+                                  ? 'neutral'
+                                  : portalAcc.status === 'active'
+                                    ? 'success'
+                                    : 'warning'
+                              }
+                            />
+                          </div>
+                          {portalAcc ? (
+                            <dl className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-[11px] pt-2 border-t border-white/[0.08]">
+                              <div>
+                                <dt className="text-[#8E95A3]">تأیید ایمیل</dt>
+                                <dd className="font-medium text-[#F5F6F8] mt-0.5">
+                                  {portalAcc.emailVerified ? 'تأییدشده' : 'تأییدنشده'}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-[#8E95A3]">آخرین ورود</dt>
+                                <dd className="font-medium text-[#F5F6F8] mt-0.5 tabular-nums">
+                                  {new Date(portalAcc.lastLoginAt).toLocaleDateString('fa-IR')}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-[#8E95A3]">نشست‌های صوتی</dt>
+                                <dd className="font-medium text-[#F5F6F8] mt-0.5 tabular-nums">
+                                  {rawCust?.voiceSessionsCount ?? 0} تماس
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-[#8E95A3]">رضایت حریم خصوصی</dt>
+                                <dd className="font-medium text-[#F5F6F8] mt-0.5">
+                                  {portalAcc.privacyConsent ? 'تأییدشده' : 'ثبت نشده'}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-[#8E95A3]">ذخیره گفتگوی AI</dt>
+                                <dd className="font-medium text-[#F5F6F8] mt-0.5">
+                                  {portalAcc.aiConversationStorage ? 'مجاز' : 'غیرفعال'}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-[#8E95A3]">ذخیره رونوشت صوتی</dt>
+                                <dd className="font-medium text-[#F5F6F8] mt-0.5">
+                                  {portalAcc.voiceTranscriptStorage || portalAcc.recordingConsent
+                                    ? 'مجاز'
+                                    : 'غیرفعال (فقط فراداده)'}
+                                </dd>
+                              </div>
+                            </dl>
+                          ) : (
+                            <p className="text-[11px] text-[#A2A7B2] leading-relaxed">
+                              این مشتری هنوز به حساب کاربری درگاه آنلاین متصل نشده است. برای اتصال امن این پرونده، از دکمه «صدور کد دعوت پورتال (Claim Token)» استفاده کنید.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <div className="space-y-2">
                       <h3 className="text-xs font-semibold text-slate-900">خلاصه پرونده تجاری</h3>
                       <p className="text-xs text-slate-600 leading-relaxed bg-slate-50/80 border border-slate-200/80 rounded-xl p-3.5">
@@ -810,7 +1018,10 @@ export function CustomersCrmSection(props: {
                         محصولات مورد تقاضا و برچسب‌ها
                       </h3>
                       <p className="text-xs text-slate-600">
-                        {activeCustomer.interestedProductsFa.join(' · ')} —{' '}
+                        {activeCustomer.interestedProductsFa.length > 0
+                          ? activeCustomer.interestedProductsFa.join(' · ')
+                          : 'محصولی ثبت نشده'}{' '}
+                        —{' '}
                         <span className="text-slate-500">
                           {activeCustomer.tagsFa.join(' · ')}
                         </span>
@@ -822,18 +1033,24 @@ export function CustomersCrmSection(props: {
                         <Lock className="w-3.5 h-3.5 text-amber-600" />
                         <span>یادداشت‌های داخلی کارشناسان (غیرقابل مشاهده برای مشتری)</span>
                       </div>
-                      {activeCustomer.internalOperatorNotesFa.map((note) => (
-                        <div
-                          key={note.id}
-                          className="rounded-xl bg-amber-50/75 border border-amber-200/80 p-3.5 text-xs space-y-1"
-                        >
-                          <div className="flex items-center justify-between text-[11px] text-amber-800 tabular-nums">
-                            <span className="font-semibold">{note.authorFa}</span>
-                            <span>{note.createdAtFa}</span>
+                      {activeCustomer.internalOperatorNotesFa.length === 0 ? (
+                        <p className="text-[11px] text-slate-500">
+                          هنوز یادداشت داخلی برای این پرونده ثبت نشده است.
+                        </p>
+                      ) : (
+                        activeCustomer.internalOperatorNotesFa.map((note) => (
+                          <div
+                            key={note.id}
+                            className="rounded-xl bg-amber-50/75 border border-amber-200/80 p-3.5 text-xs space-y-1"
+                          >
+                            <div className="flex items-center justify-between text-[11px] text-amber-800 tabular-nums">
+                              <span className="font-semibold">{note.authorFa}</span>
+                              <span>{note.createdAtFa}</span>
+                            </div>
+                            <p className="text-amber-950 leading-relaxed">{note.bodyFa}</p>
                           </div>
-                          <p className="text-amber-950 leading-relaxed">{note.bodyFa}</p>
-                        </div>
-                      ))}
+                        ))
+                      )}
                     </div>
                   </>
                 ) : profileTab === 'memory' ? (
