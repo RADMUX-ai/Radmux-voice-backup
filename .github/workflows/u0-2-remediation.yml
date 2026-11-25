@@ -104,6 +104,14 @@ jobs:
             echo "::error::Public widget loader dist/widget/radmux-loader.js is missing from production build."
             exit 1
           fi
+          if [ -e dist/assets/aistudio ]; then
+            echo "::error::Internal AI Studio source material must never be copied into the production bundle."
+            exit 1
+          fi
+          if find dist -type f -iname '*.zip' -print -quit | grep -q .; then
+            echo "::error::Archived project ZIP files must never be shipped in the production bundle."
+            exit 1
+          fi
           if grep -En "allowedHosts\s*:\s*true\b" vite.config.ts; then
             echo "::error::vite.config.ts must never enable unrestricted allowedHosts: true."
             exit 1
@@ -147,7 +155,7 @@ jobs:
       - name: V1 AI evaluation & end-to-end workflows A-H tests
         run: bun test server/v1/ai-evaluation-suite.test.ts server/v1/workflows-a-to-h.test.ts
       - name: V1 sandbox security regression, staging RLS safety guards, Vite allowed-hosts & first-owner bootstrap contract tests
-        run: bun test server/dev/vite-allowed-hosts.test.ts server/v1/v1-release-workflows-and-security.test.ts server/v1/live-supabase-staging-rls.test.ts server/v1/first-owner-bootstrap-lifecycle.test.ts
+        run: bun test server/dev/vite-allowed-hosts.test.ts server/dev/public-assets.test.ts server/v1/v1-release-workflows-and-security.test.ts server/v1/live-supabase-staging-rls.test.ts server/v1/first-owner-bootstrap-lifecycle.test.ts
       - name: Frontend routing and workspace domain unit tests
         run: bun test src/app/routing/useAppRouter.test.ts src/utils/workspace-domain.test.ts
       - name: API liveness test
