@@ -39,6 +39,7 @@ import {
   fetchV1CustomerPortalNotifications,
   fetchV1CustomerPortalOverview,
   fetchV1CustomerPortalTickets,
+  fetchV1CustomerPortalVoiceSessions,
   markV1CustomerPortalNotificationRead,
   replyV1CustomerPortalTicket,
   requestV1CustomerPortalDeletion,
@@ -306,6 +307,26 @@ export function CustomerPortalView(props: {
       setConversations(convs);
       setTickets(tcks);
       setNotifications(notifs);
+
+      // Restore the latest active voice session on page reload so the voice page
+      // can reconnect to the same server session instead of losing its session id.
+      try {
+        const voiceSessions = await fetchV1CustomerPortalVoiceSessions(opts);
+        setVoiceSession(
+          voiceSessions.find((session) => session.status === 'active') ??
+            voiceSessions[0] ??
+            null,
+        );
+      } catch (voiceError) {
+        setVoiceSession(null);
+        setFeedback({
+          tone: 'warning',
+          message:
+            voiceError instanceof Error
+              ? `بازیابی نشست‌های صوتی قبلی ممکن نشد: ${voiceError.message}`
+              : 'بازیابی نشست‌های صوتی قبلی ممکن نشد.',
+        });
+      }
 
       if (tcks.length > 0) {
         setSelectedTicketId((prev) =>
