@@ -191,7 +191,7 @@ At the 2026-11-25 live audit:
 - Private Storage buckets: `knowledge-documents` and `portal-attachments`.
 - Storage object count: 0 at the time of the read-only audit.
 - `vector` 0.8.2 is installed; `pg_cron` is available but not installed.
-- Security Advisor and Health Advisor returned no findings.
+- The live table/security audit flags a critical RLS-disabled finding on `private.privacy_deletion_jobs`, `private.quota_reservations`, and `private.webhook_outbox_deliveries`; the project Health Advisor returned no health findings. The three private tables still require the dedicated hardening migration.
 - Performance Advisor returned 52 informational unindexed-foreign-key findings; treat these as a measured performance backlog, not as permission to run unreviewed DDL on Production.
 
 Production domain data currently includes one tenant (`arasb-diesel`) and four Draft knowledge documents with 482 deterministic-hybrid-64d chunks. No app users, memberships, customers, conversations, messages, tickets, AI runs, voice sessions, widget installations, or Storage objects were present in the same audit. Do not publish those Draft documents or use their pending commercial facts in customer-facing answers until the authorized business owner approves the source and a valid effective period.
