@@ -612,9 +612,14 @@ export function CustomerLiveVoicePage(props: {
     callStartedAtMsRef.current = null;
 
     try {
+      // A reconnect may follow a dead WebSocket with a still-open microphone graph.
+      // Tear down the previous graph before creating a fresh one to avoid duplicate tracks/worklets.
+      teardownMicrophoneAndAudio();
+
       // This must be the first asynchronous work initiated by the button click:
       // unlock AudioContext and acquire the microphone before creating a server session.
       if (!(await startMicrophoneStreamAndMonitor())) {
+        teardownMicrophoneAndAudio();
         setVoiceState('disconnected');
         return;
       }

@@ -154,7 +154,7 @@ export function computeVoiceSessionStartRequestHash(input: {
     conversationId: input.conversationId?.trim() || null,
     customerId: input.customerId?.trim() || null,
     customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
-    customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
+    customerPhone: (input.customerPhone ?? '').trim(),
     direction:
       input.direction === 'inbound' || input.direction === 'outbound' || input.direction === 'web_rtc'
         ? input.direction
@@ -188,7 +188,7 @@ export function computePortalVoiceSessionStartRequestHash(input: {
     conversationId: input.conversationId?.trim() || null,
     customerId: input.customerId.trim(),
     customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
-    customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
+    customerPhone: (input.customerPhone ?? '').trim(),
     firebaseUid: input.firebaseUid?.trim() || null,
     op: 'startCustomerPortalVoiceSession',
     portalAccountId: input.portalAccountId.trim(),
@@ -2529,7 +2529,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       companyName: (input.companyName ?? '').trim() || 'مشتری حقیقی / مستقل',
       phone,
       email: (input.email ?? '').trim(),
-      city: (input.city ?? '').trim() || 'تهران',
+      city: (input.city ?? '').trim(),
       segment: input.segment ?? 'general',
       leadStage: input.leadStage ?? 'new_lead',
       interestedProduct: (input.interestedProduct ?? '').trim() || 'استعلام عمومی محصولات',
@@ -3992,7 +3992,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         portalAccountId: input.portalAccountId ?? null,
         firebaseUid: input.firebaseUid ?? null,
         customerName: (input.customerName ?? '').trim() || 'مشتری تماس صوتی',
-        customerPhone: (input.customerPhone ?? '').trim() || '09120000000',
+        customerPhone: (input.customerPhone ?? '').trim(),
         direction: input.direction ?? 'web_rtc',
         status: 'active',
         modelUsed: 'gemini-3.8-live',
@@ -8350,7 +8350,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         company_name: (input.companyName ?? '').trim() || 'مشتری حقیقی / مستقل',
         phone,
         email: (input.email ?? '').trim() || null,
-        city: (input.city ?? '').trim() || 'تهران',
+        city: (input.city ?? '').trim(),
         segment: input.segment ?? 'general',
         lead_stage: input.leadStage ?? 'new_lead',
         interested_product: (input.interestedProduct ?? '').trim() || 'استعلام عمومی محصولات',
@@ -10339,7 +10339,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
     const validatedKey = this.normalizeQuotaIdempotencyKey(input.idempotencyKey, 'voice-start');
     const normalizedCustomerName = (input.customerName ?? '').trim() || 'مشتری تماس صوتی';
-    const normalizedCustomerPhone = (input.customerPhone ?? '').trim() || '09120000000';
+    const normalizedCustomerPhone = (input.customerPhone ?? '').trim();
     const normalizedDirection: 'inbound' | 'outbound' | 'web_rtc' =
       input.direction === 'inbound' || input.direction === 'outbound' || input.direction === 'web_rtc'
         ? input.direction
