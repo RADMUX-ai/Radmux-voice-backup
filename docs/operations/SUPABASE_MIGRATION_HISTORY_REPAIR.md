@@ -1,148 +1,223 @@
-# Supabase Migration History Reconciliation — 2026-11-23 (Phase 2.5 + Private RLS Hardening)
+# Supabase Production Migration Reconciliation & Release Runbook
 
-## Purpose
+**Last live reconciliation:** 2026-11-25  
+**Project:** `radmux-platform`  
+**Project ref:** `elsnfkftiyxutdcsswee`  
+**Environment:** Production (confirmed by the project owner)  
+**Database:** PostgreSQL 17.11  
+**Release state:** `NO-GO` until backup/restore evidence, history reconciliation, approved migration window, and live acceptance are complete.
 
-This runbook governs migration-history alignment between the local `main` branch (`supabase/migrations/`) and the live Supabase PostgreSQL 17 project `elsnfkftiyxutdcsswee` (`radmux-platform`).
+> **This runbook supersedes every earlier migration-count statement in this file and in older handoff notes.** Do not execute an old command sequence copied from a previous audit. Three migrations that were previously pending have since been applied to Production under Supabase-generated timestamps. The current live count is 20 remote records, not 17; five local migrations remain genuinely pending, not eight.
 
-Current migration inventory on `main`:
+## 1. Current verified inventory
 
-- **Total local migration files:** `25`
-- **Registered remote migrations on `elsnfkftiyxutdcsswee`:** `17`
-  - **8 U0-1 / U0-2 foundation migrations** (`20261108222538`–`20261109082544`): already applied and timestamp-aligned between local and remote.
-  - **9 applied V1 / Phase 1 / Phase 1.1 migrations** (`20261115000000`–`20261119020000`): SQL **has already been applied** to `elsnfkftiyxutdcsswee`, but Supabase MCP `apply_migration` recorded server-generated remote timestamps (`20261118225317`–`20261118225413`) instead of the local 14-digit filename prefixes.
-- **Expected pending Phase 2 / Phase 2.5 / Post-CI Hardening migrations (NOT yet applied to cloud):** `8`
-  - `20261119030000_privacy_deletion_worker_rpcs.sql`
-  - `20261119040000_atomic_subscription_quota_reservations.sql`
-  - `20261119050000_webhook_event_outbox_dispatcher.sql`
-  - `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
-  - `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`
-  - `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`
-  - `20261123000000_first_owner_operator_api.sql`
-     8. `20261123010000_private_operational_tables_rls_hardening.sql`
-  - `20261123010000_private_operational_tables_rls_hardening.sql`
+### 1.1 Counts
 
-The 9-to-9 mismatch for the already-applied V1 migrations is a migration-history bookkeeping discrepancy — **not** a reason to re-run their SQL. Supabase CLI compares only migration timestamps; `supabase migration repair` updates history records only and does not execute or reverse SQL.
+| Item | Current live result |
+|---|---:|
+| Local sequential migration files on `main` | 25 |
+| Remote migration-history records | 20 |
+| Foundation migrations already applied and timestamp-aligned | 8 |
+| Previously applied local V1 migrations with Supabase-generated remote timestamps | 9 |
+| Newly applied Phase 2 migrations with Supabase-generated remote timestamps | 3 |
+| Local migrations already represented by the 9 + 3 remote records above | 12 |
+| Genuinely pending local migrations | **5** |
+| Remote history rows requiring timestamp reconciliation | **12** |
+| Public tables | 41 |
+| Public tables with RLS enabled and FORCE RLS | 41 / 41 |
+| Private operational tables currently present | 3 |
+| Private operational tables currently with RLS enabled | 0 / 3 |
+| Storage buckets | 2 private |
+| Storage objects observed in the live audit | 0 |
+| `pgvector` | installed, 0.8.2 |
+| `pg_cron` | available but not installed |
 
-References:
+### 1.2 Remote migration-history entries
 
-- [Supabase CLI v3 migration list / repair](https://supabase.com/docs/reference/cli/release-notes)
-- [Supabase CLI v3 target selection](https://supabase.com/docs/guides/local-development/cli/migrating-to-v3)
-- [Supabase migration deployment guide](https://supabase.com/docs/guides/deployment/database-migrations)
-- [Supabase MCP issue #241 — server-generated migration timestamps](https://github.com/supabase/mcp/issues/241)
+The eight foundation entries are already aligned and must not be changed:
 
-## Verified 9-to-9 mapping (already applied SQL)
+| Remote version | Remote name |
+|---|---|
+| `20261108222538` | `0001_phase0_foundation_rbac_events` |
+| `20261108225141` | `0002_u0_2_identity_security_hardening` |
+| `20261108225356` | `0003_u0_2_service_role_rpc_lockdown` |
+| `20261109012245` | `0004_authenticated_table_acl_least_privilege` |
+| `20261109012332` | `0005_revoke_anonymous_public_function_execution` |
+| `20261109074515` | `0006_restrict_trigger_only_function_execution` |
+| `20261109082213` | `0007_authenticated_default_table_acl_least_privilege` |
+| `20261109082544` | `u0_2_postgres_default_table_privilege_hardening` |
 
-Each row below maps a **local `main`-branch migration file whose full SQL was already applied** to the server-generated remote migration version recorded by the Supabase MCP API.
+The following nine remote records were created by the earlier Supabase MCP migration mechanism. Their SQL is already represented in the live schema; they map to the listed local filenames and must be reconciled as history only, never replayed:
 
-| Local version (from repository filename) | Remote version (MCP-generated) | Migration name | Cloud SQL status |
+| Local version to register | Existing remote version | Existing remote name |
+|---|---|---|
+| `20261115000000` | `20261118225317` | `20261115000000_v1_domain_crm_conversations_tickets_rag_ai_widget_voice` |
+| `20261115010000` | `20261118225323` | `20261115010000_v1_least_privilege_and_security_remediation` |
+| `20261115020000` | `20261118225330` | `20261115020000_v1_customer_portal_notifications_and_readiness` |
+| `20261116000000` | `20261118225335` | `20261116000000_v1_voice_ownership_and_customer_claim_security` |
+| `20261117000000` | `20261118225341` | `20261117000000_v1_multitenancy_invitations_channels_billing_privacy` |
+| `20261117010000` | `20261118225346` | `20261117010000_v1_phase1_stabilization_and_rls_hardening` |
+| `20261119000000` | `20261118225353` | `20261119000000_phase1_1_security_persistence_hardening` |
+| `20261119010000` | `20261118225403` | `20261119010000_atomic_team_invitation_acceptance` |
+| `20261119020000` | `20261118225413` | `20261119020000_customer_deletion_outbox` |
+
+Three more local migrations have since been applied to Production. Their SQL objects are present in the live schema (including the privacy worker/quota functions and webhook outbox table/triggers). They were recorded with the following remote versions:
+
+| Local version to register | Existing remote version | Existing remote name | Live evidence |
 |---|---|---|---|
-| `20261115000000` | `20261118225317` | `v1_domain_crm_conversations_tickets_rag_ai_widget_voice` | Applied |
-| `20261115010000` | `20261118225323` | `v1_least_privilege_and_security_remediation` | Applied |
-| `20261115020000` | `20261118225330` | `v1_customer_portal_notifications_and_readiness` | Applied |
-| `20261116000000` | `20261118225335` | `v1_voice_ownership_and_customer_claim_security` | Applied |
-| `20261117000000` | `20261118225341` | `v1_multitenancy_invitations_channels_billing_privacy` | Applied |
-| `20261117010000` | `20261118225346` | `v1_phase1_stabilization_and_rls_hardening` | Applied |
-| `20261119000000` | `20261118225353` | `phase1_1_security_persistence_hardening` | Applied |
-| `20261119010000` | `20261118225403` | `atomic_team_invitation_acceptance` | Applied |
-| `20261119020000` | `20261118225413` | `customer_deletion_outbox` | Applied |
+| `20261119030000` | `20261125085333` | `privacy_deletion_worker_rpcs` | privacy deletion claim/complete/fail RPCs and `private.privacy_deletion_jobs` |
+| `20261119040000` | `20261125085352` | `atomic_subscription_quota_reservations` | reserve/settle/release quota RPCs and `private.quota_reservations` |
+| `20261119050000` | `20261125085415` | `webhook_event_outbox_dispatcher` | enqueue/claim/complete webhook RPCs, `private.webhook_outbox_deliveries`, and domain-table triggers |
 
-## Expected pending migrations (DO NOT mark applied during history repair)
+**Total remote-generated history rows to reconcile: 12** (the nine V1 rows plus the three Phase 2 rows above).
 
-These **8** Phase 2 / Phase 2.5 / Post-CI Hardening migrations exist locally on `main` (`25` total local files vs `17` recorded remote migrations) and have **NOT** been executed against `elsnfkftiyxutdcsswee`:
+### 1.3 Exactly five pending local migrations
 
-| Local version | Migration filename | Scope | Cloud SQL status |
-|---|---|---|---|
-| `20261119030000` | `20261119030000_privacy_deletion_worker_rpcs.sql` | Lease-locked privacy deletion worker RPCs, cross-tenant Firebase identity guard, complete PII redaction across all customer-linked tables | **Pending** |
-| `20261119040000` | `20261119040000_atomic_subscription_quota_reservations.sql` | Private atomic quota reservations, voice-minute reserve/extend/settle lifecycle, idempotency conflict/expiry enforcement | **Pending** |
-| `20261119050000` | `20261119050000_webhook_event_outbox_dispatcher.sql` | Private webhook outbox queue, transactional PostgreSQL triggers on domain tables, lease claim/complete RPCs | **Pending** |
-| `20261119060000` | `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql` | Zero raw `firebase_uid` retention on completed deletion jobs, strict ownership-only `voice_sessions` redaction, `memberships.app_user_id` fix, complete 14-table redaction, and atomic `radmux_start_voice_session_idempotent` RPC | **Pending** |
-| `20261119070000` | `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` | Atomic portal voice conversation+session binding RPC (`radmux_start_portal_voice_session_idempotent`), `private.voice_turn_idempotency` table + begin/complete/abort RPCs, and privacy-deletion purge of cached voice-turn payloads | **Pending** |
-| `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | Durable voice-turn checkpoints, non-sliding absolute lease deadline, stale-worker fencing, `operation_key` uniqueness, `radmux_renew_voice_turn_lease`, `radmux_checkpoint_voice_turn`, atomic `radmux_finalize_voice_turn_atomic`, customer/portal deletion lock-order and shared eligibility wrappers on both generic and Customer Portal voice-start RPCs, plus `ai_runs`/checkpoint privacy erasure | **Pending** |
-| `20261123000000` | `20261123000000_first_owner_operator_api.sql`
-     8. `20261123010000_private_operational_tables_rls_hardening.sql` | Service-role-only atomic first tenant-owner RPC; verifies pre-bootstrapped active Firebase UID/email mapping, canonical tenant_owner role, serializes on tenant row, prevents second owner/elevation/reactivation and records the owner audit event in the same transaction | **Pending** |
-| `20261123010000` | `20261123010000_private_operational_tables_rls_hardening.sql` | Enables RLS with zero policies on four postgres-owned private operational tables, revokes direct DML from API roles, and leaves FORCE RLS disabled | **Pending** |
+Only the following five local migration files are currently absent from the remote migration history and from the expected live objects:
 
-**Critical rule:** Never pass any of `20261119030000` through `20261123010000` to `supabase migration repair --status applied`. These eight files are genuinely pending and must be executed, not merely marked applied. Marking them applied without executing their SQL would skip creating the Phase 2 / 2.5 / Post-CI Hardening private tables, triggers, constraints, and RPCs.
+| Local version | Filename | Scope |
+|---|---|---|
+| `20261119060000` | `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql` | Privacy completion hardening and idempotent voice-session start |
+| `20261119070000` | `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql` | Portal voice-session binding and durable voice-turn idempotency |
+| `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | Atomic voice-turn finalization, checkpoints, lease fencing, crash recovery |
+| `20261123000000` | `20261123000000_first_owner_operator_api.sql` | Service-role-only first tenant-owner provisioning RPC |
+| `20261123010000` | `20261123010000_private_operational_tables_rls_hardening.sql` | Private operational-table RLS and API-role privilege hardening |
 
-## Local CI evidence versus cloud status
+The live Production database currently has `private.privacy_deletion_jobs`, `private.quota_reservations`, and `private.webhook_outbox_deliveries`; all three currently report RLS disabled. The `private.voice_turn_idempotency` table and the voice-session/turn/finalization and initial-owner RPCs are not present. Do not activate the Worker, Voice durable-turn, or first-owner paths before the five pending migrations are safely applied and verified.
 
-The current code/schema passed GitHub Actions Run #392:
+## 2. Production backup gate — mandatory
 
-- Tested code SHA: `d52a3994483c257d81aee993a5107e56da2a4d47`.
-- [Run #392](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/45178797468): **SUCCESS** — `verify` 41/41 steps and `Local UI acceptance & screenshot artifact retention` 11/11 steps.
-- CI replayed all 25 local migrations on clean PostgreSQL 17, ran SQL suites `0002`–`0018`, completed `supabase db lint --fail-on error` with no schema errors, and passed TypeScript, Production Build, frozen dependencies, package/lock hash guard, ADR-0002 zero-Firestore and browser/server boundary scans, and configured application suites.
-- UI job captured 9 desktop/mobile acceptance screens and uploaded their SHA-256 manifest.
+This is the customer's Production database, not a disposable Staging database. Do not run `supabase db push`, schema DDL, migration repair, Storage policy changes, seed writes, or destructive cleanup until all of the following are complete:
 
-This is **local clean-replay/CI and local-browser evidence only**. It does not change the remote inventory: all eight migrations `20261119030000`–`20261123010000` remain pending on Cloud until approved history reconciliation, dry-run, backup/PITR checks, and separately authorized migration push.
-## Required procedure (authenticated operator shell with Supabase CLI v3)
+1. Confirm the target project ref is exactly `elsnfkftiyxutdcsswee` and the project is still `ACTIVE_HEALTHY`.
+2. Capture a timestamped PostgreSQL logical export with an authenticated PostgreSQL connection and `pg_dump` (custom format preferred). The Supabase organization is on the Free plan; do not assume a managed backup or PITR restore point is available.
+3. Export and account for Storage objects separately. A database dump alone does not include the object bytes stored by Supabase Storage. The last live audit observed zero rows in `storage.objects`, but re-check at backup time.
+4. Preserve the exact `main` commit SHA, all 25 migration file hashes, the remote migration list, bucket definitions, and relevant project configuration. Never export or log secret values.
+5. Restore the dump into an isolated PostgreSQL 17 database and verify the restore, constraints, functions, RLS policies, grants, and row counts. Record the restore evidence.
+6. Record backup file checksum, size, timestamp, source project ref, PostgreSQL version, and restore result. A file that has not been restored is not accepted as a verified backup.
 
-1. Work on `main` only. Fetch latest `main` before doing anything.
-2. Confirm `supabase/migrations/` contains all `25` expected `.sql` files (8 foundation + 9 applied V1 + 8 pending Phase 2 / 2.5 / Post-CI Hardening). Do not modify any of the 17 applied migration files.
-3. Verify Supabase CLI v3 and link strictly to project `elsnfkftiyxutdcsswee`:
-   ```bash
-   supabase --version
-   supabase link --project-ref elsnfkftiyxutdcsswee
-   supabase migration list --remote
-   ```
-4. Inspect the pre-repair `supabase migration list --remote` output:
-   - Confirm the 8 U0-1/U0-2 versions (`20261108222538`–`20261109082544`) match 1-to-1.
-   - Confirm all 9 MCP-generated remote versions (`20261118225317`–`20261118225413`) are present on remote and that the live schema contains the objects from the corresponding 9 local files.
-   - Confirm `20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, and `20261123010000` are present locally only.
-   - If any row does not match this inventory, **STOP** and report the discrepancy. Do not guess.
-5. Only after confirming the exact 9-to-9 mapping, mark **only** the 9 already-applied local V1 versions as applied:
-   ```bash
-   supabase migration repair \
-     20261115000000 20261115010000 20261115020000 \
-     20261116000000 20261117000000 20261117010000 \
-     20261119000000 20261119010000 20261119020000 \
-     --status applied --remote
-   ```
-6. Remove **only** the 9 server-generated MCP orphan timestamps from history:
-   ```bash
-   supabase migration repair \
-     20261118225317 20261118225323 20261118225330 \
-     20261118225335 20261118225341 20261118225346 \
-     20261118225353 20261118225403 20261118225413 \
-     --status reverted --remote
-   ```
-   Review the confirmation prompt carefully before accepting. Use `--yes` only in an explicitly reviewed automation script.
-7. Verify post-repair history alignment and dry-run plan:
-   ```bash
-   supabase migration list --remote
-   supabase db push --dry-run --remote
-   ```
-   **Exact expected post-repair result:**
-   - `supabase migration list --remote` shows all `17` previously applied migrations (`20261108222538`–`20261119020000`) aligned 1-to-1 between local and remote, with **zero** orphan MCP timestamps (`20261118225317`–`20261118225413`).
-   - `supabase db push --dry-run --remote` proposes **EXACTLY AND ONLY** the `8` expected pending Phase 2 / 2.5 / Post-CI Hardening migrations:
-     1. `20261119030000_privacy_deletion_worker_rpcs.sql`
-     2. `20261119040000_atomic_subscription_quota_reservations.sql`
-     3. `20261119050000_webhook_event_outbox_dispatcher.sql`
-     4. `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
-     5. `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`
-     6. `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`
-     7. `20261123000000_first_owner_operator_api.sql`
-     8. `20261123010000_private_operational_tables_rls_hardening.sql`
-   - If the dry run proposes any of the 17 historical migrations or omits any of the 8 pending migrations, **STOP immediately** and do **NOT** run `supabase db push`.
-8. Only in a **separately approved production release window** (after CI passes full clean PG17 replay + SQL suites `0002` through `0017` and the dry-run above matches strictly), apply the 8 pending migrations and re-run `supabase migration list --remote` to verify `25/25` alignment.
-9. Record the CLI version, before/after `migration list --remote`, `db push --dry-run --remote` output, exact commit SHA, and UTC timestamp in `docs/BUILD_LOG.md`.
+If a valid backup/restore cannot be obtained, stop. Do not try to substitute a SQL schema-only export for a full recoverable backup.
 
-## Hard prohibitions
+## 3. History reconciliation procedure
 
-- Do **not** run `supabase db push` without `--dry-run` during history repair or without explicit owner approval for production release.
-- Do **not** run `supabase db reset`, `migration up`, `migration down`, or any replay of the 17 already-applied SQL files against the live cloud database.
-- Do **not** edit `supabase_migrations.schema_migrations` directly via raw SQL or PostgREST.
-- Do **not** mark the 8 pending migrations (`20261119030000`, `20261119040000`, `20261119050000`, `20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`) as `applied` during history repair.
-- Do **not** rename or alter the 17 historical migration files, `package.json`, or `bun.lock`.
-- Do **not** connect to any Supabase project other than `elsnfkftiyxutdcsswee`.
-- Do **not** claim history repair or cloud migration push succeeded unless the captured post-repair `migration list --remote` and `db push --dry-run --remote` outputs are verified and logged.
+Run these steps only from an authenticated operator environment with Supabase CLI v3. Do not use raw SQL or PostgREST to edit `supabase_migrations.schema_migrations`.
 
-## Live schema evidence at the time of last cloud audit
+### 3.1 Preflight
 
-- PostgreSQL `17.11.0.018`; project status `ACTIVE_HEALTHY`.
-- `41` `public` tables, all `41` with RLS enabled (Phase 2 / 2.5 migrations keep all new state tables in the `private` schema, preserving the `41` `public` table count).
-- Two private Storage buckets: `knowledge-documents`, `portal-attachments`.
-- `pgvector` extension version `0.8.2`.
-- Security Advisor: `0` findings. Health Advisor: `0` findings.
-- No synthetic customer or conversation rows left in cloud from SQL regression tests (all SQL test files are transaction-bounded with `BEGIN; ... ROLLBACK;`).
+```bash
+supabase --version
+supabase link --project-ref elsnfkftiyxutdcsswee
+supabase migration list --remote
+```
 
-**Operational status:** This runbook defines the verified repair and release-gating procedure; remote repair and cloud push remain **PENDING / BLOCKED** until executed with authenticated Supabase CLI v3 credentials and owner release approval.
+The preflight must show:
+- the eight foundation entries unchanged;
+- the exact twelve remote-generated versions in Section 1.2;
+- no remote versions corresponding to the five pending migrations in Section 1.3.
+
+If any timestamp, name, count, or mapping differs from this document, stop and re-audit the live schema. Do not infer mappings from similar names.
+
+### 3.2 Mark only already-applied local versions as applied
+
+Once every mapping in Section 1.2 is confirmed against the remote history and live SQL objects, register only these twelve local versions:
+
+```bash
+supabase migration repair \
+  20261115000000 20261115010000 20261115020000 \
+  20261116000000 20261117000000 20261117010000 \
+  20261119000000 20261119010000 20261119020000 \
+  20261119030000 20261119040000 20261119050000 \
+  --status applied --remote
+```
+
+### 3.3 Remove only the twelve server-generated orphan history versions
+
+After reviewing the repair preview, remove only these remote-generated timestamps:
+
+```bash
+supabase migration repair \
+  20261118225317 20261118225323 20261118225330 \
+  20261118225335 20261118225341 20261118225346 \
+  20261118225353 20261118225403 20261118225413 \
+  20261125085333 20261125085352 20261125085415 \
+  --status reverted --remote
+```
+
+These commands modify migration history only. They do not execute or reverse SQL. Review the CLI confirmation before accepting; do not use `--yes` without an explicitly reviewed and logged operator procedure.
+
+### 3.4 Post-repair dry run — exact expected result
+
+```bash
+supabase migration list --remote
+supabase db push --dry-run --remote
+```
+
+The post-repair result must show:
+- all 20 already-applied local versions registered under their local filenames;
+- zero orphan remote-generated timestamps;
+- exactly five pending migrations: `20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, and `20261123010000`;
+- the dry run proposes exactly and only the five files listed in Section 1.3, in chronological order.
+
+If the dry run proposes any of the 20 already-applied migrations, omits one of the five expected pending migrations, proposes any unexpected file, or reports a schema conflict, stop immediately. Do not execute `supabase db push`.
+
+## 4. Applying the five pending migrations
+
+Applying the five migrations is a separate Production release action. It requires:
+
+- a verified backup and restore evidence from Section 2;
+- an exact post-repair migration list and dry run from Section 3;
+- a reviewed diff of all five SQL files against the current Production schema;
+- a designated release window and explicit owner authorization;
+- confirmation that no other operator or automated deployment is mutating the database.
+
+Only after these gates pass may an authorized operator run:
+
+```bash
+supabase db push --remote
+supabase migration list --remote
+```
+
+Then verify the five migrations are recorded and all expected tables, functions, triggers, grants and RLS states exist. Run the matching SQL suites against an isolated restored copy first; then run the approved live-safe checks against Production. Do not run destructive regression SQL against customer data.
+
+## 5. Current live schema and operational checks
+
+At the 2026-11-25 live audit:
+- PostgreSQL 17.11; project `ACTIVE_HEALTHY`.
+- 41 public tables; all 41 have RLS enabled and FORCE RLS.
+- Three private operational tables exist; all three currently have RLS disabled and no private-schema policies were returned.
+- Private Storage buckets: `knowledge-documents` and `portal-attachments`.
+- Storage object count: 0 at the time of the read-only audit.
+- `vector` 0.8.2 is installed; `pg_cron` is available but not installed.
+- Security Advisor and Health Advisor returned no findings.
+- Performance Advisor returned 52 informational unindexed-foreign-key findings; treat these as a measured performance backlog, not as permission to run unreviewed DDL on Production.
+
+Production domain data currently includes one tenant (`arasb-diesel`) and four Draft knowledge documents with 482 deterministic-hybrid-64d chunks. No app users, memberships, customers, conversations, messages, tickets, AI runs, voice sessions, widget installations, or Storage objects were present in the same audit. Do not publish those Draft documents or use their pending commercial facts in customer-facing answers until the authorized business owner approves the source and a valid effective period.
+
+## 6. Hard prohibitions
+
+- Never run `supabase db push` before Sections 2 and 3 are fully satisfied and Production release is explicitly authorized.
+- Never mark any of the five pending migrations as applied without executing and verifying their SQL.
+- Never re-run any of the 20 already-applied local migrations.
+- Never edit migration history with raw SQL or PostgREST.
+- Never run `supabase db reset`, `migration up`, or `migration down` against this Production project.
+- Never apply SQL from a different project ref.
+- Never enable Worker scheduling or expose the internal Worker endpoints until the required routes, credentials, and live idempotency are verified.
+- Never deploy new application code that requires absent Production RPCs before those RPCs are migrated.
+- Never publish unapproved business facts, prices, campaigns, or source files to the customer-facing portal.
+- Never report Production readiness based solely on local PostgreSQL replay, TypeScript, Build, or green CI.
+
+## 7. Evidence to retain
+
+Record the following in the release log:
+- operator identity and explicit release approval;
+- Supabase project ref and PostgreSQL version;
+- exact source Git SHA and migration file hashes;
+- pre-repair and post-repair `supabase migration list --remote` output;
+- the approved twelve-to-twelve history mapping;
+- `supabase db push --dry-run --remote` output showing exactly five pending migrations;
+- backup checksum and successful restore evidence;
+- migration execution output and post-migration schema verification;
+- matching SQL regression results;
+- timestamped Production smoke-test results.
+
+**Current decision:** `NO-GO`. The 12 history timestamps require CLI reconciliation, five migrations remain pending, and the Production backup/restore gate is not yet proven. No migration was applied by this runbook update.
