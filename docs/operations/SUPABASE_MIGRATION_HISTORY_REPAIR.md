@@ -73,7 +73,7 @@ Three more local migrations have since been applied to Production. Their SQL obj
 
 ### 1.3 Exactly six pending local migrations
 
-Only the following five local migration files are currently absent from the remote migration history and from the expected live objects:
+Only the following six local migration files are currently absent from the remote migration history and from the expected live objects:
 
 | Local version | Filename | Scope |
 |---|---|---|
@@ -116,7 +116,7 @@ supabase migration list --remote
 The preflight must show:
 - the eight foundation entries unchanged;
 - the exact twelve remote-generated versions in Section 1.2;
-- no remote versions corresponding to the five pending migrations in Section 1.3.
+- no remote versions corresponding to the six pending migrations in Section 1.3.
 
 If any timestamp, name, count, or mapping differs from this document, stop and re-audit the live schema. Do not infer mappings from similar names.
 
@@ -180,7 +180,7 @@ supabase db push --remote
 supabase migration list --remote
 ```
 
-Then verify the five migrations are recorded and all expected tables, functions, triggers, grants and RLS states exist. Run the matching SQL suites against an isolated restored copy first; then run the approved live-safe checks against Production. Do not run destructive regression SQL against customer data.
+Then verify the six migrations are recorded and all expected tables, functions, triggers, grants and RLS states exist. Run the matching SQL suites against an isolated restored copy first; then run the approved live-safe checks against Production. Do not run destructive regression SQL against customer data.
 
 ## 5. Current live schema and operational checks
 
@@ -199,7 +199,7 @@ Production domain data currently includes one tenant (`arasb-diesel`) and four D
 ## 6. Hard prohibitions
 
 - Never run `supabase db push` before Sections 2 and 3 are fully satisfied and Production release is explicitly authorized.
-- Never mark any of the five pending migrations as applied without executing and verifying their SQL.
+- Never mark any of the six pending migrations as applied without executing and verifying their SQL.
 - Never re-run any of the 20 already-applied local migrations.
 - Never edit migration history with raw SQL or PostgREST.
 - Never run `supabase db reset`, `migration up`, or `migration down` against this Production project.
