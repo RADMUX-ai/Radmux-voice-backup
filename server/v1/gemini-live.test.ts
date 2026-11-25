@@ -37,11 +37,12 @@ test('Gemini Live token provisioning requires a server-only API key', async () =
   );
 });
 
-test('Gemini Live token provisioning locks the selected Live model and issues a single-use short-lived token', async () => {
+test('Gemini Live token provisioning applies the configured Live model to the one-use token', async () => {
   let requestUrl = '';
   let requestInit: RequestInit | undefined;
   const token = await createGeminiLiveEphemeralToken({
     apiKey: 'server-only-test-key',
+    model: resolveGeminiLiveModel('gemini-3.1-flash-live-preview'),
     systemInstruction: 'Answer in Persian and use approved knowledge only.',
     now: () => Date.parse('2026-11-23T10:00:00.000Z'),
     fetchImpl: async (input, init) => {
@@ -68,7 +69,7 @@ test('Gemini Live token provisioning locks the selected Live model and issues a 
 
   const body = JSON.parse(String(requestInit?.body));
   assert.equal(body.uses, 1);
-  assert.equal(body.liveConnectConstraints.model, 'models/gemini-3.8-live');
+  assert.equal(body.liveConnectConstraints.model, 'models/gemini-3.1-flash-live-preview');
   assert.deepEqual(body.liveConnectConstraints.config.responseModalities, ['AUDIO']);
   assert.deepEqual(body.liveConnectConstraints.config.inputAudioTranscription, {});
   assert.deepEqual(body.liveConnectConstraints.config.outputAudioTranscription, {});
@@ -105,7 +106,7 @@ test('Gemini Live token provisioning locks the selected Live model and issues a 
   ]);
 
   assert.equal(token.name, 'auth_tokens/radmux-test-token');
-  assert.equal(token.model, 'gemini-3.8-live');
+  assert.equal(token.model, 'gemini-3.1-flash-live-preview');
   assert.equal(token.expiresAt, '2026-11-23T10:30:00.000Z');
   assert.equal(token.newSessionExpiresAt, '2026-11-23T10:01:00.000Z');
   assert.equal(JSON.stringify(token).includes('server-only-test-key'), false);
