@@ -12,6 +12,7 @@ import v1RouterHandler from './api/v1/router.ts';
 import eventsStreamHandler, {type SseResponseLike} from './api/v1/events/stream.ts';
 
 import {resolveViteAllowedHosts} from './server/dev/vite-allowed-hosts.ts';
+import {collectProductionPublicAssets} from './server/dev/public-assets.ts';
 
 function ensureLocalFirebaseProjectEnv(): void {
   if (process.env.FIREBASE_PROJECT_ID?.trim()) return;
@@ -123,7 +124,37 @@ function radmuxLocalApiHealthPlugin(): Plugin {
   };
 }
 
-export default defineConfig(() => {
+/**
+ * Vite's default publicDir copy is intentionally disabled for production builds.
+ * This plugin emits the safe public allowlist while excluding internal AI Studio
+ * source documents and archived ZIP snapshots from customer-facing deployments.
+ */
+function radmuxFilteredProductionPublicAssetsPlugin(): Plugin {
+  return {
+    name: 'radmux-filtered-production-public-assets',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      const publicRoot = path.resolve(import.meta.dirname, 'public');
+      const existingOutputPaths = new Set(Object.values(bundle).map((item) => item.fileName));
+
+      for (const asset of collectProductionPublicAssets(publicRoot)) {
+        if (existingOutputPaths.has(asset.fileName)) {
+          throw new Error(`PUBLIC_ASSET_OUTPUT_COLLISION: ${asset.fileName}`);
+        }
+
+        this.emitFile({
+          type: 'asset',
+          fileName: asset.fileName,
+          source: fs.readFileSync(asset.absolutePath),
+        });
+        existingOutputPaths.add(asset.fileName);
+      }
+    },
+  };
+}
+
+export default defineConfig(({command}) => {
   const allowedHosts = resolveViteAllowedHosts(process.env);
   return {
     // Expose only the explicitly public Supabase URL and publishable/anon keys
@@ -135,7 +166,14 @@ export default defineConfig(() => {
       'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
       'NEXT_PUBLIC_SUPABASE_ANON_KEY',
     ],
-    plugins: [react(), tailwindcss(), radmuxLocalApiHealthPlugin()],
+    // Production builds use the explicit allowlist plugin below; dev keeps Vite's normal publicDir behavior.
+    publicDir: command === 'build' ? false : 'public',
+    plugins: [
+      react(),
+      tailwindcss(),
+      radmuxLocalApiHealthPlugin(),
+      ...(command === 'build' ? [radmuxFilteredProductionPublicAssetsPlugin()] : []),
+    ],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
