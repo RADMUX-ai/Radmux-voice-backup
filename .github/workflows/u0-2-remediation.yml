@@ -159,6 +159,8 @@ jobs:
         run: bun test server/dev/vite-allowed-hosts.test.ts server/dev/public-assets.test.ts server/v1/v1-release-workflows-and-security.test.ts server/v1/live-supabase-staging-rls.test.ts server/v1/first-owner-bootstrap-lifecycle.test.ts
       - name: Employer pilot registration, customer claim, and Gemini Live completion regression suites
         run: bun test server/v1/business-registration.test.ts server/v1/customer-registration-policy.test.ts server/v1/gemini-live-voice-completion.test.ts
+      - name: Customer Portal voice-start API idempotency contract
+        run: bun test src/lib/api/v1-client.voice.test.ts
       - name: Frontend routing and workspace domain unit tests
         run: bun test src/app/routing/useAppRouter.test.ts src/utils/workspace-domain.test.ts
       - name: API liveness test

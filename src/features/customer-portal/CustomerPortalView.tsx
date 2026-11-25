@@ -1506,7 +1506,7 @@ export function CustomerPortalView(props: {
                       type="button"
                       data-testid="portal-composer-voice-btn"
                       onClick={() => void handleOpenVoiceAssistant()}
-                      title="شروع مکالمه صوتی"
+                      title="رفتن به صفحه تماس صوتی"
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:text-[#0F766E] hover:bg-teal-50 transition-colors cursor-pointer"
                     >
                       <Mic className="w-4 h-4 text-[#0F766E]" />

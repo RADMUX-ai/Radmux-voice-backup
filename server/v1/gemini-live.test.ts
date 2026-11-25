@@ -8,9 +8,10 @@ import {
 } from './gemini-live';
 
 
-test('Gemini Live model resolution defaults to 3.8 and accepts the supported 3.1 fallback', () => {
-  assert.equal(resolveGeminiLiveModel(undefined), 'gemini-3.8-live');
+test('Gemini Live model resolution defaults to the current realtime-audio compatibility model and allows explicit 3.8 opt-in', () => {
+  assert.equal(resolveGeminiLiveModel(undefined), 'gemini-3.1-flash-live-preview');
   assert.equal(resolveGeminiLiveModel(' gemini-3.1-flash-live-preview '), 'gemini-3.1-flash-live-preview');
+  assert.equal(resolveGeminiLiveModel('gemini-3.8-live'), 'gemini-3.8-live');
 });
 
 test('Gemini Live model resolution rejects unapproved model identifiers', () => {

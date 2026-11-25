@@ -10427,15 +10427,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       return mapped;
     }
 
-    const welcomeSpeech = await synthesizePersianSpeechWavBase64(
-      welcomeText,
-      this.env as Record<string, string | undefined>,
-    );
-    return {
-      ...mapped,
-      audioOutputBase64Wav: welcomeSpeech?.audioBase64Wav ?? null,
-      audioMimeType: welcomeSpeech?.audioMimeType ?? null,
-    };
+    // Native Gemini Live owns the greeting audio after the browser WebSocket is ready.
+    // Do not block microphone call setup on an unrelated server-side TTS request.
+    return mapped;
   }
 
   private hydrateVoiceTurnResponse(raw: any): {
