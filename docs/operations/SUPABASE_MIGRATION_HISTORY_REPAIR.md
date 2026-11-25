@@ -7,7 +7,7 @@
 **Database:** PostgreSQL 17.11  
 **Release state:** `NO-GO` until backup/restore evidence, history reconciliation, approved migration window, and live acceptance are complete.
 
-> **This runbook supersedes every earlier migration-count statement in this file and in older handoff notes.** Do not execute an old command sequence copied from a previous audit. Three migrations that were previously pending have since been applied to Production under Supabase-generated timestamps. The current live count is 20 remote records, not 17; five local migrations remain genuinely pending, not eight.
+> **This runbook supersedes every earlier migration-count statement in this file and in older handoff notes.** Do not execute an old command sequence copied from a previous audit. Three migrations that were previously pending have since been applied to Production under Supabase-generated timestamps. The current live count is 20 remote records, not 17; six local migrations remain genuinely pending, not eight.
 
 ## 1. Current verified inventory
 
@@ -15,13 +15,13 @@
 
 | Item | Current live result |
 |---|---:|
-| Local sequential migration files on `main` | 25 |
+| Local sequential migration files on `main` | 26 |
 | Remote migration-history records | 20 |
 | Foundation migrations already applied and timestamp-aligned | 8 |
 | Previously applied local V1 migrations with Supabase-generated remote timestamps | 9 |
 | Newly applied Phase 2 migrations with Supabase-generated remote timestamps | 3 |
 | Local migrations already represented by the 9 + 3 remote records above | 12 |
-| Genuinely pending local migrations | **5** |
+| Genuinely pending local migrations | **6** |
 | Remote history rows requiring timestamp reconciliation | **12** |
 | Public tables | 41 |
 | Public tables with RLS enabled and FORCE RLS | 41 / 41 |
@@ -71,7 +71,7 @@ Three more local migrations have since been applied to Production. Their SQL obj
 
 **Total remote-generated history rows to reconcile: 12** (the nine V1 rows plus the three Phase 2 rows above).
 
-### 1.3 Exactly five pending local migrations
+### 1.3 Exactly six pending local migrations
 
 Only the following five local migration files are currently absent from the remote migration history and from the expected live objects:
 
@@ -82,8 +82,11 @@ Only the following five local migration files are currently absent from the remo
 | `20261120000000` | `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql` | Atomic voice-turn finalization, checkpoints, lease fencing, crash recovery |
 | `20261123000000` | `20261123000000_first_owner_operator_api.sql` | Service-role-only first tenant-owner provisioning RPC |
 | `20261123010000` | `20261123010000_private_operational_tables_rls_hardening.sql` | Private operational-table RLS and API-role privilege hardening |
+| `20261125090000` | `20261125090000_pilot_registration_atomicity_and_rate_limits.sql` | Atomic employer pilot registration, distributed rate limits, hashed Firebase UID idempotency, and privacy-erasure cleanup |
 
-The live Production database currently has `private.privacy_deletion_jobs`, `private.quota_reservations`, and `private.webhook_outbox_deliveries`; all three currently report RLS disabled. The `private.voice_turn_idempotency` table and the voice-session/turn/finalization and initial-owner RPCs are not present. Do not activate the Worker, Voice durable-turn, or first-owner paths before the five pending migrations are safely applied and verified.
+The live Production database currently has `private.privacy_deletion_jobs`, `private.quota_reservations`, and `private.webhook_outbox_deliveries`; all three currently report RLS disabled.
+**Additional Migration 26 review note:** `20261125090000` must persist only a SHA-256 digest of Firebase UID in `private.business_registration_idempotency`. Its privacy-completion trigger must erase that digest only when the deletion worker's recorded `firebaseDeleteAllowed` flag is true; a still-shared operator/portal identity must retain its business-registration idempotency binding. The corresponding SQL regression must cover both branches.
+ The `private.voice_turn_idempotency` table and the voice-session/turn/finalization and initial-owner RPCs are not present. Do not activate the Worker, Voice durable-turn, or first-owner paths before the six pending migrations are safely applied and verified.
 
 ## 2. Production backup gate — mandatory
 
@@ -155,18 +158,18 @@ supabase db push --dry-run --remote
 The post-repair result must show:
 - all 20 already-applied local versions registered under their local filenames;
 - zero orphan remote-generated timestamps;
-- exactly five pending migrations: `20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, and `20261123010000`;
-- the dry run proposes exactly and only the five files listed in Section 1.3, in chronological order.
+- exactly six pending migrations: `20261119060000`, `20261119070000`, `20261120000000`, `20261123000000`, `20261123010000`, and `20261125090000`;
+- the dry run proposes exactly and only the six files listed in Section 1.3, in chronological order.
 
-If the dry run proposes any of the 20 already-applied migrations, omits one of the five expected pending migrations, proposes any unexpected file, or reports a schema conflict, stop immediately. Do not execute `supabase db push`.
+If the dry run proposes any of the 20 already-applied migrations, omits one of the six expected pending migrations, proposes any unexpected file, or reports a schema conflict, stop immediately. Do not execute `supabase db push`.
 
-## 4. Applying the five pending migrations
+## 4. Applying the six pending migrations
 
-Applying the five migrations is a separate Production release action. It requires:
+Applying the six migrations is a separate Production release action. It requires:
 
 - a verified backup and restore evidence from Section 2;
 - an exact post-repair migration list and dry run from Section 3;
-- a reviewed diff of all five SQL files against the current Production schema;
+- a reviewed diff of all six SQL files against the current Production schema;
 - a designated release window and explicit owner authorization;
 - confirmation that no other operator or automated deployment is mutating the database.
 
@@ -214,10 +217,10 @@ Record the following in the release log:
 - exact source Git SHA and migration file hashes;
 - pre-repair and post-repair `supabase migration list --remote` output;
 - the approved twelve-to-twelve history mapping;
-- `supabase db push --dry-run --remote` output showing exactly five pending migrations;
+- `supabase db push --dry-run --remote` output showing exactly six pending migrations;
 - backup checksum and successful restore evidence;
 - migration execution output and post-migration schema verification;
 - matching SQL regression results;
 - timestamped Production smoke-test results.
 
-**Current decision:** `NO-GO`. The 12 history timestamps require CLI reconciliation, five migrations remain pending, and the Production backup/restore gate is not yet proven. No migration was applied by this runbook update.
+**Current decision:** `NO-GO`. The 12 history timestamps require CLI reconciliation, six migrations remain pending, and the Production backup/restore gate is not yet proven. No migration was applied by this runbook update.
