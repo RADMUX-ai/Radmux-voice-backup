@@ -1,9 +1,83 @@
 # RADMUX AI — V1 Commercial Release Readiness & Existing-Infrastructure Go/No-Go Matrix
 
-**Assessment Date:** 2026-11-23 (Existing Infrastructure Integration & Production Preparation)
+**Assessment Date:** 2026-11-25 (Production Cloud Reconciliation & Release Readiness)
 **GitHub Source of Truth:** `main` in `RADMUX-ai/Radmux-voice-backup`; current HEAD must be re-read before each release action. CI success must be verified against the final HEAD SHA.
-**Existing Supabase Target:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`, `ACTIVE_HEALTHY`). Continue using this already-connected project; do not create another Supabase project. Its intended launch role still requires owner confirmation. The destructive live-Staging RLS fixture suite refuses this ref and must not be bypassed or run against customer-facing Production data.
+**Existing Supabase Target:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`, `ACTIVE_HEALTHY`). The project owner has confirmed this is Production. Do not create a replacement project or run Staging fixtures against it.
 **Existing Vercel Target:** `radmux-voice-backup` is already connected to this repository. `vercel.json` still has `deploymentEnabled: false`; keep automatic Production deployment paused until the release gates pass, then deploy deliberately to this same project. Do not create another Vercel project.
+
+
+## 0. Authoritative Live Snapshot — 2026-11-25
+
+This section supersedes every earlier Cloud, migration, credential and deployment count in the historical snapshots below.
+
+### Release decision
+
+**NO-GO for commercial Production deployment.** The owner-confirmed Production database is live and contains partial V1 operational schema, but the latest application code is not deployed and the live acceptance workflows have not passed.
+
+### Live cloud inventory
+
+| Layer | Verified state |
+|---|---|
+| GitHub | `main` advanced to `36872e7afa3e9226137dd0929882181ca8903bd7` at the reconciliation point |
+| Current-main CI | Not verified for the latest code change; an empty combined-status response is not a passing CI result |
+| Supabase | Production `elsnfkftiyxutdcsswee`, PostgreSQL 17.11, `ACTIVE_HEALTHY` |
+| Supabase organization | Free plan; full backup and successful restore not yet proven |
+| Public schema | 41 tables; RLS and FORCE RLS enabled on all 41 |
+| Private operational schema | 3 tables; RLS disabled on all 3; final private-table hardening migration pending |
+| Migration history | 25 local, 20 remote, 12 timestamp mappings to reconcile, exactly 5 pending |
+| Storage | Two private buckets; 0 objects observed |
+| Extensions | `vector` 0.8.2 installed; `pg_cron` not installed |
+| Vercel Production | READY deployment remains on old commit `4ee893b63db0c197744761f428c7db79168f1099` |
+| Vercel current `main` | Not deployed; automatic Git deployment remains disabled |
+| Vercel SSO | Enabled |
+| Production data | 1 tenant; 0 app users, memberships, customers, conversations, messages, tickets, AI runs, voice sessions or widget installations |
+
+### Migration gates
+
+The first three migrations previously counted as pending are now present in Production under Supabase-generated versions:
+- `20261119030000` → `20261125085333`
+- `20261119040000` → `20261125085352`
+- `20261119050000` → `20261125085415`
+
+They must not be replayed. Twelve remote timestamp records (nine earlier + three new) require CLI history reconciliation. The exact five pending migrations and the required dry-run contract are documented in:
+- `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`
+- `docs/operations/MIGRATION_RECONCILIATION_MATRIX.md`
+
+No history repair or pending migration push was performed in this session. A verified `pg_dump` plus isolated PostgreSQL 17 restore is mandatory before any Production history or schema mutation.
+
+### Provider and Worker gates
+
+Vercel Production has sensitive records named `GEMINI_API_KEY`, `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`; the API only exposed encrypted metadata, not their values. Their contents and runtime validity are therefore unverified. These variables are Production-targeted only; Preview does not have the same set.
+
+Worker-related variables `RADMUX_WORKER_SECRET` / `CRON_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY` and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` were not present in the current Vercel environment inventory. `pg_cron` is not installed and no live scheduler execution was verified. Workers remain `BLOCKED`.
+
+### Knowledge and ARASB commercial data
+
+Four ARASB Knowledge documents and 482 deterministic-hybrid-64d chunks exist in PostgreSQL. All four documents remain `draft`, have no Storage path and are not available to published-only customer retrieval. Do not publish them without source review, sales/owner approval and effective validity dates. Dynamic price, stock, delivery and campaign terms must remain guarded.
+
+### Production static-asset hardening
+
+The Production source commit contains internal AI Studio corpus and commercial-facts files under `public/assets/aistudio`; Vite's former default public-directory build behavior copied the public folder into build output. A corrective change has now been committed to `main`: production builds disable automatic public-directory copying and emit only an allowlisted set of public assets, excluding `assets/aistudio/**` and ZIP archives while retaining `widget/radmux-loader.js`. A unit test and CI artifact assertions were added. This fix is not considered verified until current-main CI passes and a new deployment is inspected. The current Production deployment remains unchanged.
+
+### Changes made during this reconciliation
+
+- Production public asset allowlisting: commit `9f845bb090f7cd15bf9580b43899e2bad5d4cc86`.
+- Build/CI assertions for excluded internal assets: commit `30246f638b4be86e6c651f6be45f67f234d54e30`.
+- Production migration-history runbook and matrix corrected: commits `36872e7afa3e9226137dd0929882181ca8903bd7` and `2f87d81c458b428dc8a9926da3d5c204b23549b0`.
+
+No Production migration, secret mutation, deployment, owner provisioning, worker activation or knowledge publication was performed.
+
+### Mandatory next sequence
+
+1. Secure full backup + successful isolated restore.
+2. Reconcile the 12 history timestamps via Supabase CLI.
+3. Require dry-run to propose exactly five pending migrations.
+4. Obtain explicit release approval, apply and verify the five migrations.
+5. Provision the first Owner transactionally and test Firebase → Supabase identity/RLS.
+6. Verify Gemini/Firebase secret values in runtime without disclosure; complete real text/Live/TTS/transcription tests.
+7. Add Worker secrets, configure a scheduler, and verify authenticated worker execution and delivery.
+8. Review and store source files in private Storage; approve/publish only safe knowledge.
+9. Pass current-main CI, controlled Preview/E2E A–S, and final Production Go/No-Go before deployment.
 
 
 ## Current Verified Snapshot — 2026-11-23
