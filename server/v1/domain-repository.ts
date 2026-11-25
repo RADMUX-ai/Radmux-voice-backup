@@ -5026,7 +5026,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         );
         matchedCustomer = await this.createCustomer(sysCaller, {
           fullName: input.fullName?.trim() || 'مشتری درگاه آنلاین',
-          companyName: input.companyName?.trim() || 'مشتری حقیقی / مستقل',
+          companyName: input.companyName?.trim() || '',
           phone: cleanPhone || '09120000000',
           email: cleanEmail || `${firebaseUid}@portal.radmux.ir`,
           city: input.city?.trim() || 'تهران',
