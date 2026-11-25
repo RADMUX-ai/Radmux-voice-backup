@@ -85,6 +85,15 @@ class RadmuxPcmCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('radmux-pcm-capture', RadmuxPcmCaptureProcessor);
 `;
 
+async function ensureAudioContextRunning(context: AudioContext, failureMessage: string): Promise<void> {
+  if (context.state === 'suspended') {
+    await context.resume();
+  }
+  if (context.state !== 'running') {
+    throw new Error(failureMessage);
+  }
+}
+
 function downsampleSamplesTo16kHz(samples: Float32Array, sourceRate: number): Float32Array {
   if (!Number.isFinite(sourceRate) || sourceRate <= 0 || sourceRate === 16000) {
     return new Float32Array(samples);
@@ -309,12 +318,10 @@ export function CustomerLiveVoicePage(props: {
         audioContextRef.current = new AudioCtx();
       }
       const ctx = audioContextRef.current;
-      if (ctx.state === 'suspended') await ctx.resume();
-      if (ctx.state !== 'running') {
-        throw new Error(
-          'مرورگر اجازه فعال‌سازی AudioContext را نداد. یک بار روی صفحه لمس کنید، صدای مرورگر را فعال کنید و تماس را دوباره شروع نمایید.',
-        );
-      }
+      await ensureAudioContextRunning(
+        ctx,
+        'مرورگر اجازه فعال‌سازی AudioContext را نداد. یک بار روی صفحه لمس کنید، صدای مرورگر را فعال کنید و تماس را دوباره شروع نمایید.',
+      );
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -329,10 +336,10 @@ export function CustomerLiveVoicePage(props: {
 
       // Some mobile browsers suspend audio while the permission sheet is open.
       // Resume explicitly and fail visibly instead of silently building a dead graph.
-      if (ctx.state === 'suspended') await ctx.resume();
-      if (ctx.state !== 'running') {
-        throw new Error('AudioContext پس از دریافت مجوز میکروفن فعال نماند؛ تماس صوتی شروع نشد.');
-      }
+      await ensureAudioContextRunning(
+        ctx,
+        'AudioContext پس از دریافت مجوز میکروفن فعال نماند؛ تماس صوتی شروع نشد.',
+      );
 
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
