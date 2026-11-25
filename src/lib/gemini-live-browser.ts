@@ -214,6 +214,11 @@ export class GeminiLiveBrowserSession {
     );
   }
 
+  public endAudioStream(): void {
+    if (!this.ready) return;
+    this.socket!.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+  }
+
   public setSpeakerEnabled(enabled: boolean): void {
     this.speakerEnabled = enabled;
     if (!enabled) this.stopPlayback();

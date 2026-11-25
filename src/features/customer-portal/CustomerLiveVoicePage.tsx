@@ -171,6 +171,7 @@ export function CustomerLiveVoicePage(props: {
   }, []);
 
   const teardownMicrophoneAndAudio = useCallback(() => {
+    liveClientRef.current?.endAudioStream();
     liveClientRef.current?.close();
     liveClientRef.current = null;
     stopActiveAiAudioPlayback(false);

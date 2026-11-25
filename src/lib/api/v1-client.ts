@@ -1220,7 +1220,10 @@ export async function startV1VoiceSession(
   input: {
     readonly customerName: string;
     readonly customerPhone?: string;
+    readonly customerId?: string | null;
+    readonly conversationId?: string | null;
     readonly direction?: 'inbound' | 'outbound' | 'web_rtc';
+    readonly connectionMode?: 'live_webrtc' | 'partial_text_relay';
   },
   idToken?: string | null,
 ): Promise<V1VoiceSessionDto> {
@@ -1241,6 +1244,10 @@ export async function sendV1VoiceTurn(
     readonly sessionId: string;
     readonly spokenText: string;
     readonly endSession?: boolean;
+    readonly interrupted?: boolean;
+    readonly liveResponseText?: string;
+    readonly liveKnowledgeQuery?: string;
+    readonly idempotencyKey?: string;
   },
   idToken?: string | null,
 ): Promise<{ readonly session: V1VoiceSessionDto; readonly aiTurn?: V1AiTurnDto }> {
@@ -1257,6 +1264,38 @@ export async function sendV1VoiceTurn(
     session: data.session as V1VoiceSessionDto,
     aiTurn: data.aiTurn as V1AiTurnDto | undefined,
   };
+}
+
+export async function requestV1VoiceLiveToken(
+  sessionId: string,
+  idToken?: string | null,
+): Promise<V1VoiceLiveTokenDto> {
+  const res = await fetch('/api/v1/voice/live-token', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ sessionId }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت توکن تماس زنده Gemini Live');
+  }
+  return (data.liveToken ?? data) as V1VoiceLiveTokenDto;
+}
+
+export async function requestV1VoiceKnowledgeSearch(
+  input: { readonly sessionId: string; readonly query: string },
+  idToken?: string | null,
+): Promise<readonly { readonly citation: V1CitationDto; readonly content: string }[]> {
+  const res = await fetch('/api/v1/voice/knowledge-search', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'جست‌وجوی پایگاه دانش برای تماس زنده ناموفق بود.');
+  }
+  return (data.matches ?? []) as readonly { readonly citation: V1CitationDto; readonly content: string }[];
 }
 
 export async function fetchV1TeamMembers(
