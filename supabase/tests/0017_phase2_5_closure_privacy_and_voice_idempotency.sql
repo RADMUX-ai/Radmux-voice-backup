@@ -129,6 +129,7 @@ DECLARE
   v_audit_meta JSONB;
   v_turn_cache_count INTEGER;
   v_business_idem_shared_count INTEGER;
+  v_uid_rate_limit_shared_count INTEGER;
   v_business_idem_p05_count INTEGER;
   -- P0-02 Voice idempotency variables
   v_vs1 JSONB;
@@ -240,6 +241,12 @@ BEGIN
     encode(pg_catalog.sha256(pg_catalog.convert_to(v_shared_uid, 'UTF8')), 'hex'),
     repeat('d', 64), repeat('e', 64), v_tenant_a
   );
+  INSERT INTO private.business_registration_rate_limits (
+    rate_limit_key_hash, window_started_at, attempt_count, updated_at
+  ) VALUES (
+    encode(pg_catalog.sha256(pg_catalog.convert_to('uid:' || v_shared_uid, 'UTF8')), 'hex'),
+    now(), 1, now()
+  );
   SET LOCAL ROLE service_role;
 
   -- 1. Enqueue and claim deletion job
@@ -319,6 +326,9 @@ BEGIN
   SELECT count(*)::integer INTO v_business_idem_shared_count
     FROM private.business_registration_idempotency
    WHERE firebase_uid_hash = encode(pg_catalog.sha256(pg_catalog.convert_to(v_shared_uid, 'UTF8')), 'hex');
+  SELECT count(*)::integer INTO v_uid_rate_limit_shared_count
+    FROM private.business_registration_rate_limits
+   WHERE rate_limit_key_hash = encode(pg_catalog.sha256(pg_catalog.convert_to('uid:' || v_shared_uid, 'UTF8')), 'hex');
   SET LOCAL ROLE service_role;
   IF v_job_uid IS NOT NULL THEN
     RAISE EXCEPTION 'TEST_FAILURE: completed privacy deletion job still retains firebase_uid=%', v_job_uid;
@@ -328,6 +338,9 @@ BEGIN
   END IF;
   IF v_business_idem_shared_count <> 1 THEN
     RAISE EXCEPTION 'TEST_FAILURE: shared Firebase identity replay digest was removed although another active operator binding still exists';
+  END IF;
+  IF v_uid_rate_limit_shared_count <> 1 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: shared Firebase identity rate-limit digest was removed while another active operator binding still exists';
   END IF;
 
   -- Assert P0-01.2: A1 voice session redacted; A2, B1, and unowned legacy sessions UNTOUCHED
@@ -722,6 +735,7 @@ DECLARE
   v_priv_job_lease TEXT;
   v_idem_remaining INTEGER;
   v_business_idem_p05_count INTEGER;
+  v_uid_rate_limit_p05_count INTEGER;
   v_ai_run_query TEXT;
   v_ai_run_response TEXT;
 BEGIN
@@ -1105,6 +1119,12 @@ BEGIN
     encode(pg_catalog.sha256(pg_catalog.convert_to('fb-p05-unique-uid', 'UTF8')), 'hex'),
     repeat('f', 64), repeat('a', 64), v_tenant_a
   );
+  INSERT INTO private.business_registration_rate_limits (
+    rate_limit_key_hash, window_started_at, attempt_count, updated_at
+  ) VALUES (
+    encode(pg_catalog.sha256(pg_catalog.convert_to('uid:fb-p05-unique-uid', 'UTF8')), 'hex'),
+    now(), 1, now()
+  );
   SET LOCAL ROLE service_role;
 
   INSERT INTO public.data_privacy_requests (id, tenant_id, customer_id, firebase_uid, request_type, status, reason)
@@ -1187,6 +1207,9 @@ BEGIN
   SELECT count(*)::integer INTO v_business_idem_p05_count
     FROM private.business_registration_idempotency
    WHERE firebase_uid_hash = encode(pg_catalog.sha256(pg_catalog.convert_to('fb-p05-unique-uid', 'UTF8')), 'hex');
+  SELECT count(*)::integer INTO v_uid_rate_limit_p05_count
+    FROM private.business_registration_rate_limits
+   WHERE rate_limit_key_hash = encode(pg_catalog.sha256(pg_catalog.convert_to('uid:fb-p05-unique-uid', 'UTF8')), 'hex');
   SET LOCAL ROLE service_role;
 
   SELECT query_text, response_text INTO v_ai_run_query, v_ai_run_response
@@ -1194,6 +1217,7 @@ BEGIN
 
   IF v_idem_remaining <> 0
      OR v_business_idem_p05_count <> 0
+     OR v_uid_rate_limit_p05_count <> 0
      OR v_ai_run_query LIKE '%P05%'
      OR v_ai_run_response LIKE '%P05%' THEN
     RAISE EXCEPTION 'TEST_FAILURE: privacy deletion left checkpoint PII or unredacted ai_runs! idem=% q=% r=%',
