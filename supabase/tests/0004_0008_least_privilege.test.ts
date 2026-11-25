@@ -37,6 +37,7 @@ const EXPECTED_MIGRATIONS = [
   '20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql',
   '20261123000000_first_owner_operator_api.sql',
   '20261123010000_private_operational_tables_rls_hardening.sql',
+  '20261125090000_pilot_registration_atomicity_and_rate_limits.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
