@@ -178,7 +178,7 @@ BEGIN
       'name', t.name,
       'slug', t.slug,
       'status', t.status,
-      'plan_id', s.plan_code,
+      'plan_id', ts.plan_code,
       'primary_domain', t.primary_domain,
       'domain_verified_at', t.domain_verified_at,
       'display_name_fa', s.settings_json ->> 'displayNameFa',
@@ -191,6 +191,7 @@ BEGIN
       INTO v_tenant_json
       FROM public.tenants t
       LEFT JOIN public.tenant_settings s ON s.tenant_id = t.id
+      LEFT JOIN public.tenant_subscriptions ts ON ts.tenant_id = t.id
      WHERE t.id = v_tenant_id;
 
     SELECT jsonb_build_object(
