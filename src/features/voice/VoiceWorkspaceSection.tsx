@@ -27,7 +27,7 @@ import {
   startV1VoiceSession,
   type V1VoiceSessionDto,
 } from '../../lib/api/v1-client.ts';
-import { GeminiLiveBrowserSession } from '../../lib/gemini-live-browser';
+import { GeminiLiveBrowserSession } from '../../lib/gemini-live-browser.ts';
 import {
   InlineFeedbackBanner,
   PageHeader,
@@ -465,19 +465,6 @@ export function VoiceWorkspaceSection(props: {
   const handleRequestMic = async () => {
     await handleConnectSelectedSession();
   };
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setMicPermission('unsupported');
-      return;
-    }
-    setMicPermission('requesting');
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((track) => track.stop());
-      setMicPermission('granted');
-    } catch {
-      setMicPermission('denied');
-    }
-  };
 
   const handleStartNewSession = async () => {
     setBusy(true);
@@ -588,7 +575,7 @@ export function VoiceWorkspaceSection(props: {
             connectionState === 'thinking'
               ? 'در حال پردازش پاسخ'
               : connectionState === 'speaking' || connectionState === 'listening'
-                ? 'نشست فعال'
+                ? 'Gemini Live متصل'
                 : 'آماده برقراری نشست'
           }
           tone={
