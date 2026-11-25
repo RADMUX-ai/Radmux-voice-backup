@@ -105,4 +105,4 @@ Any deviation in count, names, mappings, schema or dry-run is a hard stop. Never
 
 The Production tenant has four Draft knowledge documents and 482 deterministic-hybrid-64d chunks. All four documents lack a Storage path and remain unpublished. The tenant has no app users, memberships, customers, conversations, tickets, AI runs or voice sessions. This means the database foundations and knowledge seed exist, but a real owner/customer journey has not yet been established.
 
-**Current status: `NO-GO`.** This document records a read-only reconciliation; no migration-history repair, remote DDL, migration push, owner provisioning, secret change or deployment was performed.
+**Current status: `NO-GO`.** The database reconciliation in this matrix remains read-only: no migration-history repair, remote DDL, migration push or owner provisioning was performed. Separately, three server-only sensitive variables were provisioned in Vercel Production; their values were not exposed. No Vercel deployment or worker activation was performed.
