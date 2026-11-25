@@ -1282,10 +1282,15 @@ export async function requestV1VoiceLiveToken(
   return (data.liveToken ?? data) as V1VoiceLiveTokenDto;
 }
 
+export interface V1VoiceKnowledgeSearchResult {
+  readonly matches: readonly { readonly citation: V1CitationDto; readonly content: string }[];
+  readonly policyWarning: string | null;
+}
+
 export async function requestV1VoiceKnowledgeSearch(
   input: { readonly sessionId: string; readonly query: string },
   idToken?: string | null,
-): Promise<readonly { readonly citation: V1CitationDto; readonly content: string }[]> {
+): Promise<V1VoiceKnowledgeSearchResult> {
   const res = await fetch('/api/v1/voice/knowledge-search', {
     method: 'POST',
     headers: buildWorkspaceHeaders(idToken),
@@ -1295,7 +1300,10 @@ export async function requestV1VoiceKnowledgeSearch(
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'جست‌وجوی پایگاه دانش برای تماس زنده ناموفق بود.');
   }
-  return (data.matches ?? []) as readonly { readonly citation: V1CitationDto; readonly content: string }[];
+  return {
+    matches: (data.matches ?? []) as readonly { readonly citation: V1CitationDto; readonly content: string }[],
+    policyWarning: typeof data.policyWarning === 'string' ? data.policyWarning : null,
+  };
 }
 
 export async function fetchV1TeamMembers(
@@ -1667,10 +1675,15 @@ export interface V1PortalVoiceKnowledgeMatch {
   readonly content: string;
 }
 
+export interface V1PortalVoiceKnowledgeSearchResult {
+  readonly matches: readonly V1PortalVoiceKnowledgeMatch[];
+  readonly policyWarning: string | null;
+}
+
 export async function requestV1PortalVoiceKnowledgeSearch(
   input: { readonly sessionId: string; readonly query: string },
   options?: PortalCallerSessionOptions,
-): Promise<readonly V1PortalVoiceKnowledgeMatch[]> {
+): Promise<V1PortalVoiceKnowledgeSearchResult> {
   const res = await fetch('/api/v1/portal/voice/knowledge-search', {
     method: 'POST',
     headers: buildCustomerPortalHeaders(options),
@@ -1680,7 +1693,10 @@ export async function requestV1PortalVoiceKnowledgeSearch(
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'خطا در جست‌وجوی پایگاه دانش کسب‌وکار');
   }
-  return Array.isArray(data.matches) ? data.matches as V1PortalVoiceKnowledgeMatch[] : [];
+  return {
+    matches: Array.isArray(data.matches) ? data.matches as V1PortalVoiceKnowledgeMatch[] : [],
+    policyWarning: typeof data.policyWarning === 'string' ? data.policyWarning : null,
+  };
 }
 
 export async function sendV1CustomerPortalVoiceTurn(

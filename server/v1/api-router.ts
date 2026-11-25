@@ -18,6 +18,7 @@ import {
 } from '../auth/authorize-tenant.ts';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 import { verifyFirebaseIdToken } from '../auth/verify-token.ts';
+import { detectUnsupportedLiveBusinessDataIntent } from './ai-orchestrator.ts';
 import {
   FirstOwnerProvisioningError,
   provisionInitialTenantOwner,
@@ -1457,18 +1458,19 @@ export async function evaluateV1ApiRequest(
             'شناسه نشست یا عبارت جست‌وجوی دانش معتبر نیست.',
           );
         }
-        const matches = await repo.searchCustomerPortalVoiceKnowledge(
-          portalCaller,
-          sessionId,
-          query,
-          5,
-        );
+        const policyWarning = detectUnsupportedLiveBusinessDataIntent(query, {
+          tenantId: portalCaller.tenantId,
+        });
+        const matches = policyWarning
+          ? []
+          : await repo.searchCustomerPortalVoiceKnowledge(portalCaller, sessionId, query, 5);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
           body: {
             ok: true,
             query,
+            policyWarning,
             matches: matches.map((match) => ({
               citation: match.citation,
               content: match.content,
@@ -2183,13 +2185,17 @@ export async function evaluateV1ApiRequest(
       if (!sessionId || !query || query.length > 500) {
         throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_INVALID', 'شناسه نشست یا عبارت جست‌وجوی دانش معتبر نیست.');
       }
-      const matches = await repo.searchVoiceKnowledge(caller, sessionId, query, 5);
+      const policyWarning = detectUnsupportedLiveBusinessDataIntent(query, {
+        tenantId: caller.tenantId,
+      });
+      const matches = policyWarning ? [] : await repo.searchVoiceKnowledge(caller, sessionId, query, 5);
       return {
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,
         body: {
           ok: true,
           query,
+          policyWarning,
           matches: matches.map((match) => ({
             citation: match.citation,
             content: match.content,
