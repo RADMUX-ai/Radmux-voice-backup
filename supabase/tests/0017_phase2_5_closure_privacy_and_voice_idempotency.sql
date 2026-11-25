@@ -721,6 +721,7 @@ DECLARE
   v_priv_job_id UUID;
   v_priv_job_lease TEXT;
   v_idem_remaining INTEGER;
+  v_business_idem_p05_count INTEGER;
   v_ai_run_query TEXT;
   v_ai_run_response TEXT;
 BEGIN
