@@ -18,7 +18,7 @@ Current blockers:
 2. A recoverable Production backup and a successful restore test have not been provided or proven.
 3. No first owner or tenant membership is present; user, customer and conversation operations have no live records.
 4. Gemini/Firebase Production environment-variable records exist but are encrypted and their values cannot be inspected through the connected Vercel tool. Their actual value, format and runtime functionality are unverified.
-5. Worker secrets and a scheduler are missing; `pg_cron` is not installed.
+5. Worker/operator secrets are provisioned as Production-only Vercel secrets, but no external scheduler is configured or observed; `pg_cron` is not installed.
 6. The current Production deployment is still on an old commit and does not contain the latest code changes.
 7. Live Firebase login, Gemini chat/Live/TTS, actual external widget, private document upload, and multi-tenant browser workflows remain unverified.
 
@@ -40,7 +40,7 @@ Current blockers:
 | Storage objects | 0 observed |
 | `vector` | 0.8.2 installed |
 | `pg_cron` | available, not installed |
-| Security Advisor | 0 findings in latest query |
+| Security Advisor | 0 lint rows returned by `get_advisors`; separate table-list/catalog audit flagged the three private operational tables with RLS disabled as Critical |
 | Health Advisor | 0 findings in latest query |
 | Performance Advisor | 52 informational unindexed-FK findings |
 
@@ -103,23 +103,24 @@ The assistant configuration has strict grounding, prompt-injection and price-dis
 | Previously applied migrations with 9 MCP-generated timestamps | 9 |
 | Newly applied local migrations 19030000–19050000 with generated timestamps | 3 |
 | Timestamp records needing history reconciliation | 12 |
-| Genuinely pending local migrations | **5** |
+| Genuinely pending local migrations | **6** |
 
 The three newly present remote records map to:
 - `20261125085333 / privacy_deletion_worker_rpcs` → local `20261119030000`.
 - `20261125085352 / atomic_subscription_quota_reservations` → local `20261119040000`.
 - `20261125085415 / webhook_event_outbox_dispatcher` → local `20261119050000`.
 
-The five genuinely pending migrations are:
+The six genuinely pending migrations are:
 - `20261119060000_phase2_5_closure_privacy_and_voice_idempotency.sql`
 - `20261119070000_phase2_5_portal_voice_conversation_and_turn_idempotency.sql`
 - `20261120000000_phase2_5_atomic_voice_turn_finalization_and_crash_recovery.sql`
 - `20261123000000_first_owner_operator_api.sql`
 - `20261123010000_private_operational_tables_rls_hardening.sql`
+- `20261125090000_pilot_registration_atomicity_and_rate_limits.sql`
 
 The twelve-to-twelve history mapping, CLI repair commands, exact dry-run gate and prohibited operations are recorded in `docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md`.
 
-**Do not run an old procedure that expects 8 pending migrations.** A mismatch in the live list or any dry-run other than exactly the five files above is a hard stop.
+**Do not run an old procedure that expects 8 pending migrations.** A mismatch in the live list or any dry-run other than exactly the six files above is a hard stop.
 
 ## 4. Backup and recovery gate
 
@@ -157,12 +158,7 @@ The connected Vercel API returned only encrypted metadata (`decrypted=false`) an
 
 These values are targeted to Production only; Preview does not have an equivalent set. Do not reveal or copy the key values into GitHub, logs, build output or chat.
 
-The following operational secrets were not found in the Vercel environment inventory:
-- `RADMUX_WORKER_SECRET` / `CRON_SECRET`
-- `RADMUX_WEBHOOK_ENCRYPTION_KEY`
-- `RADMUX_FIRST_OWNER_PROVISIONING_SECRET`
-
-Do not enable workers or first-owner provisioning until the required secret values are securely supplied and their use is verified without disclosure.
+`RADMUX_WORKER_SECRET`, `RADMUX_WEBHOOK_ENCRYPTION_KEY`, and `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` are now configured as sensitive, Production-only Vercel variables; presence and target scope were verified without decrypting their values. `CRON_SECRET` is not configured because the preferred `RADMUX_WORKER_SECRET` is present. No external scheduler configuration or worker invocation has been verified. Keep workers disabled until schema migrations are applied, the current application is deployed and smoke-tested, and the scheduler has been configured and observed.
 
 ## 6. AI, RAG, Voice and Widget
 
@@ -177,7 +173,7 @@ Do not enable workers or first-owner provisioning until the required secret valu
 - Both Admin and Customer Portal browser clients implement microphone PCM capture and audio playback.
 - Server-side ephemeral token provisioning is implemented.
 - TTS and audio transcription adapters are connected in the voice-turn path.
-- Durable voice-turn idempotency/finalization RPCs are absent from Production until the five pending migrations are applied.
+- Durable voice-turn idempotency/finalization RPCs are absent from Production until the six pending migrations are applied.
 - No Production voice session exists; real microphone-to-Gemini-to-audio round-trip remains `NOT_VERIFIED`.
 
 ### Widget and static assets
@@ -207,8 +203,8 @@ Do not enable workers or first-owner provisioning until the required secret valu
 
 1. Secure a restorable Production backup.
 2. Reconcile the 12 migration-history timestamps through Supabase CLI after a live preflight.
-3. Require dry-run to propose exactly the five pending migrations.
-4. Obtain explicit Production release approval, then apply and verify the five migrations.
+3. Require dry-run to propose exactly the six pending migrations.
+4. Obtain explicit Production release approval, then apply and verify the six migrations.
 5. Provision the first owner through the approved transactional process and verify identity/RLS.
 6. Validate Gemini and Firebase secrets in the runtime without printing values; run real text, TTS, transcription and Live probes.
 7. Configure worker secrets and a scheduler; verify worker route/auth/lease/delivery behavior.
