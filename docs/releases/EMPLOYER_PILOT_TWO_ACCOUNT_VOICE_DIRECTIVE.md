@@ -3,7 +3,7 @@
 **Target:** Fast, controlled employer-test release  
 **Scope:** Existing App A + App B, Firebase Auth, Supabase PostgreSQL, Gemini Live and the existing Vercel project  
 **Execution branch:** main  
-**Release type:** Controlled Preview / Staging pilot only — not a commercial Production release
+**Release type:** Time-critical controlled employer pilot using the existing Supabase project and a dedicated pilot tenant. No separate Supabase Staging project is required for this pilot.
 
 ---
 
@@ -51,7 +51,7 @@ Inspect the current main SHA again before changing files. The following are find
 8. No password, Firebase token, API key, raw audio or unnecessary sensitive data in CRM or logs.
 9. Respect default-false consent. Persist/display transcripts only when the customer has explicitly consented to transcript/conversation storage and the tenant's policy permits it. Do not store raw audio recordings by default. Store only the minimum session metadata otherwise.
 10. Use the existing API/router and repository boundaries. Avoid direct database calls from React components.
-11. Do not run destructive SQL, modify Production data, publish the existing ARASB Draft documents, run Production migration repair/push, edit production secrets or deploy to Production as part of this task.
+11. The owner has prioritized speed and authorized evaluating the existing Supabase project for this controlled pilot. Reuse that project where feasible, but isolate all pilot data in a newly provisioned dedicated tenant. Do not alter the existing ARASB tenant or its records. Before any schema migration, verify the exact project ref, inspect migration drift, confirm a recoverable backup/PITR point, review the pending migration SQL in order, and obtain explicit owner approval for the actual live schema change. No destructive SQL, no publication of ARASB Draft documents, no credential changes, and no unapproved production deployment.
 12. Do not claim Live until the actual browser-to-provider-to-browser audio round trip and actual database persistence have passed in the approved test environment.
 
 ## 3. Feature A — Business company account registration
@@ -297,32 +297,41 @@ Add or update unit, API, database and browser tests. Reuse the existing Playwrig
 - no dev sandbox header or fixture usable in Preview/Production;
 - rate limits on company signup/customer register/voice start.
 
-## 9. Environment and deployment restrictions
+## 9. Environment and deployment restrictions — reuse the existing Supabase project for the pilot
 
 The latest cloud audit reported:
-- Supabase elnsfkftiyxutdcsswee is the owner-confirmed Production project, not Staging.
-- The 25 local / 20 remote / 5 pending migration state and 12 history timestamp mappings are documented in the current migration runbook.
-- Vercel Production has records for GEMINI_API_KEY, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY, but their values were masked and their runtime validity was not verified.
-- Worker secrets were absent from the last environment inventory; workers are not required for this minimal customer/voice pilot unless a required workflow depends on them.
-- Vercel Git auto-deployment is disabled; current Production is on an old commit.
+- Supabase project `elsnfkftiyxutdcsswee` is the existing owner-confirmed Production project.
+- The latest reviewed migration inventory was 25 local / 20 remote / 5 pending, with 12 historical timestamp mappings documented in the migration runbook. Recheck current live state before acting; do not assume this snapshot is still current.
+- Vercel Production has records for `GEMINI_API_KEY`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`, but their values were masked and runtime validity was not verified.
+- Worker secrets were absent from the last environment inventory; workers are not required for this minimal pilot unless a required workflow depends on them.
+- Vercel Git auto-deployment is disabled; the current Production deployment may be on an older commit.
 
-Therefore:
-1. Do not point Preview at Production Supabase by default.
-2. Use a dedicated approved Supabase Staging project/ref, isolated Storage and test data. If no staging project/credentials are available, stop at BLOCKED and tell the owner exactly what is missing; do not use the Production database as a shortcut.
-3. Configure separate Preview environment variables manually in Vercel. Never ask the user to paste secrets into Google AI Studio, a prompt, GitHub, logs or this conversation.
-4. Firebase provider settings (Email/Password, Google if used, Authorized Domains, email verification) must be verified in the Firebase Console. A code change cannot enable a disabled Firebase Console provider.
-5. Run the clean 25-migration replay against the dedicated Staging project, then run the protected live Staging suite. Do not run historical timestamp repair or production migration push as part of this pilot task.
-6. The five pending Production migrations and 12 history mappings remain governed by docs/operations/SUPABASE_MIGRATION_HISTORY_REPAIR.md. Do not change them or touch Production.
-7. Do not deploy/alias/promote Vercel Production. A protected Preview/controlled staging deployment is allowed only after tests and environment separation are confirmed.
+The owner prioritizes speed and prefers reusing the existing Supabase project rather than waiting for a separate Staging project. **Do not block code implementation or the pilot solely because a second Supabase project does not exist.**
+
+Required safe execution:
+1. Reconfirm the exact project ref `elsnfkftiyxutdcsswee` and verify it is the intended project before any write.
+2. Take/verify a recoverable database backup or PITR restore point before schema changes. If no recoverable backup is available, continue code and test preparation but stop before live DDL.
+3. Reconcile the exact current migration history and schema drift. Review all pending migrations and historical timestamp mappings in order. Do not blindly run `db push`, reset the database, rewrite migration history, or apply all pending migrations without inspecting their SQL and effects.
+4. Once the owner explicitly approves the reviewed live migration batch, apply only the required additive migrations in dependency order, verify schema/RLS/Storage afterward, and record the exact applied migration versions. Never drop or rewrite existing customer/business data.
+5. Provision a **dedicated new pilot tenant** inside the existing Supabase project. Keep the existing `arasb-diesel` tenant and all its records untouched. Create clearly identified pilot owner/customer test identities and use only synthetic test data; never mix test interactions with real customer records.
+6. Enforce and test tenant RLS for the pilot tenant, including negative cross-tenant and cross-customer tests. A separate tenant is logical data isolation, not a substitute for RLS or backup.
+7. Use a protected Preview deployment if available. If Preview must connect to the existing Production Supabase project, explicitly label it as a controlled pilot connected to Production data services, restrict access to the employer/test identities, and ensure every write is tenant-scoped to the pilot tenant. Never imply this is an isolated Staging environment.
+8. Configure only the necessary Preview/runtime variables through the secure Vercel environment UI or authorized secret manager. Never ask the user to paste secrets into Google AI Studio, a prompt, GitHub, logs or this conversation.
+9. Verify Firebase provider settings (Email/Password, Google if used, Authorized Domains, email verification) in Firebase Console. A code change cannot enable a disabled Firebase Console provider.
+10. Do not deploy, alias or promote the Vercel Production frontend without explicit owner approval. The existing Supabase project may be reused independently of the frontend deployment target.
+11. Keep the existing migration-history repair runbook as the source of truth for the 12 historical timestamp mappings. Do not alter history merely to make a deployment pass.
+12. After the employer demonstration, retain or remove pilot records only according to the owner's explicit cleanup decision; never run broad cleanup against the existing tenant.
 
 ## 10. Execution order (fastest safe path)
 
 Work in this exact order; parallelize only independent work:
 
-**P0 — Confirm the pilot environment and baseline**
+**P0 — Confirm the existing Supabase project and baseline**
 - Record latest main SHA.
-- Run current CI; resolve only actual failures.
-- Confirm a dedicated Staging Supabase ref and Preview variables exist. If not, return the precise external blockers.
+- Run current CI; resolve actual failures.
+- Verify the intended existing Supabase project ref, current migration history, schema/RLS state and backup/PITR recoverability.
+- Continue code implementation immediately; do not wait for a second Supabase project.
+- Identify the minimum reviewed live migration batch and request owner approval before applying it.
 
 **P1 — Business onboarding**
 - Add business registration mode to the existing BusinessLoginPage/auth flow.
@@ -348,11 +357,12 @@ Work in this exact order; parallelize only independent work:
 - Verify persistence and admin visibility.
 - Do not pass if only text relay, a microphone prompt, or a socket connection is working.
 
-**P5 — Controlled employer pilot**
-- Pass the exact two-account demonstration flow.
-- Capture test evidence/screenshots and logs with sensitive values/PII redacted.
+**P5 — Controlled employer pilot on the existing Supabase project**
+- Use a dedicated pilot tenant and two verified test identities.
+- Pass the exact two-account demonstration flow and cross-tenant tests.
+- Capture evidence/screenshots and logs with secrets/PII redacted.
 - Update FEATURE_MATRIX.md, ACCEPTANCE_MATRIX.md, V1_RELEASE_READINESS.md and PROJECT_STATE.md.
-- Produce a Preview/Staging link and two-account test instructions only after the preview is actually deployed and verified.
+- Produce the actual verified deployment URL and two-account test instructions. State clearly whether it is a protected Preview using Production Supabase services or a separately isolated environment.
 
 ## 11. Required final report to the project owner
 
