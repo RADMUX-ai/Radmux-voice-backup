@@ -8862,7 +8862,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
     try {
 
-    const [config, docRows, chunkRows] = await Promise.all([
+    const [config, docRows, chunkRows, conversationContext] = await Promise.all([
       this.getAssistantConfig(caller),
       this.restRequest<any[]>(
         `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=*`,
@@ -8872,7 +8872,19 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         `knowledge_chunks?tenant_id=eq.${caller.tenantId}&select=*`,
         { caller, preferServiceRole },
       ),
+      input.conversationId
+        ? this.getConversationByIdInternal(
+            caller.tenantId,
+            input.conversationId,
+            caller,
+            preferServiceRole,
+          )
+        : Promise.resolve(null),
     ]);
+
+    if (input.conversationId && !conversationContext) {
+      throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مورد نظر یافت نشد.');
+    }
 
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
@@ -8882,6 +8894,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
+      conversationHistory: (conversationContext?.messages ?? [])
+        .filter((message) => !message.isInternalNote)
+        .slice(-12)
+        .map((message) => ({
+          senderType: message.senderType,
+          body: message.body,
+        })),
       modelAdapter: this.modelAdapter,
       embedAdapter: this.embedAdapter,
     });
