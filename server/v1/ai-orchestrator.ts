@@ -1000,12 +1000,9 @@ export function wrapPcm16MonoAsWavBuffer(pcmBytes: Buffer, sampleRate = 24000): 
 }
 
 /**
- * Generates a clean, natural-cadence 24kHz 16-bit mono WAV audio buffer whose prosody
- * envelope reflects the syllables of the Persian response text when Gemini TTS is offline,
- * or calls `gemini-3.8-flash-lite-tts` when GEMINI_API_KEY is configured.
- */
-/**
- * Real Persian speech only. When Gemini TTS is unavailable, return null.
+ * Calls Gemini TTS and returns genuine Persian speech encoded as a 24kHz 16-bit mono WAV.
+ * Returns null when the provider key is unavailable, the response contains no audio,
+ * or the provider request fails. No synthetic/offline waveform is generated.
  */
 export async function synthesizePersianSpeechWavBase64(
   text: string,
