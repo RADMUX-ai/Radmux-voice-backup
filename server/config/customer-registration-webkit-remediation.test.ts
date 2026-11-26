@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { evaluateV1ApiRequest } from '../v1/api-router';
+import v1RouterHandler from '../../api/v1/router';
 import { InMemoryV1DomainRepository } from '../v1/domain-repository';
 import {
   associateV1CustomerPortalAccount,
@@ -16,6 +17,7 @@ import {
   readSafeJsonApiResponse,
   sanitizeAsciiHeaderValue,
   updateV1CustomerPortalProfile,
+  validateStrictBearerToken,
   type V1CustomerPortalAccountDto,
   type V1CustomerPortalOverviewDto,
 } from '../../src/lib/api/v1-client';
@@ -720,12 +722,34 @@ test('14. No fake successful session is established when profile consent update 
   );
 });
 
-test('15. Zero sandbox headers by default AND strict ISO-8859-1 header sanitization prevents WebKit fetch() SyntaxError on Persian/CR-LF inputs', async () => {
+test('15. Zero sandbox headers, minimal PII headers on Bearer requests, strict Bearer rejection (never silently rewritten), and ISO-8859-1 header hygiene', async () => {
   assert.equal(isClientDevSandboxHeaderEnabled({ DEV: true }), false);
   assert.equal(sanitizeAsciiHeaderValue('آراسب دیزل\r\nInjected: bad'), encodeURIComponent('آراسب دیزلInjected: bad'));
   assert.equal(sanitizeAsciiHeaderValue('tok\r\nمعیوب', { encodeNonAscii: false }), 'tok');
 
+  // Strict Bearer token validation: valid token passes; CR/LF, whitespace, or non-ASCII tokens are REJECTED (never rewritten)
+  assert.equal(validateStrictBearerToken('valid.jwt.token_123'), 'valid.jwt.token_123');
+  assert.throws(
+    () => validateStrictBearerToken('valid-jwt-token\r\n'),
+    (err: unknown) =>
+      err instanceof CustomerPortalApiError &&
+      err.safeErrorCode === 'INVALID_AUTHORIZATION_TOKEN',
+  );
+  assert.throws(
+    () => validateStrictBearerToken('jwt-با-کاراکتر-فارسی'),
+    (err: unknown) =>
+      err instanceof CustomerPortalApiError &&
+      err.safeErrorCode === 'INVALID_AUTHORIZATION_TOKEN',
+  );
+  assert.throws(
+    () => validateStrictBearerToken('token with space'),
+    (err: unknown) =>
+      err instanceof CustomerPortalApiError &&
+      err.safeErrorCode === 'INVALID_AUTHORIZATION_TOKEN',
+  );
+
   const capturedHeaders: Record<string, string>[] = [];
+  const capturedBodies: string[] = [];
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async (_input, init) => {
@@ -735,6 +759,7 @@ test('15. Zero sandbox headers by default AND strict ISO-8859-1 header sanitizat
         record[key.toLowerCase()] = val;
       });
       capturedHeaders.push(record);
+      capturedBodies.push(typeof init?.body === 'string' ? init.body : '');
       return new Response(JSON.stringify({ ok: true, overview: makeMockOverview() }), {
         status: 200,
         headers: {
@@ -744,12 +769,22 @@ test('15. Zero sandbox headers by default AND strict ISO-8859-1 header sanitizat
       });
     };
 
+    // Valid Bearer token with Persian profile data: profile travels in JSON body, ZERO PII custom headers emitted
     await associateV1CustomerPortalAccount(
-      { fullName: 'مشتری فارسی' },
       {
-        idToken: 'valid-jwt-token\r\n',
-        tenantSlug: 'آراسب-دیزل',
+        fullName: 'مشتری فارسی',
+        phone: '09120001122',
+        companyName: 'شرکت حمل‌ونقل آراسب',
+        claimToken: 'claim_valid_abc123',
+      },
+      {
+        idToken: 'valid.jwt.token_abc123',
+        tenantSlug: 'آراسب-دیزل\r\nX-Injected: bad',
         email: 'persian@example.com',
+        fullName: 'مشتری فارسی',
+        phone: '09120001122',
+        companyName: 'شرکت حمل‌ونقل آراسب',
+        claimToken: 'claim_valid_abc123',
         correlationId: 'rmx-header-safe',
       },
     );
@@ -757,8 +792,22 @@ test('15. Zero sandbox headers by default AND strict ISO-8859-1 header sanitizat
     assert.equal(capturedHeaders.length, 1);
     const hdrs = capturedHeaders[0];
     assert.equal(hdrs['x-radmux-dev-sandbox'], undefined, 'Must NEVER send sandbox header by default');
+    assert.equal(hdrs['x-radmux-portal-name'], undefined, 'Must NEVER duplicate fullName into headers');
+    assert.equal(hdrs['x-radmux-portal-phone'], undefined, 'Must NEVER duplicate phone into headers');
+    assert.equal(hdrs['x-radmux-portal-company'], undefined, 'Must NEVER duplicate companyName into headers');
+    assert.equal(hdrs['x-radmux-portal-email'], undefined, 'Must NEVER duplicate email into Bearer request headers');
+    assert.equal(hdrs['authorization'], 'Bearer valid.jwt.token_abc123');
+    assert.equal(hdrs['x-radmux-portal-claim-token'], 'claim_valid_abc123');
     assert.equal(hdrs['accept'], 'application/json');
     assert.equal(hdrs['x-request-id'], 'rmx-header-safe');
+
+    // Profile fields must remain intact in the JSON POST body
+    const parsedBody = JSON.parse(capturedBodies[0]) as Record<string, unknown>;
+    assert.equal(parsedBody.fullName, 'مشتری فارسی');
+    assert.equal(parsedBody.phone, '09120001122');
+    assert.equal(parsedBody.companyName, 'شرکت حمل‌ونقل آراسب');
+    assert.equal(parsedBody.claimToken, 'claim_valid_abc123');
+
     // Verify EVERY outgoing header value is pure ASCII (<= 0x7e) and free of CR/LF
     for (const [k, v] of Object.entries(hdrs)) {
       assert.equal(/[\r\n]/.test(v), false, `Header ${k} contained CR/LF`);
@@ -766,6 +815,23 @@ test('15. Zero sandbox headers by default AND strict ISO-8859-1 header sanitizat
         assert.ok(v.charCodeAt(i) <= 0x7e, `Header ${k} contained non-ASCII char code ${v.charCodeAt(i)}`);
       }
     }
+
+    // Invalid CR/LF Bearer token must reject BEFORE fetch() is ever invoked
+    await assert.rejects(
+      () =>
+        associateV1CustomerPortalAccount(
+          { fullName: 'مشتری فارسی' },
+          {
+            idToken: 'valid-jwt-token\r\n',
+            tenantSlug: 'arasb-diesel',
+            correlationId: 'rmx-invalid-token',
+          },
+        ),
+      (err: unknown) =>
+        err instanceof CustomerPortalApiError &&
+        err.safeErrorCode === 'INVALID_AUTHORIZATION_TOKEN',
+    );
+    assert.equal(capturedHeaders.length, 1, 'Rejected Authorization token must never reach fetch()');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -857,3 +923,244 @@ test('16. Issue A: V1 router emits X-Radmux-Api-Origin + X-Radmux-Request-Id, re
   assert.equal(directHtml.isHtmlProxyResponse, true);
   assert.equal(directHtml.safeErrorCode, 'UPSTREAM_HTML_PROXY_RESPONSE');
 });
+
+test('17. Global Request-ID & Origin header propagation on BOTH success and failure across all portal/public/unknown routes + HTTP middleware adapter safety', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const sandboxEnv = { NODE_ENV: 'test', RADMUX_ENABLE_V1_SANDBOX: 'true' };
+  const unconfiguredEnv = { NODE_ENV: 'development' };
+  const sandboxPortalHeaders = {
+    'x-radmux-dev-sandbox': 'true',
+    'x-radmux-portal-uid': 'portal-reqid-user-1',
+    'x-radmux-portal-email': 'reqid-user@example.com',
+    'x-radmux-tenant-slug': 'arasb-diesel',
+  };
+
+  const assertCanonicalHeaders = (
+    res: { statusCode: number; headers: Record<string, string> },
+    expectedReqId: string | null,
+    label: string,
+  ) => {
+    assert.equal(res.headers['X-Radmux-Api-Origin'], 'radmux-v1-router', `${label}: missing X-Radmux-Api-Origin`);
+    assert.equal(res.headers['Cache-Control'], 'no-store, max-age=0', `${label}: missing Cache-Control`);
+    assert.equal(res.headers['X-Content-Type-Options'], 'nosniff', `${label}: missing X-Content-Type-Options`);
+    if (expectedReqId) {
+      assert.equal(res.headers['X-Radmux-Request-Id'], expectedReqId, `${label}: did not echo X-Radmux-Request-Id`);
+    } else {
+      assert.ok(
+        typeof res.headers['X-Radmux-Request-Id'] === 'string' && res.headers['X-Radmux-Request-Id'].length >= 6,
+        `${label}: did not generate X-Radmux-Request-Id`,
+      );
+    }
+  };
+
+  // 1) GET /api/v1/public/tenant (success 200 + unconfigured 503)
+  const pubOk = await evaluateV1ApiRequest(
+    { method: 'GET', url: '/api/v1/public/tenant?slug=arasb-diesel', headers: { 'x-request-id': 'req-pub-200' } },
+    { repo, env: sandboxEnv },
+  );
+  assert.equal(pubOk.statusCode, 200);
+  assertCanonicalHeaders(pubOk, 'req-pub-200', 'GET /api/v1/public/tenant 200');
+
+  const pub503 = await evaluateV1ApiRequest(
+    { method: 'GET', url: '/api/v1/public/tenant?slug=arasb-diesel', headers: { 'x-request-id': 'req-pub-503' } },
+    { env: unconfiguredEnv },
+  );
+  assert.equal(pub503.statusCode, 503);
+  assertCanonicalHeaders(pub503, 'req-pub-503', 'GET /api/v1/public/tenant 503');
+
+  // 2) POST /api/v1/portal/auth/associate (success 200 + unauth 401 + unconfigured 503)
+  const assocOk = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/portal/auth/associate',
+      headers: { ...sandboxPortalHeaders, 'x-request-id': 'req-assoc-200' },
+      body: { fullName: 'کاربر آزمایشی هدر', phone: '09121234567', companyName: 'شرکت آراسب' },
+    },
+    { repo, env: sandboxEnv },
+  );
+  assert.equal(assocOk.statusCode, 200);
+  assertCanonicalHeaders(assocOk, 'req-assoc-200', 'POST /api/v1/portal/auth/associate 200');
+
+  const assoc401 = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/portal/auth/associate',
+      headers: { 'x-request-id': 'req-assoc-401' },
+      body: { fullName: 'کاربر بدون توکن' },
+    },
+    { repo, env: { NODE_ENV: 'test' } },
+  );
+  assert.equal(assoc401.statusCode, 401);
+  assertCanonicalHeaders(assoc401, 'req-assoc-401', 'POST /api/v1/portal/auth/associate 401');
+
+  const assoc503 = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/portal/auth/associate',
+      headers: { 'x-request-id': 'req-assoc-503' },
+      body: {},
+    },
+    { env: unconfiguredEnv },
+  );
+  assert.equal(assoc503.statusCode, 503);
+  assertCanonicalHeaders(assoc503, 'req-assoc-503', 'POST /api/v1/portal/auth/associate 503');
+
+  // 3) GET /api/v1/portal/me (success 200 + unauth 401)
+  const meOk = await evaluateV1ApiRequest(
+    { method: 'GET', url: '/api/v1/portal/me', headers: { ...sandboxPortalHeaders, 'x-request-id': 'req-me-200' } },
+    { repo, env: sandboxEnv },
+  );
+  assert.equal(meOk.statusCode, 200);
+  assertCanonicalHeaders(meOk, 'req-me-200', 'GET /api/v1/portal/me 200');
+
+  const me401 = await evaluateV1ApiRequest(
+    { method: 'GET', url: '/api/v1/portal/me', headers: {} },
+    { repo, env: { NODE_ENV: 'test' } },
+  );
+  assert.equal(me401.statusCode, 401);
+  assertCanonicalHeaders(me401, null, 'GET /api/v1/portal/me 401 generated req id');
+
+  // 4) PATCH /api/v1/portal/profile (success 200 + unauth 401)
+  const patchOk = await evaluateV1ApiRequest(
+    {
+      method: 'PATCH',
+      url: '/api/v1/portal/profile',
+      headers: { ...sandboxPortalHeaders, 'x-request-id': 'req-patch-200' },
+      body: { privacyConsent: true },
+    },
+    { repo, env: sandboxEnv },
+  );
+  assert.equal(patchOk.statusCode, 200);
+  assertCanonicalHeaders(patchOk, 'req-patch-200', 'PATCH /api/v1/portal/profile 200');
+
+  const patch401 = await evaluateV1ApiRequest(
+    {
+      method: 'PATCH',
+      url: '/api/v1/portal/profile',
+      headers: { 'x-request-id': 'req-patch-401' },
+      body: { privacyConsent: true },
+    },
+    { repo, env: { NODE_ENV: 'test' } },
+  );
+  assert.equal(patch401.statusCode, 401);
+  assertCanonicalHeaders(patch401, 'req-patch-401', 'PATCH /api/v1/portal/profile 401');
+
+  // 5) Unknown API route (404)
+  const unknown404 = await evaluateV1ApiRequest(
+    { method: 'GET', url: '/api/v1/does-not-exist-route', headers: { 'x-request-id': 'req-404' } },
+    { repo, env: sandboxEnv },
+  );
+  assert.equal(unknown404.statusCode, 404);
+  assertCanonicalHeaders(unknown404, 'req-404', 'GET /api/v1/does-not-exist-route 404');
+
+  // 6) Verify headers survive through HTTP adapter (api/v1/router.ts) AND stream-safety when headersSent=true
+  const adapterHeaders: Record<string, string> = {};
+  let adapterStatus = 0;
+  let adapterBody = '';
+  await v1RouterHandler(
+    {
+      method: 'GET',
+      url: '/api/v1/public/tenant?slug=arasb-diesel',
+      headers: { 'x-request-id': 'req-adapter-200' },
+    },
+    {
+      setHeader(name: string, value: string) {
+        adapterHeaders[name] = value;
+      },
+      status(code: number) {
+        adapterStatus = code;
+        return {
+          json(payload: unknown) {
+            adapterBody = JSON.stringify(payload);
+          },
+        };
+      },
+      json(payload: unknown) {
+        adapterBody = JSON.stringify(payload);
+      },
+    },
+    { repo, env: sandboxEnv },
+  );
+  assert.equal(adapterStatus, 200);
+  assert.equal(adapterHeaders['X-Radmux-Api-Origin'], 'radmux-v1-router');
+  assert.equal(adapterHeaders['X-Radmux-Request-Id'], 'req-adapter-200');
+  assert.equal(adapterHeaders['Cache-Control'], 'no-store, max-age=0');
+  assert.equal(adapterHeaders['X-Content-Type-Options'], 'nosniff');
+  assert.ok(adapterBody.includes('arasb-diesel'));
+
+  // Stream safety: if headersSent is already true (e.g., SSE), adapter must NOT call setHeader or write JSON
+  let touchedAfterHeadersSent = false;
+  const alreadySentRes = {
+    headersSent: true,
+    setHeader() {
+      touchedAfterHeadersSent = true;
+    },
+    end() {
+      touchedAfterHeadersSent = true;
+    },
+  };
+  await v1RouterHandler(
+    {
+      method: 'GET',
+      url: '/api/v1/public/tenant?slug=arasb-diesel',
+      headers: { 'x-request-id': 'req-stream-guard' },
+    },
+    alreadySentRes as never,
+    { repo, env: sandboxEnv },
+  );
+  assert.equal(touchedAfterHeadersSent, false, 'v1RouterHandler must never mutate an already-sent stream');
+});
+
+test('18. Firebase initialization failure is attributed strictly to CUSTOMER_AUTH_INITIALIZATION (never pre-marked succeeded)', async () => {
+  let registerCalled = false;
+  const initFailResult = await executeCustomerEmailPasswordFlow({
+    mode: 'register',
+    tenantSlug: 'arasb-diesel',
+    email: 'init-fail@example.com',
+    password: 'StrongPassword123!',
+    fullName: 'مشتری خطای مقداردهی',
+    consents: {
+      privacyConsent: true,
+      recordingConsent: false,
+      aiConversationStorage: true,
+    },
+    deps: {
+      initializeFirebaseAuthFn: async () => ({
+        ok: false as const,
+        code: 'FIREBASE_INIT_ERROR',
+        messageFa: 'راه‌اندازی سرویس احراز هویت با خطا مواجه شد.',
+      }),
+      registerWithEmailPasswordFn: async () => {
+        registerCalled = true;
+        return {
+          status: 'AUTHENTICATED',
+          method: 'email-password',
+          code: 'OK',
+          messageFa: 'ok',
+          technicalDetail: 'mocked',
+          user: null,
+        };
+      },
+    },
+  });
+
+  assert.equal(initFailResult.ok, false);
+  assert.equal(registerCalled, false, 'registerFn must not run when Firebase init fails');
+  assert.equal(initFailResult.trace.failingStage, 'CUSTOMER_AUTH_INITIALIZATION');
+  assert.equal(initFailResult.error.stage, 'CUSTOMER_AUTH_INITIALIZATION');
+  assert.equal(initFailResult.error.category, 'firebase_initialization_failure');
+  const initStages = initFailResult.trace.stages.filter(
+    (s) => s.stage === 'CUSTOMER_AUTH_INITIALIZATION',
+  );
+  assert.equal(
+    initStages.some((s) => s.status === 'succeeded'),
+    false,
+    'CUSTOMER_AUTH_INITIALIZATION must NEVER be marked succeeded when initialization failed',
+  );
+  assert.equal(
+    initStages.some((s) => s.status === 'failed'),
+    true,
+    'CUSTOMER_AUTH_INITIALIZATION must record failed status',
+  );
+});
+

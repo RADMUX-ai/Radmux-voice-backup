@@ -41,14 +41,25 @@ function radmuxLocalApiHealthPlugin(): Plugin {
       ) => void,
     ) => void;
   }) => {
-    const sendMiddlewareJsonFallback = (res: SseResponseLike) => {
-      if ((res as { writableEnded?: boolean }).writableEnded) return;
+    const sendMiddlewareJsonFallback = (
+      req: NodeRequestLike & NodeRequestWithBodyLike,
+      res: SseResponseLike,
+    ) => {
+      const streamState = res as { headersSent?: boolean; writableEnded?: boolean };
+      if (streamState.headersSent || streamState.writableEnded) return;
+      const incomingIdRaw = req.headers?.['x-request-id'];
+      const incomingId = Array.isArray(incomingIdRaw) ? incomingIdRaw[0] : incomingIdRaw;
+      const correlationId =
+        incomingId && /^[A-Za-z0-9_.-]{4,64}$/.test(incomingId.trim())
+          ? incomingId.trim()
+          : `rmx-mw-${Date.now().toString(36)}`;
       res.statusCode = 500;
       if (typeof res.setHeader === 'function') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store, max-age=0');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('X-Radmux-Api-Origin', 'radmux-vite-middleware');
+        res.setHeader('X-Radmux-Request-Id', correlationId);
       }
       if (typeof res.end === 'function') {
         res.end(
@@ -75,13 +86,13 @@ function radmuxLocalApiHealthPlugin(): Plugin {
         requestPath === '/api/v1/identity/bootstrap/'
       ) {
         void Promise.resolve(identityBootstrapHandler(req, res)).catch(() =>
-          sendMiddlewareJsonFallback(res),
+          sendMiddlewareJsonFallback(req, res),
         );
         return;
       }
       if (requestPath === '/api/v1/identity/me' || requestPath === '/api/v1/identity/me/') {
         void Promise.resolve(identityMeHandler(req, res)).catch(() =>
-          sendMiddlewareJsonFallback(res),
+          sendMiddlewareJsonFallback(req, res),
         );
         return;
       }
@@ -90,13 +101,13 @@ function radmuxLocalApiHealthPlugin(): Plugin {
         requestPath === '/api/v1/events/stream/'
       ) {
         void Promise.resolve(eventsStreamHandler(req, res)).catch(() =>
-          sendMiddlewareJsonFallback(res),
+          sendMiddlewareJsonFallback(req, res),
         );
         return;
       }
       if (requestPath.startsWith('/api/v1/')) {
         void Promise.resolve(v1RouterHandler(req, res)).catch(() =>
-          sendMiddlewareJsonFallback(res),
+          sendMiddlewareJsonFallback(req, res),
         );
         return;
       }

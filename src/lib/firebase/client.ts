@@ -147,6 +147,35 @@ export function getFirebaseWebAuth(appOverride?: FirebaseApp): Auth {
   return getAuth(app);
 }
 
+/**
+ * Safely initializes Firebase Web Auth inside an explicit error boundary so
+ * callers (such as Customer Portal registration telemetry) can accurately
+ * attribute initialization success or failure to `CUSTOMER_AUTH_INITIALIZATION`.
+ */
+export function ensureFirebaseWebAuthInitialized(authOverride?: Auth):
+  | { readonly ok: true; readonly auth: Auth }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly messageFa: string;
+      readonly error: unknown;
+    } {
+  try {
+    const auth = authOverride ?? getFirebaseWebAuth();
+    return { ok: true, auth };
+  } catch (initErr) {
+    const classified = classifyFirebaseAuthError(initErr, 'email-password');
+    const code =
+      classified.code === 'auth/unknown-error' ? 'FIREBASE_INIT_ERROR' : classified.code;
+    return {
+      ok: false,
+      code,
+      messageFa: classified.messageFa,
+      error: initErr,
+    };
+  }
+}
+
 export function createGoogleAuthProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({prompt: 'select_account'});
@@ -710,18 +739,85 @@ export async function sendPasswordReset(
 export async function signOutFirebaseUser(options?: {
   auth?: Auth;
   signOutFn?: typeof signOut;
-}): Promise<void> {
-  const auth = options?.auth ?? getFirebaseWebAuth();
+}): Promise<{ readonly ok: boolean; readonly code: string; readonly messageFa?: string }> {
+  const init = ensureFirebaseWebAuthInitialized(options?.auth);
+  if (!init.ok) {
+    return {
+      ok: false,
+      code: init.code,
+      messageFa: init.messageFa,
+    };
+  }
   const fn = options?.signOutFn ?? signOut;
-  await fn(auth);
+  try {
+    await fn(init.auth);
+    return { ok: true, code: 'SIGNED_OUT' };
+  } catch (err) {
+    const classified = classifyFirebaseAuthError(err, 'email-password');
+    return {
+      ok: false,
+      code: classified.code,
+      messageFa: classified.messageFa,
+    };
+  }
 }
 
 export function subscribeToFirebaseAuthState(
   listener: (user: User | null) => void,
-  options?: {auth?: Auth},
+  options?: {
+    auth?: Auth;
+    onAuthStateChangedFn?: typeof onAuthStateChanged;
+    onError?: (failure: {
+      readonly code: string;
+      readonly messageFa: string;
+      readonly error: unknown;
+    }) => void;
+  },
 ): Unsubscribe {
-  const auth = options?.auth ?? getFirebaseWebAuth();
-  return onAuthStateChanged(auth, listener);
+  const init = ensureFirebaseWebAuthInitialized(options?.auth);
+  if (!init.ok) {
+    options?.onError?.({
+      code: init.code,
+      messageFa: init.messageFa,
+      error: init.error,
+    });
+    // Notify listener with null so UI auth-initialization gates never stay stuck pending
+    try {
+      listener(null);
+    } catch {
+      // Listener errors must not break unmount contract
+    }
+    return () => {};
+  }
+
+  const subscribeFn = options?.onAuthStateChangedFn ?? onAuthStateChanged;
+  try {
+    return subscribeFn(
+      init.auth,
+      listener,
+      (authErr) => {
+        const classified = classifyFirebaseAuthError(authErr, 'email-password');
+        options?.onError?.({
+          code: classified.code,
+          messageFa: classified.messageFa,
+          error: authErr,
+        });
+      },
+    );
+  } catch (subErr) {
+    const classified = classifyFirebaseAuthError(subErr, 'email-password');
+    options?.onError?.({
+      code: classified.code,
+      messageFa: classified.messageFa,
+      error: subErr,
+    });
+    try {
+      listener(null);
+    } catch {
+      // Ignore listener failure during fallback
+    }
+    return () => {};
+  }
 }
 
 export async function probeFirebaseProvidersLive(options?: {

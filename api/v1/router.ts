@@ -33,6 +33,7 @@ async function readBodyStream(req: NodeRequestWithBodyLike): Promise<unknown> {
 export default async function v1RouterHandler(
   req: NodeRequestLike & NodeRequestWithBodyLike,
   res: NodeResponseLike,
+  deps?: Parameters<typeof evaluateV1ApiRequest>[1],
 ): Promise<void> {
   const method = (req.method ?? 'GET').toUpperCase();
   let body: unknown;
@@ -44,12 +45,21 @@ export default async function v1RouterHandler(
     }
   }
 
-  const outcome = await evaluateV1ApiRequest({
-    method,
-    url: req.url,
-    headers: req.headers,
-    body,
-  });
+  const outcome = await evaluateV1ApiRequest(
+    {
+      method,
+      url: req.url,
+      headers: req.headers,
+      body,
+    },
+    deps,
+  );
+
+  // Never append JSON headers or write payload to an already-started or ended stream
+  const streamState = res as { headersSent?: boolean; writableEnded?: boolean };
+  if (streamState.headersSent || streamState.writableEnded) {
+    return;
+  }
 
   if (typeof res.setHeader === 'function') {
     for (const [k, v] of Object.entries(outcome.headers)) {

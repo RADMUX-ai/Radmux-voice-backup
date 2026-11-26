@@ -6,10 +6,13 @@ import {
   FIREBASE_FIRESTORE_DISABLED_BY_ADR_0002,
   classifyFirebaseAuthError,
   consumeGoogleRedirectResult,
+  ensureFirebaseWebAuthInitialized,
   probeFirebaseProvidersLive,
   resolvePublicFirebaseWebConfig,
   signInWithEmailPassword,
   signInWithGoogleWithRedirectFallback,
+  signOutFirebaseUser,
+  subscribeToFirebaseAuthState,
   toFirebaseOptions,
 } from './client.ts';
 
@@ -208,7 +211,77 @@ async function runTests(): Promise<void> {
     assert.match(probe.emailPasswordDetail, /PASSWORD_LOGIN_DISABLED/);
   }
 
+  // 8. ensureFirebaseWebAuthInitialized returns ok with injected auth and never throws uncaught errors
+  {
+    const fakeAuth = { name: 'fake-auth' } as unknown as Auth;
+    const initOk = ensureFirebaseWebAuthInitialized(fakeAuth);
+    assert.equal(initOk.ok, true);
+    if (initOk.ok) {
+      assert.equal(initOk.auth, fakeAuth);
+    }
+  }
+
+  // 9. signOutFirebaseUser returns typed result on success and failure without throwing uncaught exceptions
+  {
+    const fakeAuth = {} as Auth;
+    let signOutCalls = 0;
+    const okRes = await signOutFirebaseUser({
+      auth: fakeAuth,
+      signOutFn: async () => {
+        signOutCalls += 1;
+      },
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.code, 'SIGNED_OUT');
+    assert.equal(signOutCalls, 1);
+
+    const errRes = await signOutFirebaseUser({
+      auth: fakeAuth,
+      signOutFn: async () => {
+        throw new Error('The string did not match the expected pattern.');
+      },
+    });
+    assert.equal(errRes.ok, false);
+    assert.ok(errRes.messageFa && errRes.messageFa.length > 0);
+    assert.equal(
+      errRes.messageFa.includes('The string did not match the expected pattern'),
+      false,
+      'Must never leak raw WebKit DOM/SyntaxError text',
+    );
+  }
+
+  // 10. subscribeToFirebaseAuthState wraps listener setup in an error boundary and returns safe no-op unsubscribe on failure
+  {
+    const fakeAuth = {} as Auth;
+    const observedUsers: Array<User | null> = [];
+    const observedErrors: Array<{ code: string; messageFa: string }> = [];
+
+    const unsub = subscribeToFirebaseAuthState(
+      (user) => {
+        observedUsers.push(user);
+      },
+      {
+        auth: fakeAuth,
+        onAuthStateChangedFn: () => {
+          throw new Error('WebKit storage denied');
+        },
+        onError: (info) => {
+          observedErrors.push({ code: info.code, messageFa: info.messageFa });
+        },
+      },
+    );
+
+    assert.equal(typeof unsub, 'function');
+    // Calling returned no-op unsubscribe must never throw
+    unsub();
+    assert.deepEqual(observedUsers, [null]);
+    assert.equal(observedErrors.length, 1);
+    assert.ok(observedErrors[0].code.length > 0);
+    assert.ok(/[\u0600-\u06FF]/.test(observedErrors[0].messageFa));
+  }
+
   console.log('Firebase client adapter tests passed.');
 }
 
 await runTests();
+

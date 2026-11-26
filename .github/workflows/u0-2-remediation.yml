@@ -86,10 +86,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if grep -RIE --include='*.js' --include='*.mjs' 'SUPABASE_SERVICE_ROLE_KEY|FIREBASE_PRIVATE_KEY|-----BEGIN [A-Z ]*PRIVATE KEY-----|sb_secret_[A-Za-z0-9_-]+' dist/assets; then
-            echo "::error::Server-only secret material detected in browser bundle."
-            exit 1
-          fi
+          node scripts/scan-browser-bundle-secrets.mjs dist/assets
           if grep -RInE "from ['\"]([^'\"]*/)?server/|from ['\"]@/server/" src; then
             echo "::error::Browser source imports server-only modules."
             exit 1
@@ -162,6 +159,10 @@ jobs:
         run: bun test server/v1/business-registration.test.ts server/v1/customer-registration-policy.test.ts server/v1/gemini-live-voice-completion.test.ts
       - name: Customer Portal voice-start API idempotency contract
         run: bun test src/lib/api/v1-client.voice.test.ts
+      - name: P0 Customer Registration & WebKit/Safari remediation regression suite
+        run: bun test server/config/customer-registration-webkit-remediation.test.ts
+      - name: Preview connectivity & browser bundle secret scanner regression tests
+        run: bun test server/config/preview-connectivity-remediation.test.ts server/config/browser-bundle-secret-scanner.test.ts
       - name: Frontend routing and workspace domain unit tests
         run: bun test src/app/routing/useAppRouter.test.ts src/utils/workspace-domain.test.ts
       - name: API liveness test
@@ -216,6 +217,8 @@ jobs:
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: evil-attacker.run.app' http://127.0.0.1:3000/)" = "403"
           node scripts/verify-ui-acceptance.mjs
           test -f artifacts/ui-acceptance/ui-acceptance-manifest.json
+          RADMUX_UI_ARTIFACT_DIR=artifacts/ui-acceptance/registration-chromium node scripts/verify-customer-registration-browser.mjs --browser=chromium
+          test -f artifacts/ui-acceptance/registration-chromium/registration-acceptance-chromium.json
       - name: Upload durable UI acceptance screenshots & manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -223,3 +226,58 @@ jobs:
           path: artifacts/ui-acceptance/
           retention-days: 90
           if-no-files-found: error
+
+  webkit-registration-acceptance:
+    name: WebKit Customer Registration Acceptance (Safari Engine CI)
+    runs-on: ubuntu-24.04
+    needs: verify
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install and verify pinned Bun and Playwright CLI runtimes
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global bun@1.4.4 @playwright/cli@0.1.22
+          bun_bin="$(npm prefix --global)/bin"
+          echo "$bun_bin" >> "$GITHUB_PATH"
+          export PATH="$bun_bin:$PATH"
+          test "$(bun --version)" = "1.4.4"
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Install WebKit for Safari-engine registration acceptance
+        run: npx --yes playwright@1.51.1 install webkit --with-deps
+      - name: Run WebKit Customer Registration Acceptance Suite
+        shell: bash
+        env:
+          RADMUX_UI_ARTIFACT_DIR: artifacts/webkit-registration
+          RADMUX_VERIFIED_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          bun run dev >/tmp/radmux_ci_webkit_dev.log 2>&1 &
+          DEV_PID=$!
+          trap 'kill $DEV_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -sSf http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sSf http://127.0.0.1:3000/api/health
+          node scripts/verify-customer-registration-browser.mjs --browser=webkit
+          test -f artifacts/webkit-registration/registration-acceptance-webkit.json
+      - name: Upload WebKit registration acceptance artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: radmux-webkit-registration-${{ github.sha }}
+          path: artifacts/webkit-registration/
+          retention-days: 90
+          if-no-files-found: error
+

@@ -611,14 +611,69 @@ export function isClientDevSandboxHeaderEnabled(
   return Boolean(metaEnv.DEV && metaEnv.VITE_ENABLE_SANDBOX_HEADER === 'true');
 }
 
+/**
+ * Strictly validates a Bearer ID token before placing it in an `Authorization`
+ * HTTP header. Rejects CR/LF, control bytes, whitespace, or non-ASCII characters
+ * instead of silently rewriting an invalid token.
+ */
+export function validateStrictBearerToken(
+  rawToken: string | null | undefined,
+  correlationId?: string,
+): string | null {
+  if (rawToken === null || rawToken === undefined) return null;
+  if (typeof rawToken !== 'string') {
+    throw new CustomerPortalApiError({
+      category: 'token_refresh_failure',
+      stage: 'FIREBASE_ID_TOKEN_REFRESH',
+      operation: 'validateBearerToken',
+      errorClass: 'InvalidAuthorizationTokenError',
+      safeErrorCode: 'INVALID_AUTHORIZATION_TOKEN',
+      correlationId: correlationId ?? createSafeCorrelationId('rmx'),
+      userMessageFa:
+        'توکن احراز هویت نامعتبر است. لطفاً یک بار دیگر وارد حساب کاربری خود شوید.',
+    });
+  }
+  // Reject any CR/LF or control character BEFORE trimming so header injection is never silently stripped
+  if (/[\r\n\u0000-\u001f\u007f]/.test(rawToken)) {
+    throw new CustomerPortalApiError({
+      category: 'token_refresh_failure',
+      stage: 'FIREBASE_ID_TOKEN_REFRESH',
+      operation: 'validateBearerToken',
+      errorClass: 'InvalidAuthorizationTokenError',
+      safeErrorCode: 'INVALID_AUTHORIZATION_TOKEN',
+      correlationId: correlationId ?? createSafeCorrelationId('rmx'),
+      userMessageFa:
+        'ساختار توکن احراز هویت نامعتبر است و ارسال نشد. لطفاً دوباره وارد حساب کاربری خود شوید.',
+    });
+  }
+  const trimmed = rawToken.trim();
+  if (!trimmed) return null;
+
+  // Reject any internal whitespace or non-ASCII byte (never silently rewrite tokens!)
+  if (/\s/.test(trimmed) || /[^\x21-\x7e]/.test(trimmed)) {
+    throw new CustomerPortalApiError({
+      category: 'token_refresh_failure',
+      stage: 'FIREBASE_ID_TOKEN_REFRESH',
+      operation: 'validateBearerToken',
+      errorClass: 'InvalidAuthorizationTokenError',
+      safeErrorCode: 'INVALID_AUTHORIZATION_TOKEN',
+      correlationId: correlationId ?? createSafeCorrelationId('rmx'),
+      userMessageFa:
+        'ساختار توکن احراز هویت نامعتبر است و ارسال نشد. لطفاً دوباره وارد حساب کاربری خود شوید.',
+    });
+  }
+
+  return trimmed;
+}
+
 function buildWorkspaceHeaders(idToken?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
   };
-  const safeToken = sanitizeAsciiHeaderValue(idToken, { encodeNonAscii: false });
-  if (safeToken) {
-    headers.Authorization = `Bearer ${safeToken}`;
+  const validToken = validateStrictBearerToken(idToken);
+  if (validToken) {
+    headers.Authorization = `Bearer ${validToken}`;
   } else if (isClientDevSandboxHeaderEnabled()) {
     headers['x-radmux-dev-sandbox'] = 'true';
   }
@@ -641,26 +696,32 @@ export function buildCustomerPortalHeaders(
   options?: PortalCallerSessionOptions,
   correlationId?: string,
 ): Record<string, string> {
+  const effectiveCorrelationId = correlationId ?? options?.correlationId;
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
   };
-  const safeRequestId = sanitizeAsciiHeaderValue(correlationId ?? options?.correlationId, {
+  const safeRequestId = sanitizeAsciiHeaderValue(effectiveCorrelationId, {
     encodeNonAscii: false,
   });
   if (safeRequestId) {
     headers['X-Request-Id'] = safeRequestId;
   }
-  const safeToken = sanitizeAsciiHeaderValue(options?.idToken, { encodeNonAscii: false });
-  if (safeToken) {
-    headers.Authorization = `Bearer ${safeToken}`;
+
+  // Strictly validate Bearer Authorization token (never silently rewrite invalid tokens)
+  const validToken = validateStrictBearerToken(options?.idToken, safeRequestId ?? undefined);
+  if (validToken) {
+    headers.Authorization = `Bearer ${validToken}`;
   } else if (isClientDevSandboxHeaderEnabled() && options?.portalUid) {
+    // Controlled dev-only Sandbox contract (strictly disabled in Preview and Production)
     headers['x-radmux-dev-sandbox'] = 'true';
     const safeUid = sanitizeAsciiHeaderValue(options.portalUid, { encodeNonAscii: true });
     if (safeUid) headers['x-radmux-portal-uid'] = safeUid;
     const safeEmail = sanitizeAsciiHeaderValue(options.email, { encodeNonAscii: true });
     if (safeEmail) headers['x-radmux-portal-email'] = safeEmail;
   }
+
+  // Tenant scope headers only when provided
   const safeTenantId = sanitizeAsciiHeaderValue(options?.tenantId, { encodeNonAscii: true });
   if (safeTenantId) {
     headers['x-radmux-tenant-id'] = safeTenantId;
@@ -669,16 +730,14 @@ export function buildCustomerPortalHeaders(
   if (safeTenantSlug) {
     headers['x-radmux-tenant-slug'] = safeTenantSlug;
   }
+
+  // Claim-token header only when explicitly required (e.g., GET /api/v1/portal/me);
+  // personal profile data (fullName, phone, companyName) belongs in the POST/PATCH JSON body, NOT headers.
   const safeClaim = sanitizeAsciiHeaderValue(options?.claimToken, { encodeNonAscii: true });
   if (safeClaim) {
     headers['x-radmux-portal-claim-token'] = safeClaim;
   }
-  const safeName = sanitizeAsciiHeaderValue(options?.fullName, { encodeNonAscii: true });
-  if (safeName) headers['x-radmux-portal-name'] = safeName;
-  const safePhone = sanitizeAsciiHeaderValue(options?.phone, { encodeNonAscii: true });
-  if (safePhone) headers['x-radmux-portal-phone'] = safePhone;
-  const safeCompany = sanitizeAsciiHeaderValue(options?.companyName, { encodeNonAscii: true });
-  if (safeCompany) headers['x-radmux-portal-company'] = safeCompany;
+
   return headers;
 }
 
@@ -706,6 +765,9 @@ async function fetchCustomerPortalJson<T extends Record<string, unknown>>(params
       ...(params.extraHeaders ?? {}),
     };
   } catch (headerErr) {
+    if (headerErr instanceof CustomerPortalApiError) {
+      throw headerErr;
+    }
     throw new CustomerPortalApiError({
       category: isWebKitDomSyntaxError(headerErr)
         ? 'webkit_dom_syntax_error'

@@ -59,13 +59,35 @@
 
 ---
 
-## 3. Verification Truth Table
+## 3. Verification Truth Table (Updated After P0 Finalization & CI Recovery)
 
 | Verification Surface | Status | Evidence |
 | :--- | :--- | :--- |
-| **Local HTTP (`GET /api/v1/public/tenant`, `POST /api/v1/portal/auth/associate`, 404 routes)** | `VERIFIED_LOCAL` | Live `curl -i` verified `503 application/json` (`V1_STORAGE_UNAVAILABLE`) + `X-Radmux-Api-Origin: radmux-v1-router`, `404 ENDPOINT_NOT_FOUND` on obsolete routes. |
-| **Unit & 16-Scenario Regression Suite (`bun test` + `tsx --test`)** | `VERIFIED_LOCAL` | 213 passed, 2 skipped (live Supabase opt-in), 0 failed across 43 test files; includes all 16 WebKit/registration/gateway scenarios. |
-| **Headless Chromium Browser Verification (`playwright-cli`, Desktop 1440x900 & Mobile 390x844)** | `VERIFIED_LOCAL` | Passed Phase 1 unmocked Preview gateway (`backend_unconfigured` / `V1_STORAGE_UNAVAILABLE`), Phase 2 App A & App B acceptance, plus Mobile 390x844 registration error (live 503 JSON + simulated HTML proxy) and controlled success -> `/portal/arasb-diesel/chat`. |
-| **Playwright WebKit Runtime** | `NOT_TESTED` | Container `/ms-playwright` includes only `chromium_headless_shell`; WebKit binary is not installed and container rules prohibit installing browsers. |
+| **Local HTTP (`GET /api/v1/public/tenant`, `POST /api/v1/portal/auth/associate`, 404 routes)** | `VERIFIED_LOCAL` | Live local HTTP checks verified `503 application/json` (`V1_STORAGE_UNAVAILABLE`) + `X-Radmux-Api-Origin: radmux-v1-router` + echoed `X-Radmux-Request-Id`, `404 ENDPOINT_NOT_FOUND` on obsolete routes. |
+| **Structured Browser Bundle Secret Scanner (`scripts/scan-browser-bundle-secrets.mjs`)** | `VERIFIED_LOCAL` | Rebuilt `dist/assets` scanned: `2 file(s) scanned; 0 secret leaks (4 verified safe redaction identifier occurrence(s))`. All 5 isolated `os.tmpdir()` negative tests reject synthetic PEM keys, `sb_secret_*`, env-value injections, `service_role` JWTs, and non-redaction env-name leaks. Zero fixtures in `dist/` or repo. |
+| **Unit & 18-Scenario P0 Regression Suite (`bun test` + `tsx --test`)** | `VERIFIED_LOCAL` | **220 passed, 2 skipped (live Supabase opt-in), 0 failed across 44 test files**; includes all 18 WebKit/registration/gateway/Request-ID/Firebase-init/minimal-PII scenarios, 5 secret-scanner tests, and 10 Firebase client hardening tests. |
+| **Headless Chromium Browser Registration Acceptance (`scripts/verify-customer-registration-browser.mjs --browser=chromium`)** | `VERIFIED_LOCAL` | Passed unmocked HTTP 503 checks + all 6 real `CustomerLoginPage` mobile (`390x844`) registration form scenarios (Firebase rejection, token refresh failure, live unmocked 503 JSON, HTML proxy `200 text/html`, malformed JSON, controlled full success -> `/portal/arasb-diesel/chat`) with 0 forbidden PII/sandbox headers, 0 unexpected console/page errors, 0 horizontal overflow, and visually verified mobile screenshots. |
+| **Headless Chromium Full UI Acceptance (`scripts/verify-ui-acceptance.mjs`)** | `VERIFIED_LOCAL` | Passed Phase 1 unmocked Preview gateway (`backend_unconfigured` / `V1_STORAGE_UNAVAILABLE`), zero sandbox buttons, and Phase 2 App A & App B checks (12 screenshots, 0 console/page errors). |
+| **Playwright WebKit Runtime** | `NOT_TESTED` (local) / `CI_WORKFLOW_ADDED` | Container `/ms-playwright` includes only `chromium_headless_shell`; WebKit binary is not installed locally. Dedicated `webkit-registration-acceptance` GitHub Actions job (`ubuntu-24.04`, `playwright@1.51.1 install webkit --with-deps`) added to `.github/workflows/u0-2-remediation.yml` to run `scripts/verify-customer-registration-browser.mjs --browser=webkit` on push/PR. |
 | **Real iOS Safari Device / AI Studio Preview Authenticated Session** | `NOT_TESTED` | Requires real iPhone/iPad Safari testing after syncing to GitHub `main` and opening the authenticated Preview or Vercel deployment. |
 | **Production Supabase / Vercel Production Deploy** | `NOT_TESTED` | Intentionally untouched per safety boundaries (zero Production credentials, migrations, seeds, or test users). |
+
+---
+
+## 4. P0 Finalization & CI Recovery Summary (Post-Run #465)
+
+1. **CI Secret Scanner False Positive Fixed (`scripts/scan-browser-bundle-secrets.mjs`, `.github/workflows/u0-2-remediation.yml`):**
+   - Replaced blunt `grep` on `dist/assets` with a structured scanner that unconditionally blocks real credential material (PEM private keys, `sb_secret_*`, `"private_key"` JSON blocks, env-value injections, Gemini key literals, embedded `service_role` JWTs) while allowlisting server-only env-var names *only* inside verified safe client-side redaction regexes/guards.
+   - Added isolated `os.tmpdir()` negative test suite (`server/config/browser-bundle-secret-scanner.test.ts`).
+2. **Explicit P0 & Scanner CI Steps Added (`.github/workflows/u0-2-remediation.yml`):**
+   - Added named steps running `server/config/customer-registration-webkit-remediation.test.ts`, `server/config/preview-connectivity-remediation.test.ts`, and `server/config/browser-bundle-secret-scanner.test.ts`.
+   - Added Chromium registration acceptance to `ui-acceptance-artifacts` and a dedicated `webkit-registration-acceptance` CI job.
+3. **Global Request-ID & Origin Propagation (`server/v1/api-router.ts`, `api/v1/router.ts`, `vite.config.ts`):**
+   - Added `finalizeV1JsonResponse()` so every JSON response (success and error) carries `X-Radmux-Api-Origin: radmux-v1-router`, `X-Radmux-Request-Id`, `Cache-Control: no-store, max-age=0`, and `X-Content-Type-Options: nosniff` while preserving CORS headers and SSE/stream safety (`headersSent`/`writableEnded` guards).
+4. **Firebase Init Attribution & Client Hardening (`src/lib/firebase/client.ts`, `src/features/auth/customer-registration-flow.ts`):**
+   - Added `ensureFirebaseWebAuthInitialized()` so `CUSTOMER_AUTH_INITIALIZATION` is only marked `succeeded` after real initialization completes and init errors are attributed to `CUSTOMER_AUTH_INITIALIZATION`.
+   - Hardened `signOutFirebaseUser()` and `subscribeToFirebaseAuthState()` with typed results and error boundaries.
+5. **Minimal PII Headers & Strict Bearer Token Validation (`src/lib/api/v1-client.ts`, `src/features/auth/customer-registration-flow.ts`, `server/v1/api-router.ts`):**
+   - Removed PII header duplication (`x-radmux-portal-name`, `x-radmux-portal-phone`, `x-radmux-portal-company`, `x-radmux-portal-email`) from Bearer-authenticated requests (profile data travels in the JSON body; claim token and controlled Sandbox remain supported).
+   - Added `validateStrictBearerToken()` to reject CR/LF, control characters, whitespace, or non-ASCII characters in `Authorization` tokens (`INVALID_AUTHORIZATION_TOKEN`) instead of silently rewriting them.
+

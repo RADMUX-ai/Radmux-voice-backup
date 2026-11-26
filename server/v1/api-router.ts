@@ -181,6 +181,36 @@ function buildPublicCorsHeaders(req: V1ApiHttpRequest): Readonly<Record<string, 
   };
 }
 
+/**
+ * Shared response-finalization layer guaranteeing every JSON response from the
+ * V1 router consistently carries origin, correlation ID, cache-control, and
+ * nosniff headers while preserving route-specific CORS headers.
+ */
+export function finalizeV1JsonResponse(
+  response: V1ApiHttpResponse,
+  context: {
+    readonly requestCorrelationId: string;
+    readonly isPublicEndpoint: boolean;
+    readonly req: V1ApiHttpRequest;
+  },
+): V1ApiHttpResponse {
+  const baseHeaders = context.isPublicEndpoint
+    ? buildPublicCorsHeaders(context.req)
+    : DEFAULT_JSON_HEADERS;
+  const mergedHeaders: Record<string, string> = {
+    ...baseHeaders,
+    ...response.headers,
+    'X-Radmux-Api-Origin': response.headers['X-Radmux-Api-Origin'] || 'radmux-v1-router',
+    'X-Radmux-Request-Id': context.requestCorrelationId,
+    'Cache-Control': response.headers['Cache-Control'] || 'no-store, max-age=0',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  return {
+    ...response,
+    headers: mergedHeaders,
+  };
+}
+
 function readHeader(
   headers: Record<string, string | string[] | undefined> | undefined,
   name: string,
@@ -684,15 +714,38 @@ async function resolveCustomerPortalCallerContext(
         'شناسه یکتای نشست مشتری در حالت Sandbox ارسال نشده است. دسترسی پیش‌فرض به مشتریان دیگر مسدود است.',
       );
     }
-    const claimToken = decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-claim-token'));
+    const bodyPayload =
+      req.method?.toUpperCase() === 'POST' && req.body ? parseJsonBody(req.body) : {};
+    const bodyClaimToken =
+      typeof bodyPayload.claimToken === 'string' && bodyPayload.claimToken.trim()
+        ? bodyPayload.claimToken.trim()
+        : undefined;
+    const bodyFullName =
+      typeof bodyPayload.fullName === 'string' && bodyPayload.fullName.trim()
+        ? bodyPayload.fullName.trim()
+        : undefined;
+    const bodyPhone =
+      typeof bodyPayload.phone === 'string' && bodyPayload.phone.trim()
+        ? bodyPayload.phone.trim()
+        : undefined;
+    const bodyCompany =
+      typeof bodyPayload.companyName === 'string' && bodyPayload.companyName.trim()
+        ? bodyPayload.companyName.trim()
+        : undefined;
+
+    const claimToken =
+      bodyClaimToken || decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-claim-token'));
     const email =
       decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-email')) ||
       `${firebaseUid}@portal.radmux.ir`;
     const fullName =
-      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-name')) || 'مشتری درگاه آنلاین';
-    const phone = decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-phone')) || '';
+      bodyFullName ||
+      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-name')) ||
+      'مشتری درگاه آنلاین';
+    const phone =
+      bodyPhone || decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-phone')) || '';
     const companyName =
-      decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-company')) || '';
+      bodyCompany || decodeHeaderVal(readHeader(req.headers, 'x-radmux-portal-company')) || '';
 
     const overview = await repo.associateOrGetCustomerPortalOverview({
       tenantId,
@@ -856,6 +909,35 @@ export async function evaluateV1ApiRequest(
     ...(isPublicEndpoint ? buildPublicCorsHeaders(req) : DEFAULT_JSON_HEADERS),
     'X-Radmux-Request-Id': requestCorrelationId,
   };
+
+  const rawResponse = await evaluateV1ApiRequestCore({
+    req,
+    deps,
+    env,
+    method,
+    parsedUrl,
+    pathname,
+    isPublicEndpoint,
+    responseHeaders,
+  });
+  return finalizeV1JsonResponse(rawResponse, {
+    requestCorrelationId,
+    isPublicEndpoint,
+    req,
+  });
+}
+
+async function evaluateV1ApiRequestCore(ctx: {
+  readonly req: V1ApiHttpRequest;
+  readonly deps: V1ApiRouterDeps;
+  readonly env: ServerEnvironmentMap;
+  readonly method: string;
+  readonly parsedUrl: URL;
+  readonly pathname: string;
+  readonly isPublicEndpoint: boolean;
+  readonly responseHeaders: Readonly<Record<string, string>>;
+}): Promise<V1ApiHttpResponse> {
+  const { req, deps, env, method, parsedUrl, pathname, isPublicEndpoint, responseHeaders } = ctx;
 
   try {
     // ------------------------------------------------------------------------

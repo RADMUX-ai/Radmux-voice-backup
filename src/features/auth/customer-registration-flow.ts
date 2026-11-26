@@ -30,6 +30,7 @@ import {
   type V1CustomerPortalOverviewDto,
 } from '../../lib/api/v1-client.ts';
 import {
+  ensureFirebaseWebAuthInitialized,
   registerWithEmailPassword,
   signInWithEmailPassword,
   type FirebaseSignInAttemptResult,
@@ -55,6 +56,10 @@ export interface FirebaseAuthUserLike {
 }
 
 export interface CustomerAuthFlowDependencies {
+  readonly initializeFirebaseAuthFn?: () => Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly code: string; readonly messageFa?: string; readonly error?: unknown }
+  >;
   readonly registerWithEmailPasswordFn?: (
     email: string,
     password: string,
@@ -280,15 +285,13 @@ export async function executeVerifiedPortalSessionFlow(params: {
 
   let overview: V1CustomerPortalOverviewDto;
   try {
+    // Keep personal profile fields in the POST JSON body rather than duplicating them into headers.
     const callerOpts: PortalCallerSessionOptions = {
       idToken: resolvedIdToken,
-      portalUid: params.presetPortalUid,
+      portalUid: resolvedIdToken ? undefined : params.presetPortalUid,
       tenantSlug: effectiveSlug,
-      claimToken: trimmedClaim,
-      email: params.email,
-      fullName: params.fullName?.trim() || undefined,
-      phone: params.phone?.trim() || undefined,
-      companyName: params.companyName?.trim() || undefined,
+      claimToken: shouldAssociate ? undefined : trimmedClaim,
+      email: resolvedIdToken ? undefined : params.email,
       correlationId,
     };
 
@@ -485,28 +488,107 @@ export async function executeCustomerEmailPasswordFlow(params: {
   readonly deps?: CustomerAuthFlowDependencies;
 }): Promise<CustomerAuthFlowResult> {
   const correlationId = params.correlationId?.trim() || createSafeCorrelationId('rmx');
+  const initOperation =
+    params.mode === 'register' ? 'initFirebaseCustomerRegistration' : 'initFirebaseCustomerLogin';
   const stages: CustomerAuthStageRecord[] = [
     makeStageRecord({
       stage: 'CUSTOMER_AUTH_INITIALIZATION',
-      operation: params.mode === 'register' ? 'initCustomerRegistration' : 'initCustomerLogin',
-      status: 'succeeded',
+      operation: initOperation,
+      status: 'attempted',
       correlationId,
     }),
   ];
+
+  // Explicitly verify Firebase Web Auth initialization BEFORE marking CUSTOMER_AUTH_INITIALIZATION succeeded.
+  const usingInjectedAuthOp =
+    params.mode === 'register'
+      ? Boolean(params.deps?.registerWithEmailPasswordFn)
+      : Boolean(params.deps?.signInWithEmailPasswordFn);
+
+  if (params.deps?.initializeFirebaseAuthFn || !usingInjectedAuthOp) {
+    try {
+      const initOutcome = params.deps?.initializeFirebaseAuthFn
+        ? await params.deps.initializeFirebaseAuthFn()
+        : ensureFirebaseWebAuthInitialized();
+      if (!initOutcome.ok) {
+        const classified = classifyCustomerAuthFailure({
+          error: initOutcome.error ?? new Error(initOutcome.code),
+          stage: 'CUSTOMER_AUTH_INITIALIZATION',
+          operation: initOperation,
+          correlationId,
+          firebaseCode: initOutcome.code,
+          firebaseMessageFa: initOutcome.messageFa,
+        });
+        stages.push(
+          makeStageRecord({
+            stage: 'CUSTOMER_AUTH_INITIALIZATION',
+            operation: initOperation,
+            status: 'failed',
+            correlationId,
+            error: classified,
+          }),
+        );
+        return {
+          ok: false,
+          error: classified,
+          firebaseUserAuthenticated: false,
+          trace: {
+            correlationId,
+            flow: params.mode,
+            stages,
+            failingStage: 'CUSTOMER_AUTH_INITIALIZATION',
+          },
+        };
+      }
+    } catch (initErr) {
+      const classified = classifyCustomerAuthFailure({
+        error: initErr,
+        stage: 'CUSTOMER_AUTH_INITIALIZATION',
+        operation: initOperation,
+        correlationId,
+      });
+      stages.push(
+        makeStageRecord({
+          stage: 'CUSTOMER_AUTH_INITIALIZATION',
+          operation: initOperation,
+          status: 'failed',
+          correlationId,
+          error: classified,
+        }),
+      );
+      return {
+        ok: false,
+        error: classified,
+        firebaseUserAuthenticated: false,
+        trace: {
+          correlationId,
+          flow: params.mode,
+          stages,
+          failingStage: 'CUSTOMER_AUTH_INITIALIZATION',
+        },
+      };
+    }
+
+    stages.push(
+      makeStageRecord({
+        stage: 'CUSTOMER_AUTH_INITIALIZATION',
+        operation: initOperation,
+        status: 'succeeded',
+        correlationId,
+      }),
+    );
+  }
 
   const authStage: CustomerRegistrationStage =
     params.mode === 'register' ? 'FIREBASE_CREATE_ACCOUNT' : 'FIREBASE_SIGN_IN';
   const authOperation =
     params.mode === 'register' ? 'registerWithEmailPassword' : 'signInWithEmailPassword';
 
-  stages.push(
-    makeStageRecord({
-      stage: authStage,
-      operation: authOperation,
-      status: 'attempted',
-      correlationId,
-    }),
-  );
+  const isInitErrorCode = (code: string | undefined): boolean =>
+    code === 'FIREBASE_INIT_ERROR' ||
+    code === 'auth/invalid-api-key' ||
+    code === 'auth/app-not-authorized' ||
+    code === 'auth/configuration-not-found';
 
   let firebaseAttempt: FirebaseSignInAttemptResult;
   try {
@@ -522,6 +604,16 @@ export async function executeCustomerEmailPasswordFlow(params: {
             params.password,
           );
   } catch (fbErr) {
+    if (!stages.some((s) => s.stage === 'CUSTOMER_AUTH_INITIALIZATION' && s.status === 'succeeded')) {
+      stages.push(
+        makeStageRecord({
+          stage: 'CUSTOMER_AUTH_INITIALIZATION',
+          operation: initOperation,
+          status: 'succeeded',
+          correlationId,
+        }),
+      );
+    }
     const classified = classifyCustomerAuthFailure({
       error: fbErr,
       stage: authStage,
@@ -551,18 +643,44 @@ export async function executeCustomerEmailPasswordFlow(params: {
   }
 
   if (firebaseAttempt.status !== 'AUTHENTICATED' || !firebaseAttempt.user) {
+    const failedDuringInit =
+      !stages.some((s) => s.stage === 'CUSTOMER_AUTH_INITIALIZATION' && s.status === 'succeeded') &&
+      isInitErrorCode(firebaseAttempt.code);
+    const effectiveFailStage: CustomerRegistrationStage = failedDuringInit
+      ? 'CUSTOMER_AUTH_INITIALIZATION'
+      : authStage;
+
+    if (!failedDuringInit && !stages.some((s) => s.stage === 'CUSTOMER_AUTH_INITIALIZATION' && s.status === 'succeeded')) {
+      stages.push(
+        makeStageRecord({
+          stage: 'CUSTOMER_AUTH_INITIALIZATION',
+          operation: initOperation,
+          status: 'succeeded',
+          correlationId,
+        }),
+      );
+      stages.push(
+        makeStageRecord({
+          stage: authStage,
+          operation: authOperation,
+          status: 'attempted',
+          correlationId,
+        }),
+      );
+    }
+
     const classified = classifyCustomerAuthFailure({
       error: new Error(firebaseAttempt.code),
-      stage: authStage,
-      operation: authOperation,
+      stage: effectiveFailStage,
+      operation: failedDuringInit ? initOperation : authOperation,
       correlationId,
       firebaseCode: firebaseAttempt.code,
       firebaseMessageFa: firebaseAttempt.messageFa,
     });
     stages.push(
       makeStageRecord({
-        stage: authStage,
-        operation: authOperation,
+        stage: effectiveFailStage,
+        operation: failedDuringInit ? initOperation : authOperation,
         status: 'failed',
         correlationId,
         error: classified,
@@ -576,9 +694,20 @@ export async function executeCustomerEmailPasswordFlow(params: {
         correlationId,
         flow: params.mode,
         stages,
-        failingStage: authStage,
+        failingStage: effectiveFailStage,
       },
     };
+  }
+
+  if (!stages.some((s) => s.stage === 'CUSTOMER_AUTH_INITIALIZATION' && s.status === 'succeeded')) {
+    stages.push(
+      makeStageRecord({
+        stage: 'CUSTOMER_AUTH_INITIALIZATION',
+        operation: initOperation,
+        status: 'succeeded',
+        correlationId,
+      }),
+    );
   }
 
   stages.push(
