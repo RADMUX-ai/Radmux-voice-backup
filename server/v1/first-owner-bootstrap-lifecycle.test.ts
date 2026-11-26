@@ -679,6 +679,7 @@ test('[Production-like API Contract] allowlisted verified Firebase owner claims 
   );
   assert.equal(provisioned.statusCode, 201);
   assert.equal((provisioned.body as any).ok, true);
+  assert.equal((provisioned.body as any).result.tenant.id, ARASB_DIESEL_TENANT_ID);
   assert.equal((provisioned.body as any).result.tenant.slug, ARASB_DIESEL_TENANT_SLUG);
   assert.equal((provisioned.body as any).result.ownerMembership.email, ownerEmail);
   assert.equal((provisioned.body as any).result.ownerMembership.roleName, 'tenant_owner');
