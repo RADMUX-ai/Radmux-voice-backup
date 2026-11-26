@@ -311,6 +311,13 @@ export function BusinessLoginPage(props: {
       return false;
     }
 
+    // Firebase sign-in alone is not a RADMUX identity. Bootstrap the verified
+    // Firebase UID into app_users and ensure the Supabase bridge claim before
+    // either creating a new tenant or claiming the pre-seeded tenant.
+    await completeIdentitySessionHandshake(firebaseUser, {
+      tenantSlug: normalizedRegSlug || undefined,
+    });
+
     const freshIdToken = await firebaseUser.getIdToken(true);
     const result = await registerV1BusinessAccountApi(
       {
@@ -326,13 +333,11 @@ export function BusinessLoginPage(props: {
       freshIdToken,
     );
 
-    try {
-      await completeIdentitySessionHandshake(firebaseUser, {
-        tenantSlug: result.tenant.slug,
-      });
-    } catch {
-      // Proceed even if optional Supabase bridge claim refresh is unavailable in local dev
-    }
+    // Do not establish an admin UI session until PostgreSQL confirms the owner
+    // membership and identity/me returns the newly provisioned tenant context.
+    await completeIdentitySessionHandshake(firebaseUser, {
+      tenantSlug: result.tenant.slug,
+    });
 
     setActiveV1TenantContext({
       tenantId: result.tenant.id,
@@ -1003,7 +1008,7 @@ export function BusinessLoginPage(props: {
                 disabled={regBusy || authBusy}
                 className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
               >
-                {regBusy ? 'در حال ثبت و ایجاد فضای کاری شرکت...' : 'ایجاد حساب شرکت و فضای کاری اختصاصی'}
+                {regBusy ? 'در حال تکمیل و تأیید مالکیت سازمان...' : normalizedRegSlug === 'arasb-diesel' ? 'تکمیل راه‌اندازی و فعال‌سازی مالک سازمان موجود' : 'ایجاد حساب شرکت و فضای کاری اختصاصی'}
               </button>
 
               <button
@@ -1015,6 +1020,12 @@ export function BusinessLoginPage(props: {
               >
                 احراز هویت سریع با Google برای ثبت شرکت
               </button>
+
+              {normalizedRegSlug === 'arasb-diesel' ? (
+                <p className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-[11px] leading-relaxed text-emerald-200">
+                  سازمان آراسب دیزل از قبل در سامانه وجود دارد. با این عملیات سازمان جدید ساخته نمی‌شود؛ ابتدا هویت Firebase شما به‌صورت امن با RADMUX همگام و سپس فقط در صورت تطبیق ایمیل مجاز، مالکیت اولیه همین سازمان فعال می‌شود.
+                </p>
+              ) : null}
 
               <p className="text-[11px] text-[#737A87] leading-relaxed">
                 ثبت‌نام آزاد مشتریان در درگاه آنلاین به صورت پیش‌فرض غیرفعال است و پس از ورود می‌توانید آن را از تنظیمات امنیت سازمان فعال کنید.
