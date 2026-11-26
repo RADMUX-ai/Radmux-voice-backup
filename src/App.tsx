@@ -31,6 +31,7 @@ import {
 } from './auth/identity-bootstrap.ts';
 import {
   getFirebaseWebAuth,
+  isLikelyWebKitPopupRestricted,
   probeFirebaseProvidersLive,
   resolvePublicFirebaseWebConfig,
   signInWithEmailPassword,
@@ -662,7 +663,11 @@ export default function App() {
     setAuthActionBusy(true);
     setLastSignInAttempt(null);
     try {
-      const attempt = await signInWithGoogleWithRedirectFallback({ preferRedirect });
+      // iOS/iPadOS browsers (including Chrome, which still uses WebKit on iOS)
+      // must use full-page redirect. Passing an explicit false from legacy callers
+      // previously overrode the adapter's platform detection and forced a popup.
+      const useRedirect = preferRedirect || isLikelyWebKitPopupRestricted();
+      const attempt = await signInWithGoogleWithRedirectFallback({ preferRedirect: useRedirect });
       setLastSignInAttempt(attempt);
     } finally {
       setAuthActionBusy(false);
