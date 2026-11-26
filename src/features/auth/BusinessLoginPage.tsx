@@ -17,6 +17,7 @@ import {
   sendVerificationEmailToCurrentUser,
   signInWithGoogleWithRedirectFallback,
 } from '../../lib/firebase/client.ts';
+import type { FirebaseLiveProviderProbeResult } from '../../lib/firebase/client.ts';
 import { completeIdentitySessionHandshake } from '../../auth/identity-bootstrap.ts';
 import {
   acceptV1TeamInvitationApi,
@@ -100,6 +101,8 @@ export function BusinessLoginPage(props: {
   readonly onEstablishBusinessSession: (session: AuthorizedBusinessSession) => void;
   readonly onNavigate: (path: string) => void;
   readonly authBusy: boolean;
+  readonly providerProbe?: FirebaseLiveProviderProbeResult | null;
+  readonly providerProbeLoading?: boolean;
   readonly errorMessage: string | null;
   readonly accessDeniedNotice?: string | null;
 }) {
@@ -114,6 +117,8 @@ export function BusinessLoginPage(props: {
     onEstablishBusinessSession,
     onNavigate,
     authBusy,
+    providerProbe = null,
+    providerProbeLoading = false,
     errorMessage,
     accessDeniedNotice,
   } = props;
@@ -689,6 +694,21 @@ export function BusinessLoginPage(props: {
 
           {mode === 'signin' ? (
             <>
+              {providerProbeLoading ? (
+                <div role="status" data-testid="firebase-provider-probe-loading" className="rounded-xl border border-sky-500/20 bg-sky-500/10 p-3 text-[11px] text-sky-200">
+                  در حال بررسی وضعیت واقعی روش‌های ورود در Firebase...
+                </div>
+              ) : null}
+              {providerProbe?.emailPasswordStatus === 'BLOCKED' ? (
+                <div role="alert" data-testid="firebase-email-provider-disabled" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] leading-6 text-amber-200">
+                  ورود با ایمیل و رمز عبور در Firebase این پروژه غیرفعال است. این روش را امتحان نکنید؛ برای ورود مدیر از دکمهٔ Google Workspace استفاده کنید.
+                </div>
+              ) : null}
+              {providerProbe?.googleProviderStatus === 'BLOCKED' ? (
+                <div role="alert" data-testid="firebase-google-provider-blocked" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-[11px] leading-6 text-rose-200">
+                  سرویس Google Sign-In در تنظیمات Firebase پاسخ مجاز نمی‌دهد. تا رفع پیکربندی Provider، ورود مدیر در دسترس نیست.
+                </div>
+              ) : null}
               <form onSubmit={(e) => void handleFormSubmit(e)} className="space-y-4 text-xs">
                 <div>
                   <label
@@ -704,6 +724,7 @@ export function BusinessLoginPage(props: {
                       data-testid="admin-login-email"
                       type="email"
                       required
+                      disabled={providerProbeLoading || providerProbe?.emailPasswordStatus === 'BLOCKED'}
                       dir="ltr"
                       value={emailInput}
                       onChange={(e) => onEmailChange(e.target.value)}
@@ -727,6 +748,7 @@ export function BusinessLoginPage(props: {
                       data-testid="admin-login-password"
                       type="password"
                       required
+                      disabled={providerProbeLoading || providerProbe?.emailPasswordStatus === 'BLOCKED'}
                       dir="ltr"
                       value={passwordInput}
                       onChange={(e) => onPasswordChange(e.target.value)}
@@ -739,12 +761,14 @@ export function BusinessLoginPage(props: {
                 <button
                   type="submit"
                   data-testid="admin-login-submit-btn"
-                  disabled={authBusy || verifyingWorkspace}
+                  disabled={authBusy || verifyingWorkspace || providerProbeLoading || providerProbe?.emailPasswordStatus === 'BLOCKED'}
                   className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  {authBusy || verifyingWorkspace
-                    ? 'در حال بررسی عضویت و دسترسی سازمانی در سرور...'
-                    : 'ورود به پنل مدیریت کسب‌وکار'}
+                  {authBusy || verifyingWorkspace || providerProbeLoading
+                    ? 'در حال بررسی وضعیت ورود...'
+                    : providerProbe?.emailPasswordStatus === 'BLOCKED'
+                      ? 'ورود با ایمیل غیرفعال است'
+                      : 'ورود به پنل مدیریت کسب‌وکار'}
                 </button>
               </form>
 
@@ -753,10 +777,12 @@ export function BusinessLoginPage(props: {
                   type="button"
                   data-testid="admin-google-signin-btn"
                   onClick={() => void handleGoogleWorkspaceSignIn()}
-                  disabled={authBusy || verifyingWorkspace}
-                  className="w-full py-2.5 px-4 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer"
+                  disabled={authBusy || verifyingWorkspace || providerProbeLoading || providerProbe?.googleProviderStatus === 'BLOCKED'}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  ورود با حساب سازمانی Google Workspace
+                  {providerProbe?.googleProviderStatus === 'BLOCKED'
+                    ? 'ورود با Google در تنظیمات Firebase مسدود است'
+                    : 'ورود با حساب سازمانی Google Workspace'}
                 </button>
 
                 {isClientDevSandboxHeaderEnabled() ? (
