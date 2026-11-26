@@ -194,7 +194,7 @@ jobs:
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile
       - name: Install Chromium for headless UI acceptance
-        run: npx --yes playwright@1.51.1 install chromium --with-deps
+        run: playwright-cli install-browser chrome-for-testing --with-deps
       - name: Capture local UI acceptance screenshots & SHA-256 manifest
         shell: bash
         env:
@@ -253,7 +253,7 @@ jobs:
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile
       - name: Install WebKit for Safari-engine registration acceptance
-        run: npx --yes playwright@1.51.1 install webkit --with-deps
+        run: playwright-cli install-browser webkit --with-deps
       - name: Run WebKit Customer Registration Acceptance Suite
         shell: bash
         env:
