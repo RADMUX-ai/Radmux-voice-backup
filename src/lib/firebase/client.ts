@@ -265,6 +265,33 @@ export function classifyFirebaseAuthError(
   }
 
   if (
+    rawCode === 'auth/requests-to-this-api-identitytoolkit-method-are-blocked' ||
+    rawCode === 'auth/api-key-not-valid' ||
+    rawMessage.includes('API_KEY_SERVICE_BLOCKED') ||
+    rawMessage.includes('API key not valid')
+  ) {
+    return {
+      status: 'BLOCKED',
+      method,
+      code: 'FIREBASE_API_KEY_RESTRICTION',
+      messageFa:
+        'کلید عمومی Firebase اجازهٔ فراخوانی سرویس Identity Toolkit را ندارد. محدودیت API Key در Google Cloud Console را بررسی کنید؛ APIهای Identity Toolkit و Secure Token باید برای همین کلید مجاز باشند.',
+      technicalDetail: rawCode,
+    };
+  }
+
+  if (rawCode === 'auth/network-request-failed') {
+    return {
+      status: 'ERROR',
+      method,
+      code: rawCode,
+      messageFa:
+        'ارتباط مرورگر با سرویس احراز هویت Firebase برقرار نشد. اتصال شبکه، دسترسی به identitytoolkit.googleapis.com و securetoken.googleapis.com، DNS و فیلترشکن را بررسی کنید و سپس دوباره تلاش کنید.',
+      technicalDetail: rawCode,
+    };
+  }
+
+  if (
     rawCode === 'auth/invalid-api-key' ||
     rawCode === 'auth/app-not-authorized' ||
     rawCode === 'auth/configuration-not-found' ||
@@ -396,8 +423,9 @@ export function classifyFirebaseAuthError(
     status: 'ERROR',
     method,
     code: rawCode,
-    messageFa: 'خطا در فرآیند احراز هویت Firebase رخ داد. جزئیات فنی را بررسی کنید.',
-    technicalDetail: rawMessage,
+    messageFa: `احراز هویت Firebase ناموفق بود. کد خطا: ${rawCode}. این کد برای تشخیص دقیق مشکل ثبت شده است؛ لطفاً دوباره تلاش کنید یا گزارش فنی را به پشتیبانی بدهید.`,
+    // Keep raw provider messages out of the UI because they may contain request metadata.
+    technicalDetail: rawCode,
   };
 }
 
