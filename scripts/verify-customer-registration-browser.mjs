@@ -261,7 +261,7 @@ try {
       await page.locator('[data-testid="customer-login-email"]').fill(emailAddr);
       await page.locator('[data-testid="customer-login-password"]').fill('StrongPass123!');
       async function acceptConsentCheckbox(testId) {
-        const checkbox = page.locator(`[data-testid="${testId}"]`);
+        const checkbox = page.locator('[data-testid="' + testId + '"]');
         if (await checkbox.isChecked()) return;
 
         // Safari/WebKit can reject a direct pointer hit on a small native checkbox
@@ -271,7 +271,7 @@ try {
         await checkbox.locator('xpath=..').click();
 
         if (!(await checkbox.isChecked())) {
-          throw new Error(`Consent checkbox did not become checked: ${testId}`);
+          throw new Error('Consent checkbox did not become checked: ' + testId);
         }
       }
 
