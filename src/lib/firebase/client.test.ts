@@ -280,6 +280,35 @@ async function runTests(): Promise<void> {
     assert.ok(/[\u0600-\u06FF]/.test(observedErrors[0].messageFa));
   }
 
+  // 11. Firebase network failures are actionable and never collapse to the generic message.
+  {
+    const network = classifyFirebaseAuthError(
+      { code: 'auth/network-request-failed', message: 'Firebase network request failed.' },
+      'email-password',
+    );
+    assert.equal(network.code, 'auth/network-request-failed');
+    assert.match(network.messageFa, /identitytoolkit\.googleapis\.com/);
+
+    const blockedApiKey = classifyFirebaseAuthError(
+      { code: 'auth/requests-to-this-api-identitytoolkit-method-are-blocked' },
+      'google-redirect',
+    );
+    assert.equal(blockedApiKey.status, 'BLOCKED');
+    assert.equal(blockedApiKey.code, 'FIREBASE_API_KEY_RESTRICTION');
+    assert.match(blockedApiKey.messageFa, /API Key/);
+  }
+
+  // 12. Unknown Firebase errors expose a safe stable code, not raw provider payloads.
+  {
+    const unknown = classifyFirebaseAuthError(
+      { code: 'auth/internal-error', message: 'sensitive provider response payload' },
+      'google-redirect',
+    );
+    assert.match(unknown.messageFa, /auth\/internal-error/);
+    assert.equal(unknown.messageFa.includes('sensitive provider response payload'), false);
+    assert.equal(unknown.technicalDetail, 'auth/internal-error');
+  }
+
   console.log('Firebase client adapter tests passed.');
 }
 
