@@ -211,7 +211,80 @@ async function runTests(): Promise<void> {
     assert.match(probe.emailPasswordDetail, /PASSWORD_LOGIN_DISABLED/);
   }
 
-  // 8. ensureFirebaseWebAuthInitialized returns ok with injected auth and never throws uncaught errors
+  // 8. A provider-specific OPERATION_NOT_ALLOWED response is the only definitive Google-disabled signal.
+  {
+    const probe = await probeFirebaseProvidersLive({
+      apiKey: 'AIzaProbeKey',
+      projectId: 'gen-lang-client-0822250250',
+      currentHostname: 'radmux-voice-backup.vercel.app',
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('getProjectConfig')) {
+          return new Response(JSON.stringify({authorizedDomains: ['radmux-voice-backup.vercel.app']}), {status: 200});
+        }
+        if (url.includes('accounts:createAuthUri')) {
+          return new Response(JSON.stringify({error: {message: 'OPERATION_NOT_ALLOWED'}}), {status: 400});
+        }
+        if (url.includes('accounts:signInWithPassword')) {
+          return new Response(JSON.stringify({error: {message: 'PASSWORD_LOGIN_DISABLED'}}), {status: 400});
+        }
+        return new Response('{}', {status: 404});
+      }) as typeof fetch,
+    });
+    assert.equal(probe.googleProviderStatus, 'BLOCKED');
+    assert.equal(probe.emailPasswordStatus, 'BLOCKED');
+  }
+
+  // 9. API-key/service restrictions are not proof that Google is disabled; preserve UNVERIFIED.
+  {
+    const probe = await probeFirebaseProvidersLive({
+      apiKey: 'AIzaProbeKey',
+      projectId: 'gen-lang-client-0822250250',
+      currentHostname: 'radmux-voice-backup.vercel.app',
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('getProjectConfig')) {
+          return new Response(JSON.stringify({error: {message: 'API_KEY_SERVICE_BLOCKED'}}), {status: 403});
+        }
+        if (url.includes('accounts:createAuthUri')) {
+          return new Response(JSON.stringify({error: {message: 'API_KEY_SERVICE_BLOCKED'}}), {status: 403});
+        }
+        if (url.includes('accounts:signInWithPassword')) {
+          return new Response(JSON.stringify({error: {message: 'API_KEY_SERVICE_BLOCKED'}}), {status: 403});
+        }
+        return new Response('{}', {status: 404});
+      }) as typeof fetch,
+    });
+    assert.equal(probe.googleProviderStatus, 'UNVERIFIED');
+    assert.match(probe.googleProviderDetail, /API_KEY_SERVICE_BLOCKED/);
+    assert.equal(probe.emailPasswordStatus, 'UNVERIFIED');
+    assert.match(probe.emailPasswordDetail, /API_KEY_SERVICE_BLOCKED/);
+  }
+
+  // 10. A successful but incomplete Google provider response is not proof of disablement.
+  {
+    const probe = await probeFirebaseProvidersLive({
+      apiKey: 'AIzaProbeKey',
+      projectId: 'gen-lang-client-0822250250',
+      currentHostname: 'radmux-voice-backup.vercel.app',
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('getProjectConfig')) {
+          return new Response(JSON.stringify({authorizedDomains: ['radmux-voice-backup.vercel.app']}), {status: 200});
+        }
+        if (url.includes('accounts:createAuthUri')) {
+          return new Response(JSON.stringify({providerId: 'google.com'}), {status: 200});
+        }
+        if (url.includes('accounts:signInWithPassword')) {
+          return new Response(JSON.stringify({error: {message: 'PASSWORD_LOGIN_DISABLED'}}), {status: 400});
+        }
+        return new Response('{}', {status: 404});
+      }) as typeof fetch,
+    });
+    assert.equal(probe.googleProviderStatus, 'UNVERIFIED');
+  }
+
+  // 11. ensureFirebaseWebAuthInitialized returns ok with injected auth and never throws uncaught errors
   {
     const fakeAuth = { name: 'fake-auth' } as unknown as Auth;
     const initOk = ensureFirebaseWebAuthInitialized(fakeAuth);
@@ -221,7 +294,7 @@ async function runTests(): Promise<void> {
     }
   }
 
-  // 9. signOutFirebaseUser returns typed result on success and failure without throwing uncaught exceptions
+  // 12. signOutFirebaseUser returns typed result on success and failure without throwing uncaught exceptions
   {
     const fakeAuth = {} as Auth;
     let signOutCalls = 0;
@@ -250,7 +323,7 @@ async function runTests(): Promise<void> {
     );
   }
 
-  // 10. subscribeToFirebaseAuthState wraps listener setup in an error boundary and returns safe no-op unsubscribe on failure
+  // 13. subscribeToFirebaseAuthState wraps listener setup in an error boundary and returns safe no-op unsubscribe on failure
   {
     const fakeAuth = {} as Auth;
     const observedUsers: Array<User | null> = [];
@@ -280,7 +353,7 @@ async function runTests(): Promise<void> {
     assert.ok(/[\u0600-\u06FF]/.test(observedErrors[0].messageFa));
   }
 
-  // 11. Firebase network failures are actionable and never collapse to the generic message.
+  // 14. Firebase network failures are actionable and never collapse to the generic message.
   {
     const network = classifyFirebaseAuthError(
       { code: 'auth/network-request-failed', message: 'Firebase network request failed.' },
@@ -298,7 +371,7 @@ async function runTests(): Promise<void> {
     assert.match(blockedApiKey.messageFa, /API Key/);
   }
 
-  // 12. Unknown Firebase errors expose a safe stable code, not raw provider payloads.
+  // 15. Unknown Firebase errors expose a safe stable code, not raw provider payloads.
   {
     const unknown = classifyFirebaseAuthError(
       { code: 'auth/internal-error', message: 'sensitive provider response payload' },
