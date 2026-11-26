@@ -1015,6 +1015,48 @@ async function evaluateV1ApiRequestCore(ctx: {
       }
 
       const body = parseJsonBody(req.body);
+      const configuredFirstOwnerSlug = (env.RADMUX_FIRST_OWNER_TENANT_SLUG ?? '').trim().toLowerCase();
+      const requestedBusinessSlug =
+        typeof body.tenantSlug === 'string' ? body.tenantSlug.trim().toLowerCase() : '';
+      const isConfiguredFirstOwnerClaim = Boolean(
+        configuredFirstOwnerSlug && requestedBusinessSlug === configuredFirstOwnerSlug,
+      );
+      const allowedFirstOwnerEmail = (env.RADMUX_FIRST_OWNER_EMAIL ?? '').trim().toLowerCase();
+      const firstOwnerOperatorSecret = (env.RADMUX_FIRST_OWNER_PROVISIONING_SECRET ?? '').trim();
+
+      // Reject disallowed identities before app_users bootstrap: an unauthorized
+      // email must not create even an orphaned identity record in Production.
+      if (isConfiguredFirstOwnerClaim) {
+        if (!allowedFirstOwnerEmail || firstOwnerOperatorSecret.length < 32) {
+          throw new V1AuthError(
+            503,
+            'FIRST_OWNER_CLAIM_NOT_CONFIGURED',
+            'راه‌اندازی امن مالک اولیه برای این سازمان هنوز در تنظیمات سرور کامل نشده است.',
+          );
+        }
+        if (verified.email.trim().toLowerCase() !== allowedFirstOwnerEmail) {
+          throw new V1AuthError(
+            403,
+            'FIRST_OWNER_EMAIL_NOT_ALLOWED',
+            'این حساب Google مجاز به Claim مالکیت اولیه این سازمان نیست.',
+          );
+        }
+        if (verified.role !== 'authenticated') {
+          throw new V1AuthError(
+            409,
+            'AUTH_CLAIMS_REFRESH_REQUIRED',
+            'برای تکمیل ثبت مالک، نشست Firebase را یک بار تازه‌سازی و دوباره تلاش کنید.',
+          );
+        }
+        if (body.termsAccepted !== true) {
+          throw new V1AuthError(
+            400,
+            'BUSINESS_TERMS_ACCEPTANCE_REQUIRED',
+            'برای فعال‌سازی مالکیت سازمان، پذیرش قوانین سرویس و حریم خصوصی الزامی است.',
+          );
+        }
+      }
+
       const ownerFullName =
         typeof body.ownerFullName === 'string' && body.ownerFullName.trim()
           ? body.ownerFullName.trim()
@@ -1059,45 +1101,7 @@ async function evaluateV1ApiRequestCore(ctx: {
       // A pre-seeded tenant is never recreated through self-serve registration.
       // The exception is bound to one server-configured tenant and one exact,
       // email-verified Firebase identity. The operator secret stays server-side.
-      const configuredFirstOwnerSlug = (env.RADMUX_FIRST_OWNER_TENANT_SLUG ?? '').trim().toLowerCase();
-      const requestedBusinessSlug =
-        typeof body.tenantSlug === 'string' ? body.tenantSlug.trim().toLowerCase() : '';
-      const isConfiguredFirstOwnerClaim = Boolean(
-        configuredFirstOwnerSlug && requestedBusinessSlug === configuredFirstOwnerSlug,
-      );
-
       if (isConfiguredFirstOwnerClaim) {
-        const allowedOwnerEmail = (env.RADMUX_FIRST_OWNER_EMAIL ?? '').trim().toLowerCase();
-        const operatorSecret = (env.RADMUX_FIRST_OWNER_PROVISIONING_SECRET ?? '').trim();
-
-        if (!allowedOwnerEmail || operatorSecret.length < 32) {
-          throw new V1AuthError(
-            503,
-            'FIRST_OWNER_CLAIM_NOT_CONFIGURED',
-            'راه‌اندازی امن مالک اولیه برای این سازمان هنوز در تنظیمات سرور کامل نشده است.',
-          );
-        }
-        if (verified.email.trim().toLowerCase() !== allowedOwnerEmail) {
-          throw new V1AuthError(
-            403,
-            'FIRST_OWNER_EMAIL_NOT_ALLOWED',
-            'این حساب Google مجاز به Claim مالکیت اولیه این سازمان نیست.',
-          );
-        }
-        if (verified.role !== 'authenticated') {
-          throw new V1AuthError(
-            409,
-            'AUTH_CLAIMS_REFRESH_REQUIRED',
-            'برای تکمیل ثبت مالک، نشست Firebase را یک بار تازه‌سازی و دوباره تلاش کنید.',
-          );
-        }
-        if (body.termsAccepted !== true) {
-          throw new V1AuthError(
-            400,
-            'BUSINESS_TERMS_ACCEPTANCE_REQUIRED',
-            'برای فعال‌سازی مالکیت سازمان، پذیرش قوانین سرویس و حریم خصوصی الزامی است.',
-          );
-        }
         if (!foundationRepository) {
           throw new V1AuthError(
             503,
