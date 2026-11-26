@@ -586,6 +586,136 @@ test('[Local API Contract] First-owner endpoint requires independent operator au
   assert.equal((await foundationRepo.listTenantMembershipsWithRoles(ARASB_DIESEL_TENANT_ID)).length, 1);
 });
 
+test('[Production-like API Contract] allowlisted verified Firebase owner claims the pre-seeded tenant through business onboarding without creating a duplicate tenant', async () => {
+  const foundationRepo = new InMemoryFoundationRepository();
+  const ownerUid = 'firebase-radmux-first-owner-uid';
+  const ownerEmail = 'radmuxai@gmail.com';
+  const otherUid = 'firebase-other-first-owner-candidate';
+  const operatorSecret = 'radmux-first-owner-server-only-test-secret-0001';
+  const env = {
+    ...PROD_LIKE_ENV,
+    RADMUX_FIRST_OWNER_TENANT_SLUG: ARASB_DIESEL_TENANT_SLUG,
+    RADMUX_FIRST_OWNER_EMAIL: ownerEmail,
+    RADMUX_FIRST_OWNER_PROVISIONING_SECRET: operatorSecret,
+  };
+
+  let selected: 'owner' | 'other' = 'owner';
+  let emailVerified = true;
+  const verifyToken: typeof verifyFirebaseIdToken = async (token) => {
+    const identity = selected === 'owner'
+      ? { sub: ownerUid, email: ownerEmail, name: 'Radmehr' }
+      : { sub: otherUid, email: 'other@example.com', name: 'Other User' };
+    assert.equal(token, selected === 'owner' ? 'owner-firebase-token' : 'other-firebase-token');
+    return {
+      iss: `https://securetoken.google.com/${PROJECT_ID}`,
+      aud: PROJECT_ID,
+      auth_time: Math.floor(Date.now() / 1000),
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      sub: identity.sub,
+      user_id: identity.sub,
+      email: identity.email,
+      email_verified: emailVerified,
+      name: identity.name,
+      role: 'authenticated',
+      firebase: { sign_in_provider: 'google.com' },
+    };
+  };
+
+  const request = (token: string) => ({
+    method: 'POST',
+    url: '/api/v1/onboarding/register-business',
+    headers: { authorization: `Bearer ${token}` },
+    body: {
+      ownerFullName: 'Radmehr',
+      companyName: 'Arasb Diesel',
+      tenantSlug: ARASB_DIESEL_TENANT_SLUG,
+      termsAccepted: true,
+      customerPortalRegistrationEnabled: false,
+      idempotencyKey: 'preseeded-first-owner-claim-test',
+    },
+  });
+
+  const unauthorizedEmail = await evaluateV1ApiRequest(
+    request('other-firebase-token'),
+    {
+      env,
+      repo: new InMemoryV1DomainRepository(),
+      foundationRepo,
+      firstOwnerRepo: foundationRepo,
+      verifyToken,
+    },
+  );
+  assert.equal(unauthorizedEmail.statusCode, 403);
+  assert.equal((unauthorizedEmail.body as any).code, 'FIRST_OWNER_EMAIL_NOT_ALLOWED');
+  assert.equal((await foundationRepo.findAppUserByFirebaseUid(otherUid)), null);
+
+  selected = 'owner';
+  emailVerified = false;
+  const unverifiedOwner = await evaluateV1ApiRequest(
+    request('owner-firebase-token'),
+    {
+      env,
+      repo: new InMemoryV1DomainRepository(),
+      foundationRepo,
+      firstOwnerRepo: foundationRepo,
+      verifyToken,
+    },
+  );
+  assert.equal(unverifiedOwner.statusCode, 403);
+  assert.equal((unverifiedOwner.body as any).error?.code, 'EMAIL_VERIFICATION_REQUIRED');
+  assert.equal((await foundationRepo.findAppUserByFirebaseUid(ownerUid)), null);
+
+  emailVerified = true;
+  const provisioned = await evaluateV1ApiRequest(
+    request('owner-firebase-token'),
+    {
+      env,
+      repo: new InMemoryV1DomainRepository(),
+      foundationRepo,
+      firstOwnerRepo: foundationRepo,
+      verifyToken,
+    },
+  );
+  assert.equal(provisioned.statusCode, 201);
+  assert.equal((provisioned.body as any).ok, true);
+  assert.equal((provisioned.body as any).result.tenant.slug, ARASB_DIESEL_TENANT_SLUG);
+  assert.equal((provisioned.body as any).result.ownerMembership.email, ownerEmail);
+  assert.equal((provisioned.body as any).result.ownerMembership.roleName, 'tenant_owner');
+
+  const bootstrapped = await foundationRepo.findAppUserByFirebaseUid(ownerUid);
+  assert.ok(bootstrapped);
+  assert.equal(bootstrapped.email, ownerEmail);
+
+  const memberships = await foundationRepo.listTenantMembershipsWithRoles(ARASB_DIESEL_TENANT_ID);
+  assert.equal(memberships.length, 1);
+  assert.equal(memberships[0].membership.app_user_id, bootstrapped.id);
+  assert.equal(memberships[0].roleName, 'tenant_owner');
+  assert.equal(memberships[0].membership.status, 'active');
+  assert.equal(
+    foundationRepo.getAuditLogs().filter((entry) => entry.action === 'tenant.owner.initial_provision').length,
+    1,
+  );
+
+  const replay = await evaluateV1ApiRequest(
+    request('owner-firebase-token'),
+    {
+      env,
+      repo: new InMemoryV1DomainRepository(),
+      foundationRepo,
+      firstOwnerRepo: foundationRepo,
+      verifyToken,
+    },
+  );
+  assert.equal(replay.statusCode, 200);
+  assert.equal((replay.body as any).result.idempotentReplay, true);
+  assert.equal((await foundationRepo.listTenantMembershipsWithRoles(ARASB_DIESEL_TENANT_ID)).length, 1);
+  assert.equal(
+    foundationRepo.getAuditLogs().filter((entry) => entry.action === 'tenant.owner.initial_provision').length,
+    1,
+  );
+});
+
 test('[Local Contract] Controlled first-owner provisioning is concurrency-safe and blocks silent elevation or second owner', async () => {
   const foundationRepo = new InMemoryFoundationRepository();
 
