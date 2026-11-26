@@ -734,7 +734,7 @@ export function BusinessLoginPage(props: {
                       value={emailInput}
                       onChange={(e) => onEmailChange(e.target.value)}
                       placeholder="name@company.ir"
-                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
+                      className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] pr-10 pl-3.5 py-2.5 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </div>
                 </div>
