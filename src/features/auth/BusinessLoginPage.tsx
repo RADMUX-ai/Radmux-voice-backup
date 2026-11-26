@@ -314,9 +314,7 @@ export function BusinessLoginPage(props: {
     // Firebase sign-in alone is not a RADMUX identity. Bootstrap the verified
     // Firebase UID into app_users and ensure the Supabase bridge claim before
     // either creating a new tenant or claiming the pre-seeded tenant.
-    await completeIdentitySessionHandshake(firebaseUser, {
-      tenantSlug: normalizedRegSlug || undefined,
-    });
+    await completeIdentitySessionHandshake(firebaseUser);
 
     const freshIdToken = await firebaseUser.getIdToken(true);
     const result = await registerV1BusinessAccountApi(
