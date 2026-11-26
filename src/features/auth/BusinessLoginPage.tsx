@@ -753,7 +753,7 @@ export function BusinessLoginPage(props: {
                       data-testid="admin-login-password"
                       type="password"
                       required
-                      disabled={providerProbeLoading || providerProbe?.emailPasswordStatus === 'BLOCKED'}
+                      disabled={providerProbeLoading || emailLoginDisabled}
                       dir="ltr"
                       value={passwordInput}
                       onChange={(e) => onPasswordChange(e.target.value)}
