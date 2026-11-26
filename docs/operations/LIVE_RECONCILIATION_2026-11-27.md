@@ -3,7 +3,7 @@
 **Assessment date:** 2026-11-27  
 **Repository:** `RADMUX-ai/Radmux-voice-backup`  
 **Source-of-truth branch:** `main`  
-**Main SHA at assessment:** `a156cd10a2f5f223d35ee023ca91530a2bdc7876`  
+**Main SHA after operational report merge:** `72379767d597affc995d433c7a88525947bbd099`  
 **Release decision:** `NO-GO` for commercial launch; auth code fix merged, but full live acceptance and owner onboarding are not complete.
 
 > This addendum supersedes older counts and statuses in the November 25 cloud-readiness and migration runbooks where they conflict with the live evidence below. It does not authorize production migration repair, owner provisioning, knowledge publication, or worker mutations.
@@ -13,8 +13,10 @@
 - PR #14 (Firebase provider-probe uncertainty fix) merged by squash.
 - Merge commit: `a156cd10a2f5f223d35ee023ca91530a2bdc7876`.
 - PR #14 CI: `45894544196` — all 45 steps passed; `verify`, local UI acceptance, and WebKit customer-registration acceptance succeeded.
-- Main push CI run #490: `45897909775`. The `verify` job succeeded. At the time of this reconciliation, local UI screenshot retention and WebKit jobs were still running; do not call the entire main run green until both finish.
-- Vercel Production still points to SHA `790d7229182288007ec8e7eb88cc0850de1e5928`, not the merged SHA. Git deployment remains intentionally disabled in `vercel.json`. Do not enable auto-deployment as a workaround.
+- Main push CI run #490: `45897909775` — all three jobs succeeded: `verify`, local UI acceptance/screenshot retention, and WebKit customer-registration acceptance. Both UI and WebKit artifacts were retained.
+- A deliberate Vercel Production deployment was created from code SHA `a156cd10a2f5f223d35ee023ca91530a2bdc7876`: deployment `dpl_HHVFstRAWHZKpt8Su1X2zfxB3ot4`, state `READY`. The canonical alias `https://radmux-voice-backup.vercel.app` is assigned to this deployment. Automatic Git deployment remains disabled intentionally.
+- Vercel build completed successfully and emitted only `dist/index.html`, `dist/widget/radmux-loader.js`, and the hashed CSS/JS bundles in its reported output. The build emitted a non-fatal warning that the main JS chunk is about 1.34 MB minified (346.75 kB gzip); code splitting is a follow-up performance task.
+- No Vercel runtime logs or runtime errors were observed for this deployment in the first 15-minute window; this is not a substitute for a real browser sign-in test.
 - Existing Production alias remains `https://radmux-voice-backup.vercel.app`; SSO protection applies to Preview, not the Production alias.
 
 ## 2. Firebase login correction merged
