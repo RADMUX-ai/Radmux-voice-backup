@@ -908,7 +908,15 @@ export async function probeFirebaseProvidersLive(options?: {
       googleProviderStatus = 'ACTIVE';
       googleProviderDetail = 'فعال و آماده (Google OAuth 2.0 authUri verified)';
     } else {
-      googleProviderStatus = 'BLOCKED';
+      const googleErrorCode = (googlePayload.error?.message ?? '').toUpperCase();
+      const providerExplicitlyDisabled =
+        googleErrorCode.includes('OPERATION_NOT_ALLOWED') ||
+        googleErrorCode.includes('PROVIDER_DISABLED');
+
+      // Only a provider-specific rejection proves that Google Sign-In is disabled.
+      // API-key restrictions, project configuration issues, and transient service
+      // failures are UNVERIFIED: they must not disable the Google login action.
+      googleProviderStatus = providerExplicitlyDisabled ? 'BLOCKED' : 'UNVERIFIED';
       googleProviderDetail = googlePayload.error?.message ?? `HTTP ${googleRes.status}`;
     }
   } catch (err) {
