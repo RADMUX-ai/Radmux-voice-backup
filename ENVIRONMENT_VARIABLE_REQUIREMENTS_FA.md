@@ -69,6 +69,8 @@
 | `SESSION_ENCRYPTION_KEY` | **Server-Only Secret** (هرگز `VITE_` نشود) | **Required in Phase 1 / Phase 7+** | اجباری در فازهای نشست/تماس | **Deferred (کامنت‌شده در `.env.example`)** | کلید رمزنگاری نشست‌های سروری؛ در فاز ۰ نیاز نیست. |
 | `CRON_SECRET` | **Server-Only Secret** (هرگز `VITE_` نشود) | **Required in Phase 8–10** | اجباری در فاز ۸ به بعد | **Deferred (کامنت‌شده در `.env.example`)** | کلید محافظت از مسیر `/api/internal/cron/dispatch` در Vercel Cron؛ در فاز ۰ نیاز نیست. |
 | `JOB_SIGNING_SECRET` | **Server-Only Secret** (هرگز `VITE_` نشود) | **Required in Phase 8–10** | اجباری در فاز ۸ به بعد | **Deferred (کامنت‌شده در `.env.example`)** | کلید امضای کارهای پس‌زمینه و Outbox؛ در فاز ۰ نیاز نیست. |
+| `RADMUX_FIRST_OWNER_TENANT_SLUG` | **Server-Only Allowlist Config** (هرگز `VITE_` نشود) | **One-Time Production Bootstrap** | فقط هنگام تخصیص اولین مالک | **کامنت‌شده؛ فقط برای راه‌اندازی کنترل‌شده** | Slug دقیق Tenant از پیش‌ساخته؛ فقط برای Claim مالک اول و پس از موفقیت باید حذف شود. |
+| `RADMUX_FIRST_OWNER_EMAIL` | **Server-Only Identity Allowlist** (هرگز `VITE_` نشود) | **One-Time Production Bootstrap** | فقط هنگام تخصیص اولین مالک | **کامنت‌شده؛ فقط برای راه‌اندازی کنترل‌شده** | ایمیل دقیق Firebase تأییدشدهٔ مالک مجاز؛ با `email_verified=true` تطبیق می‌شود و پس از موفقیت حذف می‌شود. |
 
 ---
 
@@ -99,6 +101,8 @@
 - `CRON_SECRET`
 - `JOB_SIGNING_SECRET`
 - `SESSION_ENCRYPTION_KEY`
+- `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` (فقط در Production و هرگز در مرورگر)
+- `RADMUX_FIRST_OWNER_TENANT_SLUG` و `RADMUX_FIRST_OWNER_EMAIL` (پیکربندی allowlist موقت؛ پس از Provisioning حذف شوند)
 
 ### ۴.۵ پیکربندی عمومی کلاینت (`Public Client Configuration` — مجاز با پیشوند `VITE_`)
 - `VITE_FIREBASE_API_KEY`

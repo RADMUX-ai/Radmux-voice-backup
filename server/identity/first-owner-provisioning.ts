@@ -2,7 +2,7 @@
  * RADMUX AI — Controlled First Tenant Owner Provisioning Workflow (Server-Only)
  *
  * Implements the exact invariant contract of `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md`:
- * - Server-authorized & explicitly restricted (NEVER exposed as a public/browser HTTP route).
+ * - Server-only repository workflow: never imported by browser code and never accepts client-supplied role, tenant ID, Firebase UID, or operator authorization. A narrowly allowlisted onboarding handler may delegate here only after exact server-side tenant/email allowlist checks, verified Firebase claims, and prior identity bootstrap.
  * - Tenant-scoped (resolves active tenant + canonical `is_system` `tenant_owner` role).
  * - Requires prior RS256 Firebase bootstrap (`app_users` active row matching verified `firebase_uid`
  *   AND `lower(email)`).

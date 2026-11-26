@@ -1015,6 +1015,48 @@ async function evaluateV1ApiRequestCore(ctx: {
       }
 
       const body = parseJsonBody(req.body);
+      const configuredFirstOwnerSlug = (env.RADMUX_FIRST_OWNER_TENANT_SLUG ?? '').trim().toLowerCase();
+      const requestedBusinessSlug =
+        typeof body.tenantSlug === 'string' ? body.tenantSlug.trim().toLowerCase() : '';
+      const isConfiguredFirstOwnerClaim = Boolean(
+        configuredFirstOwnerSlug && requestedBusinessSlug === configuredFirstOwnerSlug,
+      );
+      const allowedFirstOwnerEmail = (env.RADMUX_FIRST_OWNER_EMAIL ?? '').trim().toLowerCase();
+      const firstOwnerOperatorSecret = (env.RADMUX_FIRST_OWNER_PROVISIONING_SECRET ?? '').trim();
+
+      // Reject disallowed identities before app_users bootstrap: an unauthorized
+      // email must not create even an orphaned identity record in Production.
+      if (isConfiguredFirstOwnerClaim) {
+        if (!allowedFirstOwnerEmail || firstOwnerOperatorSecret.length < 32) {
+          throw new V1AuthError(
+            503,
+            'FIRST_OWNER_CLAIM_NOT_CONFIGURED',
+            'راه‌اندازی امن مالک اولیه برای این سازمان هنوز در تنظیمات سرور کامل نشده است.',
+          );
+        }
+        if (verified.email.trim().toLowerCase() !== allowedFirstOwnerEmail) {
+          throw new V1AuthError(
+            403,
+            'FIRST_OWNER_EMAIL_NOT_ALLOWED',
+            'این حساب Google مجاز به Claim مالکیت اولیه این سازمان نیست.',
+          );
+        }
+        if (verified.role !== 'authenticated') {
+          throw new V1AuthError(
+            409,
+            'AUTH_CLAIMS_REFRESH_REQUIRED',
+            'برای تکمیل ثبت مالک، نشست Firebase را یک بار تازه‌سازی و دوباره تلاش کنید.',
+          );
+        }
+        if (body.termsAccepted !== true) {
+          throw new V1AuthError(
+            400,
+            'BUSINESS_TERMS_ACCEPTANCE_REQUIRED',
+            'برای فعال‌سازی مالکیت سازمان، پذیرش قوانین سرویس و حریم خصوصی الزامی است.',
+          );
+        }
+      }
+
       const ownerFullName =
         typeof body.ownerFullName === 'string' && body.ownerFullName.trim()
           ? body.ownerFullName.trim()
@@ -1038,22 +1080,145 @@ async function evaluateV1ApiRequestCore(ctx: {
       }
 
       let appUserId = `app-user-${verified.sub}`;
-      if (deps.foundationRepo || repo instanceof SupabaseV1DomainRepository) {
-        let foundationRepo: FoundationRepositoryPort;
+      let foundationRepository: FoundationRepositoryPort | null = deps.foundationRepo ?? null;
+      if (foundationRepository || repo instanceof SupabaseV1DomainRepository) {
         try {
-          foundationRepo = deps.foundationRepo ?? new SupabaseAdminRestRepository(env);
+          foundationRepository = foundationRepository ?? new SupabaseAdminRestRepository(env);
         } catch (err) {
           if (err instanceof SupabaseConfigError) {
             throw new V1AuthError(503, 'V1_STORAGE_UNAVAILABLE', err.message);
           }
           throw err;
         }
-        const bootstrapped = await foundationRepo.upsertAppUserOnBootstrap({
+        const bootstrapped = await foundationRepository.upsertAppUserOnBootstrap({
           firebaseUid: verified.sub,
           email: verified.email.trim().toLowerCase(),
           displayName: ownerFullName || verified.email.split('@')[0] || 'مالک کسب‌وکار',
         });
         appUserId = bootstrapped.user.id;
+      }
+
+      // A pre-seeded tenant is never recreated through self-serve registration.
+      // The exception is bound to one server-configured tenant and one exact,
+      // email-verified Firebase identity. The operator secret stays server-side.
+      if (isConfiguredFirstOwnerClaim) {
+        if (!foundationRepository) {
+          throw new V1AuthError(
+            503,
+            'V1_STORAGE_UNAVAILABLE',
+            'مخزن هویت Supabase برای تکمیل مالکیت سازمان در دسترس نیست.',
+          );
+        }
+
+        let firstOwnerRepository: FirstOwnerProvisioningRepositoryPort | null =
+          deps.firstOwnerRepo ?? null;
+        if (!firstOwnerRepository && foundationRepository instanceof SupabaseAdminRestRepository) {
+          firstOwnerRepository = foundationRepository;
+        }
+        if (!firstOwnerRepository) {
+          throw new V1AuthError(
+            503,
+            'FIRST_OWNER_REPOSITORY_UNAVAILABLE',
+            'مخزن امن تخصیص مالک اولیه در دسترس نیست.',
+          );
+        }
+
+        try {
+          const provisioning = await provisionInitialTenantOwner(firstOwnerRepository, {
+            tenantSlug: configuredFirstOwnerSlug,
+            verifiedFirebaseUid: verified.sub,
+            verifiedOwnerEmail: verified.email.trim().toLowerCase(),
+            authorization: {
+              mode: 'privileged_operator_api',
+              operatorId: 'radmux-allowlisted-onboarding',
+              reason: 'One-time initial tenant owner activation explicitly approved by the project owner; exact Firebase email allowlist and verified ID token enforced server-side.',
+              firebaseUidVerifiedOutOfBand: true,
+              ownerEmailVerifiedOutOfBand: true,
+            },
+            requestId: readHeader(req.headers, 'x-request-id')?.trim() || randomUUID(),
+          });
+
+          const tenant = await firstOwnerRepository.findActiveTenantBySlug(configuredFirstOwnerSlug);
+          const ownerUser = await foundationRepository.findAppUserByFirebaseUid(verified.sub);
+          if (!tenant || !ownerUser || ownerUser.status !== 'active') {
+            throw new Error('FIRST_OWNER_POST_PROVISIONING_READBACK_FAILED');
+          }
+
+          const memberships = await foundationRepository.listActiveMembershipsForUser(ownerUser.id);
+          const ownerMembership = memberships.find(
+            (membership) =>
+              membership.tenant_id === tenant.id &&
+              membership.role_slug === 'tenant_owner' &&
+              membership.membership_status === 'active',
+          );
+          if (!ownerMembership) {
+            throw new Error('FIRST_OWNER_MEMBERSHIP_READBACK_FAILED');
+          }
+
+          const registrationResult = {
+            tenant: {
+              id: tenant.id,
+              name: tenant.name,
+              slug: tenant.slug,
+              status: tenant.status,
+              displayNameFa: tenant.name,
+              supportPhone: '',
+              supportEmail: '',
+              workingHoursFa: '',
+              primaryDomain: '',
+              createdAt: tenant.created_at,
+              updatedAt: tenant.updated_at,
+            },
+            ownerMembership: {
+              id: ownerMembership.membership_id,
+              tenantId: ownerMembership.tenant_id,
+              email: ownerUser.email || verified.email.trim().toLowerCase(),
+              fullName: ownerUser.display_name,
+              roleName: 'tenant_owner' as const,
+              status: 'active' as const,
+            },
+            customerPortalRegistrationEnabled: false,
+            idempotentReplay: !provisioning.created,
+          };
+
+          return {
+            statusCode: provisioning.created ? 201 : 200,
+            headers: DEFAULT_JSON_HEADERS,
+            body: {
+              ok: true,
+              result: registrationResult,
+              tenant: registrationResult.tenant,
+              ownerMembership: registrationResult.ownerMembership,
+              customerPortalRegistrationEnabled: false,
+              idempotentReplay: !provisioning.created,
+            },
+          };
+        } catch (error) {
+          if (error instanceof FirstOwnerProvisioningError) {
+            const conflictCodes = new Set([
+              'TENANT_NOT_FOUND_OR_INACTIVE',
+              'OWNER_APP_USER_NOT_BOOTSTRAPPED',
+              'OWNER_ROLE_MISSING',
+              'EXISTING_NON_OWNER_MEMBERSHIP',
+              'EXISTING_INACTIVE_OWNER_MEMBERSHIP',
+              'TENANT_ALREADY_HAS_ACTIVE_OWNER',
+              'TENANT_OWNER_STATE_INCONSISTENT',
+            ]);
+            const statusCode = error.code === 'INVALID_PROVISIONING_INPUT' ? 400
+              : error.code === 'OPERATOR_AUTHORIZATION_REQUIRED' ? 403
+              : conflictCodes.has(error.code) ? 409 : 500;
+            return {
+              statusCode,
+              headers: DEFAULT_JSON_HEADERS,
+              body: {
+                ok: false,
+                code: error.code,
+                error: { code: error.code, message: error.message },
+              },
+            };
+          }
+          throw error;
+        }
       }
 
       const idempotencyKey =
