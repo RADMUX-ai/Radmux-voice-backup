@@ -1478,8 +1478,6 @@ export default function App() {
               <IdentityDiagnosticsSection
                 firebasePublicConfig={firebasePublicConfig}
                 supabasePublicResolution={supabasePublicResolution}
-                providerProbe={providerProbe}
-                providerProbeLoading={providerProbeLoading}
                 onRefreshProviderProbe={() => void runLiveProviderProbe()}
                 authInitialized={authInitialized}
                 firebaseUserEmail={firebaseUser?.email ?? null}
