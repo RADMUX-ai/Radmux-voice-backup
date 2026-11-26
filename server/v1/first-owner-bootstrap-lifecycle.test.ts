@@ -636,6 +636,7 @@ test('[Production-like API Contract] allowlisted verified Firebase owner claims 
     },
   });
 
+  selected = 'other';
   const unauthorizedEmail = await evaluateV1ApiRequest(
     request('other-firebase-token'),
     {
