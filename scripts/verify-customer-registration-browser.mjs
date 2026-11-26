@@ -260,10 +260,23 @@ try {
       await page.locator('[data-testid="customer-register-company"]').fill('شرکت حمل‌ونقل آراسب');
       await page.locator('[data-testid="customer-login-email"]').fill(emailAddr);
       await page.locator('[data-testid="customer-login-password"]').fill('StrongPass123!');
-      const privacyCb = page.locator('[data-testid="consent-privacy-checkbox"]');
-      if (!(await privacyCb.isChecked())) await privacyCb.check();
-      const aiCb = page.locator('[data-testid="consent-ai-storage-checkbox"]');
-      if (!(await aiCb.isChecked())) await aiCb.check();
+      async function acceptConsentCheckbox(testId) {
+        const checkbox = page.locator('[data-testid="' + testId + '"]');
+        if (await checkbox.isChecked()) return;
+
+        // Safari/WebKit can reject a direct pointer hit on a small native checkbox
+        // while the form card is being scrolled. Clicking the associated label
+        // is the equivalent, accessible interaction available to real users.
+        await checkbox.scrollIntoViewIfNeeded();
+        await checkbox.locator('xpath=..').click();
+
+        if (!(await checkbox.isChecked())) {
+          throw new Error('Consent checkbox did not become checked: ' + testId);
+        }
+      }
+
+      await acceptConsentCheckbox('consent-privacy-checkbox');
+      await acceptConsentCheckbox('consent-ai-storage-checkbox');
       await page.locator('[data-testid="customer-login-submit-btn"]').click();
     }
 
