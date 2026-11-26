@@ -123,6 +123,11 @@ export function BusinessLoginPage(props: {
     accessDeniedNotice,
   } = props;
 
+  const emailLoginDisabled = providerProbe?.emailPasswordStatus !== 'ACTIVE';
+  const emailLoginNotice = providerProbe?.emailPasswordStatus === 'BLOCKED'
+    ? 'ورود با ایمیل و رمز عبور در Firebase این پروژه غیرفعال است. برای ورود مدیر از Google Workspace استفاده کنید.'
+    : 'وضعیت ورود با ایمیل و رمز عبور در Firebase تأیید نشده است؛ این روش تا تأیید فعال‌بودن Provider مسدود می‌ماند. برای ورود از Google Workspace استفاده کنید.';
+
   const [mode, setMode] = useState<'signin' | 'register' | 'recovery' | 'invite'>('signin');
   const [recoveryEmail, setRecoveryEmail] = useState<string>('');
   const [inviteCode, setInviteCode] = useState<string>('');
@@ -699,9 +704,9 @@ export function BusinessLoginPage(props: {
                   در حال بررسی وضعیت واقعی روش‌های ورود در Firebase...
                 </div>
               ) : null}
-              {providerProbe?.emailPasswordStatus === 'BLOCKED' ? (
+              {emailLoginDisabled ? (
                 <div role="alert" data-testid="firebase-email-provider-disabled" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] leading-6 text-amber-200">
-                  ورود با ایمیل و رمز عبور در Firebase این پروژه غیرفعال است. این روش را امتحان نکنید؛ برای ورود مدیر از دکمهٔ Google Workspace استفاده کنید.
+                  {providerProbeLoading ? 'در حال بررسی Provider ایمیل؛ این روش تا تأیید فعال‌بودن غیرفعال است.' : emailLoginNotice}
                 </div>
               ) : null}
               {providerProbe?.googleProviderStatus === 'BLOCKED' ? (
@@ -724,7 +729,7 @@ export function BusinessLoginPage(props: {
                       data-testid="admin-login-email"
                       type="email"
                       required
-                      disabled={providerProbeLoading || providerProbe?.emailPasswordStatus === 'BLOCKED'}
+                      disabled={providerProbeLoading || emailLoginDisabled}
                       dir="ltr"
                       value={emailInput}
                       onChange={(e) => onEmailChange(e.target.value)}
@@ -748,7 +753,7 @@ export function BusinessLoginPage(props: {
                       data-testid="admin-login-password"
                       type="password"
                       required
-                      disabled={providerProbeLoading || providerProbe?.emailPasswordStatus === 'BLOCKED'}
+                      disabled={providerProbeLoading || emailLoginDisabled}
                       dir="ltr"
                       value={passwordInput}
                       onChange={(e) => onPasswordChange(e.target.value)}
@@ -761,12 +766,12 @@ export function BusinessLoginPage(props: {
                 <button
                   type="submit"
                   data-testid="admin-login-submit-btn"
-                  disabled={authBusy || verifyingWorkspace || providerProbeLoading || providerProbe?.emailPasswordStatus === 'BLOCKED'}
+                  disabled={authBusy || verifyingWorkspace || providerProbeLoading || emailLoginDisabled}
                   className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {authBusy || verifyingWorkspace || providerProbeLoading
                     ? 'در حال بررسی وضعیت ورود...'
-                    : providerProbe?.emailPasswordStatus === 'BLOCKED'
+                     : emailLoginDisabled
                       ? 'ورود با ایمیل غیرفعال است'
                       : 'ورود به پنل مدیریت کسب‌وکار'}
                 </button>
@@ -777,7 +782,7 @@ export function BusinessLoginPage(props: {
                   type="button"
                   data-testid="admin-google-signin-btn"
                   onClick={() => void handleGoogleWorkspaceSignIn()}
-                  disabled={authBusy || verifyingWorkspace || providerProbeLoading || providerProbe?.googleProviderStatus === 'BLOCKED'}
+                  disabled={authBusy || verifyingWorkspace || providerProbe?.googleProviderStatus === 'BLOCKED'}
                   className="w-full py-2.5 px-4 rounded-xl bg-[#171A20] hover:bg-[#1D2128] border border-white/[0.10] text-xs font-medium text-[#F5F6F8] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {providerProbe?.googleProviderStatus === 'BLOCKED'

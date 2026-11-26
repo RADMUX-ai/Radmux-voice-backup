@@ -442,14 +442,19 @@ export default function App() {
 
   const runLiveProviderProbe = useCallback(async () => {
     setProviderProbeLoading(true);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      const probe = await probeFirebaseProvidersLive();
+      const timeout = new Promise<null>((resolve) => {
+        timeoutId = setTimeout(() => resolve(null), 7_000);
+      });
+      const probe = await Promise.race([probeFirebaseProvidersLive(), timeout]);
       setProviderProbe(probe);
       return probe;
     } catch {
       setProviderProbe(null);
       return null;
     } finally {
+      if (timeoutId) clearTimeout(timeoutId);
       setProviderProbeLoading(false);
     }
   }, []);
