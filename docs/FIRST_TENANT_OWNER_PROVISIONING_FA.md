@@ -2,7 +2,7 @@
 
 **Scope:** Initial owner assignment for the pre-seeded `arasb-diesel` tenant only.  
 **Execution point:** After Firebase Auth is configured, the user has signed in, the first-login bridge-claim flow has returned `409 AUTH_CLAIMS_REFRESH_REQUIRED`, the client has force-refreshed its Firebase ID token, and `POST /api/v1/identity/bootstrap` has created the matching active `app_users` row.  
-**Authority:** Project owner / trusted database administrator only. Never expose this operation as a public endpoint or client action.
+**Authority:** Project owner / trusted database administrator only. The underlying provisioning helper and service-role RPC remain server-only. The approved one-time onboarding path described below is narrowly exposed through the existing authenticated business-registration UI and is gated by a server-only exact tenant/email allowlist; it is not a generic owner-assignment endpoint.
 
 ## 1. Preconditions
 
@@ -12,7 +12,25 @@
 4. Confirm the `arasb-diesel` tenant is active and has the canonical `tenant_owner` system role.
 5. Use the Supabase SQL Editor / privileged database session. Do not run this from the browser or with a client-provided role field.
 
-## 2. Preferred production path — protected operator API (Migration #24)
+## 2. Approved one-time owner claim through the existing Business Registration UI
+
+For the explicitly approved first owner `radmuxai@gmail.com` of the already-created `arasb-diesel` tenant, the supported UI path is:
+
+1. In Vercel Production only, configure these server-only allowlist values:
+   - `RADMUX_FIRST_OWNER_TENANT_SLUG=arasb-diesel`
+   - `RADMUX_FIRST_OWNER_EMAIL=radmuxai@gmail.com`
+2. Confirm `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` is present as a sensitive Production-only value with at least 32 random characters. The browser never receives it.
+3. The owner signs in with Google in the Business Admin registration screen. The UI must first complete `POST /api/v1/identity/bootstrap`, including the single bounded Firebase bridge-claim refresh if the API returns `409 AUTH_CLAIMS_REFRESH_REQUIRED`.
+4. The UI sends the existing `POST /api/v1/onboarding/register-business` request with the selected slug. The server compares the slug against the configured allowlist and the verified Firebase email against the exact email allowlist; it also requires `email_verified=true`, the refreshed `role=authenticated` claim, and terms acceptance.
+5. The server resolves the existing active tenant by the configured slug and calls the existing `provisionInitialTenantOwner` repository workflow. It does **not** call `registerBusinessTenant`, does not insert a second tenant, and does not trust any client-supplied tenant ID, Firebase UID, role, or operator secret.
+6. The repository invokes `public.radmux_provision_initial_tenant_owner` using the server's Supabase service-role credential. PostgreSQL locks the tenant row, checks the pre-bootstrapped active `app_users` row and canonical role, blocks any existing non-owner membership or second active owner, and commits membership plus audit event atomically.
+7. The server reads back the active tenant, app user and `tenant_owner` membership. Only then does the UI perform the second identity handshake (`GET /api/v1/identity/me`) and open the Admin Workspace.
+
+Expected first execution: HTTP `201`; an exact retry: HTTP `200` with `idempotentReplay=true`. A different email receives `403 FIRST_OWNER_EMAIL_NOT_ALLOWED`; an unverified email receives `403 EMAIL_VERIFICATION_REQUIRED`; a missing server allowlist/secret receives `503 FIRST_OWNER_CLAIM_NOT_CONFIGURED`; a missing refreshed Firebase bridge claim receives `409 AUTH_CLAIMS_REFRESH_REQUIRED`; a second owner or conflicting membership is rejected with `409`.
+
+**One-time cleanup:** Immediately after the owner membership and audit row are verified in Production, remove `RADMUX_FIRST_OWNER_TENANT_SLUG` and `RADMUX_FIRST_OWNER_EMAIL` from Vercel Production and redeploy. This closes the allowlisted onboarding exception. Keep `RADMUX_FIRST_OWNER_PROVISIONING_SECRET` only if the separate privileged operator runbook is still required; otherwise rotate/remove it according to the operations policy. Never put any of these values in `VITE_*`, the repository, a browser request, or a chat message.
+
+## 3. Preferred production path — protected operator API (Migration #24)
 
 The normal first-owner path is now the server-only endpoint:
 
@@ -52,7 +70,7 @@ The database RPC locks the active tenant row, matches the verified Firebase UID/
 
 After a successful response, verify `GET /api/v1/identity/me`, then sign out and sign in again to confirm that the membership is resolved from PostgreSQL. Do not send the operator secret to the browser or use the Dev Quick Access path for this operation.
 
-## 3. Emergency fallback — one-time SQL runbook
+## 4. Emergency fallback — one-time SQL runbook
 
 Use the privileged SQL procedure below only if the protected API cannot be used and the project owner explicitly authorizes a database operator to perform the fallback. Do not run both paths for the same owner without first checking the existing membership and audit row.
 
@@ -217,7 +235,7 @@ $first_owner$;
 COMMIT;
 ```
 
-## 3. Verification after commit
+## 5. Verification after commit
 
 Run this read-only query and confirm exactly one active owner membership for the intended user:
 
