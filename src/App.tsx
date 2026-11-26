@@ -445,10 +445,21 @@ export default function App() {
     try {
       const probe = await probeFirebaseProvidersLive();
       setProviderProbe(probe);
+      return probe;
+    } catch {
+      setProviderProbe(null);
+      return null;
     } finally {
       setProviderProbeLoading(false);
     }
   }, []);
+
+  // Verify Firebase providers whenever the Admin login surface is opened.
+  // The form must not offer Email/Password when the Firebase project has it disabled.
+  useEffect(() => {
+    if (route.kind !== 'admin_login') return;
+    void runLiveProviderProbe();
+  }, [route.kind, runLiveProviderProbe]);
 
   const runServerHandshakeForUser = useCallback(
     async (user: User, explicitTenantSlug?: string) => {
@@ -826,6 +837,8 @@ export default function App() {
         onEstablishBusinessSession={establishBusinessSession}
         onNavigate={navigate}
         authBusy={authActionBusy}
+        providerProbe={providerProbe}
+        providerProbeLoading={providerProbeLoading}
         errorMessage={
           lastSignInAttempt && lastSignInAttempt.status !== 'AUTHENTICATED'
             ? lastSignInAttempt.messageFa
@@ -917,6 +930,8 @@ export default function App() {
         onEstablishBusinessSession={establishBusinessSession}
         onNavigate={navigate}
         authBusy={authActionBusy}
+        providerProbe={providerProbe}
+        providerProbeLoading={providerProbeLoading}
         errorMessage={null}
         accessDeniedNotice="دسترسی غیرمجاز (HTTP 403): حساب کاربری مشتریان مجوز دسترسی به پنل مدیریت کسب‌وکار (/admin) را ندارد."
       />
@@ -936,6 +951,8 @@ export default function App() {
         onEstablishBusinessSession={establishBusinessSession}
         onNavigate={navigate}
         authBusy={authActionBusy}
+        providerProbe={providerProbe}
+        providerProbeLoading={providerProbeLoading}
         errorMessage={null}
         accessDeniedNotice="برای ورود به مرکز کنترل کسب‌وکار، لطفاً با حساب سازمانی دارای عضویت فعال وارد شوید."
       />
