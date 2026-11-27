@@ -12,6 +12,9 @@ export interface GeminiLiveTurnTranscript {
 
 /** Content-free browser telemetry for the Live PCM output path. */
 export interface GeminiLiveAudioDiagnostics {
+  readonly serverContentMessages: number;
+  readonly outputTranscriptionEvents: number;
+  readonly turnCompleteEvents: number;
   readonly modelTurnMessages: number;
   readonly modelTurnParts: number;
   readonly audioPartsReceived: number;
@@ -149,7 +152,11 @@ export class GeminiLiveBrowserSession {
   private outputMeterFrameId: number | null = null;
   private outputMeterSamples: Float32Array<ArrayBuffer> | null = null;
   private outputMeterFrameCount = 0;
+  private turnDiagnosticsCompleted = false;
   private readonly audioDiagnostics = {
+    serverContentMessages: 0,
+    outputTranscriptionEvents: 0,
+    turnCompleteEvents: 0,
     modelTurnMessages: 0,
     modelTurnParts: 0,
     audioPartsReceived: 0,
@@ -338,6 +345,9 @@ export class GeminiLiveBrowserSession {
 
   private resetTurnAudioDiagnostics(): void {
     Object.assign(this.audioDiagnostics, {
+      serverContentMessages: 0,
+      outputTranscriptionEvents: 0,
+      turnCompleteEvents: 0,
       modelTurnMessages: 0,
       modelTurnParts: 0,
       audioPartsReceived: 0,
@@ -654,9 +664,10 @@ export class GeminiLiveBrowserSession {
       }
       this.turnHadPlayableAudio = false;
       if (turn.inputText || turn.outputText) this.options.callbacks.onTurnComplete?.(turn);
-      // Start each subsequent assistant turn with an independent audio ledger.
-      // The just-finished snapshot has already been emitted to the portal UI.
-      this.resetTurnAudioDiagnostics();
+      // Keep the completed turn's diagnostics visible until the next actual
+      // assistant output arrives. Resetting here caused the UI to show zeros
+      // immediately after a failed audio turn.
+      this.turnDiagnosticsCompleted = true;
     }, 180);
   }
 
@@ -722,11 +733,21 @@ export class GeminiLiveBrowserSession {
         ? (serverContent.outputTranscription as Record<string, unknown>)
         : null);
     if (typeof outputTranscription?.text === 'string') {
+      if (this.turnDiagnosticsCompleted) {
+        this.resetTurnAudioDiagnostics();
+        this.turnDiagnosticsCompleted = false;
+      }
+      this.audioDiagnostics.outputTranscriptionEvents += 1;
       this.outputTranscript = mergeTranscript(this.outputTranscript, outputTranscription.text);
       this.options.callbacks.onOutputTranscript?.(this.outputTranscript);
     }
 
     if (serverContent) {
+      if (this.turnDiagnosticsCompleted && serverContent.modelTurn) {
+        this.resetTurnAudioDiagnostics();
+        this.turnDiagnosticsCompleted = false;
+      }
+      this.audioDiagnostics.serverContentMessages += 1;
       if (serverContent.interrupted === true) this.stopPlayback();
       const modelTurn =
         serverContent.modelTurn && typeof serverContent.modelTurn === 'object'
@@ -763,7 +784,10 @@ export class GeminiLiveBrowserSession {
           await this.handleFunctionCalls({ functionCalls: [functionCall] });
         }
       }
-      if (serverContent.turnComplete === true) this.queueTurnComplete();
+      if (serverContent.turnComplete === true) {
+        this.audioDiagnostics.turnCompleteEvents += 1;
+        this.queueTurnComplete();
+      }
       this.reportAudioDiagnostics();
     }
 
