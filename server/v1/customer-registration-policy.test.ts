@@ -148,6 +148,12 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
       email_verified: true,
       name: 'رضا محمدی',
     },
+    'tok-customer-c-unverified': {
+      sub: 'uid-customer-c',
+      email: 'customer.c@personal.ir',
+      email_verified: false,
+      name: 'رضا محمدی',
+    },
   });
 
   // 1. Account A registers a brand-new company tenant
@@ -277,7 +283,26 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
   assert.equal(wrongEmailRedeemRes.statusCode, 403);
   assert.equal((wrongEmailRedeemRes.body as any).error.code, 'CLAIM_TOKEN_EMAIL_MISMATCH');
 
-  // 7. Customer C redeems the Claim Token even while free self-registration is disabled -> 200 & linked to CRM profile
+  // 7. An unverified mailbox cannot redeem a Claim Token, even when the invited email matches.
+  // This failed attempt must not consume the one-time token; the verified identity can still redeem it.
+  const unverifiedRedeemRes = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/portal/auth/associate',
+      headers: {
+        authorization: 'Bearer tok-customer-c-unverified',
+        'x-radmux-tenant-slug': 'pilot-logistics',
+      },
+      body: {
+        claimToken: rawClaimToken,
+      },
+    },
+    { env: PILOT_ENV, repo, foundationRepo, verifyToken },
+  );
+  assert.equal(unverifiedRedeemRes.statusCode, 403);
+  assert.equal((unverifiedRedeemRes.body as any).error.code, 'EMAIL_VERIFICATION_REQUIRED');
+
+  // 8. Customer C redeems the Claim Token only after Firebase confirms the email.
   const validRedeemRes = await evaluateV1ApiRequest(
     {
       method: 'POST',
@@ -295,7 +320,7 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
   assert.equal(validRedeemRes.statusCode, 200);
   assert.equal((validRedeemRes.body as any).overview.customer.id, crmCustomerCId);
 
-  // 8. Replaying the same single-use Claim Token is rejected
+  // 9. Replaying the same single-use Claim Token is rejected
   const replayClaimRes = await evaluateV1ApiRequest(
     {
       method: 'POST',
@@ -312,7 +337,7 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
   );
   assert.equal(replayClaimRes.statusCode, 403);
 
-  // 9. Account A enables customerPortalRegistrationEnabled in Workspace Settings
+  // 10. Account A enables customerPortalRegistrationEnabled in Workspace Settings
   const enablePolicyRes = await evaluateV1ApiRequest(
     {
       method: 'PUT',
@@ -327,7 +352,7 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
   assert.equal(enablePolicyRes.statusCode, 200);
   assert.equal((enablePolicyRes.body as any).settings.customerPortalRegistrationEnabled, true);
 
-  // 10. Now Account B can self-register cleanly and gets an independent CRM profile + portal account
+  // 11. Now Account B can self-register cleanly and gets an independent CRM profile + portal account
   const customerBSignupRes = await evaluateV1ApiRequest(
     {
       method: 'POST',
@@ -348,7 +373,7 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
   const customerBId = (customerBSignupRes.body as any).overview.customer.id as string;
   assert.notEqual(customerBId, crmCustomerCId);
 
-  // 11. Account B starts a persistent conversation
+  // 12. Account B starts a persistent conversation
   const createConvRes = await evaluateV1ApiRequest(
     {
       method: 'POST',
