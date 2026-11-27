@@ -5250,6 +5250,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
       customerId: portalCaller.customerId,
+      emailVerified: portalCaller.emailVerified === true,
     });
   }
 
@@ -6593,6 +6594,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
       customerId: portalCaller.customerId,
+      emailVerified: portalCaller.emailVerified === true,
     });
     const [conversations, tickets, voiceSessions, notifications, tenant] = await Promise.all([
       this.listCustomerPortalConversations(portalCaller),
@@ -12219,6 +12221,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const overview = await this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
+      emailVerified: portalCaller.emailVerified === true,
     });
     const current = overview.account;
     const nowIso = new Date().toISOString();
@@ -12298,6 +12301,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
+      emailVerified: portalCaller.emailVerified === true,
     });
   }
 
