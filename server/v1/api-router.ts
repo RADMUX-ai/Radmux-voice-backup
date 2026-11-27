@@ -612,6 +612,16 @@ async function resolveCustomerPortalCallerContext(
       );
     }
 
+    // Customer Portal accounts and CRM claims must be anchored to a Firebase-verified mailbox.
+    // Do this before tenant lookup, profile creation, or claim-token redemption.
+    if (verified.email_verified !== true || !verified.email?.trim()) {
+      throw new V1AuthError(
+        403,
+        'EMAIL_VERIFICATION_REQUIRED',
+        'برای ثبت‌نام، ورود به پرتال مشتریان و اتصال به پرونده فروش، ابتدا ایمیل خود را در Firebase تأیید کنید.',
+      );
+    }
+
     const tenantId = await resolveRequestedPortalTenantId(req, parsedUrl, repo, env);
     if (targetTenantHeader && targetTenantHeader !== tenantId) {
       throw new V1AuthError(
