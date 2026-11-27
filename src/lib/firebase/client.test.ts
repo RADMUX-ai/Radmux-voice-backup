@@ -382,6 +382,40 @@ async function runTests(): Promise<void> {
     assert.equal(unknown.technicalDetail, 'auth/internal-error');
   }
 
+  // 16. Google Redirect return is wired into the application auth state and
+  // business membership resolution, not left as an unconsumed Firebase result.
+  {
+    const appSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../App.tsx'),
+      'utf8',
+    );
+    const businessLoginSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../features/auth/BusinessLoginPage.tsx'),
+      'utf8',
+    );
+
+    assert.match(appSource, /consumeGoogleRedirectResult\(\)/);
+    assert.match(appSource, /googleRedirectResultConsumeStartedRef/);
+    assert.match(appSource, /setLastSignInAttempt\(result\)/);
+    assert.match(appSource, /firebaseUserUid=\{firebaseUser\?\.uid \?\? null\}/);
+
+    assert.match(businessLoginSource, /firebaseUserUid\?: string \| null/);
+    assert.match(businessLoginSource, /lastMembershipResolutionKeyRef/);
+    assert.match(
+      businessLoginSource,
+      /useEffect\(\(\) => \{[\s\S]*?void resolveServerVerifiedMembership\(normalizedEmail\)/,
+      'Business membership must be re-resolved after Firebase auth state restores on redirect return',
+    );
+    const googleHandlerStart = businessLoginSource.indexOf('const handleGoogleWorkspaceSignIn');
+    const googleHandlerEnd = businessLoginSource.indexOf('const completeBusinessProvisioningWithUser', googleHandlerStart);
+    assert.ok(googleHandlerStart >= 0 && googleHandlerEnd > googleHandlerStart);
+    assert.doesNotMatch(
+      businessLoginSource.slice(googleHandlerStart, googleHandlerEnd),
+      /resolveServerVerifiedMembership/,
+      'The Google click handler must not be the only place that resolves membership after full-page redirects',
+    );
+  }
+
   console.log('Firebase client adapter tests passed.');
 }
 
