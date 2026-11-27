@@ -18,7 +18,10 @@ import {
   signInWithGoogleWithRedirectFallback,
 } from '../../lib/firebase/client.ts';
 import type { FirebaseLiveProviderProbeResult } from '../../lib/firebase/client.ts';
-import { completeIdentitySessionHandshake } from '../../auth/identity-bootstrap.ts';
+import {
+  completeIdentitySessionHandshake,
+  IdentityBootstrapHttpError,
+} from '../../auth/identity-bootstrap.ts';
 import {
   acceptV1TeamInvitationApi,
   fetchV1TeamMembers,
@@ -165,6 +168,10 @@ export function BusinessLoginPage(props: {
   } | null>(null);
   const [verifyingWorkspace, setVerifyingWorkspace] = useState<boolean>(false);
   const [needsOwnerActivation, setNeedsOwnerActivation] = useState<boolean>(false);
+  const [ownerEmailVerified, setOwnerEmailVerified] = useState<boolean | null>(
+    firebaseUserEmailVerified ?? null,
+  );
+  const [isExistingTenantOwnerClaim, setIsExistingTenantOwnerClaim] = useState<boolean>(false);
   const lastMembershipResolutionKeyRef = useRef<string | null>(null);
 
   const normalizeSlug = (raw: string): string =>
@@ -179,20 +186,27 @@ export function BusinessLoginPage(props: {
 
   const resolveServerVerifiedMembership = async (email: string): Promise<boolean> => {
     const normalizedEmail = email.trim().toLowerCase();
-    const targetSlug = tenantSlug?.trim() || undefined;
+    const targetSlug = tenantSlug?.trim().toLowerCase() || undefined;
     setVerifyingWorkspace(true);
     try {
       const currentUser = getFirebaseWebAuth().currentUser;
       if (currentUser) {
         try {
-          const handshake = await completeIdentitySessionHandshake(currentUser, {
-            tenantSlug: targetSlug,
-          });
-          const membership =
-            handshake.me.activeTenant ??
-            handshake.me.memberships.find((m) => m.membership_status === 'active') ??
-            null;
-          if (membership && membership.membership_status === 'active') {
+          // Do not scope identity/me to a tenant before membership is known.
+          // A first-time owner has no membership yet; /identity/me with a
+          // tenant header correctly returns 403 for that identity.
+          const handshake = await completeIdentitySessionHandshake(currentUser);
+          const activeMemberships = handshake.me.memberships.filter(
+            (membership) => membership.membership_status === 'active',
+          );
+          const membership = targetSlug
+            ? activeMemberships.find(
+                (candidate) => candidate.tenant_slug.trim().toLowerCase() === targetSlug,
+              ) ?? null
+            : handshake.me.activeTenant ?? activeMemberships[0] ?? null;
+
+          setOwnerEmailVerified(handshake.me.user.emailVerified);
+          if (membership) {
             setNeedsOwnerActivation(false);
             const roleSlug = mapServerRoleToBusinessRoleSlug(membership.role_slug);
             if (!roleSlug) {
@@ -212,21 +226,40 @@ export function BusinessLoginPage(props: {
               roleNameFa: mapRoleSlugToPersianTitle(roleSlug),
               roleSlug,
               tenantId: membership.tenant_id,
-              tenantSlug: membership.tenant_slug || targetSlug || 'arasb-diesel',
+              tenantSlug: membership.tenant_slug,
               tenantNameFa: membership.tenant_name || 'سازمان فعال',
               verifiedAtIso: new Date().toISOString(),
             });
             onNavigate('/admin/overview');
             return true;
           }
+
+          // Successful identity lookup + no membership in the target tenant
+          // is the expected first-owner activation state.
           setNeedsOwnerActivation(true);
           setLocalNotice({
             tone: 'info',
-            text: 'ورود Google موفق بود، اما عضویت مدیریتی این حساب در سازمان آراسب دیزل هنوز ایجاد نشده است. از گزینه «تکمیل مالکیت سازمان موجود» استفاده کنید؛ ساخت شرکت جدید لازم نیست.',
+            text: handshake.me.user.emailVerified
+              ? 'ورود Google موفق بود. این حساب هنوز عضو سازمان آراسب دیزل نیست؛ می‌توانید مالکیت همان سازمان موجود را تکمیل کنید. شرکت جدیدی ساخته نمی‌شود.'
+              : 'ورود Google موفق بود، اما Firebase ایمیل این حساب را هنوز تأییدشده اعلام نمی‌کند. ابتدا ایمیل را تأیید کنید؛ سپس مالکیت سازمان آراسب دیزل را تکمیل کنید.',
           });
           return false;
-        } catch {
-          // Fall through to V1 team membership verification when Supabase identity bootstrap is unconfigured in dev
+        } catch (error) {
+          // Legacy membership APIs are a development-only fallback. In
+          // Production, surface the identity error instead of mislabelling it
+          // as a missing membership.
+          if (!import.meta.env.DEV && !isClientDevSandboxHeaderEnabled()) {
+            setNeedsOwnerActivation(false);
+            const detail =
+              error instanceof IdentityBootstrapHttpError
+                ? `کد ${error.apiCode} (HTTP ${error.httpStatus})`
+                : 'خطای ارتباط با سرویس هویت';
+            setLocalNotice({
+              tone: 'danger',
+              text: `راستی‌آزمایی هویت در سرور کامل نشد؛ عضویت هنوز بررسی نشده است (${detail}). لطفاً دوباره تلاش کنید.`,
+            });
+            return false;
+          }
         }
       }
 
@@ -239,13 +272,15 @@ export function BusinessLoginPage(props: {
         fetchV1WorkspaceSettings(idToken).catch(() => null),
       ]);
       const matchedMember = members.find(
-        (m) => m.email.trim().toLowerCase() === normalizedEmail && m.status === 'active',
+        (member) =>
+          member.email.trim().toLowerCase() === normalizedEmail &&
+          member.status === 'active',
       );
       if (!matchedMember) {
         setNeedsOwnerActivation(true);
         setLocalNotice({
           tone: 'danger',
-          text: 'برای این حساب عضویت فعال کسب‌وکار پیدا نشد. در صورت مالک‌بودن سازمان آراسب دیزل، از مسیر امن تکمیل مالکیت سازمان موجود استفاده کنید.',
+          text: 'برای این حساب عضویت فعال کسب‌وکار پیدا نشد. در صورت مالک‌بودن سازمان آراسب دیزل، مسیر امن تکمیل مالکیت سازمان موجود را استفاده کنید.',
         });
         return false;
       }
@@ -288,9 +323,13 @@ export function BusinessLoginPage(props: {
     }
   };
 
-  // Resolve organization membership from Firebase's persisted auth state, not
-  // only from the click handler. This is essential after signInWithRedirect,
-  // because the original click handler is destroyed by the full-page redirect.
+  useEffect(() => {
+    setOwnerEmailVerified(firebaseUserEmailVerified ?? null);
+  }, [firebaseUserEmailVerified]);
+
+  // Reconcile the restored Firebase identity after popup or full-page Google
+  // redirect. Resolve all memberships first; only then select the requested
+  // tenant, so a user with zero memberships can reach the owner-claim path.
   useEffect(() => {
     const uid = firebaseUserUid?.trim() ?? '';
     const normalizedEmail = firebaseUserEmail?.trim().toLowerCase() ?? '';
@@ -300,10 +339,6 @@ export function BusinessLoginPage(props: {
       return;
     }
     if (!normalizedEmail) return;
-    if (firebaseUserEmailVerified === false) {
-      setNeedsOwnerActivation(false);
-      return;
-    }
 
     const currentUser = getFirebaseWebAuth().currentUser;
     if (!currentUser || currentUser.uid !== uid) return;
@@ -344,6 +379,7 @@ export function BusinessLoginPage(props: {
       // Non-fatal in offline/test environments
     }
 
+    setOwnerEmailVerified(firebaseUser.emailVerified);
     if (!firebaseUser.emailVerified) {
       setRegAwaitingVerification(true);
       setLocalNotice({
@@ -462,9 +498,13 @@ export function BusinessLoginPage(props: {
       }
       await completeBusinessProvisioningWithUser(targetUser);
     } catch (err) {
+      const apiError = err as Error & { code?: string; status?: number };
+      const diagnosticSuffix = apiError.code
+        ? ` [${apiError.code}${apiError.status ? ` / HTTP ${apiError.status}` : ''}]`
+        : '';
       setLocalNotice({
         tone: 'danger',
-        text: err instanceof Error ? err.message : 'خطا در ثبت شرکت و ایجاد فضای کاری.',
+        text: `${err instanceof Error ? err.message : 'خطا در ثبت کسب‌وکار و فعال‌سازی مالکیت'}${diagnosticSuffix}`,
       });
     } finally {
       setRegBusy(false);
@@ -507,7 +547,14 @@ export function BusinessLoginPage(props: {
     if (!currentUser) {
       setLocalNotice({
         tone: 'danger',
-        text: 'نشست فعالی یافت نشد. لطفاً دوباره با ایمیل و رمز عبور ثبت‌نام یا وارد شوید.',
+        text: 'نشست فعالی یافت نشد. لطفاً دوباره با حساب Google وارد شوید.',
+      });
+      return;
+    }
+    if (!regTermsAccepted) {
+      setLocalNotice({
+        tone: 'danger',
+        text: 'برای فعال‌سازی مالکیت سازمان، ابتدا باید قوانین سرویس و حریم خصوصی را تأیید کنید.',
       });
       return;
     }
@@ -529,6 +576,7 @@ export function BusinessLoginPage(props: {
     setRegBusy(true);
     try {
       const res = await sendVerificationEmailToCurrentUser();
+      setRegAwaitingVerification(res.sent);
       setLocalNotice({
         tone: res.sent ? 'success' : 'danger',
         text: res.messageFa,
@@ -618,12 +666,18 @@ export function BusinessLoginPage(props: {
               <Building2 className="w-5 h-5" />
             </div>
             <h1 className="text-xl font-semibold text-[#F5F6F8]">
-              {mode === 'register' ? 'ایجاد حساب و ثبت کسب‌وکار جدید' : 'ورود کارفرما و مدیران'}
+              {mode === 'register'
+                ? isExistingTenantOwnerClaim
+                  ? 'تکمیل مالکیت سازمان آراسب دیزل'
+                  : 'ایجاد حساب و ثبت کسب‌وکار جدید'
+                : 'ورود کارفرما و مدیران'}
             </h1>
             <p className="text-xs text-[#A2A7B2] leading-relaxed">
               {mode === 'register'
-                ? 'فضای کاری اختصاصی سازمان خود را با مالکیت مستقیم، پایگاه دانش مجزا و درگاه مشتریان مستقل ایجاد کنید.'
-                : 'ورود به مرکز کنترل کسب‌وکار، تنظیمات دستیار هوشمند، پایگاه دانش و صندوق گفتگوها بر پایه عضویت و نقش سازمانی تاییدشده در سرور.'}
+                ? isExistingTenantOwnerClaim
+                  ? 'این عملیات شرکت جدید نمی‌سازد؛ فقط پس از تأیید ایمیل، تطبیق حساب مجاز و پذیرش قوانین، عضویت مالک را در سازمان موجود فعال می‌کند.'
+                  : 'فضای کاری اختصاصی سازمان خود را با مالکیت مستقیم، پایگاه دانش مجزا و درگاه مشتریان مستقل ایجاد کنید.'
+                : 'ورود به مرکز کنترل کسب‌وکار، تنظیمات دستیار هوشمند، پایگاه دانش و صندوق گفتگوها بر پایه عضویت و نقش سازمانی تأییدشده در سرور.'}
             </p>
           </div>
 
@@ -686,6 +740,8 @@ export function BusinessLoginPage(props: {
               type="button"
               data-testid="admin-mode-register-btn"
               onClick={() => {
+                setIsExistingTenantOwnerClaim(false);
+                setRegAwaitingVerification(false);
                 setMode('register');
                 setLocalNotice(null);
               }}
@@ -828,7 +884,9 @@ export function BusinessLoginPage(props: {
                     className="rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3.5 py-3 space-y-2"
                   >
                     <p className="text-[11px] leading-5 text-amber-200">
-                      حساب Google شما احراز هویت شده است، اما هنوز عضویت مالک سازمان آراسب دیزل در پایگاه داده ثبت نشده. برای فعال‌سازی همان سازمان موجود، نیازی به ساخت شرکت جدید نیست.
+                      {ownerEmailVerified === false
+                        ? 'ورود Google انجام شده، اما Firebase ایمیل این حساب را تأییدشده اعلام نمی‌کند. قبل از ثبت مالکیت باید ایمیل تأیید شود؛ مسیر سازمان موجود آماده است و شرکت جدیدی ساخته نخواهد شد.'
+                        : 'ورود Google انجام شده، اما این حساب هنوز عضویت فعالی در سازمان آراسب دیزل ندارد. می‌توانید مالکیت همان سازمان موجود را تکمیل کنید؛ شرکت جدیدی ساخته نمی‌شود.'}
                     </p>
                     <button
                       type="button"
@@ -843,6 +901,8 @@ export function BusinessLoginPage(props: {
                           });
                           return;
                         }
+                        setIsExistingTenantOwnerClaim(true);
+                        setOwnerEmailVerified(currentUser.emailVerified);
                         setRegEmail(currentUser.email.trim().toLowerCase());
                         setRegOwnerName(currentUser.displayName?.trim() || currentUser.email.split('@')[0] || '');
                         setRegCompanyName('آراسب دیزل (Arasb Diesel)');
@@ -852,12 +912,14 @@ export function BusinessLoginPage(props: {
                         setMode('register');
                         setLocalNotice({
                           tone: 'info',
-                          text: 'فرم امن فعال‌سازی مالک اولیه سازمان موجود آماده شد. اطلاعات را بررسی کنید، قوانین را خودتان تأیید کنید و ثبت را انجام دهید. این مسیر شرکت جدیدی ایجاد نمی‌کند.',
+                          text: currentUser.emailVerified
+                            ? 'فرم تکمیل مالکیت سازمان موجود آماده است. اطلاعات را بررسی کنید، قوانین را بپذیرید و دکمه تکمیل مالکیت را بزنید.'
+                            : 'Firebase ایمیل این حساب را هنوز تأییدشده اعلام نمی‌کند. ابتدا از فرم، ایمیل تأیید را ارسال کنید و پس از تأیید ادامه دهید.',
                         });
                       }}
                       className="w-full min-h-[40px] rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-100 text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
-                      تکمیل مالکیت سازمان موجود (آراسب دیزل)
+                      {ownerEmailVerified === false ? 'تأیید ایمیل و ادامه فعال‌سازی' : 'تکمیل مالکیت سازمان موجود (آراسب دیزل)'}
                     </button>
                   </div>
                 ) : null}
@@ -940,6 +1002,7 @@ export function BusinessLoginPage(props: {
                     type="text"
                     required
                     value={regCompanyName}
+                    readOnly={isExistingTenantOwnerClaim}
                     onChange={(e) => setRegCompanyName(e.target.value)}
                     placeholder="مثال: گروه صنعتی پارس"
                     className="w-full rounded-xl border border-white/[0.10] bg-[#171A20] px-3 py-2 text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none"
@@ -961,6 +1024,7 @@ export function BusinessLoginPage(props: {
                   dir="ltr"
                   required
                   value={regTenantSlug}
+                  readOnly={isExistingTenantOwnerClaim}
                   onChange={(e) => {
                     setRegTenantSlug(e.target.value);
                     if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -989,6 +1053,7 @@ export function BusinessLoginPage(props: {
                   required
                   dir="ltr"
                   value={regEmail}
+                  readOnly={isExistingTenantOwnerClaim}
                   onChange={(e) => {
                     setRegEmail(e.target.value);
                     setRegAwaitingVerification(false);
@@ -1093,7 +1158,9 @@ export function BusinessLoginPage(props: {
                   className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5 space-y-2.5 text-[11px] text-sky-200"
                 >
                   <p className="leading-relaxed">
-                    لینک تأیید ایمیل ارسال شده است. پس از کلیک روی لینک موجود در صندوق ایمیل خود، دکمه زیر را برای ساخت فضای کاری شرکت بزنید.
+                    {ownerEmailVerified === false
+                      ? 'Firebase هنوز ایمیل این حساب را تأییدشده نمی‌داند. لینک تأیید را ارسال کنید، آن را در صندوق ایمیل باز کنید و سپس دکمه بررسی و تکمیل را بزنید.'
+                      : 'وضعیت ایمیل تأیید شده است. دکمه زیر نشست Firebase را تازه‌سازی می‌کند و در صورت تأیید سرور، مالکیت سازمان موجود را تکمیل می‌کند.'}
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -1126,6 +1193,7 @@ export function BusinessLoginPage(props: {
                 {regBusy ? 'در حال تکمیل و تأیید مالکیت سازمان...' : normalizedRegSlug === 'arasb-diesel' ? 'تکمیل راه‌اندازی و فعال‌سازی مالک سازمان موجود' : 'ایجاد حساب شرکت و فضای کاری اختصاصی'}
               </button>
 
+              {!isExistingTenantOwnerClaim ? (
               <button
                 type="button"
                 data-testid="business-reg-google-btn"
@@ -1135,6 +1203,7 @@ export function BusinessLoginPage(props: {
               >
                 احراز هویت سریع با Google برای ثبت شرکت
               </button>
+              ) : null}
 
               {normalizedRegSlug === 'arasb-diesel' ? (
                 <p className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-[11px] leading-relaxed text-emerald-200">
