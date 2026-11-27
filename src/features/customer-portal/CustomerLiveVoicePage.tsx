@@ -27,6 +27,7 @@ import {
 import {
   GeminiLiveBrowserSession,
   resolveVoiceSpeakerToggleAction,
+  type GeminiLiveAudioDiagnostics,
 } from '../../lib/gemini-live-browser';
 
 export type LiveVoiceConnectionState =
@@ -160,6 +161,7 @@ export function CustomerLiveVoicePage(props: {
   const [liveOutputTranscript, setLiveOutputTranscript] = useState<string>('');
   const [showTranscriptDrawer, setShowTranscriptDrawer] = useState<boolean>(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [audioDiagnostics, setAudioDiagnostics] = useState<GeminiLiveAudioDiagnostics | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -573,6 +575,7 @@ export function CustomerLiveVoicePage(props: {
               return speaking ? 'speaking' : 'listening';
             });
           },
+          onAudioDiagnostics: setAudioDiagnostics,
           onTurnComplete: (turn) => void persistGeminiLiveTurn(turn),
           onFunctionCall: async (name, args) => {
             if (name !== 'search_tenant_knowledge') {
@@ -633,6 +636,7 @@ export function CustomerLiveVoicePage(props: {
     setElapsedSeconds(0);
     setLiveInputTranscript('');
     setLiveOutputTranscript('');
+    setAudioDiagnostics(null);
     lastLiveKnowledgeQueryRef.current = '';
     callStartedAtMsRef.current = null;
 
@@ -815,6 +819,25 @@ export function CustomerLiveVoicePage(props: {
 
       {/* Main Acoustic Visualizer & Barge-In Stage */}
       <div className="max-w-2xl w-full mx-auto my-auto py-8 flex flex-col items-center text-center space-y-6">
+        {audioDiagnostics ? (
+          <div
+            data-testid="live-voice-audio-diagnostics"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-[10px] text-slate-600 text-right"
+            dir="rtl"
+          >
+            <div className="font-semibold text-slate-800 mb-1">عیب‌یابی خروجی صوتی (آمار محلی مرورگر)</div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+              <span>فریم‌های PCM دریافتی: <b dir="ltr">{audioDiagnostics.audioPartsReceived}</b></span>
+              <span>نمونه‌های PCM: <b dir="ltr">{audioDiagnostics.decodedSamples}</b></span>
+              <span>بافرهای پخش‌شده: <b dir="ltr">{audioDiagnostics.scheduledBuffers}</b></span>
+              <span>فریم‌های بی‌صدا: <b dir="ltr">{audioDiagnostics.silentAudioParts}</b></span>
+              <span>خطاهای پخش: <b dir="ltr">{audioDiagnostics.playbackErrors}</b></span>
+              <span>AudioContext: <b dir="ltr">{audioDiagnostics.audioContextState}</b></span>
+              <span>نرخ PCM: <b dir="ltr">{audioDiagnostics.lastSampleRateHz ?? '—'} Hz</b></span>
+              <span>اوج سیگنال WebAudio: <b dir="ltr">{audioDiagnostics.outputGraphPeak.toFixed(3)}</b></span>
+            </div>
+          </div>
+        ) : null}
         {errorBanner ? (
           <div
             role="alert"
