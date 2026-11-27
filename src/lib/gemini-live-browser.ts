@@ -181,10 +181,16 @@ export class GeminiLiveBrowserSession {
         socket.close(1000, 'setup timeout');
         reject(new Error('مهلت برقراری اتصال Gemini Live تمام شد.'));
       }, timeoutMs);
+      let transportErrorTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearTransportErrorTimer = () => {
+        if (transportErrorTimer) clearTimeout(transportErrorTimer);
+        transportErrorTimer = null;
+      };
       this.setupResolve = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        clearTransportErrorTimer();
         this.setupResolve = null;
         this.setupReject = null;
         resolve();
@@ -193,6 +199,7 @@ export class GeminiLiveBrowserSession {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        clearTransportErrorTimer();
         this.setupResolve = null;
         this.setupReject = null;
         reject(error);
@@ -233,15 +240,30 @@ export class GeminiLiveBrowserSession {
         void this.handleMessage(event.data);
       };
       socket.onerror = () => {
-        if (this.socket !== socket) return;
-        const error = new Error('ارتباط WebSocket با Gemini Live برقرار نشد.');
-        this.setupReject?.(error);
-        this.options.callbacks.onError?.(error.message);
+        if (this.socket !== socket || settled) return;
+        // Browsers intentionally hide the HTTP upgrade response from WebSocket
+        // error events. Wait briefly for close so we can expose its safe code/reason
+        // instead of immediately tearing down the socket with a generic message.
+        transportErrorTimer = setTimeout(() => {
+          if (this.socket !== socket || settled) return;
+          const error = new Error(
+            'مرورگر خطای WebSocket دریافت کرد اما کد پاسخ سرور را ارائه نکرد؛ شبکه، TLS یا ردشدن احراز هویت باید بررسی شود.',
+          );
+          this.setupReject?.(error);
+          this.options.callbacks.onError?.(error.message);
+        }, 1_500);
       };
       socket.onclose = (event) => {
         if (this.socket !== socket) return;
         this.closed = true;
-        this.setupReject?.(new Error(`اتصال Gemini Live بسته شد (کد ${event.code}).`));
+        if (!this.setupComplete) {
+          const safeReason = event.reason.trim().replace(/[\\r\\n\\t]/g, ' ').slice(0, 120);
+          const diagnostic = safeReason
+            ? `اتصال Gemini Live پیش از تکمیل راه‌اندازی بسته شد؛ کد ${event.code}، علت: ${safeReason}`
+            : `اتصال Gemini Live پیش از تکمیل راه‌اندازی بسته شد؛ کد ${event.code}.`;
+          this.setupReject?.(new Error(diagnostic));
+          this.options.callbacks.onError?.(diagnostic);
+        }
         if (!this.resumptionPending) {
           this.options.callbacks.onClosed?.(event.code, event.reason);
         }
