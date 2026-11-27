@@ -971,6 +971,29 @@ export function CustomerLiveVoicePage(props: {
                   const next = !speakerEnabled;
                   setSpeakerEnabled(next);
                   liveClientRef.current?.setSpeakerEnabled(next);
+
+                  // A mobile browser may suspend WebAudio after app switching,
+                  // screen lock, or an OS audio-route change. Calling resume()
+                  // directly in this click handler restores user activation,
+                  // unlike attempting to resume only from a WebSocket callback.
+                  if (next) {
+                    const context = audioContextRef.current;
+                    if (!context) {
+                      setErrorBanner('موتور خروجی صدا آماده نیست؛ تماس را دوباره شروع کنید.');
+                    } else if (context.state === 'suspended') {
+                      void context.resume().then(() => {
+                        if (context.state === 'running') {
+                          setErrorBanner(null);
+                        } else {
+                          setErrorBanner('مرورگر هنوز اجازه فعال‌سازی خروجی صدا را نداده است؛ صفحه را لمس کنید و دوباره خروجی صوتی را فعال نمایید.');
+                        }
+                      }).catch(() => {
+                        setErrorBanner('فعال‌سازی بلندگو توسط مرورگر رد شد؛ مجوز صدای سایت و صدای دستگاه را بررسی کنید.');
+                      });
+                    } else if (context.state === 'closed') {
+                      setErrorBanner('موتور صدای مرورگر بسته شده است؛ تماس را پایان دهید و دوباره شروع کنید.');
+                    }
+                  }
                 }}
                 className="px-3.5 py-2.5 min-h-[44px] rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs text-slate-700 hover:text-slate-900 transition-colors cursor-pointer flex items-center gap-1.5"
               >
