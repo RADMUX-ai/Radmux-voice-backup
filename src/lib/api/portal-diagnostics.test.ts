@@ -62,7 +62,7 @@ test('Portal voice classifier does not mislabel a Gemini API key failure as a da
 });
 
 test('Portal voice classifier shows a precise configured-key failure without exposing raw provider details', async () => {
-  const message = 'کلید سروری Gemini تنظیم نشده است. متغیر GEMINI_API_KEY باید در محیط سرور ثبت شود.';
+  const message = 'کلید دسترسی سرویس هوش مصنوعی تنظیم نشده است؛ پشتیبانی صوتی در حال حاضر فعال نیست.';
   const error = await classify(503, 'GEMINI_API_KEY_MISSING', message);
 
   assert.equal(error.category, 'provider_unavailable_503');
