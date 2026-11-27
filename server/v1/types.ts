@@ -587,6 +587,8 @@ export interface V1CustomerPortalCallerContext {
   readonly phone: string;
   readonly fullName: string;
   readonly companyName?: string;
+  /** true only after the caller was verified by Firebase or an explicitly gated non-production sandbox */
+  readonly emailVerified?: boolean;
   readonly isSandboxMode: boolean;
 }
 
