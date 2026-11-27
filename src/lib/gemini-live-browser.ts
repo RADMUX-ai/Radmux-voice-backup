@@ -122,13 +122,26 @@ export class GeminiLiveBrowserSession {
     if (previousSocket && previousSocket.readyState < 2) {
       previousSocket.close(1000, 'reconnecting Gemini Live session');
     }
-    if (!this.options.endpoint.startsWith('wss://')) {
-      throw new Error('نشانی امن WebSocket برای Gemini Live معتبر نیست.');
+    let liveEndpoint: URL;
+    try {
+      liveEndpoint = new URL(this.options.endpoint);
+    } catch {
+      throw new Error('نشانی WebSocket برای Gemini Live معتبر نیست.');
+    }
+    if (
+      liveEndpoint.protocol !== 'wss:' ||
+      liveEndpoint.hostname !== 'generativelanguage.googleapis.com' ||
+      liveEndpoint.pathname !==
+        '/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained' ||
+      liveEndpoint.search.length > 0 ||
+      liveEndpoint.hash.length > 0
+    ) {
+      throw new Error('نسخه یا میزبان WebSocket برای توکن موقت Gemini Live معتبر نیست؛ اتصال باید از پروتکل v1alpha استفاده کند.');
     }
     const WebSocketClass = this.options.WebSocketImpl ?? globalThis.WebSocket;
     if (!WebSocketClass) throw new Error('این مرورگر از WebSocket پشتیبانی نمی‌کند.');
 
-    const url = new URL(this.options.endpoint);
+    const url = liveEndpoint;
     url.searchParams.set('access_token', this.token);
     const socket = new WebSocketClass(url.toString());
     this.socket = socket;
