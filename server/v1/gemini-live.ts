@@ -39,6 +39,14 @@ export function resolveGeminiLiveModel(configuredModel?: string): string {
   return model;
 }
 
+/**
+ * Persian is explicitly listed as "fa" for Gemini 3.8 Live. Keep the legacy
+ * regional hint for 3.1 rather than silently changing its existing setup.
+ */
+export function resolveGeminiLiveSpeechLanguageCode(model: string): 'fa' | 'fa-IR' {
+  return model.trim() === 'gemini-3.8-live' ? 'fa' : 'fa-IR';
+}
+
 export const GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL = {
   functionDeclarations: [
     {
@@ -231,7 +239,7 @@ export async function createGeminiLiveEphemeralToken(
           contextWindowCompression: { slidingWindow: {} },
           tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
           speechConfig: {
-            languageCode: 'fa-IR',
+            languageCode: resolveGeminiLiveSpeechLanguageCode(model),
             voiceConfig: {
               prebuiltVoiceConfig: { voiceName: 'Gacrux' },
             },
