@@ -638,9 +638,9 @@ export function CustomerLoginPage(props: {
               onClick={() => {
                 setMode('register');
                 clearFeedback();
-                if (branding?.customerPortalRegistrationEnabled === false) {
-                  setShowClaimInput(true);
-                }
+                // Make the existing-CRM claim path discoverable during sign-up.
+                // The token remains optional for genuinely new customers.
+                setShowClaimInput(true);
               }}
               className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'register'
