@@ -4924,6 +4924,13 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     if (!firebaseUid) {
       throw new V1AuthError(401, 'PORTAL_UNAUTHENTICATED', 'شناسه کاربری مشتری معتبر نیست.');
     }
+    if (input.emailVerified !== true) {
+      throw new V1AuthError(
+        403,
+        'EMAIL_VERIFICATION_REQUIRED',
+        'برای ثبت‌نام، ورود به پرتال و اتصال امن به پرونده فروش، ابتدا ایمیل خود را در Firebase تأیید کنید.',
+      );
+    }
     this.ensureTenantSeeded(tenantId);
 
     const accountKey = `${tenantId}:${firebaseUid}`;
@@ -7384,6 +7391,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             if (parsed.message.includes('CUSTOMER_NOT_AVAILABLE_FOR_VOICE')) {
               throw new V1AuthError(404, 'CUSTOMER_NOT_AVAILABLE_FOR_VOICE', 'حساب مشتری برای شروع نشست صوتی در دسترس نیست.');
             }
+            if (parsed.message.includes('EMAIL_VERIFICATION_REQUIRED')) {
+              throw new V1AuthError(403, 'EMAIL_VERIFICATION_REQUIRED', 'ابتدا ایمیل حساب Firebase را تأیید کنید و سپس اتصال به پرونده مشتری را دوباره انجام دهید.');
+            }
             if (parsed.message.includes('CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE')) {
               throw new V1AuthError(403, 'CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE', 'حساب پورتال مشتری فعال نیست.');
             }
@@ -7653,6 +7663,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
     if (msg.includes('CUSTOMER_NOT_AVAILABLE_FOR_VOICE')) {
       throw new V1AuthError(404, 'CUSTOMER_NOT_AVAILABLE_FOR_VOICE', 'حساب مشتری برای شروع نشست صوتی در دسترس نیست.');
+    }
+    if (msg.includes('EMAIL_VERIFICATION_REQUIRED')) {
+      throw new V1AuthError(403, 'EMAIL_VERIFICATION_REQUIRED', 'ابتدا ایمیل حساب Firebase را تأیید کنید و سپس اتصال به پرونده مشتری را دوباره انجام دهید.');
     }
     if (msg.includes('CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE')) {
       throw new V1AuthError(403, 'CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE', 'حساب پورتال مشتری فعال نیست.');
