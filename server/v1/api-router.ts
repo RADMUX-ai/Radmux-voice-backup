@@ -1788,6 +1788,10 @@ async function evaluateV1ApiRequestCore(ctx: {
         let overview = await repo.associateOrGetCustomerPortalOverview({
           tenantId: portalCaller.tenantId,
           firebaseUid: portalCaller.firebaseUid,
+          // resolveCustomerPortalCallerContext already verified the Firebase email
+          // or explicitly resolved a server-gated non-production sandbox identity.
+          // Preserve that decision across this idempotent second repository call.
+          emailVerified: true,
           email: portalCaller.email,
           phone: typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : portalCaller.phone,
           fullName:
