@@ -40,9 +40,13 @@ class FakeWebSocket {
     this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent);
   }
 
+  error(): void {
+    this.onerror?.(new Event('error'));
+  }
+
   close(code = 1000, reason = 'test close'): void {
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code, reason, wasClean: true } as CloseEvent);
+    this.onclose?.({ code, reason, wasClean: code === 1000 } as CloseEvent);
   }
 }
 
@@ -55,6 +59,28 @@ test('speaker control recovers a suspended AudioContext instead of toggling an e
   assert.equal(resolveVoiceSpeakerToggleAction(false, 'interrupted'), 'enable-and-resume');
   assert.equal(resolveVoiceSpeakerToggleAction(true, 'closed'), 'restart');
   assert.equal(resolveVoiceSpeakerToggleAction(false, 'unavailable'), 'restart');
+});
+
+test('Gemini Live reports the WebSocket close code and safe reason before generic transport cleanup', async () => {
+  FakeWebSocket.instances.length = 0;
+  const errors: string[] = [];
+  const client = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/diagnostic-only-token',
+    model: 'gemini-3.1-flash-live-preview',
+    endpoint:
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+    audioContext: {} as AudioContext,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    callbacks: { onError: (message) => errors.push(message) },
+  });
+
+  const connecting = client.connect();
+  const socket = FakeWebSocket.instances[0]!;
+  socket.error();
+  socket.close(1008, 'policy rejected');
+  await assert.rejects(connecting, /code 1008.*policy rejected/);
+  assert.ok(errors.some((message) => message.includes('code 1008')));
+  client.close();
 });
 
 test('Gemini Live PCM16 encoder and decoder preserve signed little-endian samples', () => {
