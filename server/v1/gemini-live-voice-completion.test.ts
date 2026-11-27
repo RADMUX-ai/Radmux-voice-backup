@@ -216,7 +216,13 @@ test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTra
   await new Promise((r) => setTimeout(r, 10));
 
   // Simulate serverContent with nested inputTranscription, outputTranscription, audio chunk, and turnComplete
-  const pcmChunkBase64 = Buffer.from(new Int16Array([1000, -1000, 500, -500]).buffer).toString('base64');
+  // Send a complete non-silent PCM frame (20 ms at 24 kHz), not a 4-sample
+  // fragment that the production playback path correctly rejects as incomplete.
+  const pcmSamples = new Int16Array(480);
+  for (let index = 0; index < pcmSamples.length; index += 1) {
+    pcmSamples[index] = index % 2 === 0 ? 12_000 : -12_000;
+  }
+  const pcmChunkBase64 = Buffer.from(pcmSamples.buffer).toString('base64');
   ws.onmessage?.({
     data: JSON.stringify({
       serverContent: {
