@@ -233,7 +233,7 @@ export async function createGeminiLiveEphemeralToken(
           speechConfig: {
             languageCode: 'fa-IR',
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Aoede' },
+              prebuiltVoiceConfig: { voiceName: 'Gacrux' },
             },
           },
           systemInstruction: {
