@@ -12,6 +12,13 @@
 // Deployments can explicitly opt into 3.8 with GEMINI_LIVE_MODEL.
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.1-flash-live-preview';
 
+ // Google documents ephemeral auth tokens as supported by the constrained Live API
+ // on v1alpha only. Keep the create-token and WebSocket protocol versions aligned.
+ export const GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL =
+   'https://generativelanguage.googleapis.com/v1alpha/auth_tokens';
+ export const GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL =
+   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
+
 export const SUPPORTED_GEMINI_LIVE_MODELS = [
   'gemini-3.8-live',
   'gemini-3.1-flash-live-preview',
@@ -80,6 +87,7 @@ export class GeminiLiveProvisioningError extends Error {
       | 'GEMINI_TOKEN_RESPONSE_INVALID',
     message: string,
     readonly statusCode = 503,
+    readonly providerHttpStatus: number | null = null,
   ) {
     super(message);
     this.name = 'GeminiLiveProvisioningError';
@@ -116,7 +124,7 @@ export async function createGeminiLiveEphemeralToken(
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 10_000);
 
   try {
-    const response = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/auth_tokens', {
+    const response = await fetchImpl(GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -172,6 +180,7 @@ export async function createGeminiLiveEphemeralToken(
             ? 'سهمیه یا نرخ درخواست Gemini Live موقتاً در دسترس نیست.'
             : 'صدور توکن امن Gemini Live ناموفق بود.',
         response.status === 429 ? 429 : 503,
+        response.status,
       );
     }
 
