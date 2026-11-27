@@ -1794,7 +1794,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           // resolveCustomerPortalCallerContext already verified the Firebase email
           // or explicitly resolved a server-gated non-production sandbox identity.
           // Preserve that decision across this idempotent second repository call.
-          emailVerified: true,
+          emailVerified: portalCaller.emailVerified,
           email: portalCaller.email,
           phone: typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : portalCaller.phone,
           fullName:
