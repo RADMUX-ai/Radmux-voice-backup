@@ -132,11 +132,11 @@ export class GeminiLiveBrowserSession {
       liveEndpoint.protocol !== 'wss:' ||
       liveEndpoint.hostname !== 'generativelanguage.googleapis.com' ||
       liveEndpoint.pathname !==
-        '/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained' ||
+        '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained' ||
       liveEndpoint.search.length > 0 ||
       liveEndpoint.hash.length > 0
     ) {
-      throw new Error('نسخه یا میزبان WebSocket برای توکن موقت Gemini Live معتبر نیست؛ اتصال باید از پروتکل v1alpha استفاده کند.');
+      throw new Error('نسخه یا میزبان WebSocket برای توکن موقت Gemini Live معتبر نیست؛ اتصال باید از پروتکل v1beta استفاده کند.');
     }
     const WebSocketClass = this.options.WebSocketImpl ?? globalThis.WebSocket;
     if (!WebSocketClass) throw new Error('این مرورگر از WebSocket پشتیبانی نمی‌کند.');
