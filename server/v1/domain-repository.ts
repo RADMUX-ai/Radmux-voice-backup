@@ -25,7 +25,7 @@ import {
 } from '../supabase/config-validator.ts';
 import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
 import { CANONICAL_PERMISSION_KEYS } from '../types/foundation.ts';
-import { createGeminiLiveEphemeralToken, GeminiLiveProvisioningError, resolveGeminiLiveModel } from './gemini-live.ts';
+import { createGeminiLiveEphemeralToken, GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL, GeminiLiveProvisioningError, resolveGeminiLiveModel } from './gemini-live.ts';
 import {
   computeHonestAiResolutionRatePercent,
   isSimplePersianConversationalTurn,
@@ -14406,6 +14406,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       });
     } catch (error) {
       if (error instanceof GeminiLiveProvisioningError) {
+        // Keep operational telemetry useful without logging API keys, tokens,
+        // customer/session identifiers, provider response bodies, or PII.
+        console.error('[RADMUX] Gemini Live ephemeral-token provisioning failed', {
+          errorCode: error.code,
+          httpStatus: error.statusCode,
+          providerHttpStatus: error.providerHttpStatus,
+        });
         throw new V1AuthError(
           error.statusCode,
           error.code,
@@ -14420,7 +14427,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       model: token.model,
       sessionId: session.id,
       wsEndpointHint:
-        'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+        GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL,
       ephemeralToken: token.name,
       audioWorkletSampleRateHz: 16000,
       outputSampleRateHz: 24000,
