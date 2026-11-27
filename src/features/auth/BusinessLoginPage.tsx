@@ -158,6 +158,7 @@ export function BusinessLoginPage(props: {
     text: string;
   } | null>(null);
   const [verifyingWorkspace, setVerifyingWorkspace] = useState<boolean>(false);
+  const [needsOwnerActivation, setNeedsOwnerActivation] = useState<boolean>(false);
 
   const normalizeSlug = (raw: string): string =>
     raw
@@ -185,6 +186,7 @@ export function BusinessLoginPage(props: {
             handshake.me.memberships.find((m) => m.membership_status === 'active') ??
             null;
           if (membership && membership.membership_status === 'active') {
+            setNeedsOwnerActivation(false);
             const roleSlug = mapServerRoleToBusinessRoleSlug(membership.role_slug);
             if (!roleSlug) {
               setLocalNotice({
@@ -210,9 +212,10 @@ export function BusinessLoginPage(props: {
             onNavigate('/admin/overview');
             return true;
           }
+          setNeedsOwnerActivation(true);
           setLocalNotice({
             tone: 'info',
-            text: 'حساب شما احراز هویت شد، اما هنوز عضویت فعالی در سازمان ندارید (در انتظار تخصیص دسترسی).',
+            text: 'ورود Google موفق بود، اما عضویت مدیریتی این حساب در سازمان آراسب دیزل هنوز ایجاد نشده است. از گزینه «تکمیل مالکیت سازمان موجود» استفاده کنید؛ ساخت شرکت جدید لازم نیست.',
           });
           return false;
         } catch {
@@ -232,9 +235,10 @@ export function BusinessLoginPage(props: {
         (m) => m.email.trim().toLowerCase() === normalizedEmail && m.status === 'active',
       );
       if (!matchedMember) {
+        setNeedsOwnerActivation(true);
         setLocalNotice({
           tone: 'danger',
-          text: 'هیچ عضویت فعالی برای این ایمیل در فهرست اعضای سازمان یافت نشد (ACCESS_PENDING). دسترسی پیش‌فرض غیرفعال است.',
+          text: 'برای این حساب عضویت فعال کسب‌وکار پیدا نشد. در صورت مالک‌بودن سازمان آراسب دیزل، از مسیر امن تکمیل مالکیت سازمان موجود استفاده کنید.',
         });
         return false;
       }
@@ -789,6 +793,46 @@ export function BusinessLoginPage(props: {
                     ? 'ورود با Google در تنظیمات Firebase مسدود است'
                     : 'ورود با حساب سازمانی Google Workspace'}
                 </button>
+
+                {needsOwnerActivation ? (
+                  <div
+                    data-testid="admin-first-owner-activation-card"
+                    className="rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3.5 py-3 space-y-2"
+                  >
+                    <p className="text-[11px] leading-5 text-amber-200">
+                      حساب Google شما احراز هویت شده است، اما هنوز عضویت مالک سازمان آراسب دیزل در پایگاه داده ثبت نشده. برای فعال‌سازی همان سازمان موجود، نیازی به ساخت شرکت جدید نیست.
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="admin-activate-existing-owner-btn"
+                      disabled={authBusy || verifyingWorkspace || regBusy}
+                      onClick={() => {
+                        const currentUser = getFirebaseWebAuth().currentUser;
+                        if (!currentUser?.email) {
+                          setLocalNotice({
+                            tone: 'danger',
+                            text: 'نشست Google فعال پیدا نشد. ابتدا دوباره با حساب مالک وارد شوید.',
+                          });
+                          return;
+                        }
+                        setRegEmail(currentUser.email.trim().toLowerCase());
+                        setRegOwnerName(currentUser.displayName?.trim() || currentUser.email.split('@')[0] || '');
+                        setRegCompanyName('آراسب دیزل (Arasb Diesel)');
+                        setRegTenantSlug('arasb-diesel');
+                        setRegSupportEmail(currentUser.email.trim().toLowerCase());
+                        setRegAwaitingVerification(false);
+                        setMode('register');
+                        setLocalNotice({
+                          tone: 'info',
+                          text: 'فرم امن فعال‌سازی مالک اولیه سازمان موجود آماده شد. اطلاعات را بررسی کنید، قوانین را خودتان تأیید کنید و ثبت را انجام دهید. این مسیر شرکت جدیدی ایجاد نمی‌کند.',
+                        });
+                      }}
+                      className="w-full min-h-[40px] rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-100 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      تکمیل مالکیت سازمان موجود (آراسب دیزل)
+                    </button>
+                  </div>
+                ) : null}
 
                 <div className="rounded-xl border border-sky-500/20 bg-sky-500/[0.06] px-3.5 py-3 text-center space-y-1.5">
                   <p className="text-[11px] text-[#A2A7B2]">
