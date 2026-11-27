@@ -986,9 +986,6 @@ export default function App() {
     return (
       <BusinessLoginPage
         tenantSlug={tenantSlugFilter}
-        firebaseUserEmail={firebaseUser?.email ?? null}
-        firebaseUserUid={firebaseUser?.uid ?? null}
-        firebaseUserEmailVerified={firebaseUser?.emailVerified ?? false}
         emailInput={emailInput}
         passwordInput={passwordInput}
         onEmailChange={setEmailInput}
