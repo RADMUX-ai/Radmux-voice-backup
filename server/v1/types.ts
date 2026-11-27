@@ -565,7 +565,7 @@ export interface V1CustomerPortalAccountRecord {
   };
   readonly recordingConsent: boolean;
   readonly privacyConsent: boolean;
-  readonly emailVerified: boolean;
+  readonly emailVerified?: boolean;
   readonly consentVersion?: string;
   readonly consentUpdatedAt?: string | null;
   readonly consentRevokedAt?: string | null;
@@ -588,7 +588,7 @@ export interface V1CustomerPortalCallerContext {
   readonly fullName: string;
   readonly companyName?: string;
   /** true only after the caller was verified by Firebase or an explicitly gated non-production sandbox */
-  readonly emailVerified?: boolean;
+  readonly emailVerified: boolean;
   readonly isSandboxMode: boolean;
 }
 
