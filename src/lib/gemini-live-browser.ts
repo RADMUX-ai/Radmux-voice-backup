@@ -41,6 +41,31 @@ export interface GeminiLiveBrowserSessionOptions {
   readonly WebSocketImpl?: typeof WebSocket;
 }
 
+/**
+ * Decide what a speaker-control gesture means from both the user's preference
+ * and the real WebAudio state. A suspended context must be resumed, not toggled
+ * off merely because the speaker preference was already enabled.
+ */
+export type VoiceSpeakerToggleAction =
+  | 'disable'
+  | 'enable'
+  | 'resume'
+  | 'enable-and-resume'
+  | 'restart';
+
+export function resolveVoiceSpeakerToggleAction(
+  speakerEnabled: boolean,
+  audioContextState: AudioContextState | 'unavailable' | 'interrupted',
+): VoiceSpeakerToggleAction {
+  if (audioContextState === 'closed' || audioContextState === 'unavailable') {
+    return 'restart';
+  }
+  if (speakerEnabled) {
+    return audioContextState === 'running' ? 'disable' : 'resume';
+  }
+  return audioContextState === 'running' ? 'enable' : 'enable-and-resume';
+}
+
 function mergeTranscript(current: string, incoming: string): string {
   const next = incoming.trim();
   if (!next) return current;
