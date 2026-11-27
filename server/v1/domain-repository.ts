@@ -13486,6 +13486,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
       customerId: portalCaller.customerId,
+      emailVerified: portalCaller.emailVerified === true,
     });
     const [conversations, tickets, voiceSessions, notifications, tenant] = await Promise.all([
       this.listCustomerPortalConversations(portalCaller),
