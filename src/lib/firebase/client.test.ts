@@ -401,6 +401,7 @@ async function runTests(): Promise<void> {
 
     assert.match(businessLoginSource, /firebaseUserUid\?: string \| null/);
     assert.match(businessLoginSource, /lastMembershipResolutionKeyRef/);
+    assert.match(businessLoginSource, /firebaseUserEmailVerified === false/);
     assert.match(
       businessLoginSource,
       /useEffect\(\(\) => \{[\s\S]*?void resolveServerVerifiedMembership\(normalizedEmail\)/,
