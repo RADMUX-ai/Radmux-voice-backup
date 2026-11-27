@@ -146,7 +146,7 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
     endpoint:
       'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
     audioContext: context,
-    outputSampleRateHz: 24000,
+    outputSampleRateHz: 16000,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     callbacks: {
       onAudioActivity: (speaking) => {

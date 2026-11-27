@@ -377,7 +377,7 @@ export class GeminiLiveBrowserSession {
       if (this.disposed || !this.speakerEnabled) return;
 
       const rateMatch = typeof mimeType === 'string'
-        ? /(?:^|;)\\s*rate=(\\d+)/i.exec(mimeType)
+        ? /(?:^|;)\s*rate=(\d+)/i.exec(mimeType)
         : null;
       const parsedRate = rateMatch ? Number(rateMatch[1]) : this.outputRate;
       const sampleRate = Number.isFinite(parsedRate) && parsedRate >= 8_000 && parsedRate <= 96_000
