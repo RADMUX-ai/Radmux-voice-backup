@@ -38,6 +38,7 @@ const EXPECTED_MIGRATIONS = [
   '20261123000000_first_owner_operator_api.sql',
   '20261123010000_private_operational_tables_rls_hardening.sql',
   '20261125090000_pilot_registration_atomicity_and_rate_limits.sql',
+  '20261127092359_require_verified_email_for_customer_claims.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
@@ -49,6 +50,14 @@ test('1. Local Supabase migration inventory matches the complete ordered schema 
     assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
     assert.match(sql.trim(), /COMMIT;\s*$/i);
   }
+});
+
+test('26. Customer CRM claim RPC requires verified Firebase email and remains service-role-only', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[EXPECTED_MIGRATIONS.length - 1]), 'utf8');
+  assert.match(sql, /p_email_verified\\s+IS\\s+DISTINCT\\s+FROM\\s+TRUE/i);
+  assert.match(sql, /REVOKE\\s+ALL\\s+ON\\s+FUNCTION\\s+public\\.radmux_claim_customer_portal_account/i);
+  assert.match(sql, /FROM\\s+PUBLIC\\s*,\\s*anon\\s*,\\s*authenticated/i);
+  assert.match(sql, /GRANT\\s+EXECUTE\\s+ON\\s+FUNCTION\\s+public\\.radmux_claim_customer_portal_account[\\s\\S]*?TO\\s+service_role/i);
 });
 
 test('2. Local Supabase configuration pins the production PostgreSQL major version', () => {
