@@ -10,6 +10,28 @@ export interface GeminiLiveTurnTranscript {
   readonly knowledgeQuery: string;
 }
 
+/** Content-free browser telemetry for the Live PCM output path. */
+export interface GeminiLiveAudioDiagnostics {
+  readonly modelTurnMessages: number;
+  readonly modelTurnParts: number;
+  readonly audioPartsReceived: number;
+  readonly unsupportedAudioParts: number;
+  readonly audioBytesReceived: number;
+  readonly decodedSamples: number;
+  readonly shortAudioParts: number;
+  readonly silentAudioParts: number;
+  readonly scheduledBuffers: number;
+  readonly playbackErrors: number;
+  readonly lastSampleRateHz: number | null;
+  readonly lastPcmPeak: number;
+  readonly lastPcmRms: number;
+  readonly outputGraphPeak: number;
+  readonly outputGraphRms: number;
+  readonly audioContextState: AudioContextState;
+  readonly audioContextSampleRateHz: number;
+  readonly outputGraphConnected: boolean;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -19,6 +41,7 @@ export interface GeminiLiveBrowserCallbacks {
   readonly onInputTranscript?: (text: string) => void;
   readonly onOutputTranscript?: (text: string) => void;
   readonly onAudioActivity?: (speaking: boolean) => void;
+  readonly onAudioDiagnostics?: (diagnostics: GeminiLiveAudioDiagnostics) => void;
   readonly onTurnComplete?: (turn: GeminiLiveTurnTranscript) => void;
   readonly onError?: (message: string) => void;
   readonly onClosed?: (code: number, reason: string) => void;
@@ -121,6 +144,28 @@ export class GeminiLiveBrowserSession {
   private nextPlaybackTime = 0;
   private turnHadPlayableAudio = false;
   private readonly playbackSources = new Set<AudioBufferSourceNode>();
+  private outputGainNode: GainNode | null = null;
+  private outputAnalyserNode: AnalyserNode | null = null;
+  private outputMeterFrameId: number | null = null;
+  private outputMeterSamples: Float32Array | null = null;
+  private outputMeterFrameCount = 0;
+  private readonly audioDiagnostics = {
+    modelTurnMessages: 0,
+    modelTurnParts: 0,
+    audioPartsReceived: 0,
+    unsupportedAudioParts: 0,
+    audioBytesReceived: 0,
+    decodedSamples: 0,
+    shortAudioParts: 0,
+    silentAudioParts: 0,
+    scheduledBuffers: 0,
+    playbackErrors: 0,
+    lastSampleRateHz: null as number | null,
+    lastPcmPeak: 0,
+    lastPcmRms: 0,
+    outputGraphPeak: 0,
+    outputGraphRms: 0,
+  };
   private inputTranscript = '';
   private outputTranscript = '';
   private lastKnowledgeQuery = '';
@@ -281,7 +326,82 @@ export class GeminiLiveBrowserSession {
     this.stopPlayback();
   }
 
+  private reportAudioDiagnostics(): void {
+    const context = this.options.audioContext;
+    this.options.callbacks.onAudioDiagnostics?.({
+      ...this.audioDiagnostics,
+      audioContextState: context.state,
+      audioContextSampleRateHz: context.sampleRate,
+      outputGraphConnected: this.outputAnalyserNode !== null,
+    });
+  }
+
+  /** A unity-gain master bus allows us to measure the signal reaching the output graph. */
+  private ensureOutputBus(): AudioNode {
+    if (this.outputGainNode) return this.outputGainNode;
+    const context = this.options.audioContext;
+    if (typeof context.createGain !== 'function' || typeof context.createAnalyser !== 'function') {
+      return context.destination;
+    }
+    const gain = context.createGain();
+    const analyser = context.createAnalyser();
+    gain.gain.value = 1;
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0;
+    gain.connect(analyser);
+    analyser.connect(context.destination);
+    this.outputGainNode = gain;
+    this.outputAnalyserNode = analyser;
+    this.outputMeterSamples = new Float32Array(analyser.fftSize);
+    return gain;
+  }
+
+  private startOutputMeter(): void {
+    const analyser = this.outputAnalyserNode;
+    if (
+      !analyser ||
+      !this.outputMeterSamples ||
+      this.outputMeterFrameId !== null ||
+      typeof globalThis.requestAnimationFrame !== 'function'
+    ) return;
+
+    const measure = () => {
+      if (this.disposed || this.playbackSources.size === 0) {
+        this.outputMeterFrameId = null;
+        this.reportAudioDiagnostics();
+        return;
+      }
+      try {
+        const samples = this.outputMeterSamples!;
+        analyser.getFloatTimeDomainData(samples);
+        let peak = 0;
+        let sumSquares = 0;
+        for (let index = 0; index < samples.length; index += 1) {
+          const sample = samples[index] ?? 0;
+          peak = Math.max(peak, Math.abs(sample));
+          sumSquares += sample * sample;
+        }
+        this.audioDiagnostics.outputGraphPeak = Math.max(this.audioDiagnostics.outputGraphPeak, peak);
+        this.audioDiagnostics.outputGraphRms = Math.sqrt(sumSquares / Math.max(1, samples.length));
+        this.outputMeterFrameCount += 1;
+        if (this.outputMeterFrameCount % 8 === 0) this.reportAudioDiagnostics();
+      } catch {
+        // Diagnostic sampling must never interrupt playback.
+      }
+      this.outputMeterFrameId = globalThis.requestAnimationFrame(measure);
+    };
+    this.outputMeterFrameId = globalThis.requestAnimationFrame(measure);
+  }
+
+  private stopOutputMeter(): void {
+    if (this.outputMeterFrameId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(this.outputMeterFrameId);
+    }
+    this.outputMeterFrameId = null;
+  }
+
   public stopPlayback(): void {
+    this.stopOutputMeter();
     for (const source of this.playbackSources) {
       try {
         source.stop();
@@ -389,6 +509,8 @@ export class GeminiLiveBrowserSession {
   private async scheduleAudio(base64Pcm: string, mimeType?: string): Promise<void> {
     if (this.disposed || !this.speakerEnabled || !base64Pcm) return;
     const context = this.options.audioContext;
+    this.audioDiagnostics.audioPartsReceived += 1;
+    this.audioDiagnostics.audioBytesReceived += Math.floor((base64Pcm.length * 3) / 4);
 
     try {
       // Mobile browsers can suspend WebAudio after a permission sheet, app
@@ -409,21 +531,37 @@ export class GeminiLiveBrowserSession {
         ? parsedRate
         : this.outputRate;
       const samples = decodePcm16Base64(base64Pcm);
+      this.audioDiagnostics.decodedSamples += samples.length;
+      this.audioDiagnostics.lastSampleRateHz = sampleRate;
 
       // Ignore sub-millisecond/partial frames and all-zero PCM. Some Live
       // sessions emit a tiny leading frame before the actual audio begins.
-      if (samples.length < 24) return;
-      let peak = 0;
-      for (let index = 0; index < samples.length; index += 1) {
-        peak = Math.max(peak, Math.abs(samples[index] ?? 0));
+      if (samples.length < 24) {
+        this.audioDiagnostics.shortAudioParts += 1;
+        this.reportAudioDiagnostics();
+        return;
       }
-      if (peak <= 0) return;
+      let peak = 0;
+      let sumSquares = 0;
+      for (let index = 0; index < samples.length; index += 1) {
+        const sample = samples[index] ?? 0;
+        peak = Math.max(peak, Math.abs(sample));
+        sumSquares += sample * sample;
+      }
+      const rms = Math.sqrt(sumSquares / Math.max(1, samples.length));
+      this.audioDiagnostics.lastPcmPeak = peak;
+      this.audioDiagnostics.lastPcmRms = rms;
+      if (peak <= 0) {
+        this.audioDiagnostics.silentAudioParts += 1;
+        this.reportAudioDiagnostics();
+        return;
+      }
 
       const buffer = context.createBuffer(1, samples.length, sampleRate);
       buffer.getChannelData(0).set(samples);
       const source = context.createBufferSource();
       source.buffer = buffer;
-      source.connect(context.destination);
+      source.connect(this.ensureOutputBus());
       const startAt = Math.max(context.currentTime + 0.035, this.nextPlaybackTime);
       this.nextPlaybackTime = startAt + buffer.duration;
       this.playbackSources.add(source);
@@ -439,9 +577,14 @@ export class GeminiLiveBrowserSession {
         }
       };
       source.start(startAt);
+      this.audioDiagnostics.scheduledBuffers += 1;
       this.turnHadPlayableAudio = true;
+      this.startOutputMeter();
+      this.reportAudioDiagnostics();
       this.options.callbacks.onAudioActivity?.(true);
     } catch (error) {
+      this.audioDiagnostics.playbackErrors += 1;
+      this.reportAudioDiagnostics();
       this.nextPlaybackTime = context.currentTime;
       this.options.callbacks.onError?.(
         error instanceof Error
@@ -466,10 +609,24 @@ export class GeminiLiveBrowserSession {
       this.inputTranscript = '';
       this.outputTranscript = '';
       this.lastKnowledgeQuery = '';
+      this.reportAudioDiagnostics();
       if (turn.outputText && this.speakerEnabled && !this.turnHadPlayableAudio) {
-        this.options.callbacks.onError?.(
-          'متن پاسخ Gemini دریافت شد، اما هیچ نمونهٔ صوتی قابل‌پخشی از مدل نرسید. اتصال برقرار است؛ پاسخ صوتی این نوبت از سمت سرویس Gemini تولید نشده یا خالی بوده است.',
-        );
+        const diagnostics = this.audioDiagnostics;
+        const summary =
+          `PCM frames=${diagnostics.audioPartsReceived}, decoded samples=${diagnostics.decodedSamples}, ` +
+          `scheduled buffers=${diagnostics.scheduledBuffers}, silent frames=${diagnostics.silentAudioParts}, ` +
+          `short frames=${diagnostics.shortAudioParts}, playback errors=${diagnostics.playbackErrors}, ` +
+          `AudioContext=${this.options.audioContext.state}.`;
+        const cause = diagnostics.audioPartsReceived === 0
+          ? 'هیچ فریم PCM از مدل دریافت نشد؛ مشکل قبل از پخش و در خروجی مدل یا پیام دریافتی است.'
+          : diagnostics.decodedSamples === 0
+            ? 'فریم صوتی رسید، اما داده PCM قابل رمزگشایی نبود.'
+            : diagnostics.silentAudioParts > 0 && diagnostics.scheduledBuffers === 0
+              ? 'فریم‌های PCM دریافت شدند، اما نمونه‌های آن‌ها کاملاً صفر بودند.'
+              : diagnostics.playbackErrors > 0
+                ? 'داده PCM دریافت شد، اما ساخت یا زمان‌بندی مسیر پخش خطا داد.'
+                : 'داده PCM دریافت شد، اما هیچ بافر پخشی زمان‌بندی نشد.';
+        this.options.callbacks.onError?.(`پاسخ متنی دریافت شد اما صدا پخش نشد. ${cause} ${summary}`);
       }
       this.turnHadPlayableAudio = false;
       if (turn.inputText || turn.outputText) this.options.callbacks.onTurnComplete?.(turn);
@@ -549,6 +706,8 @@ export class GeminiLiveBrowserSession {
           ? (serverContent.modelTurn as Record<string, unknown>)
           : null;
       const parts = Array.isArray(modelTurn?.parts) ? modelTurn!.parts as unknown[] : [];
+      this.audioDiagnostics.modelTurnMessages += 1;
+      this.audioDiagnostics.modelTurnParts += parts.length;
       for (const rawPart of parts) {
         if (!rawPart || typeof rawPart !== 'object') continue;
         const part = rawPart as Record<string, unknown>;
@@ -556,14 +715,18 @@ export class GeminiLiveBrowserSession {
           part.inlineData && typeof part.inlineData === 'object'
             ? (part.inlineData as Record<string, unknown>)
             : null;
-        if (
-          typeof inlineData?.data === 'string' &&
-          (typeof inlineData.mimeType !== 'string' || inlineData.mimeType.startsWith('audio/pcm'))
-        ) {
-          await this.scheduleAudio(
-            inlineData.data,
-            typeof inlineData.mimeType === 'string' ? inlineData.mimeType : undefined,
-          );
+        if (typeof inlineData?.data === 'string') {
+          const normalizedMimeType = typeof inlineData.mimeType === 'string'
+            ? inlineData.mimeType.trim().toLowerCase()
+            : '';
+          if (!normalizedMimeType || normalizedMimeType.startsWith('audio/pcm')) {
+            await this.scheduleAudio(
+              inlineData.data,
+              typeof inlineData.mimeType === 'string' ? inlineData.mimeType : undefined,
+            );
+          } else if (normalizedMimeType.startsWith('audio/')) {
+            this.audioDiagnostics.unsupportedAudioParts += 1;
+          }
         }
         const functionCall =
           part.functionCall && typeof part.functionCall === 'object'
@@ -574,6 +737,7 @@ export class GeminiLiveBrowserSession {
         }
       }
       if (serverContent.turnComplete === true) this.queueTurnComplete();
+      this.reportAudioDiagnostics();
     }
 
     if (message.toolCall && typeof message.toolCall === 'object') {
