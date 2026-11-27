@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createGeminiLiveEphemeralToken,
+  GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL,
   GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL,
   GeminiLiveProvisioningError,
   resolveGeminiLiveModel,
@@ -62,8 +63,9 @@ test('Gemini Live token provisioning applies the configured Live model to the on
 
   assert.equal(
     requestUrl,
-    'https://generativelanguage.googleapis.com/v1beta/auth_tokens',
+    GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL,
   );
+  assert.equal(requestUrl, 'https://generativelanguage.googleapis.com/v1alpha/auth_tokens');
   assert.equal(requestInit?.method, 'POST');
   const headers = requestInit?.headers as Record<string, string>;
   assert.equal(headers['x-goog-api-key'], 'server-only-test-key');
@@ -126,6 +128,7 @@ test('Gemini Live token provisioning fails closed when Google rejects the API ke
       error instanceof GeminiLiveProvisioningError &&
       error.code === 'GEMINI_TOKEN_PROVISION_FAILED' &&
       error.statusCode === 503 &&
+      error.providerHttpStatus === 401 &&
       !error.message.includes('secret provider diagnostic'),
   );
 });
@@ -140,6 +143,7 @@ test('Gemini Live token provisioning distinguishes rate limits', async () => {
       }),
     (error: unknown) =>
       error instanceof GeminiLiveProvisioningError &&
-      error.statusCode === 429,
+      error.statusCode === 429 &&
+      error.providerHttpStatus === 429,
   );
 });
