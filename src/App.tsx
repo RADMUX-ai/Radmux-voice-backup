@@ -35,6 +35,7 @@ import {
   probeFirebaseProvidersLive,
   resolvePublicFirebaseWebConfig,
   signInWithEmailPassword,
+  consumeGoogleRedirectResult,
   signInWithGoogleWithRedirectFallback,
   signOutFirebaseUser,
   subscribeToFirebaseAuthState,
@@ -314,6 +315,7 @@ export default function App() {
   });
   const [tenantEpoch, setTenantEpoch] = useState<number>(0);
   const tenantSlugFilterRef = useRef<string>(tenantSlugFilter);
+  const googleRedirectResultConsumeStartedRef = useRef(false);
 
   const [providerProbe, setProviderProbe] =
     useState<FirebaseLiveProviderProbeResult | null>(null);
@@ -340,6 +342,37 @@ export default function App() {
     errorMessage: null,
     checkedAtIso: null,
   });
+
+  // Firebase redirect flows survive a full-page navigation. Consume the
+  // provider result on the return visit, then let the auth-state subscription
+  // and BusinessLoginPage membership resolver complete the same login flow.
+  useEffect(() => {
+    if (googleRedirectResultConsumeStartedRef.current) return;
+    googleRedirectResultConsumeStartedRef.current = true;
+
+    void consumeGoogleRedirectResult()
+      .then((result) => {
+        if (!result) return;
+        setLastSignInAttempt(result);
+        if (result.status === 'AUTHENTICATED' && result.user) {
+          setFirebaseUser(result.user);
+          void result.user
+            .getIdToken(false)
+            .then(setActiveIdToken)
+            .catch(() => setActiveIdToken(null));
+        }
+      })
+      .catch(() => {
+        setLastSignInAttempt({
+          status: 'ERROR',
+          method: 'google-redirect',
+          user: null,
+          code: 'GOOGLE_REDIRECT_RESULT_FAILED',
+          messageFa: 'تکمیل بازگشت از Google ناموفق بود. لطفاً دوباره وارد شوید.',
+          technicalDetail: 'Unexpected Google redirect result processing failure.',
+        });
+      });
+  }, []);
 
   useEffect(() => {
     tenantSlugFilterRef.current = tenantSlugFilter;
@@ -833,6 +866,9 @@ export default function App() {
     return (
       <BusinessLoginPage
         tenantSlug={tenantSlugFilter}
+        firebaseUserEmail={firebaseUser?.email ?? null}
+        firebaseUserUid={firebaseUser?.uid ?? null}
+        firebaseUserEmailVerified={firebaseUser?.emailVerified ?? false}
         emailInput={emailInput}
         passwordInput={passwordInput}
         onEmailChange={setEmailInput}
@@ -926,6 +962,9 @@ export default function App() {
     return (
       <BusinessLoginPage
         tenantSlug={tenantSlugFilter}
+        firebaseUserEmail={firebaseUser?.email ?? null}
+        firebaseUserUid={firebaseUser?.uid ?? null}
+        firebaseUserEmailVerified={firebaseUser?.emailVerified ?? false}
         emailInput={emailInput}
         passwordInput={passwordInput}
         onEmailChange={setEmailInput}
@@ -947,6 +986,9 @@ export default function App() {
     return (
       <BusinessLoginPage
         tenantSlug={tenantSlugFilter}
+        firebaseUserEmail={firebaseUser?.email ?? null}
+        firebaseUserUid={firebaseUser?.uid ?? null}
+        firebaseUserEmailVerified={firebaseUser?.emailVerified ?? false}
         emailInput={emailInput}
         passwordInput={passwordInput}
         onEmailChange={setEmailInput}
