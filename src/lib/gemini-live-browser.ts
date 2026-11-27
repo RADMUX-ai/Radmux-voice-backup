@@ -336,6 +336,26 @@ export class GeminiLiveBrowserSession {
     });
   }
 
+  private resetTurnAudioDiagnostics(): void {
+    Object.assign(this.audioDiagnostics, {
+      modelTurnMessages: 0,
+      modelTurnParts: 0,
+      audioPartsReceived: 0,
+      unsupportedAudioParts: 0,
+      audioBytesReceived: 0,
+      decodedSamples: 0,
+      shortAudioParts: 0,
+      silentAudioParts: 0,
+      scheduledBuffers: 0,
+      playbackErrors: 0,
+      lastSampleRateHz: null,
+      lastPcmPeak: 0,
+      lastPcmRms: 0,
+      outputGraphPeak: 0,
+      outputGraphRms: 0,
+    });
+  }
+
   /** A unity-gain master bus allows us to measure the signal reaching the output graph. */
   private ensureOutputBus(): AudioNode {
     if (this.outputGainNode) return this.outputGainNode;
@@ -615,21 +635,28 @@ export class GeminiLiveBrowserSession {
         const summary =
           `PCM frames=${diagnostics.audioPartsReceived}, decoded samples=${diagnostics.decodedSamples}, ` +
           `scheduled buffers=${diagnostics.scheduledBuffers}, silent frames=${diagnostics.silentAudioParts}, ` +
-          `short frames=${diagnostics.shortAudioParts}, playback errors=${diagnostics.playbackErrors}, ` +
-          `AudioContext=${this.options.audioContext.state}.`;
-        const cause = diagnostics.audioPartsReceived === 0
-          ? 'هیچ فریم PCM از مدل دریافت نشد؛ مشکل قبل از پخش و در خروجی مدل یا پیام دریافتی است.'
-          : diagnostics.decodedSamples === 0
-            ? 'فریم صوتی رسید، اما داده PCM قابل رمزگشایی نبود.'
-            : diagnostics.silentAudioParts > 0 && diagnostics.scheduledBuffers === 0
-              ? 'فریم‌های PCM دریافت شدند، اما نمونه‌های آن‌ها کاملاً صفر بودند.'
-              : diagnostics.playbackErrors > 0
-                ? 'داده PCM دریافت شد، اما ساخت یا زمان‌بندی مسیر پخش خطا داد.'
-                : 'داده PCM دریافت شد، اما هیچ بافر پخشی زمان‌بندی نشد.';
+          `short frames=${diagnostics.shortAudioParts}, unsupported audio MIME parts=${diagnostics.unsupportedAudioParts}, ` +
+          `playback errors=${diagnostics.playbackErrors}, AudioContext=${this.options.audioContext.state}.`;
+        const cause = diagnostics.audioPartsReceived === 0 && diagnostics.unsupportedAudioParts > 0
+          ? 'مدل داده صوتی فرستاد، اما MIME آن audio/pcm نبود و پخش‌کننده آن را قبول نکرد.'
+          : diagnostics.audioPartsReceived === 0
+            ? 'هیچ فریم PCM از مدل دریافت نشد؛ مشکل قبل از پخش و در خروجی مدل یا پیام دریافتی است.'
+            : diagnostics.shortAudioParts > 0 && diagnostics.scheduledBuffers === 0
+              ? 'فریم PCM دریافت شد، اما داده‌ها کوتاه‌تر از حداقل قابل‌پخش بودند.'
+              : diagnostics.decodedSamples === 0
+                ? 'فریم صوتی رسید، اما داده PCM قابل رمزگشایی نبود.'
+                : diagnostics.silentAudioParts > 0 && diagnostics.scheduledBuffers === 0
+                  ? 'فریم‌های PCM دریافت شدند، اما نمونه‌های آن‌ها کاملاً صفر بودند.'
+                  : diagnostics.playbackErrors > 0
+                    ? 'داده PCM دریافت شد، اما ساخت یا زمان‌بندی مسیر پخش خطا داد.'
+                    : 'داده PCM دریافت شد، اما هیچ بافر پخشی زمان‌بندی نشد.';
         this.options.callbacks.onError?.(`پاسخ متنی دریافت شد اما صدا پخش نشد. ${cause} ${summary}`);
       }
       this.turnHadPlayableAudio = false;
       if (turn.inputText || turn.outputText) this.options.callbacks.onTurnComplete?.(turn);
+      // Start each subsequent assistant turn with an independent audio ledger.
+      // The just-finished snapshot has already been emitted to the portal UI.
+      this.resetTurnAudioDiagnostics();
     }, 180);
   }
 
@@ -706,7 +733,7 @@ export class GeminiLiveBrowserSession {
           ? (serverContent.modelTurn as Record<string, unknown>)
           : null;
       const parts = Array.isArray(modelTurn?.parts) ? modelTurn!.parts as unknown[] : [];
-      this.audioDiagnostics.modelTurnMessages += 1;
+      if (modelTurn) this.audioDiagnostics.modelTurnMessages += 1;
       this.audioDiagnostics.modelTurnParts += parts.length;
       for (const rawPart of parts) {
         if (!rawPart || typeof rawPart !== 'object') continue;
