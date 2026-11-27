@@ -65,7 +65,7 @@ test('Gemini Live token provisioning applies the configured Live model to the on
     requestUrl,
     GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL,
   );
-  assert.equal(requestUrl, 'https://generativelanguage.googleapis.com/v1alpha/auth_tokens');
+  assert.equal(requestUrl, 'https://generativelanguage.googleapis.com/v1beta/auth_tokens');
   assert.equal(requestInit?.method, 'POST');
   const headers = requestInit?.headers as Record<string, string>;
   assert.equal(headers['x-goog-api-key'], 'server-only-test-key');
