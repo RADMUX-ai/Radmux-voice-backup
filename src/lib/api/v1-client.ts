@@ -2786,15 +2786,62 @@ export async function registerV1BusinessAccountApi(
     headers,
     body: JSON.stringify(input),
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    const err = new Error(
-      data.error?.message || 'خطا در ثبت‌نام و ایجاد فضای کاری کسب‌وکار.',
-    ) as Error & { code?: string; status?: number };
-    err.code = data.error?.code;
-    err.status = res.status;
+
+  // Read API responses defensively. Vercel may return a plain-text/HTML 404
+  // when a rewrite does not match; calling response.json() directly masks the
+  // real routing failure as "Unexpected token 'T'".
+  const parsed = await readSafeJsonApiResponse<Record<string, unknown>>(res, {
+    correlationId: createSafeCorrelationId('rmx-business'),
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'business_owner_claim',
+  });
+  const data = parsed.data;
+  if (!parsed.ok || !data || data.ok !== true) {
+    const isNonJson = parsed.bodyClassification !== 'valid_json';
+    const isUpstreamRouteMiss =
+      parsed.httpStatus === 404 &&
+      isNonJson &&
+      parsed.apiOrigin === 'upstream_proxy_or_unknown';
+    const errorObject =
+      data?.error && typeof data.error === 'object' && !Array.isArray(data.error)
+        ? (data.error as Record<string, unknown>)
+        : null;
+    const rawCode =
+      typeof errorObject?.code === 'string'
+        ? errorObject.code
+        : typeof data?.code === 'string'
+          ? data.code
+          : '';
+    const safeCode = /^[A-Za-z0-9_./:-]{2,64}$/.test(rawCode) ? rawCode : null;
+    const message =
+      parsed.serverSafeMessageFa ||
+      (isUpstreamRouteMiss
+        ? `مسیر API فعال‌سازی مالک سازمان در Vercel پیدا نشد (HTTP ${parsed.httpStatus}). تنظیمات مسیر‌دهی سرور باید اصلاح شود. کد پیگیری: ${parsed.correlationId}`
+        : isNonJson
+          ? `پاسخ استاندارد JSON از سرویس فعال‌سازی مالک دریافت نشد (HTTP ${parsed.httpStatus}). کد پیگیری: ${parsed.correlationId}`
+          : 'سرور نتوانست فعال‌سازی مالک سازمان را تکمیل کند.');
+    const err = new Error(message) as Error & {
+      code?: string;
+      status?: number;
+      correlationId?: string;
+      contentType?: string | null;
+      apiOrigin?: string;
+    };
+    err.code =
+      parsed.safeErrorCode ||
+      safeCode ||
+      (isUpstreamRouteMiss
+        ? 'API_ROUTE_NOT_FOUND'
+        : isNonJson
+          ? 'API_NON_JSON_RESPONSE'
+          : `HTTP_${parsed.httpStatus}`);
+    err.status = parsed.httpStatus;
+    err.correlationId = parsed.correlationId;
+    err.contentType = parsed.contentType;
+    err.apiOrigin = parsed.apiOrigin;
     throw err;
   }
+
   return (data.result ?? {
     tenant: data.tenant,
     ownerMembership: data.ownerMembership,
