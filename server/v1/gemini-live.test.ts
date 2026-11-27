@@ -85,6 +85,10 @@ test('Gemini Live token provisioning applies the configured Live model to the on
     'fa-IR',
   );
   assert.equal(
+    body.bidiGenerateContentSetup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+    'Gacrux',
+  );
+  assert.equal(
     body.bidiGenerateContentSetup.systemInstruction.parts[0].text,
     'Answer in Persian and use approved knowledge only.',
   );
