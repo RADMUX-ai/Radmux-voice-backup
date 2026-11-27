@@ -169,7 +169,31 @@ export async function createGeminiLiveEphemeralToken(
   let providerErrorCode: string | null = null;
   let providerErrorMessage: string | null = null;
   const diagnosticFetch: typeof fetch = async (input, init) => {
-    const response = await fetchImpl(input, init);
+    let forwardedInit = init;
+    if (typeof init?.body === 'string') {
+      try {
+        const requestBody = JSON.parse(init.body) as Record<string, unknown>;
+        if (typeof requestBody.fieldMask === 'string') {
+          // @google/genai 2.32.0 emits "tools.0" for a repeated tools field.
+          // A protobuf FieldMask cannot index repeated fields; its canonical
+          // path is "tools". Normalize only this known SDK serialization issue.
+          const normalizedFields = requestBody.fieldMask
+            .split(',')
+            .map((field) => {
+              if (!field.startsWith('tools.')) return field;
+              const index = field.slice('tools.'.length);
+              return index.length > 0 && [...index].every((digit) => digit >= '0' && digit <= '9')
+                ? 'tools'
+                : field;
+            });
+          requestBody.fieldMask = [...new Set(normalizedFields)].join(',');
+          forwardedInit = { ...init, body: JSON.stringify(requestBody) };
+        }
+      } catch {
+        // Leave the SDK request untouched if a future version changes its format.
+      }
+    }
+    const response = await fetchImpl(input, forwardedInit);
     if (!response.ok) {
       providerHttpStatus = response.status;
       const diagnostic = await readSafeProviderError(response.clone());

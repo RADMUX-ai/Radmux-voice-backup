@@ -58,7 +58,7 @@ test('Gemini Live PCM16 encoder and decoder preserve signed little-endian sample
   assert.equal(decoded[4], 1);
 });
 
-test('Gemini Live browser session connects with constrained one-use token and documented v1beta setup', async () => {
+test('Gemini Live browser session connects with constrained one-use token and documented v1alpha setup', async () => {
   FakeWebSocket.instances.length = 0;
   const client = new GeminiLiveBrowserSession({
     token: 'auth_tokens/radmux-one-use-token',
@@ -207,9 +207,7 @@ test('Gemini Live resumes a long-running session with the latest handle and a fr
   assert.deepEqual(resumedSetup.setup.sessionResumption, {
     handle: 'radmux-resumption-handle-1',
   });
-  assert.deepEqual(resumedSetup.setup.contextWindowCompression, {
-    slidingWindow: {},
-  });
+  assert.equal('contextWindowCompression' in resumedSetup.setup, false);
   resumedSocket.receive({ setupComplete: {} });
   await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -221,13 +219,13 @@ test('Gemini Live resumes a long-running session with the latest handle and a fr
 });
 
 
-test('Gemini Live browser session rejects a v1alpha endpoint for an ephemeral token before opening a socket', async () => {
+test('Gemini Live browser session rejects a v1beta endpoint for an ephemeral token before opening a socket', async () => {
   FakeWebSocket.instances.length = 0;
   const client = new GeminiLiveBrowserSession({
     token: 'auth_tokens/invalid-version-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     callbacks: { onFunctionCall: async () => ({ status: 'ok' }) },
@@ -235,7 +233,7 @@ test('Gemini Live browser session rejects a v1alpha endpoint for an ephemeral to
 
   await assert.rejects(
     () => client.connect(),
-    /پروتکل v1beta/,
+    /پروتکل v1alpha/,
   );
   assert.equal(FakeWebSocket.instances.length, 0, 'must fail before creating a WebSocket');
 });
