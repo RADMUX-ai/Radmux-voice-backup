@@ -101,7 +101,7 @@ export async function createGeminiLiveEphemeralToken(
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.startsWith('YOUR_')) {
     throw new GeminiLiveProvisioningError(
       'GEMINI_API_KEY_MISSING',
-      'کلید سروری Gemini تنظیم نشده است. متغیر GEMINI_API_KEY باید در محیط سرور ثبت شود.',
+      'کلید دسترسی سرویس هوش مصنوعی تنظیم نشده است؛ پشتیبانی صوتی در حال حاضر فعال نیست.',
     );
   }
 
