@@ -12255,6 +12255,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       phone: account.phone,
       fullName: account.fullName,
       companyName: account.companyName,
+      emailVerified: Boolean(account.emailVerified),
       isSandboxMode: false,
     };
 
