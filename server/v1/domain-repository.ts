@@ -14431,6 +14431,25 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw error;
     }
 
+    // The session row starts with the tenant's assistant voiceModel. Persist
+    // the effective model from the minted token so audits show what Live used.
+    try {
+      await this.restRequest(
+        `voice_sessions?id=eq.${encodeURIComponent(session.id)}&tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}`,
+        {
+          method: 'PATCH',
+          preferServiceRole: true,
+          body: JSON.stringify({
+            model_used: token.model,
+            implementation_status: 'LIVE',
+          }),
+        },
+      );
+    } catch {
+      // Token issuance must not fail because optional model telemetry failed.
+      console.warn('[RADMUX] Could not persist effective Customer Portal Live model metadata.');
+    }
+
     return {
       mode: 'gemini_live_ephemeral',
       model: token.model,

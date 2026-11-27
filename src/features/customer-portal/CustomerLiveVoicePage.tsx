@@ -27,6 +27,7 @@ import {
 import {
   GeminiLiveBrowserSession,
   resolveVoiceSpeakerToggleAction,
+  type GeminiLiveAudioDiagnostics,
 } from '../../lib/gemini-live-browser';
 
 export type LiveVoiceConnectionState =
@@ -160,6 +161,7 @@ export function CustomerLiveVoicePage(props: {
   const [liveOutputTranscript, setLiveOutputTranscript] = useState<string>('');
   const [showTranscriptDrawer, setShowTranscriptDrawer] = useState<boolean>(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [audioDiagnostics, setAudioDiagnostics] = useState<GeminiLiveAudioDiagnostics | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -573,6 +575,7 @@ export function CustomerLiveVoicePage(props: {
               return speaking ? 'speaking' : 'listening';
             });
           },
+          onAudioDiagnostics: setAudioDiagnostics,
           onTurnComplete: (turn) => void persistGeminiLiveTurn(turn),
           onFunctionCall: async (name, args) => {
             if (name !== 'search_tenant_knowledge') {
@@ -633,6 +636,7 @@ export function CustomerLiveVoicePage(props: {
     setElapsedSeconds(0);
     setLiveInputTranscript('');
     setLiveOutputTranscript('');
+    setAudioDiagnostics(null);
     lastLiveKnowledgeQueryRef.current = '';
     callStartedAtMsRef.current = null;
 
@@ -733,6 +737,36 @@ export function CustomerLiveVoicePage(props: {
     elapsedSeconds % 60,
   ).padStart(2, '0')}`;
 
+  const handleLocalSpeakerTest = () => {
+    const context = audioContextRef.current;
+    if (!context || context.state === 'closed') {
+      setErrorBanner('برای آزمون بلندگو ابتدا یک تماس صوتی را شروع کنید تا موتور صدا آماده شود.');
+      return;
+    }
+    // Resume synchronously in the user gesture for mobile autoplay policy.
+    const resumePromise = context.state === 'running' ? Promise.resolve() : context.resume();
+    void resumePromise.then(() => {
+      if (context.state !== 'running') throw new Error('AudioContext در وضعیت running قرار نگرفت.');
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const now = context.currentTime;
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(0.12, now + 0.02);
+      gain.gain.setValueAtTime(0.12, now + 0.22);
+      gain.gain.linearRampToValueAtTime(0, now + 0.30);
+      oscillator.type = 'sine';
+      oscillator.frequency.setValueAtTime(440, now);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+      oscillator.start(now);
+      oscillator.stop(now + 0.30);
+      setErrorBanner('آزمون محلی اجرا شد؛ باید یک بوق کوتاه بشنوید. این صدا مستقل از Gemini است.');
+    }).catch((error) => {
+      setErrorBanner(error instanceof Error ? 'آزمون خروجی صدا ناموفق بود: ' + error.message : 'آزمون خروجی صدا ناموفق بود.');
+    });
+  };
+
   const isCallActive =
     Boolean(activeVoiceSessionIdRef.current) &&
     voiceState !== 'idle' &&
@@ -815,6 +849,36 @@ export function CustomerLiveVoicePage(props: {
 
       {/* Main Acoustic Visualizer & Barge-In Stage */}
       <div className="max-w-2xl w-full mx-auto my-auto py-8 flex flex-col items-center text-center space-y-6">
+        {audioDiagnostics ? (
+          <div
+            data-testid="live-voice-audio-diagnostics"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-[10px] text-slate-600 text-right"
+            dir="rtl"
+          >
+            <div className="font-semibold text-slate-800 mb-1">عیب‌یابی خروجی صوتی (آمار محلی مرورگر)</div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+              <span>فریم‌های PCM دریافتی: <b dir="ltr">{audioDiagnostics.audioPartsReceived}</b></span>
+              <span>نمونه‌های PCM: <b dir="ltr">{audioDiagnostics.decodedSamples}</b></span>
+              <span>بافرهای پخش‌شده: <b dir="ltr">{audioDiagnostics.scheduledBuffers}</b></span>
+              <span>فریم‌های بی‌صدا: <b dir="ltr">{audioDiagnostics.silentAudioParts}</b></span>
+              <span>فریم‌های کوتاه: <b dir="ltr">{audioDiagnostics.shortAudioParts}</b></span>
+              <span>فریم‌های MIME دیگر: <b dir="ltr">{audioDiagnostics.unsupportedAudioParts}</b></span>
+              <span>خطاهای پخش: <b dir="ltr">{audioDiagnostics.playbackErrors}</b></span>
+              <span>AudioContext: <b dir="ltr">{audioDiagnostics.audioContextState}</b></span>
+              <span>نرخ PCM: <b dir="ltr">{audioDiagnostics.lastSampleRateHz ?? '—'} Hz</b></span>
+              <span>اوج سیگنال WebAudio: <b dir="ltr">{audioDiagnostics.outputGraphPeak.toFixed(3)}</b></span>
+              <span>RMS خروجی: <b dir="ltr">{audioDiagnostics.outputGraphRms.toFixed(3)}</b></span>
+            </div>
+            <button
+              type="button"
+              data-testid="live-voice-local-output-test"
+              onClick={handleLocalSpeakerTest}
+              className="mt-2 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-[10px] font-semibold text-teal-800"
+            >
+              آزمایش مستقل بلندگو (بوق کوتاه)
+            </button>
+          </div>
+        ) : null}
         {errorBanner ? (
           <div
             role="alert"
