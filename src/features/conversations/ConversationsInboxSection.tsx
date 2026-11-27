@@ -67,7 +67,7 @@ function mapServerConversationToUiRecord(
     subjectFa: srv.subject,
     channel: mappedChannel,
     status: mappedStatus,
-    priority: srv.priority,
+    priority: srv.priority === 'medium' ? 'normal' : srv.priority,
     unreadCount: srv.unreadCount,
     assignedToMe: Boolean(srv.assignedAgentName),
     assignedOperatorFa: srv.assignedAgentName,
