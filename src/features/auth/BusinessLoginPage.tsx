@@ -551,16 +551,28 @@ export function BusinessLoginPage(props: {
       });
       return;
     }
-    if (!regTermsAccepted) {
-      setLocalNotice({
-        tone: 'danger',
-        text: 'برای فعال‌سازی مالکیت سازمان، ابتدا باید قوانین سرویس و حریم خصوصی را تأیید کنید.',
-      });
-      return;
-    }
     setRegBusy(true);
     setLocalNotice(null);
     try {
+      // Refresh Firebase's authoritative emailVerified flag before deciding
+      // whether to stop for email verification or submit the owner claim.
+      await currentUser.reload();
+      setOwnerEmailVerified(currentUser.emailVerified);
+      if (!currentUser.emailVerified) {
+        setRegAwaitingVerification(true);
+        setLocalNotice({
+          tone: 'info',
+          text: 'Firebase هنوز ایمیل حساب را تأییدشده نمی‌داند. ابتدا لینک تأیید را از صندوق ایمیل باز کنید؛ سپس همین صفحه را بازبینی و ادامه دهید.',
+        });
+        return;
+      }
+      if (!regTermsAccepted) {
+        setLocalNotice({
+          tone: 'danger',
+          text: 'برای فعال‌سازی مالکیت سازمان، ابتدا باید قوانین سرویس و حریم خصوصی را تأیید کنید.',
+        });
+        return;
+      }
       await completeBusinessProvisioningWithUser(currentUser);
     } catch (err) {
       setLocalNotice({
@@ -908,7 +920,7 @@ export function BusinessLoginPage(props: {
                         setRegCompanyName('آراسب دیزل (Arasb Diesel)');
                         setRegTenantSlug('arasb-diesel');
                         setRegSupportEmail(currentUser.email.trim().toLowerCase());
-                        setRegAwaitingVerification(false);
+                        setRegAwaitingVerification(!currentUser.emailVerified);
                         setMode('register');
                         setLocalNotice({
                           tone: 'info',
