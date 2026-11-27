@@ -89,6 +89,7 @@ test('Customer Portal voice turn enforces voiceTranscriptStorage / recordingCons
     portalAccountId: overview.account.id,
     firebaseUid: 'fb-voice-customer-1',
     email: 'voice.customer@personal.ir',
+    emailVerified: true,
     phone: overview.customer.phone,
     fullName: overview.customer.fullName,
     isSandboxMode: false,

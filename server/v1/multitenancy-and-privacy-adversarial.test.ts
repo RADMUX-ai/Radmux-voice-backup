@@ -75,7 +75,7 @@ test('Multi-Tenancy: Public tenant discovery & dynamic tenant provisioning with 
     { method: 'GET', url: '/api/v1/portal/overview?slug=pars-tajhiz', headers: parsPortalHeaders },
     { repo, env: SANDBOX_ENV },
   );
-  assert.equal(parsOverview.statusCode, 200);
+  assert.equal(parsOverview.statusCode, 200, JSON.stringify(parsOverview.body));
   assert.equal((parsOverview.body as any).overview.tenantBranding.tenantSlug, 'pars-tajhiz');
   assert.equal((parsOverview.body as any).overview.recentConversations.length, 0);
 
@@ -219,7 +219,7 @@ test('Privacy Consents Default-False, Data Export, Deletion Queue & Redaction/An
     { method: 'GET', url: '/api/v1/portal/overview', headers: freshPortalHeaders },
     { repo, env: SANDBOX_ENV },
   );
-  assert.equal(meRes.statusCode, 200);
+  assert.equal(meRes.statusCode, 200, JSON.stringify(meRes.body));
   const acc = (meRes.body as any).overview.account;
   assert.equal(acc.privacyConsent, false);
   assert.equal(acc.recordingConsent, false);

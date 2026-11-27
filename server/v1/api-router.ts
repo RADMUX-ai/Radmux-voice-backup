@@ -593,6 +593,7 @@ async function resolveCustomerPortalCallerContext(
         phone: overview.account.phone,
         fullName: overview.account.fullName,
         companyName: overview.account.companyName,
+        emailVerified: true,
         isSandboxMode: true,
       };
     }
@@ -609,6 +610,17 @@ async function resolveCustomerPortalCallerContext(
         401,
         'INVALID_BEARER_TOKEN',
         'توکن احراز هویت Firebase پرتال مشتری نامعتبر یا منقضی شده است.',
+      );
+    }
+
+    // Customer Portal accounts and CRM claims must be anchored to a Firebase-verified mailbox.
+    // Do this before tenant lookup, profile creation, or claim-token redemption.
+    const verifiedEmailClaim = (verified as { readonly email_verified?: boolean }).email_verified;
+    if (verifiedEmailClaim !== true || !verified.email?.trim()) {
+      throw new V1AuthError(
+        403,
+        'EMAIL_VERIFICATION_REQUIRED',
+        'برای ثبت‌نام، ورود به پرتال مشتریان و اتصال به پرونده فروش، ابتدا ایمیل خود را در Firebase تأیید کنید.',
       );
     }
 
@@ -684,6 +696,7 @@ async function resolveCustomerPortalCallerContext(
       phone: overview.account.phone,
       fullName: overview.account.fullName,
       companyName: overview.account.companyName,
+      emailVerified: true,
       isSandboxMode: false,
     };
   }
@@ -752,7 +765,11 @@ async function resolveCustomerPortalCallerContext(
       firebaseUid,
       claimToken,
       email,
-      emailVerified: false,
+      // This branch is reachable only when the server-side sandbox gate is enabled
+      // and NODE_ENV is not production. Treat its explicitly synthetic identity as
+      // verified for deterministic local/test flows; real Firebase tokens are checked
+      // against email_verified above and never use this branch.
+      emailVerified: true,
       phone,
       fullName,
       companyName,
@@ -766,6 +783,7 @@ async function resolveCustomerPortalCallerContext(
       phone: overview.account.phone,
       fullName: overview.account.fullName,
       companyName: overview.account.companyName,
+      emailVerified: true,
       isSandboxMode: true,
     };
   }
@@ -1773,6 +1791,10 @@ async function evaluateV1ApiRequestCore(ctx: {
         let overview = await repo.associateOrGetCustomerPortalOverview({
           tenantId: portalCaller.tenantId,
           firebaseUid: portalCaller.firebaseUid,
+          // resolveCustomerPortalCallerContext already verified the Firebase email
+          // or explicitly resolved a server-gated non-production sandbox identity.
+          // Preserve that decision across this idempotent second repository call.
+          emailVerified: portalCaller.emailVerified,
           email: portalCaller.email,
           phone: typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : portalCaller.phone,
           fullName:

@@ -4924,12 +4924,59 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     if (!firebaseUid) {
       throw new V1AuthError(401, 'PORTAL_UNAUTHENTICATED', 'شناسه کاربری مشتری معتبر نیست.');
     }
+    if (input.emailVerified !== true) {
+      throw new V1AuthError(
+        403,
+        'EMAIL_VERIFICATION_REQUIRED',
+        'برای ثبت‌نام، ورود به پرتال و اتصال امن به پرونده فروش، ابتدا ایمیل خود را در Firebase تأیید کنید.',
+      );
+    }
     this.ensureTenantSeeded(tenantId);
 
     const accountKey = `${tenantId}:${firebaseUid}`;
     let account = this.portalAccounts.get(accountKey);
 
     if (account) {
+      const rawClaimToken = (input.claimToken ?? '').trim();
+      if (rawClaimToken) {
+        const tokenHash = computeSha256Hex(rawClaimToken);
+        const invitation = this.customerClaimInvitations.get(tokenHash);
+        if (
+          !invitation ||
+          invitation.tenantId !== tenantId ||
+          invitation.status !== 'pending' ||
+          new Date(invitation.expiresAt).getTime() <= Date.now()
+        ) {
+          throw new V1AuthError(
+            403,
+            'INVALID_CUSTOMER_CLAIM_TOKEN',
+            'کد اتصال پرونده نامعتبر، منقضی یا قبلاً استفاده شده است.',
+          );
+        }
+        if (
+          invitation.invitedEmail &&
+          invitation.invitedEmail.toLowerCase() !== (input.email ?? '').trim().toLowerCase()
+        ) {
+          throw new V1AuthError(
+            403,
+            'CLAIM_TOKEN_EMAIL_MISMATCH',
+            'ایمیل حساب شما با ایمیل ثبت‌شده در دعوت‌نامه پرونده مطابقت ندارد.',
+          );
+        }
+        if (invitation.customerId !== account.customerId) {
+          throw new V1AuthError(
+            409,
+            'CUSTOMER_PORTAL_ACCOUNT_ALREADY_LINKED',
+            'این حساب پرتال قبلاً به یک پرونده CRM متصل شده است. برای جلوگیری از جداشدن مکالمات و سوابق قبلی، کد جدید نمی‌تواند پرونده متصل را خودکار جابه‌جا کند؛ مدیر سازمان باید اتصال یا ادغام سوابق را بررسی کند. کد دعوت مصرف نشده است.',
+          );
+        }
+        this.customerClaimInvitations.set(tokenHash, {
+          ...invitation,
+          status: 'redeemed',
+          redeemedByFirebaseUid: firebaseUid,
+          redeemedAt: new Date().toISOString(),
+        });
+      }
       const seenIso = new Date().toISOString();
       account = {
         ...account,
@@ -5243,6 +5290,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
       customerId: portalCaller.customerId,
+      emailVerified: portalCaller.emailVerified,
     });
   }
 
@@ -6586,6 +6634,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
       customerId: portalCaller.customerId,
+      emailVerified: portalCaller.emailVerified,
     });
     const [conversations, tickets, voiceSessions, notifications, tenant] = await Promise.all([
       this.listCustomerPortalConversations(portalCaller),
@@ -7384,6 +7433,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             if (parsed.message.includes('CUSTOMER_NOT_AVAILABLE_FOR_VOICE')) {
               throw new V1AuthError(404, 'CUSTOMER_NOT_AVAILABLE_FOR_VOICE', 'حساب مشتری برای شروع نشست صوتی در دسترس نیست.');
             }
+            if (parsed.message.includes('EMAIL_VERIFICATION_REQUIRED')) {
+              throw new V1AuthError(403, 'EMAIL_VERIFICATION_REQUIRED', 'ابتدا ایمیل حساب Firebase را تأیید کنید و سپس اتصال به پرونده مشتری را دوباره انجام دهید.');
+            }
             if (parsed.message.includes('CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE')) {
               throw new V1AuthError(403, 'CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE', 'حساب پورتال مشتری فعال نیست.');
             }
@@ -7653,6 +7705,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
     if (msg.includes('CUSTOMER_NOT_AVAILABLE_FOR_VOICE')) {
       throw new V1AuthError(404, 'CUSTOMER_NOT_AVAILABLE_FOR_VOICE', 'حساب مشتری برای شروع نشست صوتی در دسترس نیست.');
+    }
+    if (msg.includes('EMAIL_VERIFICATION_REQUIRED')) {
+      throw new V1AuthError(403, 'EMAIL_VERIFICATION_REQUIRED', 'ابتدا ایمیل حساب Firebase را تأیید کنید و سپس اتصال به پرونده مشتری را دوباره انجام دهید.');
     }
     if (msg.includes('CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE')) {
       throw new V1AuthError(403, 'CUSTOMER_PORTAL_ACCOUNT_NOT_ACTIVE', 'حساب پورتال مشتری فعال نیست.');
@@ -11993,6 +12048,60 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
 
     if (accountRow) {
+      const rawClaimToken = (input.claimToken ?? '').trim();
+      if (rawClaimToken) {
+        const tokenHash = computeSha256Hex(rawClaimToken);
+        const claimRows = await this.restRequest<any[]>(
+          `customer_claim_invitations?tenant_id=eq.${tenantId}&claim_token_hash=eq.${encodeURIComponent(tokenHash)}&status=eq.pending&select=id,customer_id,invited_email,expires_at&limit=1`,
+          { preferServiceRole: true },
+        );
+        const invitation = claimRows[0];
+        if (!invitation || new Date(String(invitation.expires_at)).getTime() <= Date.now()) {
+          throw new V1AuthError(
+            403,
+            'INVALID_CUSTOMER_CLAIM_TOKEN',
+            'کد اتصال پرونده نامعتبر، منقضی یا قبلاً استفاده شده است.',
+          );
+        }
+        const cleanEmail = (input.email ?? '').trim().toLowerCase();
+        if (
+          invitation.invited_email &&
+          String(invitation.invited_email).trim().toLowerCase() !== cleanEmail
+        ) {
+          throw new V1AuthError(
+            403,
+            'CLAIM_TOKEN_EMAIL_MISMATCH',
+            'ایمیل حساب شما با ایمیل ثبت‌شده در دعوت‌نامه پرونده مطابقت ندارد.',
+          );
+        }
+        if (String(invitation.customer_id) !== String(accountRow.customer_id)) {
+          throw new V1AuthError(
+            409,
+            'CUSTOMER_PORTAL_ACCOUNT_ALREADY_LINKED',
+            'این حساب پرتال قبلاً به یک پرونده CRM متصل شده است. برای جلوگیری از جداشدن مکالمات و سوابق قبلی، کد جدید نمی‌تواند پرونده متصل را خودکار جابه‌جا کند؛ مدیر سازمان باید اتصال یا ادغام سوابق را بررسی کند. کد دعوت مصرف نشده است.',
+          );
+        }
+        const redeemedRows = await this.restRequest<any[]>(
+          `customer_claim_invitations?id=eq.${encodeURIComponent(String(invitation.id))}&tenant_id=eq.${tenantId}&status=eq.pending`,
+          {
+            method: 'PATCH',
+            preferServiceRole: true,
+            extraHeaders: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              status: 'redeemed',
+              redeemed_by_firebase_uid: firebaseUid,
+              redeemed_at: new Date().toISOString(),
+            }),
+          },
+        );
+        if (!redeemedRows[0]) {
+          throw new V1AuthError(
+            403,
+            'INVALID_CUSTOMER_CLAIM_TOKEN',
+            'کد اتصال پرونده هم‌زمان استفاده شده یا دیگر معتبر نیست.',
+          );
+        }
+      }
       const seenIso = new Date().toISOString();
       await this.restRequest<any[]>(
         `customer_portal_accounts?id=eq.${encodeURIComponent(String(accountRow.id))}&tenant_id=eq.${tenantId}`,
@@ -12146,6 +12255,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       phone: account.phone,
       fullName: account.fullName,
       companyName: account.companyName,
+      emailVerified: Boolean(account.emailVerified),
       isSandboxMode: false,
     };
 
@@ -12206,6 +12316,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const overview = await this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
+      emailVerified: portalCaller.emailVerified,
     });
     const current = overview.account;
     const nowIso = new Date().toISOString();
@@ -12285,6 +12396,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return this.associateOrGetCustomerPortalOverview({
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
+      emailVerified: portalCaller.emailVerified,
     });
   }
 
@@ -13469,6 +13581,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tenantId: portalCaller.tenantId,
       firebaseUid: portalCaller.firebaseUid,
       customerId: portalCaller.customerId,
+      emailVerified: portalCaller.emailVerified,
     });
     const [conversations, tickets, voiceSessions, notifications, tenant] = await Promise.all([
       this.listCustomerPortalConversations(portalCaller),

@@ -27,6 +27,7 @@ import {
 import {
   consumeGoogleRedirectResult,
   sendPasswordReset,
+  sendVerificationEmailToCurrentUser,
   signInWithGoogleWithRedirectFallback,
 } from '../../lib/firebase/client.ts';
 import {
@@ -94,6 +95,7 @@ export function CustomerLoginPage(props: {
 
   const [busy, setBusy] = useState<boolean>(false);
   const [googleBusy, setGoogleBusy] = useState<boolean>(false);
+  const [verificationResendBusy, setVerificationResendBusy] = useState<boolean>(false);
   const [validationErrorMsg, setValidationErrorMsg] = useState<string | null>(null);
   const [classifiedError, setClassifiedError] = useState<ClassifiedCustomerAuthError | null>(null);
   const [lastDiagnosticTrace, setLastDiagnosticTrace] =
@@ -403,6 +405,19 @@ export function CustomerLoginPage(props: {
     }
   };
 
+  const handleResendVerificationEmail = async () => {
+    if (verificationResendBusy) return;
+    setVerificationResendBusy(true);
+    try {
+      const result = await sendVerificationEmailToCurrentUser();
+      setStatusNotice(result.messageFa);
+    } catch {
+      setStatusNotice('ارسال دوباره لینک تأیید ایمیل انجام نشد. لطفاً از بازیابی حساب یا پشتیبانی کمک بگیرید.');
+    } finally {
+      setVerificationResendBusy(false);
+    }
+  };
+
   const tenantTitle = branding?.displayNameFa || effectiveSlug;
   const displayedErrorFa = classifiedError?.userMessageFa ?? validationErrorMsg;
 
@@ -521,6 +536,22 @@ export function CustomerLoginPage(props: {
                   <span>ref={classifiedError.correlationId}</span>
                 </div>
               ) : null}
+              {classifiedError?.safeErrorCode === 'EMAIL_VERIFICATION_REQUIRED' ? (
+                <div className="pt-2">
+                  <p className="text-[11px] leading-5 text-rose-700">
+                    پس از دریافت لینک و تأیید ایمیل، به همین صفحه برگردید، وارد حالت «ورود» شوید و با همان ایمیل و رمز عبور وارد شوید. کد Claim Token واردشده برای اتصال به پرونده قبلی حفظ می‌شود.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="customer-resend-verification-btn"
+                    disabled={verificationResendBusy}
+                    onClick={() => void handleResendVerificationEmail()}
+                    className="mt-2 min-h-[38px] rounded-lg border border-rose-300 bg-white px-3 py-2 text-[11px] font-semibold text-rose-800 hover:bg-rose-50 disabled:opacity-50"
+                  >
+                    {verificationResendBusy ? 'در حال ارسال...' : 'ارسال دوباره لینک تأیید ایمیل'}
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -607,9 +638,9 @@ export function CustomerLoginPage(props: {
               onClick={() => {
                 setMode('register');
                 clearFeedback();
-                if (branding?.customerPortalRegistrationEnabled === false) {
-                  setShowClaimInput(true);
-                }
+                // Make the existing-CRM claim path discoverable during sign-up.
+                // The token remains optional for genuinely new customers.
+                setShowClaimInput(true);
               }}
               className={`min-h-[38px] py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 mode === 'register'
