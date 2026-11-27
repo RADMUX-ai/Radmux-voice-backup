@@ -39,6 +39,7 @@ const EXPECTED_MIGRATIONS = [
   '20261123010000_private_operational_tables_rls_hardening.sql',
   '20261125090000_pilot_registration_atomicity_and_rate_limits.sql',
   '20261127092359_require_verified_email_for_customer_claims.sql',
+  '20261127135544_first_owner_json_jwt_role_guard.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
@@ -502,10 +503,48 @@ test('25. Private operational tables enable RLS without policies or FORCE while 
 });
 
 test('26. Customer CRM claim RPC requires verified Firebase email and remains service-role-only', () => {
-  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[EXPECTED_MIGRATIONS.length - 1]), 'utf8');
+  const sql = fs.readFileSync(
+    path.join(MIGRATION_DIR, '20261127092359_require_verified_email_for_customer_claims.sql'),
+    'utf8',
+  );
   assert.match(sql, /p_email_verified\s+IS\s+DISTINCT\s+FROM\s+TRUE/i);
   assert.match(sql, /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.radmux_claim_customer_portal_account/i);
   assert.match(sql, /FROM\s+PUBLIC\s*,\s*anon\s*,\s*authenticated/i);
   assert.match(sql, /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.radmux_claim_customer_portal_account[\s\S]*?TO\s+service_role/i);
 });
 
+
+
+test('27. First-owner corrective migration reads the PostgREST JSON JWT role and preserves service-role-only execution', () => {
+  const migration = fs.readFileSync(
+    path.join(MIGRATION_DIR, '20261127135544_first_owner_json_jwt_role_guard.sql'),
+    'utf8',
+  );
+  assert.match(migration, /NULLIF\(current_setting\('request\.jwt\.claim\.role', true\), ''\)/i);
+  assert.match(
+    migration,
+    /NULLIF\(current_setting\('request\.jwt\.claims', true\), ''\)::jsonb\s*->>\s*'role'/i,
+  );
+  assert.match(migration, /IF\s+v_request_role\s+IS\s+DISTINCT\s+FROM\s+'service_role'/i);
+  assert.match(
+    migration,
+    /REVOKE ALL ON FUNCTION public\.radmux_provision_initial_tenant_owner[\s\S]*FROM PUBLIC, anon, authenticated/i,
+  );
+  assert.match(
+    migration,
+    /GRANT EXECUTE ON FUNCTION public\.radmux_provision_initial_tenant_owner[\s\S]*TO service_role/i,
+  );
+  assert.doesNotMatch(migration, /CREATE TABLE(?: IF NOT EXISTS)? public\./i);
+  assert.doesNotMatch(migration, /GRANT EXECUTE ON FUNCTION public\.radmux_provision_initial_tenant_owner[\s\S]*TO authenticated/i);
+
+  const testSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/tests/0020_first_owner_json_jwt_role_guard.sql'),
+    'utf8',
+  );
+  assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(testSql, /'\{"role":"authenticated"\}'/);
+  assert.match(testSql, /'\{"role":"service_role"\}'/);
+  assert.match(testSql, /request\.jwt\.claim\.role/);
+  assert.match(testSql, /has_function_privilege\('service_role'/i);
+});
