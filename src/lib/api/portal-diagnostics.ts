@@ -47,6 +47,7 @@ export type CustomerAuthErrorCategory =
   | 'invalid_json_response'
   | 'html_proxy_response'
   | 'backend_unconfigured_503'
+  | 'provider_unavailable_503'
   | 'endpoint_not_found_404'
   | 'token_refresh_failure'
   | 'portal_association_failure'
@@ -443,11 +444,12 @@ export function buildTypedPortalApiFailure(params: {
     });
   }
 
-  // 2. Valid JSON HTTP 503 / V1_STORAGE_UNAVAILABLE (NEVER misclassified as invalid JSON)
+  // 2. Supabase configuration failures only. A generic HTTP 503 can also
+  // originate from Gemini Live or another upstream provider and must NEVER
+  // be described to the customer as a database outage.
   if (
     parsed.bodyClassification === 'valid_json' &&
-    (parsed.httpStatus === 503 ||
-      parsed.safeErrorCode === 'V1_STORAGE_UNAVAILABLE' ||
+    (parsed.safeErrorCode === 'V1_STORAGE_UNAVAILABLE' ||
       parsed.safeErrorCode === 'SUPABASE_CONFIG_MISSING')
   ) {
     return new CustomerPortalApiError({
@@ -466,7 +468,29 @@ export function buildTypedPortalApiFailure(params: {
     });
   }
 
-  // 3. Valid JSON HTTP 404 / endpoint or tenant not found
+  // 3. Other valid JSON 503 responses are upstream/service failures (e.g. Gemini).
+  if (
+    parsed.bodyClassification === 'valid_json' &&
+    parsed.httpStatus === 503
+  ) {
+    return new CustomerPortalApiError({
+      category: 'provider_unavailable_503',
+      stage,
+      operation,
+      errorClass: 'UpstreamServiceUnavailableError',
+      safeErrorCode: parsed.safeErrorCode ?? 'UPSTREAM_SERVICE_UNAVAILABLE',
+      httpStatus: 503,
+      contentType: parsed.contentType,
+      bodyClassification: 'valid_json',
+      apiOrigin: parsed.apiOrigin,
+      correlationId: parsed.correlationId,
+      userMessageFa:
+        parsed.serverSafeMessageFa ||
+        'سرویس موردنیاز برای برقراری تماس یا پردازش درخواست در حال حاضر پاسخگو نیست. لطفاً کمی بعد دوباره تلاش کنید.',
+    });
+  }
+
+  // 4. Valid JSON HTTP 404 / endpoint or tenant not found
   if (
     parsed.bodyClassification === 'valid_json' &&
     (parsed.httpStatus === 404 ||
@@ -491,7 +515,7 @@ export function buildTypedPortalApiFailure(params: {
     });
   }
 
-  // 4. Empty body, malformed JSON, or unexpected non-JSON text
+  // 5. Empty body, malformed JSON, or unexpected non-JSON text
   if (parsed.bodyClassification !== 'valid_json') {
     return new CustomerPortalApiError({
       category: 'invalid_json_response',
@@ -511,7 +535,7 @@ export function buildTypedPortalApiFailure(params: {
     });
   }
 
-  // 5. Valid JSON domain/auth rejection from server (400/401/403/409/429/500)
+  // 6. Valid JSON domain/auth rejection from server (400/401/403/409/429/500)
   return new CustomerPortalApiError({
     category: params.defaultFailureCategory,
     stage,
