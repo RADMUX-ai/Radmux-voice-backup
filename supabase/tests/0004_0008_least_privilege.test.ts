@@ -52,14 +52,6 @@ test('1. Local Supabase migration inventory matches the complete ordered schema 
   }
 });
 
-test('26. Customer CRM claim RPC requires verified Firebase email and remains service-role-only', () => {
-  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[EXPECTED_MIGRATIONS.length - 1]), 'utf8');
-  assert.match(sql, /p_email_verified\\s+IS\\s+DISTINCT\\s+FROM\\s+TRUE/i);
-  assert.match(sql, /REVOKE\\s+ALL\\s+ON\\s+FUNCTION\\s+public\\.radmux_claim_customer_portal_account/i);
-  assert.match(sql, /FROM\\s+PUBLIC\\s*,\\s*anon\\s*,\\s*authenticated/i);
-  assert.match(sql, /GRANT\\s+EXECUTE\\s+ON\\s+FUNCTION\\s+public\\.radmux_claim_customer_portal_account[\\s\\S]*?TO\\s+service_role/i);
-});
-
 test('2. Local Supabase configuration pins the production PostgreSQL major version', () => {
   const config = fs.readFileSync(CONFIG_PATH, 'utf8');
   assert.match(config, /^project_id\s*=\s*"radmux_platform"\s*$/m);
@@ -507,5 +499,13 @@ test('25. Private operational tables enable RLS without policies or FORCE while 
   assert.match(testSql, /has_table_privilege\('service_role'/i);
   assert.match(testSql, /relforcerowsecurity/i);
   assert.match(testSql, /pg_policy/i);
+});
+
+test('26. Customer CRM claim RPC requires verified Firebase email and remains service-role-only', () => {
+  const sql = fs.readFileSync(path.join(MIGRATION_DIR, EXPECTED_MIGRATIONS[EXPECTED_MIGRATIONS.length - 1]), 'utf8');
+  assert.match(sql, /p_email_verified\s+IS\s+DISTINCT\s+FROM\s+TRUE/i);
+  assert.match(sql, /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.radmux_claim_customer_portal_account/i);
+  assert.match(sql, /FROM\s+PUBLIC\s*,\s*anon\s*,\s*authenticated/i);
+  assert.match(sql, /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.radmux_claim_customer_portal_account[\s\S]*?TO\s+service_role/i);
 });
 
