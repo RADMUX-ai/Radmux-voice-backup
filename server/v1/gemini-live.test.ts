@@ -6,6 +6,7 @@ import {
   GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL,
   GeminiLiveProvisioningError,
   resolveGeminiLiveModel,
+  resolveGeminiLiveSpeechLanguageCode,
 } from './gemini-live';
 
 
@@ -13,6 +14,11 @@ test('Gemini Live model resolution defaults to the current realtime-audio compat
   assert.equal(resolveGeminiLiveModel(undefined), 'gemini-3.1-flash-live-preview');
   assert.equal(resolveGeminiLiveModel(' gemini-3.1-flash-live-preview '), 'gemini-3.1-flash-live-preview');
   assert.equal(resolveGeminiLiveModel('gemini-3.8-live'), 'gemini-3.8-live');
+});
+
+test('Gemini Live selects the documented Persian language code for each model family', () => {
+  assert.equal(resolveGeminiLiveSpeechLanguageCode('gemini-3.8-live'), 'fa');
+  assert.equal(resolveGeminiLiveSpeechLanguageCode('gemini-3.1-flash-live-preview'), 'fa-IR');
 });
 
 test('Gemini Live model resolution rejects unapproved model identifiers', () => {
