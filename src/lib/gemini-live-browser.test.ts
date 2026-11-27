@@ -124,7 +124,7 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
   let createdSampleRate = 0;
   let playedSamples = new Float32Array(0);
   let audioActivity = false;
-  let audioDiagnostics: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null = null;
+  const audioDiagnostics: { current: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null } = { current: null };
   let contextState: AudioContextState = 'suspended';
   const context = {
     get state() {
@@ -176,7 +176,7 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
         audioActivity = speaking;
       },
       onAudioDiagnostics: (diagnostics) => {
-        audioDiagnostics = diagnostics;
+        audioDiagnostics.current = diagnostics;
       },
       onFunctionCall: async () => ({ status: 'ok' }),
     },
@@ -214,11 +214,11 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
   assert.equal(playedSamples.length, 480);
   assert.ok(Math.max(...Array.from(playedSamples, Math.abs)) > 0.3);
   assert.equal(audioActivity, true);
-  assert.equal(audioDiagnostics?.audioPartsReceived, 1);
-  assert.equal(audioDiagnostics?.decodedSamples, 480);
-  assert.equal(audioDiagnostics?.scheduledBuffers, 1);
-  assert.equal(audioDiagnostics?.lastSampleRateHz, 24000);
-  assert.equal(audioDiagnostics?.outputGraphConnected, true);
+  assert.equal(audioDiagnostics.current?.audioPartsReceived, 1);
+  assert.equal(audioDiagnostics.current?.decodedSamples, 480);
+  assert.equal(audioDiagnostics.current?.scheduledBuffers, 1);
+  assert.equal(audioDiagnostics.current?.lastSampleRateHz, 24000);
+  assert.equal(audioDiagnostics.current?.outputGraphConnected, true);
 
   client.close();
 });
@@ -226,7 +226,7 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
 test('Gemini Live distinguishes a text-only model turn from a turn containing PCM audio', async () => {
   FakeWebSocket.instances.length = 0;
   const errors: string[] = [];
-  let lastDiagnostics: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null = null;
+  const lastDiagnostics: { current: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null } = { current: null };
   const client = new GeminiLiveBrowserSession({
     token: 'auth_tokens/text-only-diagnostic-token',
     model: 'gemini-3.1-flash-live-preview',
@@ -237,7 +237,7 @@ test('Gemini Live distinguishes a text-only model turn from a turn containing PC
     callbacks: {
       onFunctionCall: async () => ({ status: 'ok' }),
       onError: (message) => errors.push(message),
-      onAudioDiagnostics: (diagnostics) => { lastDiagnostics = diagnostics; },
+      onAudioDiagnostics: (diagnostics) => { lastDiagnostics.current = diagnostics; },
     },
   });
   const connecting = client.connect();
@@ -253,9 +253,9 @@ test('Gemini Live distinguishes a text-only model turn from a turn containing PC
     },
   });
   await new Promise((resolve) => setTimeout(resolve, 210));
-  assert.equal(lastDiagnostics?.modelTurnMessages, 1);
-  assert.equal(lastDiagnostics?.audioPartsReceived, 0);
-  assert.equal(lastDiagnostics?.scheduledBuffers, 0);
+  assert.equal(lastDiagnostics.current?.modelTurnMessages, 1);
+  assert.equal(lastDiagnostics.current?.audioPartsReceived, 0);
+  assert.equal(lastDiagnostics.current?.scheduledBuffers, 0);
   assert.ok(errors.some((message) => message.includes('هیچ فریم PCM از مدل دریافت نشد')));
   client.close();
 });
@@ -263,7 +263,7 @@ test('Gemini Live distinguishes a text-only model turn from a turn containing PC
 test('Gemini Live reports silent PCM frames separately from playback failures', async () => {
   FakeWebSocket.instances.length = 0;
   const errors: string[] = [];
-  let lastDiagnostics: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null = null;
+  const lastDiagnostics: { current: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null } = { current: null };
   const context = {
     state: 'running',
     currentTime: 1,
@@ -299,7 +299,7 @@ test('Gemini Live reports silent PCM frames separately from playback failures', 
     callbacks: {
       onFunctionCall: async () => ({ status: 'ok' }),
       onError: (message) => errors.push(message),
-      onAudioDiagnostics: (diagnostics) => { lastDiagnostics = diagnostics; },
+      onAudioDiagnostics: (diagnostics) => { lastDiagnostics.current = diagnostics; },
     },
   });
   const connecting = client.connect();
@@ -318,10 +318,10 @@ test('Gemini Live reports silent PCM frames separately from playback failures', 
     },
   });
   await new Promise((resolve) => setTimeout(resolve, 210));
-  assert.equal(lastDiagnostics?.audioPartsReceived, 1);
-  assert.equal(lastDiagnostics?.decodedSamples, 480);
-  assert.equal(lastDiagnostics?.silentAudioParts, 1);
-  assert.equal(lastDiagnostics?.scheduledBuffers, 0);
+  assert.equal(lastDiagnostics.current?.audioPartsReceived, 1);
+  assert.equal(lastDiagnostics.current?.decodedSamples, 480);
+  assert.equal(lastDiagnostics.current?.silentAudioParts, 1);
+  assert.equal(lastDiagnostics.current?.scheduledBuffers, 0);
   assert.ok(errors.some((message) => message.includes('کاملاً صفر بودند')));
   client.close();
 });
