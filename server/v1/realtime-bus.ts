@@ -480,7 +480,7 @@ export class V1RealtimeBus {
   }
 }
 
-const defaultRealtimeBus = new V1RealtimeBus({ instanceId: 'radmux-default' });
+const defaultRealtimeBus = new V1RealtimeBus({ instanceId: `radmux-${randomUUID()}` });
 let defaultRealtimeTransportFingerprint: string | null = null;
 let defaultRealtimeTransportWasManuallySet = false;
 
