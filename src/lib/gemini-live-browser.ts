@@ -259,7 +259,7 @@ export class GeminiLiveBrowserSession {
                 speechConfig: {
                   languageCode: 'fa-IR',
                   voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: 'Aoede' },
+                    prebuiltVoiceConfig: { voiceName: 'Gacrux' },
                   },
                 },
               },
