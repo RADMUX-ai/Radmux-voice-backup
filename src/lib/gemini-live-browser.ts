@@ -257,7 +257,7 @@ export class GeminiLiveBrowserSession {
                 // supplied only at token creation can be ignored by the runtime.
                 // Send the same server-approved voice config in the initial setup.
                 speechConfig: {
-                  languageCode: 'fa-IR',
+                  languageCode: this.options.model.trim() === 'gemini-3.8-live' ? 'fa' : 'fa-IR',
                   voiceConfig: {
                     prebuiltVoiceConfig: { voiceName: 'Gacrux' },
                   },
