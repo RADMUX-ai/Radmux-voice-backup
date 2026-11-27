@@ -179,24 +179,19 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
   public async publish(event: V1RealtimeEventPayload): Promise<void> {
     const topic = formatTenantRealtimeTopic(event.tenantId);
     try {
-      const res = await this.fetchFn(`${this.supabaseUrl}/realtime/v1/api/broadcast?private=true`, {
-        method: 'POST',
-        headers: {
-          apikey: this.serviceRoleKey,
-          Authorization: `Bearer ${this.serviceRoleKey}`,
-          'Content-Type': 'application/json',
+      const res = await this.fetchFn(
+        `${this.supabaseUrl}/realtime/v1/api/broadcast/${encodeURIComponent(topic)}/events/${encodeURIComponent(event.type)}?private=true`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: this.serviceRoleKey,
+            Authorization: `Bearer ${this.serviceRoleKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(event),
+          signal: AbortSignal.timeout(5_000),
         },
-        body: JSON.stringify({
-          messages: [
-            {
-              topic,
-              event: event.type,
-              payload: event,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(5_000),
-      });
+      );
       if (!res.ok) {
         const err = new Error(`Supabase Realtime Broadcast failed (HTTP ${res.status})`);
         this._lastPublishError = err.message;

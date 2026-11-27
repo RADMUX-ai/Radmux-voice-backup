@@ -324,8 +324,12 @@ test('P1.2 SupabaseRealtimeBroadcastTransport honestly distinguishes publishRead
     timestamp: new Date().toISOString(),
   });
   assert.equal(postedRequests.length, 1);
-  assert.equal(postedRequests[0]?.url, 'https://mock-proj.supabase.co/realtime/v1/api/broadcast?private=true');
-  assert.equal(postedRequests[0]?.body?.messages?.[0]?.topic, 'radmux:tenant:tenant-abc');
+  assert.equal(
+    postedRequests[0]?.url,
+    'https://mock-proj.supabase.co/realtime/v1/api/broadcast/radmux%3Atenant%3Atenant-abc/events/ticket.updated?private=true',
+  );
+  assert.equal(postedRequests[0]?.body?.tenantId, 'tenant-abc');
+  assert.equal(postedRequests[0]?.body?.id, 'evt-test-1');
   assert.equal(publishOnlyTransport.lastPublishError, null);
 
   // Publish HTTP failure is surfaced explicitly (not silently swallowed)
