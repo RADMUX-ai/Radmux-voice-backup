@@ -145,7 +145,7 @@ test('Scenarios 7–12: Customer A and Customer B registrations create strictly 
     },
     { repo, env: PROD_ENV, verifyToken },
   );
-  assert.equal(regARes.statusCode, 200);
+  assert.equal(regARes.statusCode, 200, JSON.stringify(regARes.body));
   const ovA = (regARes.body as any).overview;
   assert.equal(ovA.account.firebaseUid, 'firebase-uid-customer-a-001');
   assert.notEqual(ovA.account.customerId, 'cust-arasb-101');
@@ -435,7 +435,7 @@ test('Single-Use Hashed CRM Claim Token Flow: Operator issues claim token -> Cus
     },
     { repo, env: PROD_ENV, verifyToken },
   );
-  assert.equal(associateRes.statusCode, 200);
+  assert.equal(associateRes.statusCode, 200, JSON.stringify(associateRes.body));
   assert.equal((associateRes.body as any).overview.account.customerId, crmCustomerId);
 
   // 4. Attacker attempts to reuse the same claim token -> 403 INVALID_CUSTOMER_CLAIM_TOKEN
