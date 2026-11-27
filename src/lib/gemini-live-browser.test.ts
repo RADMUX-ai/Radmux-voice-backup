@@ -4,6 +4,7 @@ import {
   decodePcm16Base64,
   encodePcm16Base64,
   GeminiLiveBrowserSession,
+  resolveVoiceSpeakerToggleAction,
 } from './gemini-live-browser';
 
 class FakeWebSocket {
@@ -44,6 +45,17 @@ class FakeWebSocket {
     this.onclose?.({ code, reason, wasClean: true } as CloseEvent);
   }
 }
+
+test('speaker control recovers a suspended AudioContext instead of toggling an enabled speaker off', () => {
+  assert.equal(resolveVoiceSpeakerToggleAction(true, 'running'), 'disable');
+  assert.equal(resolveVoiceSpeakerToggleAction(true, 'suspended'), 'resume');
+  assert.equal(resolveVoiceSpeakerToggleAction(true, 'interrupted'), 'resume');
+  assert.equal(resolveVoiceSpeakerToggleAction(false, 'running'), 'enable');
+  assert.equal(resolveVoiceSpeakerToggleAction(false, 'suspended'), 'enable-and-resume');
+  assert.equal(resolveVoiceSpeakerToggleAction(false, 'interrupted'), 'enable-and-resume');
+  assert.equal(resolveVoiceSpeakerToggleAction(true, 'closed'), 'restart');
+  assert.equal(resolveVoiceSpeakerToggleAction(false, 'unavailable'), 'restart');
+});
 
 test('Gemini Live PCM16 encoder and decoder preserve signed little-endian samples', () => {
   const input = new Float32Array([-1, -0.5, 0, 0.5, 1]);
