@@ -28,7 +28,10 @@ import {
   startV1VoiceSession,
   type V1VoiceSessionDto,
 } from '../../lib/api/v1-client.ts';
-import { GeminiLiveBrowserSession } from '../../lib/gemini-live-browser.ts';
+import {
+  GeminiLiveBrowserSession,
+  resolveVoiceSpeakerToggleAction,
+} from '../../lib/gemini-live-browser.ts';
 import {
   InlineFeedbackBanner,
   PageHeader,
@@ -156,12 +159,14 @@ export function VoiceWorkspaceSection(props: {
   const [liveOutputTranscript, setLiveOutputTranscript] = useState<string>('');
   const [liveTokenModel, setLiveTokenModel] = useState<string>('');
   const [speakerEnabled, setSpeakerEnabled] = useState<boolean>(true);
+  const [audioOutputContextState, setAudioOutputContextState] = useState<AudioContextState>('closed');
   const [microphoneMuted, setMicrophoneMuted] = useState<boolean>(false);
   const [audioLevel, setAudioLevel] = useState<number>(0);
   const [captureEngine, setCaptureEngine] = useState<'audioworklet' | 'scriptprocessor' | 'none'>('none');
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const audioContextStateChangeHandlerRef = useRef<(() => void) | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const workletBlobUrlRef = useRef<string | null>(null);
@@ -212,9 +217,14 @@ export function VoiceWorkspaceSection(props: {
     mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     mediaStreamRef.current = null;
     if (audioContextRef.current) {
+      if (audioContextStateChangeHandlerRef.current) {
+        audioContextRef.current.removeEventListener('statechange', audioContextStateChangeHandlerRef.current);
+        audioContextStateChangeHandlerRef.current = null;
+      }
       void audioContextRef.current.close().catch(() => undefined);
       audioContextRef.current = null;
     }
+    setAudioOutputContextState('closed');
     analyserRef.current = null;
     setAudioLevel(0);
     setCaptureEngine('none');
@@ -256,6 +266,10 @@ export function VoiceWorkspaceSection(props: {
       // Must happen directly from the user gesture before permission UI/network awaits.
       const context = new AudioCtx();
       audioContextRef.current = context;
+      const handleAudioContextStateChange = () => setAudioOutputContextState(context.state);
+      context.addEventListener('statechange', handleAudioContextStateChange);
+      audioContextStateChangeHandlerRef.current = handleAudioContextStateChange;
+      setAudioOutputContextState(context.state);
       await ensureOperatorAudioContextRunning(
         context,
         'مرورگر اجازه فعال‌سازی AudioContext را نداد؛ یک بار روی صفحه لمس کنید و دوباره تماس را شروع نمایید.',
@@ -526,9 +540,44 @@ export function VoiceWorkspaceSection(props: {
     setMicrophoneMuted(next);
   };
   const handleToggleSpeaker = () => {
-    const next = !speakerEnabled;
-    setSpeakerEnabled(next);
-    liveClientRef.current?.setSpeakerEnabled(next);
+    const context = audioContextRef.current;
+    const action = resolveVoiceSpeakerToggleAction(
+      speakerEnabled,
+      context?.state ?? 'unavailable',
+    );
+    if (action === 'restart') {
+      setFeedback({
+        tone: 'warning',
+        message: 'موتور صدای مرورگر بسته یا در دسترس نیست؛ تماس را پایان دهید و دوباره متصل شوید.',
+      });
+      return;
+    }
+    if (action === 'disable') {
+      setSpeakerEnabled(false);
+      liveClientRef.current?.setSpeakerEnabled(false);
+      setFeedback(null);
+      return;
+    }
+
+    // Recover an OS-suspended AudioContext from this direct user gesture.
+    setSpeakerEnabled(true);
+    liveClientRef.current?.setSpeakerEnabled(true);
+    if (action === 'resume' || action === 'enable-and-resume') {
+      void context!.resume().then(() => {
+        setAudioOutputContextState(context!.state);
+        setFeedback(context!.state === 'running'
+          ? { tone: 'success', message: 'خروجی صوتی مرورگر بازیابی شد.' }
+          : { tone: 'warning', message: 'مرورگر هنوز خروجی صوتی را فعال نکرده است؛ دوباره روی بازیابی صدا بزنید.' });
+      }).catch(() => {
+        setAudioOutputContextState(context!.state);
+        setFeedback({
+          tone: 'danger',
+          message: 'بازیابی خروجی صدا توسط مرورگر رد شد؛ صدای دستگاه و مجوز سایت را بررسی کنید.',
+        });
+      });
+    } else {
+      setFeedback(null);
+    }
   };
   const handleInterruptLiveResponse = () => {
     liveClientRef.current?.interrupt();
@@ -750,8 +799,16 @@ export function VoiceWorkspaceSection(props: {
               {microphoneMuted ? 'وصل میکروفون' : 'قطع موقت میکروفون'}
             </button>
             <button type="button" onClick={handleToggleSpeaker} disabled={!liveSessionIdRef.current} className="px-3 py-2 rounded-lg border border-slate-200 text-xs disabled:opacity-40">
-              {speakerEnabled ? <VolumeX className="inline w-3.5 h-3.5 ml-1" /> : <Volume2 className="inline w-3.5 h-3.5 ml-1" />}
-              {speakerEnabled ? 'قطع صدای خروجی' : 'وصل صدای خروجی'}
+              {speakerEnabled && audioOutputContextState === 'running'
+                ? <VolumeX className="inline w-3.5 h-3.5 ml-1" />
+                : <Volume2 className="inline w-3.5 h-3.5 ml-1" />}
+              {!speakerEnabled
+                ? 'وصل صدای خروجی'
+                : audioOutputContextState === 'running'
+                  ? 'قطع صدای خروجی'
+                  : audioOutputContextState === 'closed'
+                    ? 'شروع مجدد موتور صدا'
+                    : 'بازیابی صدای خروجی'}
             </button>
             <button type="button" onClick={handleInterruptLiveResponse} disabled={connectionState !== 'speaking'} className="px-3 py-2 rounded-lg border border-slate-200 text-xs disabled:opacity-40">
               <PhoneCall className="inline w-3.5 h-3.5 ml-1" /> قطع صحبت دستیار

@@ -24,7 +24,10 @@ import {
   type V1VoiceLiveTokenDto,
   type V1VoiceSessionDto,
 } from '../../lib/api/v1-client.ts';
-import { GeminiLiveBrowserSession } from '../../lib/gemini-live-browser';
+import {
+  GeminiLiveBrowserSession,
+  resolveVoiceSpeakerToggleAction,
+} from '../../lib/gemini-live-browser';
 
 export type LiveVoiceConnectionState =
   | 'idle'
@@ -151,6 +154,7 @@ export function CustomerLiveVoicePage(props: {
   const [liveTokenInfo, setLiveTokenInfo] = useState<V1VoiceLiveTokenDto | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [speakerEnabled, setSpeakerEnabled] = useState<boolean>(true);
+  const [audioOutputContextState, setAudioOutputContextState] = useState<AudioContextState>('closed');
   const [audioLevel, setAudioLevel] = useState<number>(0);
   const [liveInputTranscript, setLiveInputTranscript] = useState<string>('');
   const [liveOutputTranscript, setLiveOutputTranscript] = useState<string>('');
@@ -160,6 +164,7 @@ export function CustomerLiveVoicePage(props: {
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const audioContextStateChangeHandlerRef = useRef<(() => void) | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const workletBlobUrlRef = useRef<string | null>(null);
@@ -247,6 +252,10 @@ export function CustomerLiveVoicePage(props: {
     return () => {
       teardownMicrophoneAndAudio();
       if (audioContextRef.current) {
+        if (audioContextStateChangeHandlerRef.current) {
+          audioContextRef.current.removeEventListener('statechange', audioContextStateChangeHandlerRef.current);
+          audioContextStateChangeHandlerRef.current = null;
+        }
         void audioContextRef.current.close().catch(() => undefined);
         audioContextRef.current = null;
       }
@@ -315,9 +324,18 @@ export function CustomerLiveVoicePage(props: {
       // IMPORTANT: Create/resume AudioContext synchronously from the call button gesture,
       // before either getUserMedia permission UI or any network request can consume activation.
       if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-        audioContextRef.current = new AudioCtx();
+        const previousContext = audioContextRef.current;
+        if (previousContext && audioContextStateChangeHandlerRef.current) {
+          previousContext.removeEventListener('statechange', audioContextStateChangeHandlerRef.current);
+        }
+        const nextContext = new AudioCtx();
+        audioContextRef.current = nextContext;
+        const handleAudioContextStateChange = () => setAudioOutputContextState(nextContext.state);
+        nextContext.addEventListener('statechange', handleAudioContextStateChange);
+        audioContextStateChangeHandlerRef.current = handleAudioContextStateChange;
       }
       const ctx = audioContextRef.current;
+      setAudioOutputContextState(ctx.state);
       await ensureAudioContextRunning(
         ctx,
         'مرورگر اجازه فعال‌سازی AudioContext را نداد. یک بار روی صفحه لمس کنید، صدای مرورگر را فعال کنید و تماس را دوباره شروع نمایید.',
@@ -968,41 +986,58 @@ export function CustomerLiveVoicePage(props: {
                 type="button"
                 data-testid="voice-speaker-toggle-btn"
                 onClick={() => {
-                  const next = !speakerEnabled;
-                  setSpeakerEnabled(next);
-                  liveClientRef.current?.setSpeakerEnabled(next);
+                  const context = audioContextRef.current;
+                  const action = resolveVoiceSpeakerToggleAction(
+                    speakerEnabled,
+                    context?.state ?? 'unavailable',
+                  );
+                  if (action === 'restart') {
+                    setErrorBanner('موتور صدای مرورگر بسته یا در دسترس نیست؛ تماس را پایان دهید و دوباره شروع کنید.');
+                    return;
+                  }
+                  if (action === 'disable') {
+                    setSpeakerEnabled(false);
+                    liveClientRef.current?.setSpeakerEnabled(false);
+                    return;
+                  }
 
-                  // A mobile browser may suspend WebAudio after app switching,
-                  // screen lock, or an OS audio-route change. Calling resume()
-                  // directly in this click handler restores user activation,
-                  // unlike attempting to resume only from a WebSocket callback.
-                  if (next) {
-                    const context = audioContextRef.current;
-                    if (!context) {
-                      setErrorBanner('موتور خروجی صدا آماده نیست؛ تماس را دوباره شروع کنید.');
-                    } else if (context.state === 'suspended') {
-                      void context.resume().then(() => {
-                        if (context.state === 'running') {
-                          setErrorBanner(null);
-                        } else {
-                          setErrorBanner('مرورگر هنوز اجازه فعال‌سازی خروجی صدا را نداده است؛ صفحه را لمس کنید و دوباره خروجی صوتی را فعال نمایید.');
-                        }
-                      }).catch(() => {
-                        setErrorBanner('فعال‌سازی بلندگو توسط مرورگر رد شد؛ مجوز صدای سایت و صدای دستگاه را بررسی کنید.');
-                      });
-                    } else if (context.state === 'closed') {
-                      setErrorBanner('موتور صدای مرورگر بسته شده است؛ تماس را پایان دهید و دوباره شروع کنید.');
-                    }
+                  // If the OS suspended WebAudio while speakerEnabled was true,
+                  // the first tap must recover it instead of switching it off.
+                  setSpeakerEnabled(true);
+                  liveClientRef.current?.setSpeakerEnabled(true);
+                  if (action === 'resume' || action === 'enable-and-resume') {
+                    // Call resume synchronously in the trusted click gesture.
+                    void context!.resume().then(() => {
+                      setAudioOutputContextState(context!.state);
+                      if (context!.state === 'running') {
+                        setErrorBanner(null);
+                      } else {
+                        setErrorBanner('مرورگر هنوز موتور خروجی صدا را فعال نکرده است؛ صفحه را لمس کنید و دوباره «بازیابی خروجی صوتی» را بزنید.');
+                      }
+                    }).catch(() => {
+                      setAudioOutputContextState(context!.state);
+                      setErrorBanner('بازیابی خروجی صدا توسط مرورگر رد شد؛ صدای دستگاه و مجوز صدای سایت را بررسی کنید.');
+                    });
+                  } else {
+                    setErrorBanner(null);
                   }
                 }}
                 className="px-3.5 py-2.5 min-h-[44px] rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs text-slate-700 hover:text-slate-900 transition-colors cursor-pointer flex items-center gap-1.5"
               >
-                {speakerEnabled ? (
+                {speakerEnabled && audioOutputContextState === 'running' ? (
                   <Volume2 className="w-4 h-4 text-emerald-600" />
                 ) : (
                   <VolumeX className="w-4 h-4 text-slate-400" />
                 )}
-                <span>{speakerEnabled ? 'خروجی صوتی فعال' : 'خروجی صوتی خاموش'}</span>
+                <span>
+                  {!speakerEnabled
+                    ? 'خروجی صوتی خاموش'
+                    : audioOutputContextState === 'running'
+                      ? 'خروجی صوتی فعال'
+                      : audioOutputContextState === 'closed'
+                        ? 'شروع مجدد موتور صدا'
+                        : 'بازیابی خروجی صوتی'}
+                </span>
               </button>
 
               <button
