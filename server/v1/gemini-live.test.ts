@@ -93,18 +93,10 @@ test('Gemini Live token provisioning applies the configured Live model to the on
     body.liveConnectConstraints.config.tools,
     [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
   );
-  assert.equal(
-    body.liveConnectConstraints.config.toolConfig.functionCallingConfig.mode,
-    'AUTO',
-  );
-  assert.deepEqual(
-    body.liveConnectConstraints.config.toolConfig.functionCallingConfig.allowedFunctionNames,
-    ['search_tenant_knowledge'],
-  );
+  assert.equal('toolConfig' in body.liveConnectConstraints.config, false);
   assert.deepEqual(body.lockAdditionalFields, [
     'systemInstruction',
     'tools',
-    'toolConfig',
     'contextWindowCompression',
   ]);
 

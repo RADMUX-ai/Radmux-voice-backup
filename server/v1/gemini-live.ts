@@ -181,12 +181,6 @@ export async function createGeminiLiveEphemeralToken(
             sessionResumption: {},
             contextWindowCompression: { slidingWindow: {} },
             tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
-            toolConfig: {
-              functionCallingConfig: {
-                mode: 'AUTO',
-                allowedFunctionNames: ['search_tenant_knowledge'],
-              },
-            },
             speechConfig: {
               languageCode: 'fa-IR',
               voiceConfig: {
@@ -201,7 +195,6 @@ export async function createGeminiLiveEphemeralToken(
         lockAdditionalFields: [
           'systemInstruction',
           'tools',
-          'toolConfig',
           'contextWindowCompression',
         ],
       }),
