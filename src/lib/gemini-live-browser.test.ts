@@ -112,13 +112,16 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
   let createdSampleRate = 0;
   let playedSamples = new Float32Array(0);
   let audioActivity = false;
+  let contextState: AudioContextState = 'suspended';
   const context = {
-    state: 'suspended',
+    get state() {
+      return contextState;
+    },
     currentTime: 1,
     destination: {},
     resume: async () => {
       resumeCount += 1;
-      context.state = 'running';
+      contextState = 'running';
     },
     createBuffer: (_channels: number, length: number, sampleRate: number) => {
       createdSampleRate = sampleRate;
