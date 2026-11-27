@@ -58,7 +58,7 @@ test('Gemini Live PCM16 encoder and decoder preserve signed little-endian sample
   assert.equal(decoded[4], 1);
 });
 
-test('Gemini Live browser session connects with constrained one-use token and documented v1alpha setup', async () => {
+test('Gemini Live browser session connects with constrained one-use token and documented v1beta setup', async () => {
   FakeWebSocket.instances.length = 0;
   const client = new GeminiLiveBrowserSession({
     token: 'auth_tokens/radmux-one-use-token',
@@ -75,7 +75,7 @@ test('Gemini Live browser session connects with constrained one-use token and do
   assert.ok(socket);
   const url = new URL(socket.url);
   assert.equal(url.protocol, 'wss:');
-  assert.equal(url.pathname, '/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained');
+  assert.equal(url.pathname, '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained');
   assert.equal(url.searchParams.get('access_token'), 'auth_tokens/radmux-one-use-token');
 
   socket.open();
@@ -219,13 +219,13 @@ test('Gemini Live resumes a long-running session with the latest handle and a fr
 });
 
 
-test('Gemini Live browser session rejects a v1beta endpoint for an ephemeral token before opening a socket', async () => {
+test('Gemini Live browser session rejects a v1alpha endpoint for an ephemeral token before opening a socket', async () => {
   FakeWebSocket.instances.length = 0;
   const client = new GeminiLiveBrowserSession({
     token: 'auth_tokens/invalid-version-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     callbacks: { onFunctionCall: async () => ({ status: 'ok' }) },
@@ -233,7 +233,7 @@ test('Gemini Live browser session rejects a v1beta endpoint for an ephemeral tok
 
   await assert.rejects(
     () => client.connect(),
-    /پروتکل v1alpha/,
+    /پروتکل v1beta/,
   );
   assert.equal(FakeWebSocket.instances.length, 0, 'must fail before creating a WebSocket');
 });
