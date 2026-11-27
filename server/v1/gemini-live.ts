@@ -99,10 +99,10 @@ export class GeminiLiveProvisioningError extends Error {
 function sanitizeProviderDiagnostic(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const safe = value
-    .replace(/\\s+/g, ' ')
-    .replace(/\\bAIza[0-9A-Za-z_-]{20,}\\b/g, '[REDACTED_API_KEY]')
-    .replace(/\\bAQ\\.[A-Za-z0-9_-]{20,}\\b/g, '[REDACTED_API_KEY]')
-    .replace(/\\bauth_tokens\\/[A-Za-z0-9_-]+\\b/g, '[REDACTED_EPHEMERAL_TOKEN]')
+    .replace(/\s+/g, ' ')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_API_KEY]')
+    .replace(/\bAQ\.[A-Za-z0-9_-]{20,}\b/g, '[REDACTED_API_KEY]')
+    .replace(/\bauth_tokens\/[A-Za-z0-9_-]+\b/g, '[REDACTED_EPHEMERAL_TOKEN]')
     .trim();
   return safe ? safe.slice(0, 360) : null;
 }
