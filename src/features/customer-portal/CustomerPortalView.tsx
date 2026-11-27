@@ -366,6 +366,12 @@ export function CustomerPortalView(props: {
       scope: 'portal',
       portalOptions: callerOptions(),
       onEvent: (ev) => {
+        if (ev.event === 'connected') {
+          // A reconnect can land on another Vercel instance whose local replay
+          // buffer does not contain the gap. Reconcile authoritative portal state.
+          void refreshPortalData();
+          return;
+        }
         if (
           ev.event === 'conversation.updated' ||
           ev.event === 'ticket.updated' ||

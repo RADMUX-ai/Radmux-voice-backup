@@ -154,6 +154,11 @@ export function TicketsManagementSection(props: {
 
   useEffect(() => {
     void refreshLiveTickets();
+    const handleRealtimeResync = () => {
+      void refreshLiveTickets();
+    };
+    window.addEventListener('radmux:realtime-resync', handleRealtimeResync);
+    return () => window.removeEventListener('radmux:realtime-resync', handleRealtimeResync);
   }, [refreshLiveTickets]);
 
   const combinedTickets = useMemo(() => {

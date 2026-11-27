@@ -185,6 +185,11 @@ export function ConversationsInboxSection(props: {
 
   useEffect(() => {
     void refreshLiveConversations();
+    const handleRealtimeResync = () => {
+      void refreshLiveConversations();
+    };
+    window.addEventListener('radmux:realtime-resync', handleRealtimeResync);
+    return () => window.removeEventListener('radmux:realtime-resync', handleRealtimeResync);
   }, [refreshLiveConversations]);
 
   const combinedConversations = useMemo(() => {

@@ -668,6 +668,12 @@ export default function App() {
       scope: 'operator',
       idToken: activeIdToken,
       onEvent: (ev) => {
+        if (ev.event === 'connected') {
+          window.dispatchEvent(new Event('radmux:realtime-resync'));
+          void loadLiveSearchIndex(activeIdToken);
+          void loadOperatorNotifications(activeIdToken);
+          return;
+        }
         if (
           ev.event === 'notification.created' ||
           ev.event.startsWith('conversation.') ||
@@ -677,7 +683,14 @@ export default function App() {
         }
       },
     });
-  }, [route.kind, activeIdToken, businessSession, tenantSlugFilter, loadOperatorNotifications]);
+  }, [
+    route.kind,
+    activeIdToken,
+    businessSession,
+    tenantSlugFilter,
+    loadOperatorNotifications,
+    loadLiveSearchIndex,
+  ]);
 
   useEffect(() => {
     const unsubscribe = subscribeToFirebaseAuthState((nextUser) => {

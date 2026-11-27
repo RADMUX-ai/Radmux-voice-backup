@@ -28,7 +28,7 @@ export interface SseResponseLike extends NodeResponseLike {
 
 // A Vercel invocation is bounded, not a durable socket server. End this stream
 // well before the platform ceiling; clients reconnect with Last-Event-ID.
-const SSE_MAX_CONNECTION_MS = 45_000;
+const SSE_MAX_CONNECTION_MS = 240_000;
 const SSE_HEARTBEAT_MS = 15_000;
 
 export default async function eventsStreamHandler(
