@@ -81,10 +81,10 @@ test('Realtime SSE client reconnects after a bounded stream and resumes with Las
     const eventId = requestCount === 1 ? 'evt-resume-1' : 'evt-resume-2';
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        const firstFrame = requestCount === 1 ? 'retry: 250\\n\\n' : '';
+        const firstFrame = requestCount === 1 ? 'retry: 250\n\n' : '';
         controller.enqueue(
           encoder.encode(
-            `${firstFrame}event: ticket.updated\\nid: ${eventId}\\ndata: {"id":"${eventId}"}\\n\\n`,
+            `${firstFrame}event: ticket.updated\nid: ${eventId}\ndata: {"id":"${eventId}"}\n\n`,
           ),
         );
         controller.close();

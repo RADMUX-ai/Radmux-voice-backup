@@ -3467,7 +3467,7 @@ export function subscribeV1RealtimeStream(params: {
             const { done, value } = await reader.read();
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
-            const blocks = buffer.split(/\\r?\\n\\r?\\n/);
+            const blocks = buffer.split(/\r?\n\r?\n/);
             buffer = blocks.pop() ?? '';
 
             for (const block of blocks) {
@@ -3476,12 +3476,12 @@ export function subscribeV1RealtimeStream(params: {
               let eventId: string | undefined;
               const dataLines: string[] = [];
 
-              for (const line of block.split(/\\r?\\n/)) {
+              for (const line of block.split(/\r?\n/)) {
                 if (!line || line.startsWith(':')) continue;
                 if (line.startsWith('event:')) eventName = line.slice(6).trim();
                 else if (line.startsWith('id:')) {
                   const candidate = line.slice(3).trim();
-                  if (!candidate.includes('\\0')) eventId = candidate;
+                  if (!candidate.includes('\0')) eventId = candidate;
                 } else if (line.startsWith('retry:')) {
                   const candidate = Number.parseInt(line.slice(6).trim(), 10);
                   if (Number.isFinite(candidate) && candidate > 0) {
@@ -3504,7 +3504,7 @@ export function subscribeV1RealtimeStream(params: {
               }
 
               try {
-                const parsed = JSON.parse(dataLines.join('\\n')) as Record<string, unknown>;
+                const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
                 try {
                   params.onEvent({ id: eventId, event: eventName, data: parsed });
                 } catch {
