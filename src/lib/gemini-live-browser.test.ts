@@ -64,7 +64,7 @@ test('Gemini Live browser session connects with constrained one-use token and do
     token: 'auth_tokens/radmux-one-use-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     callbacks: { onFunctionCall: async () => ({ status: 'ok' }) },
@@ -107,7 +107,7 @@ test('Gemini Live browser session executes only the server-approved tenant knowl
     token: 'auth_tokens/radmux-tool-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     callbacks: {
@@ -162,7 +162,7 @@ test('Gemini Live resumes a long-running session with the latest handle and a fr
     token: 'auth_tokens/initial-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     renewEphemeralToken: async () => {
