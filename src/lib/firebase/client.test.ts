@@ -401,7 +401,12 @@ async function runTests(): Promise<void> {
 
     assert.match(businessLoginSource, /firebaseUserUid\?: string \| null/);
     assert.match(businessLoginSource, /lastMembershipResolutionKeyRef/);
-    assert.match(businessLoginSource, /firebaseUserEmailVerified === false/);
+    assert.match(businessLoginSource, /completeIdentitySessionHandshake\(currentUser\)/);
+    assert.doesNotMatch(businessLoginSource, /completeIdentitySessionHandshake\(currentUser,\s*\{\s*tenantSlug:\s*targetSlug/);
+    assert.match(businessLoginSource, /candidate\.tenant_slug\.trim\(\)\.toLowerCase\(\) === targetSlug/);
+    assert.match(businessLoginSource, /setNeedsOwnerActivation\(true\)/);
+    assert.match(businessLoginSource, /IdentityBootstrapHttpError/);
+    assert.match(businessLoginSource, /ownerEmailVerified === false/);
     assert.match(
       businessLoginSource,
       /useEffect\(\(\) => \{[\s\S]*?void resolveServerVerifiedMembership\(normalizedEmail\)/,
