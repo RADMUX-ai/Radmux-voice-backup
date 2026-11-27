@@ -546,5 +546,5 @@ test('27. First-owner corrective migration reads the PostgREST JSON JWT role and
   assert.match(testSql, /'\{"role":"authenticated"\}'/);
   assert.match(testSql, /'\{"role":"service_role"\}'/);
   assert.match(testSql, /request\.jwt\.claim\.role/);
-  assert.match(testSql, /has_function_privilege\('service_role'/i);
+  assert.match(testSql, /has_function_privilege\(\s*'service_role'/i);
 });
