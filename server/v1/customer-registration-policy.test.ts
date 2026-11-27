@@ -373,6 +373,65 @@ test('Two-Account Pilot End-to-End: Tenant registration policy default-false, Cl
   const customerBId = (customerBSignupRes.body as any).overview.customer.id as string;
   assert.notEqual(customerBId, crmCustomerCId);
 
+  // An already-created Customer Portal account must not silently ignore a Claim Token
+  // targeting a different CRM customer, because that would orphan its conversation history.
+  const createCustDRes = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/customers',
+      headers: ownerHeaders,
+      body: {
+        fullName: 'مشتری هدف جدید',
+        companyName: 'شرکت هدف جدید',
+        email: 'customer.b@personal.ir',
+      },
+    },
+    { env: PILOT_ENV, repo, foundationRepo, verifyToken },
+  );
+  assert.equal(createCustDRes.statusCode, 201);
+  const crmCustomerDId = (createCustDRes.body as any).customer.id as string;
+  const issueTokenDRes = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/customers/claim-token',
+      headers: ownerHeaders,
+      body: {
+        customerId: crmCustomerDId,
+        invitedEmail: 'customer.b@personal.ir',
+      },
+    },
+    { env: PILOT_ENV, repo, foundationRepo, verifyToken },
+  );
+  assert.equal(issueTokenDRes.statusCode, 201);
+  const rawClaimTokenD = (issueTokenDRes.body as any).claimToken as string;
+  const reboundAccountAttempt = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/portal/auth/associate',
+      headers: {
+        authorization: 'Bearer tok-customer-b',
+        'x-radmux-tenant-slug': 'pilot-logistics',
+      },
+      body: { claimToken: rawClaimTokenD },
+    },
+    { env: PILOT_ENV, repo, foundationRepo, verifyToken },
+  );
+  assert.equal(reboundAccountAttempt.statusCode, 409);
+  assert.equal((reboundAccountAttempt.body as any).error.code, 'CUSTOMER_PORTAL_ACCOUNT_ALREADY_LINKED');
+  const accountBOverviewAfterRejectedClaim = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: '/api/v1/portal/overview',
+      headers: {
+        authorization: 'Bearer tok-customer-b',
+        'x-radmux-tenant-slug': 'pilot-logistics',
+      },
+    },
+    { env: PILOT_ENV, repo, foundationRepo, verifyToken },
+  );
+  assert.equal(accountBOverviewAfterRejectedClaim.statusCode, 200);
+  assert.equal((accountBOverviewAfterRejectedClaim.body as any).overview.customer.id, customerBId);
+
   // 12. Account B starts a persistent conversation
   const createConvRes = await evaluateV1ApiRequest(
     {
