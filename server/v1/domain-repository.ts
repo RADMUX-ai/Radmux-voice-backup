@@ -14412,6 +14412,15 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           errorCode: error.code,
           httpStatus: error.statusCode,
           providerHttpStatus: error.providerHttpStatus,
+          providerErrorCode: error.providerErrorCode,
+          providerErrorMessage: error.providerErrorMessage,
+          apiKeyFormat: this.env.GEMINI_API_KEY?.startsWith('AQ.')
+            ? 'google_aq_format'
+            : this.env.GEMINI_API_KEY?.startsWith('AIza')
+              ? 'google_legacy_AIza_format'
+              : this.env.GEMINI_API_KEY?.trim()
+                ? 'other_nonempty_format'
+                : 'missing',
         });
         throw new V1AuthError(
           error.statusCode,

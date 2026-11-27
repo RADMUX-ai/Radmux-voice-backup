@@ -352,7 +352,7 @@ export function ConversationsInboxSection(props: {
           customerPhone: newCustomerPhone.trim() || '09120000000',
           subject: newSubject.trim(),
           channel: 'web_chat',
-          priority: 'normal',
+          priority: 'medium',
           initialMessage: newInitialMessage.trim() || newSubject.trim(),
           autoAiReply: true,
         },

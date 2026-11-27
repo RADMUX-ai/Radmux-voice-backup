@@ -324,7 +324,7 @@ test('P1.2 SupabaseRealtimeBroadcastTransport honestly distinguishes publishRead
     timestamp: new Date().toISOString(),
   });
   assert.equal(postedRequests.length, 1);
-  assert.equal(postedRequests[0]?.url, 'https://mock-proj.supabase.co/realtime/v1/api/broadcast');
+  assert.equal(postedRequests[0]?.url, 'https://mock-proj.supabase.co/realtime/v1/api/broadcast?private=true');
   assert.equal(postedRequests[0]?.body?.messages?.[0]?.topic, 'radmux:tenant:tenant-abc');
   assert.equal(publishOnlyTransport.lastPublishError, null);
 
@@ -341,11 +341,18 @@ test('P1.2 SupabaseRealtimeBroadcastTransport honestly distinguishes publishRead
 
   // 2. With channelBridge attached: publishReady=true, subscribeReady=true, multiInstanceReady=true,
   //    yet liveStagingVerified=false and implementationStatus remains PARTIAL!
+  let remoteTopic = '';
+  let remoteHandler: ((event: V1RealtimeEventPayload) => void) | undefined;
   const bridgedTransport = new SupabaseRealtimeBroadcastTransport({
     supabaseUrl: 'https://mock-proj.supabase.co',
     serviceRoleKey: 'svc-role-secret',
     channelBridge: {
-      subscribeTopic: () => () => {},
+      subscribeTopic: (topic, handler, onStatus) => {
+        remoteTopic = topic;
+        remoteHandler = handler;
+        onStatus?.('SUBSCRIBED');
+        return () => {};
+      },
     },
   });
   const busWithBridge = new V1RealtimeBus({ instanceId: 'fn-with-bridge', transport: bridgedTransport });
@@ -356,6 +363,21 @@ test('P1.2 SupabaseRealtimeBroadcastTransport honestly distinguishes publishRead
   assert.equal(statusWithBridge.liveStagingVerified, false);
   assert.equal(statusWithBridge.missingSubscriberReason, null);
   assert.equal(statusWithBridge.implementationStatus, 'PARTIAL');
+  const bridgedEvents: V1RealtimeEventPayload[] = [];
+  const stopBridge = busWithBridge.subscribe({
+    tenantId: 'tenant-abc',
+    scope: 'operator',
+    onEvent: (event) => bridgedEvents.push(event),
+  });
+  assert.equal(remoteTopic, 'radmux:tenant:tenant-abc');
+  remoteHandler?.({
+    id: 'evt-bridged-live-test',
+    type: 'ticket.updated',
+    tenantId: 'tenant-abc',
+    timestamp: new Date().toISOString(),
+  });
+  assert.deepEqual(bridgedEvents.map((event) => event.id), ['evt-bridged-live-test']);
+  stopBridge();
 
   // 3. Single-process fallback explicitly reports publishReady=false, subscribeReady=false, multiInstanceReady=false
   const localBus = new V1RealtimeBus({ instanceId: 'local-only', transport: null });

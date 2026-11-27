@@ -23,7 +23,13 @@ import {
 export interface SseResponseLike extends NodeResponseLike {
   write?: (chunk: string) => boolean | void;
   flushHeaders?: () => void;
+  on?: (event: 'close' | 'error', listener: () => void) => void;
 }
+
+// A Vercel invocation is bounded, not a durable socket server. End this stream
+// well before the platform ceiling; clients reconnect with Last-Event-ID.
+const SSE_MAX_CONNECTION_MS = 45_000;
+const SSE_HEARTBEAT_MS = 15_000;
 
 export default async function eventsStreamHandler(
   req: NodeRequestLike & NodeRequestWithBodyLike,
@@ -94,6 +100,7 @@ export default async function eventsStreamHandler(
     }
   };
 
+  res.write?.('retry: 1000\n\n');
   sendEvent('connected', {
     ok: true,
     scope: streamCaller.scope,
@@ -137,13 +144,15 @@ export default async function eventsStreamHandler(
       tenantId: streamCaller.tenantId,
       timestamp: new Date().toISOString(),
     });
-  }, 25_000);
+  }, SSE_HEARTBEAT_MS);
 
   let closed = false;
+  let lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
   const cleanup = () => {
     if (closed) return;
     closed = true;
     clearInterval(heartbeatTimer);
+    if (lifetimeTimer) clearTimeout(lifetimeTimer);
     unsubscribe();
     try {
       res.end?.();
@@ -152,6 +161,8 @@ export default async function eventsStreamHandler(
     }
   };
 
-  req.on?.('close', cleanup);
-  req.on?.('error', cleanup);
+  // Close before the serverless execution timeout and let the client reconnect.
+  lifetimeTimer = setTimeout(cleanup, SSE_MAX_CONNECTION_MS);
+  res.on?.('close', cleanup);
+  res.on?.('error', cleanup);
 }

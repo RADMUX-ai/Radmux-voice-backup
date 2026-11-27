@@ -94,6 +94,62 @@ test('Multi-Tenancy: Public tenant discovery & dynamic tenant provisioning with 
   assert.equal(crossTenantRes.statusCode, 403);
 });
 
+test('Conversation priorities: legacy normal is normalized for workspace and customer portal, invalid values fail closed', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+
+  const workspaceCreated = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/conversations',
+      headers: ARASB_OWNER_HEADERS,
+      body: {
+        customerName: 'مشتری آزمون',
+        subject: 'تست سازگاری اولویت',
+        priority: 'normal',
+        initialMessage: 'سلام',
+        autoAiReply: false,
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(workspaceCreated.statusCode, 201, JSON.stringify(workspaceCreated.body));
+  assert.equal((workspaceCreated.body as any).conversation.priority, 'medium');
+
+  const portalCreated = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/portal/conversations',
+      headers: ARASB_PORTAL_CUSTOMER_HEADERS,
+      body: {
+        subject: 'تست اولویت پرتال',
+        initialMessage: 'سلام',
+        priority: 'normal',
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(portalCreated.statusCode, 201, JSON.stringify(portalCreated.body));
+  assert.equal((portalCreated.body as any).conversation.priority, 'medium');
+
+  const invalid = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/conversations',
+      headers: ARASB_OWNER_HEADERS,
+      body: {
+        customerName: 'مشتری آزمون',
+        subject: 'اولویت نامعتبر',
+        priority: 'critical',
+        initialMessage: 'سلام',
+        autoAiReply: false,
+      },
+    },
+    { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(invalid.statusCode, 400);
+  assert.equal((invalid.body as any).error.code, 'INVALID_PRIORITY');
+});
+
 test('Team Invitations & 9-Role RBAC: SHA-256 token issuance, email-mismatch guard, single-use accept & revocation', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
@@ -396,15 +452,14 @@ test('SSE Event Stream: Rejects unauthenticated callers and strictly isolates cu
 
     // Authenticated portal subscriber receives only their own tenantId & customerId events
     const chunks: string[] = [];
-    let closeHandler: (() => void) | undefined;
+    let responseCloseHandler: (() => void) | undefined;
+    let responseEnded = false;
     await eventsStreamHandler(
       {
         method: 'GET',
         url: '/api/v1/events/stream?scope=portal',
         headers: ARASB_PORTAL_CUSTOMER_HEADERS,
-        on(event: string, listener: (...args: unknown[]) => void) {
-          if (event === 'close') closeHandler = () => listener();
-        },
+        on() {},
       },
       {
         statusCode: 0,
@@ -414,7 +469,10 @@ test('SSE Event Stream: Rejects unauthenticated callers and strictly isolates cu
           chunks.push(chunk);
           return true;
         },
-        end() {},
+        end() { responseEnded = true; },
+        on(event: string, listener: () => void) {
+          if (event === 'close') responseCloseHandler = listener;
+        },
       } as any,
     );
 
@@ -433,8 +491,10 @@ test('SSE Event Stream: Rejects unauthenticated callers and strictly isolates cu
       summaryFa: 'به‌روزرسانی تیکت خود مشتری',
     });
 
-    closeHandler?.();
+    responseCloseHandler?.();
     const joined = chunks.join('');
+    assert.equal(joined.includes('retry: 1000'), true);
+    assert.equal(responseEnded, true);
     assert.equal(joined.includes('event: connected'), true);
     assert.equal(joined.includes('به‌روزرسانی تیکت خود مشتری'), true);
     assert.equal(joined.includes('رویداد محرمانه مشتری دیگر'), false);

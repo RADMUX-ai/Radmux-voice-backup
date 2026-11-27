@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startV1CustomerPortalVoiceSession } from './v1-client';
+import { startV1CustomerPortalVoiceSession, subscribeV1RealtimeStream } from './v1-client';
 
 test('Customer Portal voice session start sends a single stable Idempotency-Key in header and body', async () => {
   const originalFetch = globalThis.fetch;
@@ -62,6 +62,61 @@ test('Customer Portal voice session start generates a valid idempotency key when
     const body = JSON.parse(String(requestedInit?.body));
     assert.equal(body.idempotencyKey, key);
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test('Realtime SSE client reconnects after a bounded stream and resumes with Last-Event-ID', async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedHeaders: Array<Record<string, string>> = [];
+  const encoder = new TextEncoder();
+  let requestCount = 0;
+  let unsubscribe: () => void = () => {};
+  const received: string[] = [];
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    requestCount += 1;
+    requestedHeaders.push({ ...((init?.headers ?? {}) as Record<string, string>) });
+    const eventId = requestCount === 1 ? 'evt-resume-1' : 'evt-resume-2';
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const firstFrame = requestCount === 1 ? 'retry: 250\\n\\n' : '';
+        controller.enqueue(
+          encoder.encode(
+            `${firstFrame}event: ticket.updated\\nid: ${eventId}\\ndata: {"id":"${eventId}"}\\n\\n`,
+          ),
+        );
+        controller.close();
+      },
+    });
+    return new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }) as typeof fetch;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('SSE reconnect test timed out')), 4_000);
+      unsubscribe = subscribeV1RealtimeStream({
+        scope: 'operator',
+        onEvent: (event) => {
+          received.push(event.id ?? '');
+          if (received.length === 2) {
+            clearTimeout(timeout);
+            unsubscribe();
+            resolve();
+          }
+        },
+      });
+    });
+
+    assert.equal(requestCount, 2);
+    assert.deepEqual(received, ['evt-resume-1', 'evt-resume-2']);
+    assert.equal(requestedHeaders[1]?.['Last-Event-ID'], 'evt-resume-1');
+  } finally {
+    unsubscribe();
     globalThis.fetch = originalFetch;
   }
 });

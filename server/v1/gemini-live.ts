@@ -88,9 +88,46 @@ export class GeminiLiveProvisioningError extends Error {
     message: string,
     readonly statusCode = 503,
     readonly providerHttpStatus: number | null = null,
+    readonly providerErrorCode: string | null = null,
+    readonly providerErrorMessage: string | null = null,
   ) {
     super(message);
     this.name = 'GeminiLiveProvisioningError';
+  }
+}
+
+function sanitizeProviderDiagnostic(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const safe = value
+    .replace(/\\s+/g, ' ')
+    .replace(/\\bAIza[0-9A-Za-z_-]{20,}\\b/g, '[REDACTED_API_KEY]')
+    .replace(/\\bAQ\\.[A-Za-z0-9_-]{20,}\\b/g, '[REDACTED_API_KEY]')
+    .replace(/\\bauth_tokens\\/[A-Za-z0-9_-]+\\b/g, '[REDACTED_EPHEMERAL_TOKEN]')
+    .trim();
+  return safe ? safe.slice(0, 360) : null;
+}
+
+async function readSafeProviderError(response: Response): Promise<{
+  readonly code: string | null;
+  readonly message: string | null;
+}> {
+  try {
+    const raw = await response.text();
+    if (!raw || raw.length > 16_384) return { code: null, message: null };
+    const parsed = JSON.parse(raw) as { error?: { status?: unknown; message?: unknown; code?: unknown } };
+    const providerError = parsed && typeof parsed === 'object' ? parsed.error : undefined;
+    if (!providerError || typeof providerError !== 'object') return { code: null, message: null };
+    const rawCode = typeof providerError.status === 'string'
+      ? providerError.status
+      : typeof providerError.code === 'string'
+        ? providerError.code
+        : null;
+    return {
+      code: rawCode ? rawCode.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80) || null : null,
+      message: sanitizeProviderDiagnostic(providerError.message),
+    };
+  } catch {
+    return { code: null, message: null };
   }
 }
 
@@ -171,7 +208,9 @@ export async function createGeminiLiveEphemeralToken(
     });
 
     if (!response.ok) {
-      // Do not expose provider response bodies or key material to API callers.
+      // Read only Google's structured error fields for server-side diagnostics.
+      // Never expose provider bodies, API keys or ephemeral tokens to API callers.
+      const providerError = await readSafeProviderError(response);
       throw new GeminiLiveProvisioningError(
         'GEMINI_TOKEN_PROVISION_FAILED',
         response.status === 401 || response.status === 403
@@ -181,6 +220,8 @@ export async function createGeminiLiveEphemeralToken(
             : 'صدور توکن امن Gemini Live ناموفق بود.',
         response.status === 429 ? 429 : 503,
         response.status,
+        providerError.code,
+        providerError.message,
       );
     }
 

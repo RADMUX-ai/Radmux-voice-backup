@@ -147,3 +147,38 @@ test('Gemini Live token provisioning distinguishes rate limits', async () => {
       error.providerHttpStatus === 429,
   );
 });
+
+
+test('Gemini Live preserves sanitized provider diagnostics while redacting API keys and ephemeral tokens', async () => {
+  const rawKey = 'AQ.' + 'A'.repeat(36);
+  const rawToken = 'auth_tokens/' + 'secret-token-123';
+  const providerMessage = `Invalid key ${rawKey}; rejected token ${rawToken}`;
+
+  await assert.rejects(
+    () => createGeminiLiveEphemeralToken({
+      apiKey: 'test-server-key',
+      systemInstruction: 'You are RADMUX.',
+      fetchImpl: async () => new Response(
+        JSON.stringify({
+          error: {
+            code: 400,
+            status: 'INVALID_ARGUMENT',
+            message: providerMessage,
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      ),
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof GeminiLiveProvisioningError);
+      assert.equal(error.providerHttpStatus, 400);
+      assert.equal(error.providerErrorCode, 'INVALID_ARGUMENT');
+      assert.ok(error.providerErrorMessage?.includes('[REDACTED_API_KEY]'));
+      assert.ok(error.providerErrorMessage?.includes('[REDACTED_EPHEMERAL_TOKEN]'));
+      assert.equal(error.providerErrorMessage?.includes(rawKey), false);
+      assert.equal(error.providerErrorMessage?.includes(rawToken), false);
+      assert.equal(error.message.includes(providerMessage), false);
+      return true;
+    },
+  );
+});

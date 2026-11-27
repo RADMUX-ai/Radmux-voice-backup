@@ -46,6 +46,7 @@ import type {
   SystemRoleName,
   V1CallerContext,
   V1CustomerPortalCallerContext,
+  V1Priority,
 } from './types.ts';
 import {
   GoogleFirebaseUserDeleter,
@@ -63,6 +64,18 @@ import {
 } from './webhook-dispatcher.ts';
 
 export { V1AuthError };
+
+/**
+ * Compatibility boundary for older portal/workspace clients. PostgreSQL stores
+ * the canonical value "medium"; legacy "normal" is normalized here, while
+ * unknown values fail closed before reaching PostgREST.
+ */
+function readV1Priority(value: unknown): V1Priority | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value === 'normal') return 'medium';
+  if (value === 'low' || value === 'medium' || value === 'high' || value === 'urgent') return value;
+  throw new V1AuthError(400, 'INVALID_PRIORITY', 'مقدار اولویت گفتگو یا تیکت معتبر نیست.');
+}
 
 export interface V1ApiHttpRequest {
   readonly method?: string;
@@ -1858,7 +1871,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           const created = await repo.createCustomerPortalConversation(portalCaller, {
             subject: String(body.subject ?? ''),
             initialMessage: String(body.initialMessage ?? ''),
-            priority: body.priority as any,
+            priority: readV1Priority(body.priority),
           });
           return {
             statusCode: 201,
@@ -2369,7 +2382,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           customerPhone: body.customerPhone ? String(body.customerPhone) : undefined,
           subject: String(body.subject ?? ''),
           channel: body.channel as any,
-          priority: body.priority as any,
+          priority: readV1Priority(body.priority),
           initialMessage: body.initialMessage ? String(body.initialMessage) : undefined,
           autoAiReply: body.autoAiReply !== false,
           idempotencyKey: reqIdemKey,
@@ -2393,7 +2406,7 @@ async function evaluateV1ApiRequestCore(ctx: {
                 ? null
                 : String(body.handoffReason)
               : undefined,
-          priority: body.priority as any,
+          priority: readV1Priority(body.priority),
         });
         return {
           statusCode: 200,
@@ -2427,7 +2440,7 @@ async function evaluateV1ApiRequestCore(ctx: {
         conversationIds: ids,
         status: body.status as any,
         assignedAgentName: body.assignedAgentName ? String(body.assignedAgentName) : undefined,
-        priority: body.priority as any,
+        priority: readV1Priority(body.priority),
       });
       return {
         statusCode: 200,
@@ -2455,7 +2468,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           title: String(body.title ?? ''),
           description: body.description ? String(body.description) : undefined,
           category: body.category as any,
-          priority: body.priority as any,
+          priority: readV1Priority(body.priority),
           customerId: body.customerId ? String(body.customerId) : null,
           customerName: String(body.customerName ?? ''),
           linkedConversationId: body.linkedConversationId
@@ -2475,7 +2488,7 @@ async function evaluateV1ApiRequestCore(ctx: {
         const ticketId = String(body.id ?? parsedUrl.searchParams.get('id') ?? '');
         const ticket = await repo.updateTicket(caller, ticketId, {
           status: body.status as any,
-          priority: body.priority as any,
+          priority: readV1Priority(body.priority),
           assigneeName: body.assigneeName ? String(body.assigneeName) : undefined,
           commentBody: body.commentBody ? String(body.commentBody) : undefined,
           commentVisibility:
@@ -2496,7 +2509,7 @@ async function evaluateV1ApiRequestCore(ctx: {
       const result = await repo.bulkUpdateTickets(caller, {
         ticketIds: ids,
         status: body.status as any,
-        priority: body.priority as any,
+        priority: readV1Priority(body.priority),
         assigneeName: body.assigneeName ? String(body.assigneeName) : undefined,
       });
       return {

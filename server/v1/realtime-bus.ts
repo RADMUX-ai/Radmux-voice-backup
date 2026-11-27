@@ -15,7 +15,8 @@
  * readiness checks never misrepresent local EventBus as multi-instance realtime.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 
 export type V1RealtimeEventType =
@@ -56,6 +57,16 @@ export interface V1RealtimeTransportStatus {
   readonly lastSubscribeError: string | null;
   readonly implementationStatus: 'PARTIAL' | 'LIVE';
   readonly detail: string;
+}
+
+type RealtimeChannelStatus = 'SUBSCRIBED' | 'CHANNEL_ERROR' | 'TIMED_OUT' | 'CLOSED';
+
+interface V1RealtimeChannelBridge {
+  subscribeTopic(
+    topic: string,
+    handler: (event: V1RealtimeEventPayload) => void,
+    onStatus?: (status: RealtimeChannelStatus, error?: unknown) => void,
+  ): () => void;
 }
 
 export interface V1DistributedRealtimeTransport {
@@ -115,10 +126,7 @@ export function isEventVisibleToSubscriber(
 export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtimeTransport {
   public readonly mode: V1RealtimeTransportMode = 'supabase_realtime_broadcast';
   public readonly publishReady = true;
-  public readonly subscribeReady: boolean;
-  public readonly multiInstanceReady: boolean;
   public readonly liveStagingVerified = false;
-  public readonly missingSubscriberReason: string | null;
 
   private _lastPublishError: string | null = null;
   private _lastSubscribeError: string | null = null;
@@ -126,9 +134,7 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
   private readonly supabaseUrl: string;
   private readonly serviceRoleKey: string;
   private readonly fetchFn: typeof fetch;
-  private readonly channelBridge?: {
-    subscribeTopic(topic: string, handler: (event: V1RealtimeEventPayload) => void): () => void;
-  };
+  private readonly channelBridge?: V1RealtimeChannelBridge;
   private readonly onPublishError?: (err: unknown, event: V1RealtimeEventPayload) => void;
   private readonly onSubscribeError?: (err: unknown, tenantId: string) => void;
 
@@ -136,9 +142,7 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
     readonly supabaseUrl: string;
     readonly serviceRoleKey: string;
     readonly fetchImpl?: typeof fetch;
-    readonly channelBridge?: {
-      subscribeTopic(topic: string, handler: (event: V1RealtimeEventPayload) => void): () => void;
-    };
+    readonly channelBridge?: V1RealtimeChannelBridge;
     readonly onPublishError?: (err: unknown, event: V1RealtimeEventPayload) => void;
     readonly onSubscribeError?: (err: unknown, tenantId: string) => void;
   }) {
@@ -148,9 +152,20 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
     this.channelBridge = options.channelBridge;
     this.onPublishError = options.onPublishError;
     this.onSubscribeError = options.onSubscribeError;
-    this.subscribeReady = Boolean(this.channelBridge);
-    this.multiInstanceReady = this.publishReady && this.subscribeReady;
-    this.missingSubscriberReason = this.subscribeReady ? null : 'SUBSCRIBER_BRIDGE_UNCONFIGURED';
+  }
+
+  public get subscribeReady(): boolean {
+    return Boolean(this.channelBridge) && this._lastSubscribeError === null;
+  }
+
+  public get multiInstanceReady(): boolean {
+    return this.publishReady && this.subscribeReady;
+  }
+
+  public get missingSubscriberReason(): string | null {
+    return this.channelBridge
+      ? (this._lastSubscribeError ? 'SUBSCRIBER_CHANNEL_UNHEALTHY' : null)
+      : 'SUBSCRIBER_BRIDGE_UNCONFIGURED';
   }
 
   public get lastPublishError(): string | null {
@@ -164,7 +179,7 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
   public async publish(event: V1RealtimeEventPayload): Promise<void> {
     const topic = formatTenantRealtimeTopic(event.tenantId);
     try {
-      const res = await this.fetchFn(`${this.supabaseUrl}/realtime/v1/api/broadcast`, {
+      const res = await this.fetchFn(`${this.supabaseUrl}/realtime/v1/api/broadcast?private=true`, {
         method: 'POST',
         headers: {
           apikey: this.serviceRoleKey,
@@ -210,10 +225,22 @@ export class SupabaseRealtimeBroadcastTransport implements V1DistributedRealtime
     const topic = formatTenantRealtimeTopic(tenantId);
     try {
       this._lastSubscribeError = null;
-      return this.channelBridge.subscribeTopic(topic, (evt) => {
-        if (evt.tenantId !== tenantId) return;
-        onRemoteEvent(evt);
-      });
+      return this.channelBridge.subscribeTopic(
+        topic,
+        (evt) => {
+          if (evt.tenantId !== tenantId) return;
+          onRemoteEvent(evt);
+        },
+        (status, error) => {
+          if (status === 'SUBSCRIBED') {
+            this._lastSubscribeError = null;
+            return;
+          }
+          const detail = error instanceof Error ? error.message : String(error ?? status);
+          this._lastSubscribeError = `Supabase Realtime channel ${status}: ${detail.slice(0, 240)}`;
+          this.onSubscribeError?.(new Error(this._lastSubscribeError), tenantId);
+        },
+      );
     } catch (err) {
       this._lastSubscribeError =
         err instanceof Error ? err.message : String(err ?? 'Unknown subscribe error');
@@ -459,6 +486,58 @@ export class V1RealtimeBus {
 }
 
 const defaultRealtimeBus = new V1RealtimeBus({ instanceId: 'radmux-default' });
+let defaultRealtimeTransportFingerprint: string | null = null;
+let defaultRealtimeTransportWasManuallySet = false;
+
+function createSupabaseRealtimeChannelBridge(
+  supabaseUrl: string,
+  serviceRoleKey: string,
+): V1RealtimeChannelBridge {
+  const client = createClient(supabaseUrl, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+
+  return {
+    subscribeTopic(topic, handler, onStatus) {
+      let active = true;
+      const channel = client
+        .channel(topic, { config: { private: true } })
+        .on('broadcast', { event: '*' }, (message) => {
+          const candidate = message && typeof message === 'object' && 'payload' in message
+            ? (message as { payload?: unknown }).payload
+            : message;
+          if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return;
+          const event = candidate as Partial<V1RealtimeEventPayload>;
+          if (
+            typeof event.id !== 'string' ||
+            typeof event.tenantId !== 'string' ||
+            typeof event.type !== 'string' ||
+            typeof event.timestamp !== 'string' ||
+            event.tenantId !== topic.slice('radmux:tenant:'.length)
+          ) return;
+          handler(event as V1RealtimeEventPayload);
+        });
+
+      channel.subscribe((status, error) => {
+        if (!active) return;
+        if (status === 'SUBSCRIBED') onStatus?.('SUBSCRIBED');
+        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          onStatus?.(status, error);
+        }
+      });
+
+      return () => {
+        if (!active) return;
+        active = false;
+        void client.removeChannel(channel).catch(() => undefined);
+      };
+    },
+  };
+}
 
 export function configureDefaultRealtimeTransportFromEnv(
   env: ServerEnvironmentMap = process.env as ServerEnvironmentMap,
@@ -467,19 +546,35 @@ export function configureDefaultRealtimeTransportFromEnv(
   const serviceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
   const enableBroadcast =
     (env.RADMUX_REALTIME_TRANSPORT ?? '').trim().toLowerCase() === 'supabase_broadcast';
+  const canEnable = Boolean(
+    enableBroadcast && supabaseUrl && serviceRoleKey && !supabaseUrl.startsWith('YOUR_'),
+  );
 
-  if (
-    enableBroadcast &&
-    supabaseUrl &&
-    serviceRoleKey &&
-    !supabaseUrl.startsWith('YOUR_')
-  ) {
-    defaultRealtimeBus.setTransport(
-      new SupabaseRealtimeBroadcastTransport({
-        supabaseUrl,
-        serviceRoleKey,
-      }),
-    );
+  if (!defaultRealtimeTransportWasManuallySet) {
+    // Avoid replacing and dropping active tenant subscriptions on every warm request.
+    const fingerprint = canEnable
+      ? createHash('sha256').update(`${supabaseUrl}\\0${serviceRoleKey}`).digest('hex')
+      : 'disabled';
+    if (fingerprint !== defaultRealtimeTransportFingerprint) {
+      if (canEnable) {
+        defaultRealtimeBus.setTransport(
+          new SupabaseRealtimeBroadcastTransport({
+            supabaseUrl,
+            serviceRoleKey,
+            channelBridge: createSupabaseRealtimeChannelBridge(supabaseUrl, serviceRoleKey),
+            onSubscribeError: (error, tenantId) => {
+              console.error('[RADMUX] Supabase Realtime subscriber channel failed', {
+                tenantId,
+                error: error instanceof Error ? error.message.slice(0, 240) : 'UNKNOWN_SUBSCRIBE_ERROR',
+              });
+            },
+          }),
+        );
+      } else {
+        defaultRealtimeBus.setTransport(null);
+      }
+      defaultRealtimeTransportFingerprint = fingerprint;
+    }
   }
   return defaultRealtimeBus.getTransportStatus();
 }
@@ -487,6 +582,7 @@ export function configureDefaultRealtimeTransportFromEnv(
 export function setDefaultRealtimeTransport(
   transport: V1DistributedRealtimeTransport | null,
 ): void {
+  defaultRealtimeTransportWasManuallySet = true;
   defaultRealtimeBus.setTransport(transport);
 }
 
@@ -502,6 +598,9 @@ export function publishTenantRealtimeEvent(input: {
   readonly summaryFa?: string;
   readonly operatorOnly?: boolean;
 }): V1RealtimeEventPayload {
+  // Every Vercel route is an independent function entry point. Ensure that
+  // mutation functions configure the same distributed transport as SSE handlers.
+  configureDefaultRealtimeTransportFromEnv(process.env as ServerEnvironmentMap);
   return defaultRealtimeBus.publish(input);
 }
 

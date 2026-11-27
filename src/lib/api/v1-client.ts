@@ -218,6 +218,8 @@ export interface V1ConversationMessageDto {
   readonly createdAt: string;
 }
 
+export type V1PriorityApiInput = 'low' | 'normal' | 'medium' | 'high' | 'urgent';
+
 export interface V1ConversationServerDto {
   readonly id: string;
   readonly tenantId: string;
@@ -228,7 +230,7 @@ export interface V1ConversationServerDto {
   readonly customerPhone: string;
   readonly channel: 'web_widget' | 'web_chat' | 'voice' | 'whatsapp' | 'phone' | 'portal';
   readonly status: 'open' | 'ai_handling' | 'needs_human' | 'assigned_human' | 'resolved';
-  readonly priority: 'low' | 'normal' | 'high' | 'urgent';
+  readonly priority: 'low' | 'normal' | 'medium' | 'high' | 'urgent';
   readonly subject: string;
   readonly assignedAgentName: string | null;
   readonly handoffReason: string | null;
@@ -1037,7 +1039,7 @@ export async function createV1ConversationApi(
     readonly customerPhone?: string;
     readonly subject: string;
     readonly channel?: string;
-    readonly priority?: string;
+    readonly priority?: V1PriorityApiInput;
     readonly initialMessage?: string;
     readonly autoAiReply?: boolean;
   },
@@ -1095,7 +1097,7 @@ export async function updateV1ConversationStatusApi(
     readonly status?: 'open' | 'ai_handling' | 'needs_human' | 'assigned_human' | 'resolved';
     readonly assignedAgentName?: string;
     readonly handoffReason?: string | null;
-    readonly priority?: 'low' | 'normal' | 'high' | 'urgent';
+    readonly priority?: V1PriorityApiInput;
   },
   idToken?: string | null,
 ): Promise<V1ConversationServerDto> {
@@ -1948,7 +1950,7 @@ export async function createV1CustomerPortalConversation(
   input: {
     readonly subject: string;
     readonly initialMessage: string;
-    readonly priority?: 'low' | 'normal' | 'high' | 'urgent';
+    readonly priority?: V1PriorityApiInput;
   },
   options?: PortalCallerSessionOptions,
 ): Promise<{ readonly conversation: V1ConversationServerDto; readonly aiTurn?: V1AiTurnDto }> {
@@ -3402,8 +3404,14 @@ export function subscribeV1RealtimeStream(params: {
   readonly onEvent: (ev: V1RealtimeStreamEvent) => void;
   readonly onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected') => void;
 }): () => void {
-  const controller = new AbortController();
   let stopped = false;
+  let activeController: AbortController | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let finishRetryWait: (() => void) | null = null;
+  let lastEventId: string | null = null;
+  let retryDelayMs = 1_000;
+  let serverRetryDelayMs: number | null = null;
+  const seenEventIds = new Set<string>();
 
   const headers: Record<string, string> =
     params.scope === 'portal'
@@ -3414,68 +3422,131 @@ export function subscribeV1RealtimeStream(params: {
 
   const url =
     params.scope === 'portal'
-      ? `/api/v1/events/stream?scope=portal${
-          params.portalOptions?.tenantSlug
-            ? `&tenantSlug=${encodeURIComponent(params.portalOptions.tenantSlug)}`
-            : ''
-        }`
+      ? `/api/v1/events/stream?scope=portal${params.portalOptions?.tenantSlug ? `&tenantSlug=${encodeURIComponent(params.portalOptions.tenantSlug)}` : ''}`
       : '/api/v1/events/stream';
 
-  const runStream = async () => {
-    params.onStatusChange?.('connecting');
-    try {
-      const response = await fetch(url, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) {
-        params.onStatusChange?.('disconnected');
-        return;
-      }
-      params.onStatusChange?.('connected');
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
+  const waitBeforeReconnect = (delayMs: number) =>
+    new Promise<void>((resolve) => {
+      finishRetryWait = resolve;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        finishRetryWait = null;
+        resolve();
+      }, delayMs);
+    });
 
-      while (!stopped) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const blocks = buffer.split('\n\n');
-        buffer = blocks.pop() ?? '';
-        for (const block of blocks) {
-          if (!block.trim() || block.startsWith(':')) continue;
-          let eventName = 'message';
-          let eventId: string | undefined;
-          const dataLines: string[] = [];
-          for (const line of block.split('\n')) {
-            if (line.startsWith('event:')) eventName = line.slice(6).trim();
-            else if (line.startsWith('id:')) eventId = line.slice(3).trim();
-            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-          }
-          if (dataLines.length === 0) continue;
-          try {
-            const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-            params.onEvent({ id: eventId, event: eventName, data: parsed });
-          } catch {
-            // ignore non-JSON frame
-          }
+  const runStream = async () => {
+    while (!stopped) {
+      params.onStatusChange?.('connecting');
+      const controller = new AbortController();
+      activeController = controller;
+
+      try {
+        const requestHeaders = { ...headers };
+        if (lastEventId) requestHeaders['Last-Event-ID'] = lastEventId;
+        const response = await fetch(url, {
+          method: 'GET',
+          headers: requestHeaders,
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+
+        if (!response.ok || !response.body) {
+          // Authentication, authorization and route errors do not improve by retrying.
+          if ([400, 401, 403, 404, 405].includes(response.status)) break;
+          throw new Error(`SSE stream unavailable (HTTP ${response.status})`);
         }
+
+        params.onStatusChange?.('connected');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        try {
+          while (!stopped) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split(/\\r?\\n\\r?\\n/);
+            buffer = blocks.pop() ?? '';
+
+            for (const block of blocks) {
+              if (!block.trim()) continue;
+              let eventName = 'message';
+              let eventId: string | undefined;
+              const dataLines: string[] = [];
+
+              for (const line of block.split(/\\r?\\n/)) {
+                if (!line || line.startsWith(':')) continue;
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('id:')) {
+                  const candidate = line.slice(3).trim();
+                  if (!candidate.includes('\\0')) eventId = candidate;
+                } else if (line.startsWith('retry:')) {
+                  const candidate = Number.parseInt(line.slice(6).trim(), 10);
+                  if (Number.isFinite(candidate) && candidate > 0) {
+                    serverRetryDelayMs = Math.max(250, Math.min(30_000, candidate));
+                  }
+                } else if (line.startsWith('data:')) {
+                  dataLines.push(line.slice(5).replace(/^ /, ''));
+                }
+              }
+
+              if (eventId) lastEventId = eventId;
+              if (dataLines.length === 0) continue;
+              if (eventId && seenEventIds.has(eventId)) continue;
+              if (eventId) {
+                seenEventIds.add(eventId);
+                if (seenEventIds.size > 500) {
+                  const oldest = seenEventIds.values().next().value;
+                  if (oldest) seenEventIds.delete(oldest);
+                }
+              }
+
+              try {
+                const parsed = JSON.parse(dataLines.join('\\n')) as Record<string, unknown>;
+                try {
+                  params.onEvent({ id: eventId, event: eventName, data: parsed });
+                } catch {
+                  // A UI callback must not terminate the shared event stream.
+                }
+              } catch {
+                // Ignore non-JSON frames while retaining the Last-Event-ID cursor.
+              }
+            }
+          }
+        } finally {
+          try {
+            await reader.cancel();
+          } catch {
+            // The server may already have ended the response.
+          }
+          reader.releaseLock();
+        }
+      } catch {
+        // An aborted request is expected during cleanup; other failures reconnect.
+      } finally {
+        activeController = null;
+        if (!stopped) params.onStatusChange?.('disconnected');
       }
-    } catch {
-      // aborted or transient network disconnect
-    } finally {
-      if (!stopped) {
-        params.onStatusChange?.('disconnected');
-      }
+
+      if (stopped) break;
+      const requestedDelay = serverRetryDelayMs;
+      serverRetryDelayMs = null;
+      await waitBeforeReconnect(requestedDelay ?? retryDelayMs);
+      retryDelayMs = requestedDelay ?? Math.min(15_000, retryDelayMs * 2);
     }
+    if (!stopped) params.onStatusChange?.('disconnected');
   };
 
   void runStream();
 
   return () => {
     stopped = true;
-    controller.abort();
+    activeController?.abort();
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    finishRetryWait?.();
+    finishRetryWait = null;
   };
 }

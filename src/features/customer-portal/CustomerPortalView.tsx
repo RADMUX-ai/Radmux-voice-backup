@@ -418,7 +418,7 @@ export function CustomerPortalView(props: {
           {
             subject: derivedSubject,
             initialMessage: finalBody,
-            priority: 'normal',
+            priority: 'medium',
           },
           callerOptions(),
         );
