@@ -124,6 +124,7 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
   let createdSampleRate = 0;
   let playedSamples = new Float32Array(0);
   let audioActivity = false;
+  let audioDiagnostics: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null = null;
   let contextState: AudioContextState = 'suspended';
   const context = {
     get state() {
@@ -135,6 +136,13 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
       resumeCount += 1;
       contextState = 'running';
     },
+    createGain: () => ({ gain: { value: 1 }, connect: () => undefined }),
+    createAnalyser: () => ({
+      fftSize: 512,
+      smoothingTimeConstant: 0,
+      connect: () => undefined,
+      getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0.2),
+    }),
     createBuffer: (_channels: number, length: number, sampleRate: number) => {
       createdSampleRate = sampleRate;
       playedSamples = new Float32Array(length);
@@ -166,6 +174,9 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
     callbacks: {
       onAudioActivity: (speaking) => {
         audioActivity = speaking;
+      },
+      onAudioDiagnostics: (diagnostics) => {
+        audioDiagnostics = diagnostics;
       },
       onFunctionCall: async () => ({ status: 'ok' }),
     },
@@ -203,7 +214,115 @@ test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 2
   assert.equal(playedSamples.length, 480);
   assert.ok(Math.max(...Array.from(playedSamples, Math.abs)) > 0.3);
   assert.equal(audioActivity, true);
+  assert.equal(audioDiagnostics?.audioPartsReceived, 1);
+  assert.equal(audioDiagnostics?.decodedSamples, 480);
+  assert.equal(audioDiagnostics?.scheduledBuffers, 1);
+  assert.equal(audioDiagnostics?.lastSampleRateHz, 24000);
+  assert.equal(audioDiagnostics?.outputGraphConnected, true);
 
+  client.close();
+});
+
+test('Gemini Live distinguishes a text-only model turn from a turn containing PCM audio', async () => {
+  FakeWebSocket.instances.length = 0;
+  const errors: string[] = [];
+  let lastDiagnostics: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null = null;
+  const client = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/text-only-diagnostic-token',
+    model: 'gemini-3.1-flash-live-preview',
+    endpoint:
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+    audioContext: {} as AudioContext,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    callbacks: {
+      onFunctionCall: async () => ({ status: 'ok' }),
+      onError: (message) => errors.push(message),
+      onAudioDiagnostics: (diagnostics) => { lastDiagnostics = diagnostics; },
+    },
+  });
+  const connecting = client.connect();
+  const socket = FakeWebSocket.instances[0]!;
+  socket.open();
+  socket.receive({ setupComplete: {} });
+  await connecting;
+  socket.receive({
+    serverContent: {
+      outputTranscription: { text: 'پاسخ متنی بدون PCM' },
+      modelTurn: { parts: [] },
+      turnComplete: true,
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 210));
+  assert.equal(lastDiagnostics?.modelTurnMessages, 1);
+  assert.equal(lastDiagnostics?.audioPartsReceived, 0);
+  assert.equal(lastDiagnostics?.scheduledBuffers, 0);
+  assert.ok(errors.some((message) => message.includes('هیچ فریم PCM از مدل دریافت نشد')));
+  client.close();
+});
+
+test('Gemini Live reports silent PCM frames separately from playback failures', async () => {
+  FakeWebSocket.instances.length = 0;
+  const errors: string[] = [];
+  let lastDiagnostics: import('./gemini-live-browser').GeminiLiveAudioDiagnostics | null = null;
+  const context = {
+    state: 'running',
+    currentTime: 1,
+    sampleRate: 48000,
+    destination: {},
+    createGain: () => ({ gain: { value: 1 }, connect: () => undefined }),
+    createAnalyser: () => ({
+      fftSize: 512,
+      smoothingTimeConstant: 0,
+      connect: () => undefined,
+      getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0),
+    }),
+    createBuffer: (_channels: number, length: number, sampleRate: number) => ({
+      getChannelData: () => new Float32Array(length),
+      duration: length / sampleRate,
+    }),
+    createBufferSource: () => ({
+      buffer: null as AudioBuffer | null,
+      onended: null as (() => void) | null,
+      connect: () => undefined,
+      disconnect: () => undefined,
+      start: () => undefined,
+      stop: () => undefined,
+    }),
+  } as unknown as AudioContext;
+  const client = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/silent-pcm-diagnostic-token',
+    model: 'gemini-3.1-flash-live-preview',
+    endpoint:
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+    audioContext: context,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    callbacks: {
+      onFunctionCall: async () => ({ status: 'ok' }),
+      onError: (message) => errors.push(message),
+      onAudioDiagnostics: (diagnostics) => { lastDiagnostics = diagnostics; },
+    },
+  });
+  const connecting = client.connect();
+  const socket = FakeWebSocket.instances[0]!;
+  socket.open();
+  socket.receive({ setupComplete: {} });
+  await connecting;
+  const silence = new Int16Array(480);
+  socket.receive({
+    serverContent: {
+      outputTranscription: { text: 'پاسخ با فریم صفر' },
+      modelTurn: {
+        parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.from(silence.buffer).toString('base64') } }],
+      },
+      turnComplete: true,
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 210));
+  assert.equal(lastDiagnostics?.audioPartsReceived, 1);
+  assert.equal(lastDiagnostics?.decodedSamples, 480);
+  assert.equal(lastDiagnostics?.silentAudioParts, 1);
+  assert.equal(lastDiagnostics?.scheduledBuffers, 0);
+  assert.ok(errors.some((message) => message.includes('کاملاً صفر بودند')));
   client.close();
 });
 
