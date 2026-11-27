@@ -113,7 +113,7 @@ export function BusinessLoginPage(props: {
     tenantSlug,
     firebaseUserEmail,
     firebaseUserUid,
-    firebaseUserEmailVerified = false,
+    firebaseUserEmailVerified,
     emailInput,
     passwordInput,
     onEmailChange,
@@ -300,6 +300,10 @@ export function BusinessLoginPage(props: {
       return;
     }
     if (!normalizedEmail) return;
+    if (firebaseUserEmailVerified === false) {
+      setNeedsOwnerActivation(false);
+      return;
+    }
 
     const currentUser = getFirebaseWebAuth().currentUser;
     if (!currentUser || currentUser.uid !== uid) return;
