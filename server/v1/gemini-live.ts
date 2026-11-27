@@ -12,12 +12,12 @@
 // Deployments can explicitly opt into 3.8 with GEMINI_LIVE_MODEL.
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.1-flash-live-preview';
 
- // Google documents ephemeral auth tokens as supported by the constrained Live API
- // on v1alpha only. Keep the create-token and WebSocket protocol versions aligned.
+ // Google's current Ephemeral Tokens documentation specifies v1beta for token creation
+ // and Live API WebSocket connections. Keep both protocol versions aligned.
  export const GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL =
-   'https://generativelanguage.googleapis.com/v1alpha/auth_tokens';
+   'https://generativelanguage.googleapis.com/v1beta/auth_tokens';
  export const GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL =
-   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
+   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 
 export const SUPPORTED_GEMINI_LIVE_MODELS = [
   'gemini-3.8-live',
