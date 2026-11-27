@@ -593,6 +593,7 @@ async function resolveCustomerPortalCallerContext(
         phone: overview.account.phone,
         fullName: overview.account.fullName,
         companyName: overview.account.companyName,
+        emailVerified: true,
         isSandboxMode: true,
       };
     }
@@ -695,6 +696,7 @@ async function resolveCustomerPortalCallerContext(
       phone: overview.account.phone,
       fullName: overview.account.fullName,
       companyName: overview.account.companyName,
+      emailVerified: true,
       isSandboxMode: false,
     };
   }
@@ -781,6 +783,7 @@ async function resolveCustomerPortalCallerContext(
       phone: overview.account.phone,
       fullName: overview.account.fullName,
       companyName: overview.account.companyName,
+      emailVerified: true,
       isSandboxMode: true,
     };
   }
