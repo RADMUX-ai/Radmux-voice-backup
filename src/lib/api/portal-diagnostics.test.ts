@@ -26,7 +26,7 @@ async function classify(status: number, code: string, message: string) {
     },
   );
 
-  const parsed = await readSafeJsonApiResponse(response);
+  const parsed = await readSafeJsonApiResponse(response, { correlationId: 'voice-test-correlation-001', stage, operation });
   return buildTypedPortalApiFailure({
     parsed,
     stage,
