@@ -790,6 +790,20 @@ export function BusinessLoginPage(props: {
                     : 'ورود با حساب سازمانی Google Workspace'}
                 </button>
 
+                <div className="rounded-xl border border-sky-500/20 bg-sky-500/[0.06] px-3.5 py-3 text-center space-y-1.5">
+                  <p className="text-[11px] text-[#A2A7B2]">
+                    مشتری هستید و می‌خواهید حساب پشتیبانی خود را بسازید یا وارد شوید؟
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="customer-portal-login-link"
+                    onClick={() => onNavigate(`/portal/${tenantSlug?.trim() || 'arasb-diesel'}/login`)}
+                    className="text-xs font-semibold text-sky-300 hover:text-sky-200 underline underline-offset-4 cursor-pointer"
+                  >
+                    ورود و ثبت‌نام در پرتال مشتریان
+                  </button>
+                </div>
+
                 {isClientDevSandboxHeaderEnabled() ? (
                   <button
                     type="button"
