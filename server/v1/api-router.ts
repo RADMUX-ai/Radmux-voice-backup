@@ -614,7 +614,8 @@ async function resolveCustomerPortalCallerContext(
 
     // Customer Portal accounts and CRM claims must be anchored to a Firebase-verified mailbox.
     // Do this before tenant lookup, profile creation, or claim-token redemption.
-    if (verified.email_verified !== true || !verified.email?.trim()) {
+    const verifiedEmailClaim = (verified as { readonly email_verified?: boolean }).email_verified;
+    if (verifiedEmailClaim !== true || !verified.email?.trim()) {
       throw new V1AuthError(
         403,
         'EMAIL_VERIFICATION_REQUIRED',
