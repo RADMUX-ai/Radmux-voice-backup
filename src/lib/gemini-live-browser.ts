@@ -147,7 +147,7 @@ export class GeminiLiveBrowserSession {
   private outputGainNode: GainNode | null = null;
   private outputAnalyserNode: AnalyserNode | null = null;
   private outputMeterFrameId: number | null = null;
-  private outputMeterSamples: Float32Array | null = null;
+  private outputMeterSamples: Float32Array<ArrayBuffer> | null = null;
   private outputMeterFrameCount = 0;
   private readonly audioDiagnostics = {
     modelTurnMessages: 0,
