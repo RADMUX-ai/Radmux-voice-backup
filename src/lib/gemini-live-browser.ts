@@ -94,6 +94,7 @@ export class GeminiLiveBrowserSession {
   private sessionResumptionHandle: string | null = null;
   private goAwayTimer: ReturnType<typeof setTimeout> | null = null;
   private nextPlaybackTime = 0;
+  private turnHadPlayableAudio = false;
   private readonly playbackSources = new Set<AudioBufferSourceNode>();
   private inputTranscript = '';
   private outputTranscript = '';
@@ -182,6 +183,15 @@ export class GeminiLiveBrowserSession {
               model: `models/${this.options.model}`,
               generationConfig: {
                 responseModalities: ['AUDIO'],
+                // Live ephemeral-token deployments have reported that speechConfig
+                // supplied only at token creation can be ignored by the runtime.
+                // Send the same server-approved voice config in the initial setup.
+                speechConfig: {
+                  languageCode: 'fa-IR',
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: 'Aoede' },
+                  },
+                },
               },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
@@ -351,34 +361,69 @@ export class GeminiLiveBrowserSession {
     }
   }
 
-  private scheduleAudio(base64Pcm: string): void {
+  private async scheduleAudio(base64Pcm: string, mimeType?: string): Promise<void> {
     if (this.disposed || !this.speakerEnabled || !base64Pcm) return;
     const context = this.options.audioContext;
-    const samples = decodePcm16Base64(base64Pcm);
-    if (samples.length === 0) return;
-    const buffer = context.createBuffer(1, samples.length, this.outputRate);
-    // AudioBuffer#getChannelData returns storage backed by a concrete ArrayBuffer.
-    // set() accepts the decoder's Float32Array<ArrayBufferLike> without a generic-buffer mismatch.
-    buffer.getChannelData(0).set(samples);
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(context.destination);
-    const startAt = Math.max(context.currentTime + 0.035, this.nextPlaybackTime);
-    this.nextPlaybackTime = startAt + buffer.duration;
-    this.playbackSources.add(source);
-    this.options.callbacks.onAudioActivity?.(true);
-    source.onended = () => {
-      this.playbackSources.delete(source);
-      try {
-        source.disconnect();
-      } catch {
-        // Ignore already disconnected audio nodes.
+
+    try {
+      // Mobile browsers can suspend WebAudio after a permission sheet, app
+      // switch, screen lock, or OS audio-route change. Recover before scheduling.
+      if (context.state !== 'running') {
+        await context.resume();
       }
-      if (this.playbackSources.size === 0) {
-        this.options.callbacks.onAudioActivity?.(false);
+      if (context.state !== 'running') {
+        throw new Error('AudioContext پس از دریافت پاسخ صوتی فعال نیست؛ خروجی صدا در مرورگر تعلیق شده است.');
       }
-    };
-    source.start(startAt);
+      if (this.disposed || !this.speakerEnabled) return;
+
+      const rateMatch = typeof mimeType === 'string'
+        ? /(?:^|;)\\s*rate=(\\d+)/i.exec(mimeType)
+        : null;
+      const parsedRate = rateMatch ? Number(rateMatch[1]) : this.outputRate;
+      const sampleRate = Number.isFinite(parsedRate) && parsedRate >= 8_000 && parsedRate <= 96_000
+        ? parsedRate
+        : this.outputRate;
+      const samples = decodePcm16Base64(base64Pcm);
+
+      // Ignore sub-millisecond/partial frames and all-zero PCM. Some Live
+      // sessions emit a tiny leading frame before the actual audio begins.
+      if (samples.length < 24) return;
+      let peak = 0;
+      for (let index = 0; index < samples.length; index += 1) {
+        peak = Math.max(peak, Math.abs(samples[index] ?? 0));
+      }
+      if (peak <= 0) return;
+
+      const buffer = context.createBuffer(1, samples.length, sampleRate);
+      buffer.getChannelData(0).set(samples);
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      const startAt = Math.max(context.currentTime + 0.035, this.nextPlaybackTime);
+      this.nextPlaybackTime = startAt + buffer.duration;
+      this.playbackSources.add(source);
+      source.onended = () => {
+        this.playbackSources.delete(source);
+        try {
+          source.disconnect();
+        } catch {
+          // Ignore already disconnected audio nodes.
+        }
+        if (this.playbackSources.size === 0) {
+          this.options.callbacks.onAudioActivity?.(false);
+        }
+      };
+      source.start(startAt);
+      this.turnHadPlayableAudio = true;
+      this.options.callbacks.onAudioActivity?.(true);
+    } catch (error) {
+      this.nextPlaybackTime = context.currentTime;
+      this.options.callbacks.onError?.(
+        error instanceof Error
+          ? `پخش صدای Gemini ناموفق بود: ${error.message}`
+          : 'پخش صدای Gemini در مرورگر ناموفق بود.',
+      );
+    }
   }
 
   private queueTurnComplete(): void {
@@ -396,6 +441,12 @@ export class GeminiLiveBrowserSession {
       this.inputTranscript = '';
       this.outputTranscript = '';
       this.lastKnowledgeQuery = '';
+      if (turn.outputText && this.speakerEnabled && !this.turnHadPlayableAudio) {
+        this.options.callbacks.onError?.(
+          'متن پاسخ Gemini دریافت شد، اما هیچ نمونهٔ صوتی قابل‌پخشی از مدل نرسید. اتصال برقرار است؛ پاسخ صوتی این نوبت از سمت سرویس Gemini تولید نشده یا خالی بوده است.',
+        );
+      }
+      this.turnHadPlayableAudio = false;
       if (turn.inputText || turn.outputText) this.options.callbacks.onTurnComplete?.(turn);
     }, 180);
   }
@@ -484,7 +535,10 @@ export class GeminiLiveBrowserSession {
           typeof inlineData?.data === 'string' &&
           (typeof inlineData.mimeType !== 'string' || inlineData.mimeType.startsWith('audio/pcm'))
         ) {
-          this.scheduleAudio(inlineData.data);
+          await this.scheduleAudio(
+            inlineData.data,
+            typeof inlineData.mimeType === 'string' ? inlineData.mimeType : undefined,
+          );
         }
         const functionCall =
           part.functionCall && typeof part.functionCall === 'object'

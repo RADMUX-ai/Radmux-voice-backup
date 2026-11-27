@@ -158,6 +158,7 @@ test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTra
   }
 
   const fakeAudioContext = {
+    state: 'running',
     currentTime: 0,
     destination: {},
     createBuffer: (_channels: number, length: number, _rate: number) => ({

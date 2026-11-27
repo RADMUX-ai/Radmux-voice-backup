@@ -82,6 +82,10 @@ test('Gemini Live browser session connects with constrained one-use token and do
   const setup = JSON.parse(socket.sent[0] ?? '{}');
   assert.equal(setup.setup.model, 'models/gemini-3.8-live');
   assert.deepEqual(setup.setup.generationConfig.responseModalities, ['AUDIO']);
+  assert.deepEqual(setup.setup.generationConfig.speechConfig, {
+    languageCode: 'fa-IR',
+    voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } },
+  });
   assert.equal('responseModalities' in setup.setup, false);
   assert.equal('contextWindowCompression' in setup.setup, false);
   assert.equal('generationConfig' in setup.setup, true);
@@ -99,6 +103,93 @@ test('Gemini Live browser session connects with constrained one-use token and do
 
   client.close();
   assert.equal(client.ready, false);
+});
+
+test('Gemini Live resumes a suspended mobile AudioContext and plays non-silent 24 kHz PCM using the MIME sample rate', async () => {
+  FakeWebSocket.instances.length = 0;
+  let resumeCount = 0;
+  let playbackStarts = 0;
+  let createdSampleRate = 0;
+  let playedSamples = new Float32Array(0);
+  let audioActivity = false;
+  const context = {
+    state: 'suspended',
+    currentTime: 1,
+    destination: {},
+    resume: async () => {
+      resumeCount += 1;
+      context.state = 'running';
+    },
+    createBuffer: (_channels: number, length: number, sampleRate: number) => {
+      createdSampleRate = sampleRate;
+      playedSamples = new Float32Array(length);
+      return {
+        getChannelData: () => playedSamples,
+        duration: length / sampleRate,
+      };
+    },
+    createBufferSource: () => ({
+      buffer: null as AudioBuffer | null,
+      onended: null as (() => void) | null,
+      connect: () => undefined,
+      disconnect: () => undefined,
+      start: () => {
+        playbackStarts += 1;
+      },
+      stop: () => undefined,
+    }),
+  } as unknown as AudioContext;
+
+  const client = new GeminiLiveBrowserSession({
+    token: 'auth_tokens/suspended-context-token',
+    model: 'gemini-3.1-flash-live-preview',
+    endpoint:
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
+    audioContext: context,
+    outputSampleRateHz: 24000,
+    WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+    callbacks: {
+      onAudioActivity: (speaking) => {
+        audioActivity = speaking;
+      },
+      onFunctionCall: async () => ({ status: 'ok' }),
+    },
+  });
+
+  const connecting = client.connect();
+  const socket = FakeWebSocket.instances[0]!;
+  socket.open();
+  socket.receive({ setupComplete: {} });
+  await connecting;
+
+  const pcm = new Int16Array(480);
+  for (let i = 0; i < pcm.length; i += 1) {
+    pcm[i] = i % 2 === 0 ? 12_000 : -12_000;
+  }
+  socket.receive({
+    serverContent: {
+      outputTranscription: { text: 'صدای آزمایشی' },
+      modelTurn: {
+        parts: [{
+          inlineData: {
+            mimeType: 'audio/pcm;rate=24000',
+            data: Buffer.from(pcm.buffer).toString('base64'),
+          },
+        }],
+      },
+    },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(resumeCount, 1);
+  assert.equal(context.state, 'running');
+  assert.equal(createdSampleRate, 24000);
+  assert.equal(playbackStarts, 1);
+  assert.equal(playedSamples.length, 480);
+  assert.ok(Math.max(...Array.from(playedSamples, Math.abs)) > 0.3);
+  assert.equal(audioActivity, true);
+
+  client.close();
 });
 
 test('Gemini Live browser session executes only the server-approved tenant knowledge function and responds to toolCall', async () => {
