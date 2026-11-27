@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
   Building2,
   ArrowRight,
@@ -92,6 +92,9 @@ function mapRoleSlugToPersianTitle(roleSlug: BusinessRoleSlug): string {
 
 export function BusinessLoginPage(props: {
   readonly tenantSlug?: string;
+  readonly firebaseUserEmail?: string | null;
+  readonly firebaseUserUid?: string | null;
+  readonly firebaseUserEmailVerified?: boolean;
   readonly emailInput: string;
   readonly passwordInput: string;
   readonly onEmailChange: (val: string) => void;
@@ -108,6 +111,9 @@ export function BusinessLoginPage(props: {
 }) {
   const {
     tenantSlug,
+    firebaseUserEmail,
+    firebaseUserUid,
+    firebaseUserEmailVerified = false,
     emailInput,
     passwordInput,
     onEmailChange,
@@ -159,6 +165,7 @@ export function BusinessLoginPage(props: {
   } | null>(null);
   const [verifyingWorkspace, setVerifyingWorkspace] = useState<boolean>(false);
   const [needsOwnerActivation, setNeedsOwnerActivation] = useState<boolean>(false);
+  const lastMembershipResolutionKeyRef = useRef<string | null>(null);
 
   const normalizeSlug = (raw: string): string =>
     raw
@@ -281,6 +288,30 @@ export function BusinessLoginPage(props: {
     }
   };
 
+  // Resolve organization membership from Firebase's persisted auth state, not
+  // only from the click handler. This is essential after signInWithRedirect,
+  // because the original click handler is destroyed by the full-page redirect.
+  useEffect(() => {
+    const uid = firebaseUserUid?.trim() ?? '';
+    const normalizedEmail = firebaseUserEmail?.trim().toLowerCase() ?? '';
+    if (!uid) {
+      lastMembershipResolutionKeyRef.current = null;
+      setNeedsOwnerActivation(false);
+      return;
+    }
+    if (!normalizedEmail) return;
+
+    const currentUser = getFirebaseWebAuth().currentUser;
+    if (!currentUser || currentUser.uid !== uid) return;
+
+    const tenantKey = tenantSlug?.trim().toLowerCase() || 'arasb-diesel';
+    const resolutionKey = `${uid}:${normalizedEmail}:${tenantKey}`;
+    if (lastMembershipResolutionKeyRef.current === resolutionKey) return;
+
+    lastMembershipResolutionKeyRef.current = resolutionKey;
+    void resolveServerVerifiedMembership(normalizedEmail);
+  }, [firebaseUserUid, firebaseUserEmail, firebaseUserEmailVerified, tenantSlug]);
+
   const handleFormSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setLocalNotice(null);
@@ -288,10 +319,7 @@ export function BusinessLoginPage(props: {
     if (!normalizedEmail || !passwordInput) return;
 
     const ok = await onEmailPasswordSubmit(e);
-    if (ok) {
-      await resolveServerVerifiedMembership(normalizedEmail);
-      return;
-    }
+    if (ok) return;
 
     if (isClientDevSandboxHeaderEnabled()) {
       await resolveServerVerifiedMembership(normalizedEmail);
@@ -301,10 +329,6 @@ export function BusinessLoginPage(props: {
   const handleGoogleWorkspaceSignIn = async () => {
     setLocalNotice(null);
     await onGoogleSignIn();
-    const currentUser = getFirebaseWebAuth().currentUser;
-    if (currentUser?.email) {
-      await resolveServerVerifiedMembership(currentUser.email);
-    }
   };
 
   const completeBusinessProvisioningWithUser = async (
