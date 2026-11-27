@@ -253,10 +253,30 @@ test('Gemini Live distinguishes a text-only model turn from a turn containing PC
     },
   });
   await new Promise((resolve) => setTimeout(resolve, 210));
+  assert.equal(lastDiagnostics.current?.serverContentMessages, 1);
+  assert.equal(lastDiagnostics.current?.outputTranscriptionEvents, 1);
+  assert.equal(lastDiagnostics.current?.turnCompleteEvents, 1);
   assert.equal(lastDiagnostics.current?.modelTurnMessages, 1);
+  assert.equal(lastDiagnostics.current?.modelTurnParts, 0);
   assert.equal(lastDiagnostics.current?.audioPartsReceived, 0);
   assert.equal(lastDiagnostics.current?.scheduledBuffers, 0);
   assert.ok(errors.some((message) => message.includes('هیچ فریم PCM از مدل دریافت نشد')));
+
+  // The completed turn remains visible until a genuinely new model turn starts.
+  assert.equal(lastDiagnostics.current?.outputTranscriptionEvents, 1);
+  socket.receive({
+    serverContent: {
+      outputTranscription: { text: 'نوبت دوم بدون صدا' },
+      modelTurn: { parts: [] },
+      turnComplete: true,
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 210));
+  assert.equal(lastDiagnostics.current?.serverContentMessages, 1);
+  assert.equal(lastDiagnostics.current?.outputTranscriptionEvents, 1);
+  assert.equal(lastDiagnostics.current?.turnCompleteEvents, 1);
+  assert.equal(lastDiagnostics.current?.modelTurnMessages, 1);
+  assert.equal(lastDiagnostics.current?.audioPartsReceived, 0);
   client.close();
 });
 
