@@ -1,3 +1,6 @@
+import { GoogleGenAI, Modality } from '@google/genai';
+import type { CreateAuthTokenConfig } from '@google/genai';
+
 /**
  * Server-only Gemini Live API ephemeral token provisioning.
  *
@@ -12,12 +15,12 @@
 // Deployments can explicitly opt into 3.8 with GEMINI_LIVE_MODEL.
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.1-flash-live-preview';
 
- // Google's current Ephemeral Tokens documentation specifies v1beta for token creation
- // and Live API WebSocket connections. Keep both protocol versions aligned.
- export const GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL =
-   'https://generativelanguage.googleapis.com/v1beta/auth_tokens';
- export const GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL =
-   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
+// The pinned @google/genai 2.32.0 SDK supports authTokens.create and
+// Gemini Live ephemeral-token WebSocket connections on v1alpha only.
+export const GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL =
+  'https://generativelanguage.googleapis.com/v1alpha/auth_tokens';
+export const GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL =
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained';
 
 export const SUPPORTED_GEMINI_LIVE_MODELS = [
   'gemini-3.8-live',
@@ -157,68 +160,70 @@ export async function createGeminiLiveEphemeralToken(
   const expiresAt = new Date(now + 30 * 60_000).toISOString();
   const newSessionExpiresAt = new Date(now + 60_000).toISOString();
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 10_000);
+
+  // Capture Google's structured diagnostics without consuming or exposing the
+  // response body to callers. The original response is still passed to the SDK.
+  let providerHttpStatus: number | null = null;
+  let providerErrorCode: string | null = null;
+  let providerErrorMessage: string | null = null;
+  const diagnosticFetch: typeof fetch = async (input, init) => {
+    const response = await fetchImpl(input, init);
+    if (!response.ok) {
+      providerHttpStatus = response.status;
+      const diagnostic = await readSafeProviderError(response.clone());
+      providerErrorCode = diagnostic.code;
+      providerErrorMessage = diagnostic.message;
+    }
+    return response;
+  };
+
+  const client = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1alpha',
+    httpOptions: {
+      apiVersion: 'v1alpha',
+      fetch: diagnosticFetch,
+      retryOptions: { attempts: 1 },
+      timeout: timeoutMs,
+    },
+  });
 
   try {
-    const response = await fetchImpl(GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        uses: 1,
-        expireTime: expiresAt,
-        newSessionExpireTime: newSessionExpiresAt,
-        liveConnectConstraints: {
-          model: `models/${model}`,
-          config: {
-            responseModalities: ['AUDIO'],
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            sessionResumption: {},
-            contextWindowCompression: { slidingWindow: {} },
-            tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
-            speechConfig: {
-              languageCode: 'fa-IR',
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: 'Aoede' },
-              },
-            },
-            systemInstruction: {
-              parts: [{ text: systemInstruction }],
+    // Do not serialize the auth_tokens REST payload ourselves. In @google/genai
+    // 2.32.0 this input is translated to bidiGenerateContentSetup + fieldMask,
+    // the wire contract expected by Google's v1alpha authTokens.create API.
+    const tokenConfig = {
+      uses: 1,
+      expireTime: expiresAt,
+      newSessionExpireTime: newSessionExpiresAt,
+      liveConnectConstraints: {
+        model,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          contextWindowCompression: { slidingWindow: {} },
+          tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
+          speechConfig: {
+            languageCode: 'fa-IR',
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Aoede' },
             },
           },
+          systemInstruction: {
+            parts: [{ text: systemInstruction }],
+          },
         },
-        lockAdditionalFields: [
-          'systemInstruction',
-          'tools',
-          'contextWindowCompression',
-        ],
-      }),
-    });
+      },
+      // Lock the server-owned setup fields. sessionResumption is deliberately
+      // omitted so the browser can provide a fresh handle after reconnecting.
+      lockAdditionalFields: [],
+      abortSignal: controller.signal,
+    } as unknown as CreateAuthTokenConfig;
 
-    if (!response.ok) {
-      // Read only Google's structured error fields for server-side diagnostics.
-      // Never expose provider bodies, API keys or ephemeral tokens to API callers.
-      const providerError = await readSafeProviderError(response);
-      throw new GeminiLiveProvisioningError(
-        'GEMINI_TOKEN_PROVISION_FAILED',
-        response.status === 401 || response.status === 403
-          ? 'کلید Gemini نامعتبر است یا دسترسی Live API برای آن فعال نیست.'
-          : response.status === 429
-            ? 'سهمیه یا نرخ درخواست Gemini Live موقتاً در دسترس نیست.'
-            : 'صدور توکن امن Gemini Live ناموفق بود.',
-        response.status === 429 ? 429 : 503,
-        response.status,
-        providerError.code,
-        providerError.message,
-      );
-    }
-
-    const payload = (await response.json()) as GeminiAuthTokenResponse;
+    const payload = await client.authTokens.create({ config: tokenConfig });
     if (typeof payload.name !== 'string' || !payload.name.startsWith('auth_tokens/')) {
       throw new GeminiLiveProvisioningError(
         'GEMINI_TOKEN_RESPONSE_INVALID',
@@ -243,13 +248,28 @@ export async function createGeminiLiveEphemeralToken(
         'GEMINI_TOKEN_PROVISION_FAILED',
         'مهلت اتصال به سرویس صدور توکن Gemini Live تمام شد.',
         504,
+        providerHttpStatus,
+        providerErrorCode,
+        providerErrorMessage,
+      );
+    }
+    if (providerHttpStatus !== null) {
+      throw new GeminiLiveProvisioningError(
+        'GEMINI_TOKEN_PROVISION_FAILED',
+        providerHttpStatus === 401 || providerHttpStatus === 403
+          ? 'کلید Gemini نامعتبر است یا دسترسی Live API برای آن فعال نیست.'
+          : providerHttpStatus === 429
+            ? 'سهمیه یا نرخ درخواست Gemini Live موقتاً در دسترس نیست.'
+            : 'صدور توکن امن Gemini Live ناموفق بود.',
+        providerHttpStatus === 429 ? 429 : 503,
+        providerHttpStatus,
+        providerErrorCode,
+        providerErrorMessage,
       );
     }
     throw new GeminiLiveProvisioningError(
       'GEMINI_TOKEN_PROVISION_FAILED',
       'ارتباط با سرویس صدور توکن Gemini Live برقرار نشد.',
     );
-  } finally {
-    clearTimeout(timeout);
   }
 }

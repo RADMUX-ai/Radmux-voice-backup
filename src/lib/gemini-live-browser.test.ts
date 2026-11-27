@@ -64,7 +64,7 @@ test('Gemini Live browser session connects with constrained one-use token and do
     token: 'auth_tokens/radmux-one-use-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     callbacks: { onFunctionCall: async () => ({ status: 'ok' }) },
@@ -75,14 +75,16 @@ test('Gemini Live browser session connects with constrained one-use token and do
   assert.ok(socket);
   const url = new URL(socket.url);
   assert.equal(url.protocol, 'wss:');
-  assert.equal(url.pathname, '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained');
+  assert.equal(url.pathname, '/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained');
   assert.equal(url.searchParams.get('access_token'), 'auth_tokens/radmux-one-use-token');
 
   socket.open();
   const setup = JSON.parse(socket.sent[0] ?? '{}');
   assert.equal(setup.setup.model, 'models/gemini-3.8-live');
-  assert.deepEqual(setup.setup.responseModalities, ['AUDIO']);
-  assert.equal('generationConfig' in setup.setup, false);
+  assert.deepEqual(setup.setup.generationConfig.responseModalities, ['AUDIO']);
+  assert.equal('responseModalities' in setup.setup, false);
+  assert.equal('contextWindowCompression' in setup.setup, false);
+  assert.equal('generationConfig' in setup.setup, true);
   socket.receive({ setupComplete: {} });
   await connecting;
   assert.equal(client.ready, true);
@@ -107,7 +109,7 @@ test('Gemini Live browser session executes only the server-approved tenant knowl
     token: 'auth_tokens/radmux-tool-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     callbacks: {
@@ -162,7 +164,7 @@ test('Gemini Live resumes a long-running session with the latest handle and a fr
     token: 'auth_tokens/initial-token',
     model: 'gemini-3.8-live',
     endpoint:
-      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
     audioContext: {} as AudioContext,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
     renewEphemeralToken: async () => {

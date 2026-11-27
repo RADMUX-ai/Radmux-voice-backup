@@ -65,40 +65,50 @@ test('Gemini Live token provisioning applies the configured Live model to the on
     requestUrl,
     GEMINI_LIVE_EPHEMERAL_TOKEN_CREATE_URL,
   );
-  assert.equal(requestUrl, 'https://generativelanguage.googleapis.com/v1beta/auth_tokens');
+  assert.equal(requestUrl, 'https://generativelanguage.googleapis.com/v1alpha/auth_tokens');
   assert.equal(requestInit?.method, 'POST');
-  const headers = requestInit?.headers as Record<string, string>;
-  assert.equal(headers['x-goog-api-key'], 'server-only-test-key');
+  const headers = new Headers(requestInit?.headers);
+  assert.equal(headers.get('x-goog-api-key'), 'server-only-test-key');
 
   const body = JSON.parse(String(requestInit?.body));
   assert.equal(body.uses, 1);
-  assert.equal(body.liveConnectConstraints.model, 'models/gemini-3.1-flash-live-preview');
-  assert.deepEqual(body.liveConnectConstraints.config.responseModalities, ['AUDIO']);
-  assert.deepEqual(body.liveConnectConstraints.config.inputAudioTranscription, {});
-  assert.deepEqual(body.liveConnectConstraints.config.outputAudioTranscription, {});
-  assert.deepEqual(body.liveConnectConstraints.config.sessionResumption, {});
+  assert.equal(body.bidiGenerateContentSetup.model, 'models/gemini-3.1-flash-live-preview');
+  assert.deepEqual(body.bidiGenerateContentSetup.generationConfig.responseModalities, ['AUDIO']);
+  assert.deepEqual(body.bidiGenerateContentSetup.inputAudioTranscription, {});
+  assert.deepEqual(body.bidiGenerateContentSetup.outputAudioTranscription, {});
   assert.deepEqual(
-    body.liveConnectConstraints.config.contextWindowCompression,
+    body.bidiGenerateContentSetup.contextWindowCompression,
     { slidingWindow: {} },
   );
   assert.equal(
-    body.liveConnectConstraints.config.speechConfig.languageCode,
+    body.bidiGenerateContentSetup.generationConfig.speechConfig.languageCode,
     'fa-IR',
   );
   assert.equal(
-    body.liveConnectConstraints.config.systemInstruction.parts[0].text,
+    body.bidiGenerateContentSetup.systemInstruction.parts[0].text,
     'Answer in Persian and use approved knowledge only.',
   );
   assert.deepEqual(
-    body.liveConnectConstraints.config.tools,
+    body.bidiGenerateContentSetup.tools,
     [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
   );
-  assert.equal('toolConfig' in body.liveConnectConstraints.config, false);
-  assert.deepEqual(body.lockAdditionalFields, [
-    'systemInstruction',
+  assert.equal('sessionResumption' in body.bidiGenerateContentSetup, false);
+  assert.equal('liveConnectConstraints' in body, false);
+  assert.equal('lockAdditionalFields' in body, false);
+  assert.equal('toolConfig' in body.bidiGenerateContentSetup, false);
+  assert.equal(typeof body.fieldMask, 'string');
+  for (const field of [
+    'model',
+    'generationConfig.responseModalities',
+    'generationConfig.speechConfig',
+    'inputAudioTranscription',
+    'outputAudioTranscription',
+    'contextWindowCompression.slidingWindow',
+    'systemInstruction.parts',
     'tools',
-    'contextWindowCompression',
-  ]);
+  ]) {
+    assert.ok(body.fieldMask.split(',').includes(field), `fieldMask is missing ${field}: ${body.fieldMask}`);
+  }
 
   assert.equal(token.name, 'auth_tokens/radmux-test-token');
   assert.equal(token.model, 'gemini-3.1-flash-live-preview');
