@@ -178,7 +178,7 @@ test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTra
   const session = new GeminiLiveBrowserSession({
     token: 'auth_tokens/test-ephemeral',
     model: 'gemini-3.8-live',
-    endpoint: 'wss://generativelanguage.googleapis.com/ws/test',
+    endpoint: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained',
     audioContext: fakeAudioContext,
     outputSampleRateHz: 24000,
     WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
