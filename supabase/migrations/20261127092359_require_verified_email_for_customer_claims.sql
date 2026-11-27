@@ -2,6 +2,8 @@
 -- can associate a customer record with a Customer Portal account.
 -- The security-definer function remains callable by service_role only.
 
+BEGIN;
+
 CREATE OR REPLACE FUNCTION public.radmux_claim_customer_portal_account(
   p_tenant_id uuid,
   p_claim_token_hash text,
@@ -127,3 +129,5 @@ REVOKE ALL ON FUNCTION public.radmux_claim_customer_portal_account(
 GRANT EXECUTE ON FUNCTION public.radmux_claim_customer_portal_account(
   uuid, text, text, text, boolean, text, text, text
 ) TO service_role;
+
+COMMIT;
