@@ -162,6 +162,7 @@ export function CustomerLiveVoicePage(props: {
   const [showTranscriptDrawer, setShowTranscriptDrawer] = useState<boolean>(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [audioDiagnostics, setAudioDiagnostics] = useState<GeminiLiveAudioDiagnostics | null>(null);
+  const [localSpeakerTestResult, setLocalSpeakerTestResult] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -738,33 +739,94 @@ export function CustomerLiveVoicePage(props: {
   ).padStart(2, '0')}`;
 
   const handleLocalSpeakerTest = () => {
-    const context = audioContextRef.current;
-    if (!context || context.state === 'closed') {
-      setErrorBanner('برای آزمون بلندگو ابتدا یک تماس صوتی را شروع کنید تا موتور صدا آماده شود.');
+    const AudioCtx = window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      setLocalSpeakerTestResult('مرورگر AudioContext مستقل را پشتیبانی نمی‌کند.');
       return;
     }
-    // Resume synchronously in the user gesture for mobile autoplay policy.
-    const resumePromise = context.state === 'running' ? Promise.resolve() : context.resume();
-    void resumePromise.then(() => {
-      if (context.state !== 'running') throw new Error('AudioContext در وضعیت running قرار نگرفت.');
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
-      const now = context.currentTime;
-      gain.gain.setValueAtTime(0, now);
-      gain.gain.linearRampToValueAtTime(0.12, now + 0.02);
-      gain.gain.setValueAtTime(0.12, now + 0.22);
-      gain.gain.linearRampToValueAtTime(0, now + 0.30);
-      oscillator.type = 'sine';
-      oscillator.frequency.setValueAtTime(440, now);
-      oscillator.connect(gain);
-      gain.connect(context.destination);
-      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
-      oscillator.start(now);
-      oscillator.stop(now + 0.30);
-      setErrorBanner('آزمون محلی اجرا شد؛ باید یک بوق کوتاه بشنوید. این صدا مستقل از Gemini است.');
-    }).catch((error) => {
-      setErrorBanner(error instanceof Error ? 'آزمون خروجی صدا ناموفق بود: ' + error.message : 'آزمون خروجی صدا ناموفق بود.');
-    });
+
+    let testContext: AudioContext | null = null;
+    try {
+      // Use a fresh context, not the microphone/capture context. This isolates
+      // the physical playback route from the live-call graph and its mute sink.
+      testContext = new AudioCtx({ latencyHint: 'interactive' });
+      const context = testContext;
+      const resumePromise = context.state === 'running' ? Promise.resolve() : context.resume();
+      setLocalSpeakerTestResult('در حال اجرای آزمون مستقل خروجی دستگاه…');
+
+      void resumePromise.then(() => {
+        if (context.state !== 'running') throw new Error('AudioContext مستقل به وضعیت running نرسید.');
+
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        const analyser = context.createAnalyser();
+        const samples = new Float32Array(1024);
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0;
+        const now = context.currentTime;
+
+        // A louder, longer two-tone pattern is easier to hear on phone speakers.
+        oscillator.type = 'sine';
+        oscillator.frequency.setValueAtTime(440, now);
+        oscillator.frequency.setValueAtTime(880, now + 0.55);
+        gain.gain.setValueAtTime(0, now);
+        gain.gain.linearRampToValueAtTime(0.32, now + 0.04);
+        gain.gain.setValueAtTime(0.32, now + 0.95);
+        gain.gain.linearRampToValueAtTime(0, now + 1.05);
+        oscillator.connect(gain);
+        gain.connect(analyser);
+        analyser.connect(context.destination);
+
+        let peak = 0;
+        let rms = 0;
+        let frameId = 0;
+        const measure = () => {
+          analyser.getFloatTimeDomainData(samples);
+          let sumSquares = 0;
+          let framePeak = 0;
+          for (const sample of samples) {
+            framePeak = Math.max(framePeak, Math.abs(sample));
+            sumSquares += sample * sample;
+          }
+          peak = Math.max(peak, framePeak);
+          rms = Math.sqrt(sumSquares / samples.length);
+          if (context.currentTime < now + 1.08) {
+            frameId = requestAnimationFrame(measure);
+          }
+        };
+        frameId = requestAnimationFrame(measure);
+        oscillator.onended = () => {
+          cancelAnimationFrame(frameId);
+          oscillator.disconnect();
+          gain.disconnect();
+          analyser.disconnect();
+          const latency = typeof context.outputLatency === 'number'
+            ? context.outputLatency.toFixed(3) + 's'
+            : 'نامشخص';
+          setLocalSpeakerTestResult(
+            'گراف مستقل: peak=' + peak.toFixed(3) +
+            ' / RMS=' + rms.toFixed(3) +
+            ' / AudioContext=' + context.state +
+            ' / نرخ=' + context.sampleRate + 'Hz / outputLatency=' + latency +
+            '. اگر peak بالاتر از 0.05 است اما صدایی نشنیدی، مشکل بعد از WebAudio و در مسیر خروجی سیستم‌عامل، بلوتوث یا صدای رسانهٔ مرورگر است.'
+          );
+          void context.close().catch(() => undefined);
+        };
+        oscillator.start(now);
+        oscillator.stop(now + 1.08);
+      }).catch((error) => {
+        setLocalSpeakerTestResult(
+          error instanceof Error ? 'آزمون مستقل ناموفق: ' + error.message : 'آزمون مستقل خروجی ناموفق بود.'
+        );
+        void context.close().catch(() => undefined);
+      });
+    } catch (error) {
+      setLocalSpeakerTestResult(
+        error instanceof Error ? 'ساخت موتور صوتی مستقل ناموفق: ' + error.message : 'ساخت موتور صوتی مستقل ناموفق بود.'
+      );
+      void testContext?.close().catch(() => undefined);
+    }
   };
 
   const isCallActive =
@@ -857,7 +919,13 @@ export function CustomerLiveVoicePage(props: {
           >
             <div className="font-semibold text-slate-800 mb-1">عیب‌یابی خروجی صوتی (آمار محلی مرورگر)</div>
             <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+              <span>پیام‌های serverContent: <b dir="ltr">{audioDiagnostics.serverContentMessages}</b></span>
+              <span>رویدادهای متن خروجی: <b dir="ltr">{audioDiagnostics.outputTranscriptionEvents}</b></span>
+              <span>پیام‌های modelTurn: <b dir="ltr">{audioDiagnostics.modelTurnMessages}</b></span>
+              <span>بخش‌های modelTurn: <b dir="ltr">{audioDiagnostics.modelTurnParts}</b></span>
+              <span>رویدادهای پایان نوبت: <b dir="ltr">{audioDiagnostics.turnCompleteEvents}</b></span>
               <span>فریم‌های PCM دریافتی: <b dir="ltr">{audioDiagnostics.audioPartsReceived}</b></span>
+              <span>حجم PCM: <b dir="ltr">{audioDiagnostics.audioBytesReceived}</b> bytes</span>
               <span>نمونه‌های PCM: <b dir="ltr">{audioDiagnostics.decodedSamples}</b></span>
               <span>بافرهای پخش‌شده: <b dir="ltr">{audioDiagnostics.scheduledBuffers}</b></span>
               <span>فریم‌های بی‌صدا: <b dir="ltr">{audioDiagnostics.silentAudioParts}</b></span>
@@ -866,6 +934,8 @@ export function CustomerLiveVoicePage(props: {
               <span>خطاهای پخش: <b dir="ltr">{audioDiagnostics.playbackErrors}</b></span>
               <span>AudioContext: <b dir="ltr">{audioDiagnostics.audioContextState}</b></span>
               <span>نرخ PCM: <b dir="ltr">{audioDiagnostics.lastSampleRateHz ?? '—'} Hz</b></span>
+              <span>Peak PCM: <b dir="ltr">{audioDiagnostics.lastPcmPeak.toFixed(3)}</b></span>
+              <span>RMS PCM: <b dir="ltr">{audioDiagnostics.lastPcmRms.toFixed(3)}</b></span>
               <span>اوج سیگنال WebAudio: <b dir="ltr">{audioDiagnostics.outputGraphPeak.toFixed(3)}</b></span>
               <span>RMS خروجی: <b dir="ltr">{audioDiagnostics.outputGraphRms.toFixed(3)}</b></span>
             </div>
@@ -877,6 +947,11 @@ export function CustomerLiveVoicePage(props: {
             >
               آزمایش مستقل بلندگو (بوق کوتاه)
             </button>
+            {localSpeakerTestResult ? (
+              <p data-testid="live-voice-local-output-result" className="mt-2 rounded-lg bg-slate-50 p-2 text-[10px] leading-relaxed text-slate-700" dir="ltr">
+                {localSpeakerTestResult}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {errorBanner ? (
