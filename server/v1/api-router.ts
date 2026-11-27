@@ -763,7 +763,11 @@ async function resolveCustomerPortalCallerContext(
       firebaseUid,
       claimToken,
       email,
-      emailVerified: false,
+      // This branch is reachable only when the server-side sandbox gate is enabled
+      // and NODE_ENV is not production. Treat its explicitly synthetic identity as
+      // verified for deterministic local/test flows; real Firebase tokens are checked
+      // against email_verified above and never use this branch.
+      emailVerified: true,
       phone,
       fullName,
       companyName,
