@@ -436,7 +436,7 @@ export function CustomersCrmSection(props: {
     const expiryInstant = selectedExpiryDate
       ? Date.parse(`${selectedExpiryDate}T23:59:59.999Z`)
       : null;
-    if (selectedExpiryDate && (!Number.isFinite(expiryInstant) || expiryInstant <= Date.now())) {
+    if (selectedExpiryDate && (expiryInstant === null || !Number.isFinite(expiryInstant) || expiryInstant <= Date.now())) {
       setFeedback({ tone: 'warning', message: 'تاریخ انقضا باید در آینده باشد.' });
       return;
     }
