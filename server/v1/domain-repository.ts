@@ -9677,7 +9677,14 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     ]);
 
     const tickets = ticketRows
-      .filter((row) => row && typeof row.ticket_code === 'string' && typeof row.status === 'string')
+      .filter((row) =>
+        row &&
+        row.tenant_id === caller.tenantId &&
+        row.customer_id === customerId &&
+        row.deleted_at == null &&
+        typeof row.ticket_code === 'string' &&
+        typeof row.status === 'string',
+      )
       .map((row) => ({
         ticketCode: String(row.ticket_code).replace(/[<>\u0000-\u001F]/g, ' ').trim().slice(0, 40),
         title: String(row.title ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120),
@@ -9691,6 +9698,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const memories = memoryRows
       .filter((row) =>
         row &&
+        row.tenant_id === caller.tenantId &&
+        row.customer_id === customerId &&
         row.approval_state === 'approved' &&
         ['customer_confirmed', 'staff_verified'].includes(String(row.verification_status)) &&
         row.sensitivity === 'normal' &&
