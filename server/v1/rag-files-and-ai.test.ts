@@ -307,6 +307,7 @@ test('Arasb v0.2 business corpus retrieves real company, service, product, branc
   );
   const corpus = readFileSync(corpusUrl, 'utf8');
   assert.ok(corpus.length > 90_000, 'the checked-in Arasb v0.2 corpus must be present and non-truncated');
+  assert.ok(corpus.includes('**نسخه:** 0.2.0'), 'the corpus header must match its v0.2 source identity');
 
   const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
   process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
