@@ -6,15 +6,16 @@ import {
   buildGroundedSystemPrompt,
   executeAiOrchestrationTurn,
   OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE,
+  resolveTenantProfileEvidence,
 } from './ai-orchestrator';
 import { evaluateV1ApiRequest } from './api-router';
-import { InMemoryV1DomainRepository } from './domain-repository';
+import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-repository';
 import {
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
   splitDocumentIntoChunks,
 } from './rag-pipeline';
-import type { V1AssistantConfigRecord } from './types';
+import type { V1AssistantConfigRecord, V1CallerContext } from './types';
 
 function buildMinimalPdfBuffer(textContent: string): Buffer {
   const escaped = textContent.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
@@ -749,6 +750,120 @@ test('business scope evaluates short follow-ups using the resolved prior busines
     assert.equal(turn.handoffTriggered, false);
     assert.ok(turn.citations.length > 0);
     assert.match(turn.responseText, /۵۲۰ اسب بخار/);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
+});
+
+
+test('trusted tenant profile answers explicitly configured company contact and working-hours questions without inventing missing fields', async () => {
+  const tenantId = 'tenant-business-profile-grounding';
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const businessContext = {
+      displayNameFa: 'شرکت نمونه آریا',
+      legalNameFa: 'شرکت نمونه آریا با مسئولیت محدود',
+      supportPhone: '۰۲۱-۴۱۴۸۲۰۰۰',
+      supportEmail: 'support@example.ir',
+      workingHoursFa: 'شنبه تا چهارشنبه، ساعت ۰۸:۳۰ تا ۱۷:۰۰',
+      primaryDomain: 'example.ir',
+    };
+
+    const hoursTurn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: null,
+      queryText: 'ساعات کاری شرکت چه زمانی است؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [],
+      chunks: [],
+      businessContext,
+    });
+
+    assert.equal(hoursTurn.abstained, false);
+    assert.equal(hoursTurn.handoffTriggered, false);
+    assert.match(hoursTurn.responseText, /شنبه تا چهارشنبه/);
+    assert.match(hoursTurn.responseText, /۰۸:۳۰ تا ۱۷:۰۰/);
+    assert.equal(hoursTurn.citations.length, 1);
+    assert.equal(hoursTurn.citations[0]?.sourceCode, 'TENANT-WORKSPACE-PROFILE');
+    assert.equal(hoursTurn.citations[0]?.sourceTitle, 'پروفایل رسمی کسب‌وکار در RADMUX');
+    assert.equal(hoursTurn.confidence, null, 'structured settings do not create a fake model confidence');
+    assert.equal(hoursTurn.retrievalSimilarityScore, 0);
+
+    const companyNameTurn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: null,
+      queryText: 'نام شرکت شما چیست؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [],
+      chunks: [],
+      businessContext,
+    });
+    assert.equal(companyNameTurn.abstained, false);
+    assert.match(companyNameTurn.responseText, /شرکت نمونه آریا/);
+    assert.equal(companyNameTurn.citations[0]?.sourceCode, 'TENANT-WORKSPACE-PROFILE');
+
+    const missingAddressTurn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: null,
+      queryText: 'آدرس دفتر مرکزی شرکت کجاست؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [],
+      chunks: [],
+      businessContext,
+    });
+    assert.equal(missingAddressTurn.abstained, true);
+    assert.equal(missingAddressTurn.handoffTriggered, true);
+    assert.equal(missingAddressTurn.citations.length, 0);
+    assert.match(missingAddressTurn.responseText, /پیدا نکردم/);
+
+    const unrelatedFieldEvidence = resolveTenantProfileEvidence(
+      'آدرس دفتر مرکزی شرکت کجاست؟',
+      businessContext,
+    );
+    assert.deepEqual(unrelatedFieldEvidence, []);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
+});
+
+test('InMemory repository passes only the current tenant workspace profile into grounded AI answers', async () => {
+  const tenantId = 'tenant-business-profile-repository';
+  const repo = new InMemoryV1DomainRepository(true);
+  const caller: V1CallerContext = {
+    tenantId,
+    appUserId: 'owner-profile-test',
+    firebaseUid: 'firebase-owner-profile-test',
+    email: 'owner@example.test',
+    displayName: 'مالک آزمایش',
+    roleName: 'tenant_owner',
+    permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+    isSandboxMode: true,
+  };
+
+  await repo.updateWorkspaceSettings(caller, {
+    displayNameFa: 'مجموعه داده‌پردازان راد',
+    legalNameFa: 'شرکت داده‌پردازان راد با مسئولیت محدود',
+    supportPhone: '۰۲۱-۷۷۷۷۰۰۰۰',
+    supportEmail: 'info@rad.example',
+    workingHoursFa: 'شنبه تا چهارشنبه ۹ تا ۱۷',
+    primaryDomain: 'rad.example',
+  });
+
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const turn = await repo.runAiAssistantQuery(caller, {
+      queryText: 'نام شرکت و شماره تماس پشتیبانی شما چیست؟',
+    });
+
+    assert.equal(turn.abstained, false);
+    assert.equal(turn.handoffTriggered, false);
+    assert.match(turn.responseText, /مجموعه داده‌پردازان راد/);
+    assert.match(turn.responseText, /۰۲۱-۷۷۷۷۰۰۰۰/);
+    assert.ok(turn.citations.every((citation) => citation.sourceCode === 'TENANT-WORKSPACE-PROFILE'));
   } finally {
     if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
     else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
