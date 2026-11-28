@@ -6161,7 +6161,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: found.id,
       tenantSlug: found.slug,
       displayNameFa: ws?.displayNameFa ?? found.displayNameFa,
-      legalNameFa: ws?.legalNameFa ?? found.name,
+      legalNameFa: ws?.legalNameFa ?? '',
       primaryDomain: ws?.primaryDomain ?? found.primaryDomain,
       domainVerifiedAt: found.domainVerifiedAt,
       supportPhone: ws?.supportPhone ?? found.supportPhone,
@@ -6240,7 +6240,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: newTenantId,
       tenantSlug: cleanSlug,
       displayNameFa: cleanName,
-      legalNameFa: cleanName,
+      legalNameFa: '',
       supportPhone: summary.supportPhone,
       supportEmail: summary.supportEmail,
       workingHoursFa: summary.workingHoursFa,
@@ -6352,7 +6352,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: newTenantId,
       tenantSlug: clean.tenantSlug,
       displayNameFa: clean.companyName,
-      legalNameFa: clean.companyName,
+      legalNameFa: '',
       supportPhone: clean.supportPhone,
       supportEmail: clean.supportEmail,
       workingHoursFa: clean.workingHoursFa,
@@ -9669,7 +9669,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const businessContext = tenantRow
       ? {
           displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
-          legalNameFa: String(tenantSettings.legalNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? ''),
           supportPhone: String(tenantSettings.supportPhone ?? ''),
           supportEmail: String(tenantSettings.supportEmail ?? ''),
           workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
@@ -10482,7 +10482,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const businessContext = tenantRow
       ? {
           displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
-          legalNameFa: String(tenantSettings.legalNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? ''),
           supportPhone: String(tenantSettings.supportPhone ?? ''),
           supportEmail: String(tenantSettings.supportEmail ?? ''),
           workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
@@ -11833,7 +11833,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tenantId: t.id,
       tenantSlug: t.slug,
       displayNameFa: s.displayNameFa ?? t.name,
-      legalNameFa: s.legalNameFa ?? t.name,
+      legalNameFa: s.legalNameFa ?? '',
       supportPhone: s.supportPhone ?? '',
       supportEmail: s.supportEmail ?? '',
       workingHoursFa: s.workingHoursFa ?? '',
@@ -13154,7 +13154,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tenantId: t.id,
       tenantSlug: t.slug,
       displayNameFa: s.displayNameFa ?? t.name,
-      legalNameFa: s.legalNameFa ?? t.name,
+      legalNameFa: s.legalNameFa ?? '',
       primaryDomain: t.primary_domain ?? s.primaryDomain ?? 'localhost',
       domainVerifiedAt: t.domain_verified_at ?? null,
       supportPhone: s.supportPhone ?? '',
@@ -13242,7 +13242,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const plan = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
     const settingsJson = {
       displayNameFa: cleanName,
-      legalNameFa: cleanName,
+      legalNameFa: '',
       supportPhone: input.supportPhone?.trim() || '',
       supportEmail: input.supportEmail?.trim() || '',
       workingHoursFa: input.workingHoursFa?.trim() || '',
@@ -13363,7 +13363,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const acceptedAt = new Date().toISOString();
     const settingsJson = {
       displayNameFa: clean.companyName,
-      legalNameFa: clean.companyName,
+      legalNameFa: '',
       supportPhone: clean.supportPhone,
       supportEmail: clean.supportEmail,
       workingHoursFa: clean.workingHoursFa,
@@ -14586,7 +14586,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const businessContext = tenantRow
       ? {
           displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
-          legalNameFa: String(tenantSettings.legalNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? ''),
           supportPhone: String(tenantSettings.supportPhone ?? ''),
           supportEmail: String(tenantSettings.supportEmail ?? ''),
           workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
