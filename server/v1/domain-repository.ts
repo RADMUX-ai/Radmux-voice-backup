@@ -713,6 +713,28 @@ export interface V1DomainRepository {
 
   listCustomers(caller: V1CallerContext): Promise<V1CustomerRecord[]>;
   getCustomerById(caller: V1CallerContext, customerId: string): Promise<V1CustomerRecord>;
+  listCustomerMemories(caller: V1CallerContext, customerId: string): Promise<V1CustomerMemoryRecord[]>;
+  createCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    input: {
+      readonly memoryType: 'fact' | 'preference' | 'intent' | 'summary';
+      readonly content: string;
+      readonly confidence?: number;
+      readonly sourceConversationId?: string | null;
+      readonly sourceMessageId?: string | null;
+    },
+  ): Promise<V1CustomerMemoryRecord>;
+  reviewCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    memoryId: string,
+    input: {
+      readonly reviewState: 'approved' | 'rejected' | 'revoked';
+      readonly verificationStatus?: 'customer_confirmed' | 'staff_verified';
+      readonly expiresAt?: string | null;
+    },
+  ): Promise<V1CustomerMemoryRecord>;
   createCustomer(
     caller: V1CallerContext,
     input: {
