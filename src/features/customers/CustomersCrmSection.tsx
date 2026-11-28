@@ -1363,7 +1363,7 @@ export function CustomersCrmSection(props: {
                                           onClick={() => void handleReviewCustomerMemory(memory.id, 'approved')}
                                           className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
                                         >
-                                          تأیید کارشناسی · اعتبار ۱۸۰ روز
+                                          تأیید کارشناسی
                                         </button>
                                         <button
                                           type="button"
