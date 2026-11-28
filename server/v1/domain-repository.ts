@@ -5709,6 +5709,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     ) {
       throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'دسترسی به نشست صوتی مشتری دیگر مجاز نیست.');
     }
+    if (session.status !== 'active' || session.connectionMode !== 'live_webrtc') {
+      throw new V1AuthError(409, 'VOICE_SESSION_NOT_LIVE', 'جست‌وجوی دانش فقط برای نشست زنده و فعال مجاز است.');
+    }
 
     const gatewayCaller = this.buildPortalSystemCaller(
       portalCaller.tenantId,
@@ -12826,8 +12829,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
     }
     const sessions = await this.listCustomerPortalVoiceSessions(portalCaller);
-    if (!sessions.some((session) => session.id === sessionId)) {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) {
       throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی متعلق به این حساب یافت نشد.');
+    }
+    if (session.status !== 'active' || session.connectionMode !== 'live_webrtc') {
+      throw new V1AuthError(409, 'VOICE_SESSION_NOT_LIVE', 'جست‌وجوی دانش فقط برای نشست زنده و فعال مجاز است.');
     }
 
     const gatewayCaller = this.createInternalPortalGatewayCaller(
