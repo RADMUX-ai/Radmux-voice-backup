@@ -1,6 +1,6 @@
 # RADMUX AI — Evidence-Based Feature Matrix (V1 Release Audit)
 
-> **Current status (2026-11-28):** The authoritative release snapshot is [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). The matrix below is retained as the earlier capability audit; its historical migration counts and environment notes are superseded by that snapshot. Current local verification: GitHub Actions Runs #720, #722, and #726 succeeded. Production migrations are now applied (30/30, 0 pending); commercial release remains NO-GO because semantic reindex, owner-approved Knowledge Base publication, live Gemini Text/Live acceptance, and Production deployment are still outstanding.
+> **Current status (2026-11-28):** The authoritative release snapshot is [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). The matrix below is retained as the earlier capability audit; its historical migration counts and environment notes are superseded by that snapshot. Current local verification: GitHub Actions Runs #720, #722, #726, and #729 succeeded. Production migrations are applied (30/30, 0 pending), and current main is deployed to Vercel Production. Commercial launch remains NO-GO because Knowledge Base publication/reindex, Storage upload/download, live Gemini Text/Live acceptance, tenant domain verification, and end-to-end operational tests remain outstanding.
 
 
 Every capability in the RADMUX dual-portal platform is classified using strict 8-layer engineering evidence (`ui`, `api`, `database`, `authRls`, `storage`, `provider`, `worker`, `deployment`) and **zero synthetic completion percentages**:
@@ -40,4 +40,13 @@ Every capability in the RADMUX dual-portal platform is classified using strict 8
 - Both outstanding migrations are now applied to `elsnfkftiyxutdcsswee`; `list_migrations` confirms 30 remote records and 0 pending against 30 repository migration files.
 - Customer Memory Governance schema and Gemini Embedding 2 schema are `PRODUCTION_SCHEMA_VERIFIED`, not full feature `PRODUCTION_VERIFIED`.
 - No Customer Memory rows exist. Four knowledge documents remain Draft, with no Storage paths. All 482 legacy 64d vectors remain; semantic vector count is 0.
-- Production Vercel is still on commit `17b632a8`; current main is 59 commits ahead. Automatic Git deployment remains disabled by `vercel.json`.
+- Production Vercel is READY on current main commit `fdf9be8750409ee1a5b73d98da8659d2f2b07e18` (deployment `dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA`). Automatic Git deployment remains disabled by `vercel.json`; deployment was created manually.
+
+## Production deployment evidence — 2026-11-28
+
+- Current main deployed to Vercel Production and READY; root, liveness, diagnostics and Supabase DB probes passed.
+- Storage bucket metadata is reachable (HTTP 200) but actual upload/download is NOT_TESTED.
+- Firebase and Gemini configuration are present but still CONFIGURED_UNVERIFIED; no live provider round-trip has been recorded.
+- Four Knowledge Base documents remain Draft; no Storage paths or semantic embeddings; all legacy vectors preserved.
+- Arasb tenant primary domain and verification timestamp are null; public custom-domain integration is not ready.
+- Commercial release remains NO-GO pending these live acceptance gates.
