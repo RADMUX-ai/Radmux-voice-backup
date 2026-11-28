@@ -5,6 +5,35 @@ ALTER TABLE public.knowledge_chunks
   ADD COLUMN IF NOT EXISTS semantic_embedding_model text,
   ADD COLUMN IF NOT EXISTS semantic_embedding_dimension integer;
 
+ALTER TABLE public.knowledge_documents
+  ADD COLUMN IF NOT EXISTS semantic_embedding_model text,
+  ADD COLUMN IF NOT EXISTS semantic_embedding_dimension integer,
+  ADD COLUMN IF NOT EXISTS semantic_embedding_count integer NOT NULL DEFAULT 0;
+
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conrelid = 'public.knowledge_documents'::regclass
+      AND conname = 'knowledge_documents_semantic_embedding_metadata_check'
+  ) THEN
+    ALTER TABLE public.knowledge_documents
+      ADD CONSTRAINT knowledge_documents_semantic_embedding_metadata_check
+      CHECK (
+        semantic_embedding_count >= 0
+        AND (
+          (semantic_embedding_model IS NULL AND semantic_embedding_dimension IS NULL)
+          OR (
+            semantic_embedding_model = 'gemini-embedding-2'
+            AND semantic_embedding_dimension = 1536
+          )
+        )
+      );
+  END IF;
+END;
+$;
+
 DO $$
 BEGIN
   IF NOT EXISTS (
