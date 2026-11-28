@@ -2566,8 +2566,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر در این فضای کاری یافت نشد.');
     }
     const content = (input.content ?? '')
-      .replace(/[<>\\u0000-\\u001F]/g, ' ')
-      .replace(/\\s+/g, ' ')
+      .replace(/[<>\u0000-\u001F]/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
@@ -2741,7 +2741,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const customer = this.customers.get(customerId);
     if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
     assertTenantBoundary(caller, customer.tenantId);
-    const content = (input.content ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim();
+    const content = (input.content ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
     }
@@ -4087,6 +4087,32 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
               status: ticket.status,
               createdAt: ticket.createdAt,
               updatedAt: ticket.updatedAt,
+            })),
+          memories: Array.from(this.customerMemories.values())
+            .filter((memory) =>
+              memory.tenantId === caller.tenantId &&
+              memory.customerId === crmCustomer.id &&
+              memory.isActive &&
+              memory.approvalState === 'approved' &&
+              ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
+              memory.sensitivity === 'normal' &&
+              ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
+              ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
+              Boolean(memory.approvedAt) &&
+              (!memory.expiresAt || Date.parse(memory.expiresAt) > Date.now()),
+            )
+            .slice(0, 8)
+            .map((memory) => ({
+              memoryType: memory.memoryType as 'fact' | 'preference' | 'intent',
+              content: memory.content,
+              sourceType: memory.sourceType,
+              verificationStatus: memory.verificationStatus as 'customer_confirmed' | 'staff_verified',
+              approvalState: 'approved' as const,
+              sensitivity: 'normal' as const,
+              isActive: true as const,
+              confidence: memory.confidence,
+              approvedAt: memory.approvedAt!,
+              expiresAt: memory.expiresAt ?? undefined,
             })),
         }
       : undefined;
