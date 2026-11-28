@@ -1141,7 +1141,7 @@ test('customer operational evidence is restricted to the linked customer ticket 
   );
   assert.equal(exactMatch.length, 1);
   assert.equal(exactMatch[0]?.citation.sourceCode, 'CRM-CUSTOMER-TICKET:TKT-1405-1111');
-  assert.match(exactMatch[0]?.value ?? '', /in_progress/);
+  assert.match(exactMatch[0]?.value ?? '', /در حال پیگیری/);
 
   const missingTicket = resolveCustomerOperationalEvidence(
     'وضعیت تیکت TKT-1405-9999 من چیست؟',
@@ -1151,7 +1151,7 @@ test('customer operational evidence is restricted to the linked customer ticket 
 
   const response = formatCustomerOperationalEvidenceResponse(exactMatch);
   assert.match(response, /TKT-1405-1111/);
-  assert.match(response, /in_progress/);
+  assert.match(response, /در حال پیگیری/);
   assert.doesNotMatch(response, /TKT-1405-2222/);
 });
 
