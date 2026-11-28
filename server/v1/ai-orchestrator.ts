@@ -99,6 +99,13 @@ export const OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE =
 const BUSINESS_SCOPE_INTENT_PATTERN =
   /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|فروش|خرید|قیمت|بها|نرخ|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|قطعات|فاکتور|مرجوعی|شکایت|پیگیری)/i;
 
+function isSimpleConversationalTurn(queryText: string): boolean {
+  const normalized = normalizePersianKnowledgeText(queryText)
+    .replace(/[،.!؟?\\s]+/g, ' ')
+    .trim();
+  return /^(سلام|درود|وقت بخیر|خسته نباشید|ممنون|مرسی|سپاس|متشکرم|خداحافظ|خدانگهدار|روز بخیر|شب بخیر)$/.test(normalized);
+}
+
 function getBestBusinessEvidenceLexicalScore(
   normalizedQuery: string,
   matches: readonly RetrievedChunkMatch[],
@@ -451,8 +458,8 @@ export function buildGroundedSystemPrompt(
 ): string {
   const clean = (value: string | undefined, max: number) =>
     (value ?? '')
-      .replace(/[<>\\u0000-\\u001F]/g, ' ')
-      .replace(/\\s+/g, ' ')
+      .replace(/[<>\u0000-\u001F]/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim()
       .slice(0, max);
   const customerName = clean(customerContext?.name, 100);
@@ -497,6 +504,7 @@ function synthesizeNaturalPersianGroundedResponse(
   matches: readonly RetrievedChunkMatch[],
   effectiveQuery: string,
   customerName?: string,
+  greetCustomerByName = false,
 ): string {
   const best = matches[0]!;
   const cleanChunk = best.chunk.content
@@ -518,11 +526,17 @@ function synthesizeNaturalPersianGroundedResponse(
         ? 'سلام، وقت شما بخیر؛ '
         : '';
 
+  const opening =
+    greetingPrefix ||
+    (greetCustomerByName && customerName
+      ? `سلام ${customerName}، `
+      : '');
+
   if (secondChunk && !cleanChunk.includes(secondChunk.slice(0, 40))) {
-    return `${greetingPrefix}${cleanChunk}\n\n${secondChunk}`;
+    return `${opening}${cleanChunk}\n\n${secondChunk}`;
   }
 
-  return `${greetingPrefix}${cleanChunk}`;
+  return `${opening}${cleanChunk}`;
 }
 
 export async function executeAiOrchestrationTurn(
@@ -1037,7 +1051,8 @@ export async function executeAiOrchestrationTurn(
     responseText = synthesizeNaturalPersianGroundedResponse(
       matches,
       effectiveQuery,
-      input.customerName,
+      input.customerContext?.name ?? input.customerName,
+      !hasPreviousAssistantTurn,
     );
     providerMode = 'deterministic_fallback';
     // Never invent a numerical AI confidence when fallback ran instead of Gemini
