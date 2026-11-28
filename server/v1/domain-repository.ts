@@ -9770,30 +9770,41 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       { caller },
     );
 
-    for (const chunk of chunkRows) {
-      const semantic = await generateConsistentEmbedding({
-        normalizedText: String(chunk.normalized_content ?? ''),
-        preferredProvider: 'gemini_embedding_2',
-        strictProvider: true,
-        embedAdapter: this.embedAdapter,
-        dimension: GEMINI_EMBEDDING_DIMENSION,
-      });
-      if (semantic.vector?.length !== GEMINI_EMBEDDING_DIMENSION) {
-        throw new V1AuthError(503, 'GEMINI_SEMANTIC_EMBEDDING_UNAVAILABLE', semantic.fallbackReason ?? 'Gemini Embedding 2 is unavailable.');
-      }
-      await this.restRequest<any[]>(
-        `knowledge_chunks?id=eq.${encodeURIComponent(String(chunk.id))}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}`,
-        {
-          method: 'PATCH',
-          caller,
-          preferServiceRole: true,
-          extraHeaders: { Prefer: 'return=minimal' },
-          body: JSON.stringify({
-            semantic_embedding: formatPgVector(semantic.vector),
-            semantic_embedding_model: 'gemini-embedding-2',
-            semantic_embedding_dimension: GEMINI_EMBEDDING_DIMENSION,
-          }),
-        },
+    for (let batchIndex = 0; batchIndex < chunkRows.length; batchIndex += 4) {
+      const group = chunkRows.slice(batchIndex, batchIndex + 4);
+      const embeddedGroup = await Promise.all(
+        group.map(async (chunk) => {
+          const semantic = await generateConsistentEmbedding({
+            normalizedText: String(chunk.normalized_content ?? ''),
+            preferredProvider: 'gemini_embedding_2',
+            strictProvider: true,
+            embedAdapter: this.embedAdapter,
+            dimension: GEMINI_EMBEDDING_DIMENSION,
+          });
+          if (semantic.vector?.length !== GEMINI_EMBEDDING_DIMENSION) {
+            throw new V1AuthError(503, 'GEMINI_SEMANTIC_EMBEDDING_UNAVAILABLE', semantic.fallbackReason ?? 'Gemini Embedding 2 is unavailable.');
+          }
+          return { chunk, vector: semantic.vector };
+        }),
+      );
+
+      await Promise.all(
+        embeddedGroup.map(({ chunk, vector }) =>
+          this.restRequest<any[]>(
+            `knowledge_chunks?id=eq.${encodeURIComponent(String(chunk.id))}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}`,
+            {
+              method: 'PATCH',
+              caller,
+              preferServiceRole: true,
+              extraHeaders: { Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                semantic_embedding: formatPgVector(vector),
+                semantic_embedding_model: 'gemini-embedding-2',
+                semantic_embedding_dimension: GEMINI_EMBEDDING_DIMENSION,
+              }),
+            },
+          ),
+        ),
       );
     }
 
@@ -9808,6 +9819,20 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&semantic_embedding=not.is.null&select=id&limit=1000`,
       { caller },
     );
+    if (chunkRows.length > 0) {
+      await this.restRequest<any[]>('usage_records', {
+        method: 'POST',
+        caller,
+        body: JSON.stringify({
+          id: randomUUID(),
+          tenant_id: caller.tenantId,
+          usage_type: 'knowledge_embedding',
+          model_name: 'gemini-embedding-2',
+          units_consumed: chunkRows.length,
+          reference_id: documentId,
+        }),
+      });
+    }
     await this.restRequest<any[]>(
       `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
       {
