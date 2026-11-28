@@ -1260,7 +1260,7 @@ export async function runDocumentIngestionPipeline(
     detail: `Verified ${builtChunks.length} indexed chunks in vector space ${finalProvider}`,
   });
 
-  const publishNow = input.publishImmediately !== false;
+  const publishNow = input.publishImmediately === true;
   const status: V1KnowledgeDocumentStatus = publishNow ? 'published' : 'draft';
   const approvalState: V1KnowledgeApprovalState = publishNow ? 'published' : 'draft';
 
