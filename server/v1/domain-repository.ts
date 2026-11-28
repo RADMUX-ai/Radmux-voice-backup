@@ -8406,6 +8406,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       embeddingProvider: (row.embedding_provider as V1EmbeddingProviderId) ?? 'deterministic_hybrid_64d',
       embeddingModel: row.embedding_model ?? 'deterministic-hybrid-64d',
       embeddingDimension: Number(row.embedding_dimension ?? 64),
+      semanticEmbeddingModel: row.semantic_embedding_model ?? null,
+      semanticEmbeddingDimension: row.semantic_embedding_dimension == null ? null : Number(row.semantic_embedding_dimension),
+      semanticEmbeddingCount: Number(row.semantic_embedding_count ?? 0),
       authoritativeFor: Array.isArray(row.authoritative_for) ? row.authoritative_for : [],
       errorMessage: row.error_message ?? null,
       createdAt: row.created_at,
@@ -9609,6 +9612,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         embedding_provider: doc.embeddingProvider,
         embedding_model: doc.embeddingModel,
         embedding_dimension: doc.embeddingDimension,
+        semantic_embedding_model: doc.semanticEmbeddingModel ?? null,
+        semantic_embedding_dimension: doc.semanticEmbeddingDimension ?? null,
+        semantic_embedding_count: doc.semanticEmbeddingCount ?? 0,
         authoritative_for: [...doc.authoritativeFor],
       }),
     });
@@ -9792,6 +9798,25 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const remainingRows = await this.restRequest<any[]>(
       `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&semantic_embedding=is.null&select=id&limit=1000`,
       { caller },
+    );
+    const semanticRows = await this.restRequest<any[]>(
+      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&semantic_embedding=not.is.null&select=id&limit=1000`,
+      { caller },
+    );
+    await this.restRequest<any[]>(
+      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
+      {
+        method: 'PATCH',
+        caller,
+        preferServiceRole: true,
+        extraHeaders: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          semantic_embedding_model: semanticRows.length > 0 ? 'gemini-embedding-2' : null,
+          semantic_embedding_dimension: semanticRows.length > 0 ? GEMINI_EMBEDDING_DIMENSION : null,
+          semantic_embedding_count: semanticRows.length,
+          updated_at: new Date().toISOString(),
+        }),
+      },
     );
     return {
       documentId,
