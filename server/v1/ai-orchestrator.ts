@@ -841,69 +841,6 @@ export async function executeAiOrchestrationTurn(
   ];
   const topSimilarity = Number((matches[0]?.similarityScore ?? 0).toFixed(4));
 
-  // Guardrail / explicit handoff exit
-  if (priceGuardrailReason || liveDataGuardrailReason || explicitHandoffReason) {
-    const reason = (priceGuardrailReason ?? liveDataGuardrailReason ?? explicitHandoffReason)!;
-    const executedTools = resolveServerAuthorizedTools(effectiveQuery, matches, true);
-    trace.push({
-      step: 7,
-      name: 'policy_guardrail_handoff',
-      outcome: `TRIGGERED HANDOFF: ${reason}`,
-    });
-
-    const responseText = priceGuardrailReason
-      ? `در حال حاضر در مستندات فروش کامیونت ۶ تن شکموتو (کاما) مغایرت عددی ثبت شده و امکان اعلام قیمت قطعی توسط دستیار هوشمند وجود ندارد. ${HONEST_PERSIAN_ABSTENTION_MESSAGE}`
-      : liveDataGuardrailReason
-        ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
-        : 'درخواست شما نیازمند بررسی کارشناس است؛ پاسخ قطعی را بدون دادهٔ تأییدشده اعلام نمی‌کنم.';
-
-    const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const nowIso = new Date().toISOString();
-
-    const aiRun: V1AiRunRecord = {
-      id: runId,
-      tenantId: input.tenantId,
-      conversationId: input.conversationId,
-      queryText: input.queryText,
-      normalizedQuery,
-      modelUsed: resolveGeminiTextModel(input.assistantConfig.textModel),
-      providerMode: 'policy_guardrail',
-      confidence: null,
-      retrievalSimilarityScore: topSimilarity,
-      groundingStatus: 'abstained',
-      executedTools,
-      abstained: true,
-      handoffTriggered: true,
-      handoffReason: reason,
-      promptInjectionDetected: false,
-      responseText,
-      citations,
-      createdTicketId: null,
-      latencyMs: Math.max(1, Date.now() - startedMs),
-      inputTokens: 0,
-      outputTokens: 0,
-      providerError: null,
-      createdAt: nowIso,
-    };
-
-    return {
-      aiRun,
-      responseText,
-      confidence: null,
-      retrievalSimilarityScore: topSimilarity,
-      groundingStatus: 'abstained',
-      executedTools,
-      abstained: true,
-      handoffTriggered: true,
-      handoffReason: reason,
-      promptInjectionDetected: false,
-      citations,
-      providerMode: 'policy_guardrail',
-      providerError: null,
-      trace,
-    };
-  }
-
   const evidenceLexicalScore = getBestBusinessEvidenceLexicalScore(normalizedEffectiveQuery, matches);
   const hasRelevantKnowledgeEvidence = matches.length > 0 && evidenceLexicalScore >= 0.18;
   const hasRelevantBusinessEvidence =
@@ -973,6 +910,69 @@ export async function executeAiOrchestrationTurn(
       handoffReason: simpleConversationalTurn ? null : reason,
       promptInjectionDetected: false,
       citations: [],
+      providerMode: 'policy_guardrail',
+      providerError: null,
+      trace,
+    };
+  }
+
+  // Guardrail / explicit handoff exit
+  if (priceGuardrailReason || liveDataGuardrailReason || explicitHandoffReason) {
+    const reason = (priceGuardrailReason ?? liveDataGuardrailReason ?? explicitHandoffReason)!;
+    const executedTools = resolveServerAuthorizedTools(effectiveQuery, matches, true);
+    trace.push({
+      step: 7,
+      name: 'policy_guardrail_handoff',
+      outcome: `TRIGGERED HANDOFF: ${reason}`,
+    });
+
+    const responseText = priceGuardrailReason
+      ? `در حال حاضر در مستندات فروش کامیونت ۶ تن شکموتو (کاما) مغایرت عددی ثبت شده و امکان اعلام قیمت قطعی توسط دستیار هوشمند وجود ندارد. ${HONEST_PERSIAN_ABSTENTION_MESSAGE}`
+      : liveDataGuardrailReason
+        ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
+        : 'درخواست شما نیازمند بررسی کارشناس است؛ پاسخ قطعی را بدون دادهٔ تأییدشده اعلام نمی‌کنم.';
+
+    const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+
+    const aiRun: V1AiRunRecord = {
+      id: runId,
+      tenantId: input.tenantId,
+      conversationId: input.conversationId,
+      queryText: input.queryText,
+      normalizedQuery,
+      modelUsed: resolveGeminiTextModel(input.assistantConfig.textModel),
+      providerMode: 'policy_guardrail',
+      confidence: null,
+      retrievalSimilarityScore: topSimilarity,
+      groundingStatus: 'abstained',
+      executedTools,
+      abstained: true,
+      handoffTriggered: true,
+      handoffReason: reason,
+      promptInjectionDetected: false,
+      responseText,
+      citations,
+      createdTicketId: null,
+      latencyMs: Math.max(1, Date.now() - startedMs),
+      inputTokens: 0,
+      outputTokens: 0,
+      providerError: null,
+      createdAt: nowIso,
+    };
+
+    return {
+      aiRun,
+      responseText,
+      confidence: null,
+      retrievalSimilarityScore: topSimilarity,
+      groundingStatus: 'abstained',
+      executedTools,
+      abstained: true,
+      handoffTriggered: true,
+      handoffReason: reason,
+      promptInjectionDetected: false,
+      citations,
       providerMode: 'policy_guardrail',
       providerError: null,
       trace,
