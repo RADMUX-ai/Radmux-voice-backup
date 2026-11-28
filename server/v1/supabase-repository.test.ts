@@ -1243,7 +1243,7 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
   assert.equal(progress.complete, true);
   assert.deepEqual(dimensions, [1536, 1536]);
 
-  const patches = calls.filter((call) => call.method === 'PATCH');
+  const patches = calls.filter((call) => call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_chunks?id=eq.'));
   assert.equal(patches.length, 2);
   for (const patch of patches) {
     assert.equal(patch.body.semantic_embedding_model, 'gemini-embedding-2');
@@ -1252,4 +1252,9 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
     assert.equal(patch.url.includes(`tenant_id=eq.${tenantId}`), true);
     assert.equal(patch.url.includes(`document_id=eq.${documentId}`), true);
   }
+  const documentPatch = calls.find((call) => call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_documents?id=eq.'));
+  assert.ok(documentPatch);
+  assert.equal(documentPatch.body.semantic_embedding_model, 'gemini-embedding-2');
+  assert.equal(documentPatch.body.semantic_embedding_dimension, 1536);
+  assert.equal(documentPatch.body.semantic_embedding_count, 2);
 });
