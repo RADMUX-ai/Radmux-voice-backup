@@ -32,6 +32,10 @@ test('Live voice persona keeps transparency, grounding, privacy and tool boundar
   assert.match(prompt, /هیچ عدد، ویژگی، تخفیف، ضمانت/);
   assert.match(prompt, /اطلاعات مستأجر دیگر/);
   assert.match(prompt, /search_tenant_knowledge/);
+  assert.match(prompt, /منبع را در گفتار به‌شکل کوتاه و طبیعی معرفی کن/);
+  assert.match(prompt, /sourceTitle یا sourceCode واقعی ابزار/);
+  assert.match(prompt, /chunkId و جزئیات فنی بازیابی را با صدای بلند نخوان/);
+  assert.match(prompt, /اگر چند منبع درباره یک واقعیت اختلاف دارند/);
 });
 
 test('tenant preferences are length-limited, sanitized and lower-priority than platform guardrails', () => {
