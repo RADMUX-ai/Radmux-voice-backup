@@ -2605,7 +2605,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
 
-    const customerName = (input.customerName ?? '').trim();
+    const linkedCustomer = input.customerId ? this.customers.get(input.customerId) : undefined;
+    if (input.customerId && (!linkedCustomer || linkedCustomer.tenantId !== caller.tenantId)) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری در این محیط کاری یافت نشد.');
+    }
+    const customerName = (linkedCustomer?.fullName ?? input.customerName ?? '').trim();
     const subject = (input.subject ?? '').trim();
     if (!customerName || !subject) {
       throw new V1AuthError(400, 'INVALID_CONVERSATION_INPUT', 'نام مشتری و موضوع گفتگو الزامی است.');
@@ -2631,10 +2635,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const record: V1ConversationRecord = {
       id: convId,
       tenantId: caller.tenantId,
-      customerId: input.customerId ?? null,
+      customerId: linkedCustomer?.id ?? null,
       customerName,
-      customerCompany: (input.customerCompany ?? '').trim() || 'مشتری',
-      customerPhone: (input.customerPhone ?? '').trim() || '—',
+      customerCompany: (linkedCustomer?.companyName ?? input.customerCompany ?? '').trim() || 'مشتری',
+      customerPhone: (linkedCustomer?.phone ?? input.customerPhone ?? '').trim() || '—',
+      customerEmail: linkedCustomer?.email ?? undefined,
       subject,
       channel: input.channel ?? 'web_chat',
       status: 'ai_handling',
@@ -8533,7 +8538,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   }> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
 
-    const customerName = (input.customerName ?? '').trim();
+    const linkedCustomer = input.customerId
+      ? await this.getCustomerById(caller, input.customerId)
+      : null;
+    const customerName = (linkedCustomer?.fullName ?? input.customerName ?? '').trim();
     const subject = (input.subject ?? '').trim();
     if (!customerName || !subject) {
       throw new V1AuthError(400, 'INVALID_CONVERSATION_INPUT', 'نام مشتری و موضوع گفتگو الزامی است.');
@@ -8541,6 +8549,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
     const convRequestHash = this.computeQuotaRequestHash('ai_runs', 1, {
       op: 'createConversation',
+      customerId: linkedCustomer?.id ?? null,
       customerName,
       subject,
       channel: input.channel ?? 'web_chat',
@@ -8567,10 +8576,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         body: JSON.stringify({
           id: convId,
           tenant_id: caller.tenantId,
-          customer_id: input.customerId ?? null,
+          customer_id: linkedCustomer?.id ?? null,
           customer_name: customerName,
-          customer_company: (input.customerCompany ?? '').trim() || 'مشتری',
-          customer_phone: (input.customerPhone ?? '').trim() || '—',
+          customer_company: (linkedCustomer?.companyName ?? input.customerCompany ?? '').trim() || 'مشتری',
+          customer_phone: (linkedCustomer?.phone ?? input.customerPhone ?? '').trim() || '—',
           subject,
           channel: input.channel ?? 'web_chat',
           status: 'ai_handling',
