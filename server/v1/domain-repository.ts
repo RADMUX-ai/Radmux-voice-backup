@@ -6077,25 +6077,26 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const targetSlug = input.slug?.trim().toLowerCase();
     const targetDomain = input.domain?.trim().toLowerCase();
 
-    let found: V1TenantSummaryDto | undefined;
-    if (targetId) {
-      found = this.tenantsById.get(targetId);
-    }
-    if (!found && targetSlug) {
-      found = Array.from(this.tenantsById.values()).find(
-        (t) => t.slug.toLowerCase() === targetSlug,
+    const identifierCount = [targetId, targetSlug, targetDomain].filter(Boolean).length;
+    const candidates = Array.from(this.tenantsById.values());
+    const found = identifierCount === 0
+      ? this.tenantsById.get(DEFAULT_SANDBOX_TENANT_ID)
+      : candidates.find((tenant) =>
+          (!targetId || tenant.id === targetId) &&
+          (!targetSlug || tenant.slug.toLowerCase() === targetSlug) &&
+          (!targetDomain ||
+            (tenant.primaryDomain.toLowerCase() === targetDomain &&
+              tenant.domainVerifiedAt !== null)),
+        );
+    if (!found && identifierCount > 1) {
+      throw new V1AuthError(
+        403,
+        'TENANT_CONTEXT_MISMATCH',
+        'شناسه، شناسه متنی یا دامنه ارسالی به یک فضای کاری واحد اشاره نمی‌کنند.',
       );
-    }
-    if (!found && targetDomain) {
-      found = Array.from(this.tenantsById.values()).find(
-        (t) => t.primaryDomain.toLowerCase() === targetDomain,
-      );
-    }
-    if (!found && !targetId && !targetSlug) {
-      found = this.tenantsById.get(DEFAULT_SANDBOX_TENANT_ID);
     }
     if (!found) {
-      throw new V1AuthError(404, 'TENANT_NOT_FOUND', 'مستأجر مورد نظر یافت نشد.');
+      throw new V1AuthError(404, 'TENANT_NOT_FOUND', 'مستأجر مورد نظر یافت نشد یا دامنه آن تأیید نشده است.');
     }
 
     const ws = this.workspaceSettings.get(found.id);
@@ -12967,11 +12968,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(400, 'TENANT_IDENTIFIER_REQUIRED', 'برای Resolve کردن مستأجر، شناسه، Slug یا Domain صریح الزامی است.');
     }
 
+    const identifierCount = [targetId, targetSlug, targetDomain].filter(Boolean).length;
     const filters = ['status=eq.active'];
     if (targetId) filters.push('id=eq.' + encodeURIComponent(targetId));
-    else if (targetSlug) filters.push('slug=eq.' + encodeURIComponent(targetSlug));
-    else {
-      filters.push('primary_domain=eq.' + encodeURIComponent(targetDomain!));
+    if (targetSlug) filters.push('slug=eq.' + encodeURIComponent(targetSlug));
+    if (targetDomain) {
+      filters.push('primary_domain=eq.' + encodeURIComponent(targetDomain));
       filters.push('domain_verified_at=not.is.null');
     }
 
@@ -12979,6 +12981,13 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       '&select=id,name,slug,primary_domain,domain_verified_at,created_at,updated_at&limit=1';
     const rows = await this.restRequest<any[]>(query, { preferServiceRole: true });
     const t = rows[0];
+    if (!t && identifierCount > 1) {
+      throw new V1AuthError(
+        403,
+        'TENANT_CONTEXT_MISMATCH',
+        'شناسه، شناسه متنی یا دامنه ارسالی به یک فضای کاری واحد اشاره نمی‌کنند.',
+      );
+    }
     if (!t) {
       throw new V1AuthError(404, 'TENANT_NOT_FOUND', 'مستأجر فعال با شناسه یا دامنه تأییدشده موردنظر یافت نشد.');
     }
