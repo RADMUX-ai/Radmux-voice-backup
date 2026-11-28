@@ -3820,7 +3820,27 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     }
 
     const assistantConfig = await this.getAssistantConfig(caller);
-    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig);
+    const crmCustomer = session.customerId ? this.customers.get(session.customerId) : undefined;
+    const customerContext = {
+      name: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.fullName : session.customerName,
+      companyName: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.companyName : undefined,
+      interestedProduct: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.interestedProduct : undefined,
+    };
+    const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
+    const businessContext = workspaceSettings
+      ? {
+          displayNameFa: workspaceSettings.displayNameFa,
+          legalNameFa: workspaceSettings.legalNameFa,
+          supportPhone: workspaceSettings.supportPhone,
+          supportEmail: workspaceSettings.supportEmail,
+          workingHoursFa: workspaceSettings.workingHoursFa,
+          primaryDomain: workspaceSettings.primaryDomain,
+        }
+      : undefined;
+    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig, {
+      customerContext,
+      businessContext,
+    });
 
     let token;
     try {
@@ -10430,8 +10450,49 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(409, 'VOICE_SESSION_NOT_LIVE', 'برای نشست غیرزنده یا پایان‌یافته نمی‌توان توکن Gemini Live صادر کرد.');
     }
 
-    const assistantConfig = await this.getAssistantConfig(caller);
-    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig);
+    const [assistantConfig, crmCustomerRows, tenantRows, tenantSettingsRows] = await Promise.all([
+      this.getAssistantConfig(caller),
+      session.customerId
+        ? this.restRequest<any[]>(
+            `customers?id=eq.${encodeURIComponent(session.customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+            { caller, preferServiceRole: true },
+          )
+        : Promise.resolve([]),
+      this.restRequest<any[]>(
+        `tenants?id=eq.${encodeURIComponent(caller.tenantId)}&select=id,name,slug&limit=1`,
+        { caller, preferServiceRole: true },
+      ),
+      this.restRequest<any[]>(
+        `tenant_settings?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&select=settings_json&limit=1`,
+        { caller, preferServiceRole: true },
+      ),
+    ]);
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    const tenantRow = tenantRows[0];
+    const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
+    const customerContext = {
+      name: String(crmCustomer?.full_name ?? session.customerName),
+      companyName: String(crmCustomer?.company_name ?? ''),
+      interestedProduct: crmCustomer?.interested_product
+        ? String(crmCustomer.interested_product)
+        : undefined,
+    };
+    const businessContext = tenantRow
+      ? {
+          displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? tenantRow.name ?? ''),
+          supportPhone: String(tenantSettings.supportPhone ?? ''),
+          supportEmail: String(tenantSettings.supportEmail ?? ''),
+          workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
+          primaryDomain: String(tenantSettings.primaryDomain ?? 'localhost'),
+        }
+      : undefined;
+    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig, {
+      customerContext,
+      businessContext,
+    });
 
     let token;
     try {
@@ -14495,8 +14556,47 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       );
     }
 
-    const assistantConfig = await this.getAssistantConfigForVerifiedPortalTenant(portalCaller.tenantId);
-    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig);
+    const [assistantConfig, crmCustomerRows, tenantRows, tenantSettingsRows] = await Promise.all([
+      this.getAssistantConfigForVerifiedPortalTenant(portalCaller.tenantId),
+      this.restRequest<any[]>(
+        `customers?id=eq.${encodeURIComponent(portalCaller.customerId)}&tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+        { preferServiceRole: true },
+      ),
+      this.restRequest<any[]>(
+        `tenants?id=eq.${encodeURIComponent(portalCaller.tenantId)}&select=id,name,slug&limit=1`,
+        { preferServiceRole: true },
+      ),
+      this.restRequest<any[]>(
+        `tenant_settings?tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&select=settings_json&limit=1`,
+        { preferServiceRole: true },
+      ),
+    ]);
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === portalCaller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    const tenantRow = tenantRows[0];
+    const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
+    const customerContext = {
+      name: String(crmCustomer?.full_name ?? portalCaller.fullName),
+      companyName: String(crmCustomer?.company_name ?? ''),
+      interestedProduct: crmCustomer?.interested_product
+        ? String(crmCustomer.interested_product)
+        : undefined,
+    };
+    const businessContext = tenantRow
+      ? {
+          displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? tenantRow.name ?? ''),
+          supportPhone: String(tenantSettings.supportPhone ?? ''),
+          supportEmail: String(tenantSettings.supportEmail ?? ''),
+          workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
+          primaryDomain: String(tenantSettings.primaryDomain ?? 'localhost'),
+        }
+      : undefined;
+    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig, {
+      customerContext,
+      businessContext,
+    });
 
     let token;
     try {
