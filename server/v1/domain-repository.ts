@@ -9266,6 +9266,31 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     );
   }
 
+  /**
+   * Reads the tenant's public-facing assistant persona for a Firebase-verified
+   * Customer Portal caller. The portal caller is not an operator and must not
+   * be upgraded with workspace permissions just to read server-owned config.
+   * This narrow read is safe only after the portal account/session boundary
+   * has been verified by the calling API route; the tenant ID is taken from
+   * that verified server-side context, never from request JSON.
+   */
+  private async getAssistantConfigForVerifiedPortalTenant(
+    tenantId: string,
+  ): Promise<V1AssistantConfigRecord> {
+    const rows = await this.restRequest<any[]>(
+      `assistant_configurations?tenant_id=eq.${encodeURIComponent(tenantId)}&select=*&limit=1`,
+      { preferServiceRole: true },
+    );
+    if (!rows[0]) {
+      throw new V1AuthError(
+        404,
+        'ASSISTANT_CONFIG_NOT_FOUND',
+        'پیکربندی دستیار این کسب‌وکار یافت نشد.',
+      );
+    }
+    return this.mapAssistantConfigRow(rows[0], tenantId);
+  }
+
   public async getAssistantConfig(caller: V1CallerContext): Promise<V1AssistantConfigRecord> {
     assertCallerPermission(caller, 'knowledge.read', caller.tenantId);
     const preferServiceRole = caller.appUserId === 'widget-public-gateway';
@@ -14368,7 +14393,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       );
     }
 
-    const assistantConfig = await this.getAssistantConfig(portalCaller);
+    const assistantConfig = await this.getAssistantConfigForVerifiedPortalTenant(portalCaller.tenantId);
     const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig);
 
     let token;
