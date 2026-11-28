@@ -537,7 +537,7 @@ test('AI business scope guard refuses unrelated questions without handing off or
       '# کشنده شاکمن X5000',
       '',
       'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
-    ].join('\\n'),
+    ].join('\n'),
     publishImmediately: true,
   });
 
@@ -611,7 +611,7 @@ test('AI system prompt receives only minimal trusted CRM context and instructs o
   assert.match(prompt, /محصول موردعلاقه ثبت‌شده: کشنده شاکمن X5000/);
   assert.match(prompt, /در نخستین پاسخ این گفتگوی تازه/);
   assert.match(prompt, /محدوده پاسخ فقط محصولات، خدمات، فروش، گارانتی، پشتیبانی/);
-  assert.doesNotMatch(prompt, /0914\\d{7,}/);
+  assert.doesNotMatch(prompt, /0914\d{7,}/);
   assert.doesNotMatch(prompt, /m\\.rezaei@/);
 });
 
@@ -630,7 +630,7 @@ test('relevant published company knowledge still produces a cited grounded answe
         '# کشنده شاکمن X5000',
         '',
         'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
-      ].join('\\n'),
+      ].join('\n'),
       publishImmediately: true,
     });
 
