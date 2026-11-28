@@ -9326,7 +9326,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     topK = 4,
   ): Promise<readonly RetrievedChunkMatch[]> {
     assertCallerPermission(caller, 'knowledge.read', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
     const docRows = await this.restRequest<any[]>(
       `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&status=eq.published&approval_state=eq.published&select=*`,
       { caller, preferServiceRole },
@@ -9378,7 +9378,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   public async getAssistantConfig(caller: V1CallerContext): Promise<V1AssistantConfigRecord> {
     assertCallerPermission(caller, 'knowledge.read', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
     const rows = await this.restRequest<any[]>(
       `assistant_configurations?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
       { caller, preferServiceRole },
@@ -9718,7 +9718,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           300,
           { requestHash: aiRequestHash },
         );
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
 
     try {
 
@@ -9803,7 +9803,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
       conversationHistory: (conversationContext?.messages ?? [])
-        .filter((message) => !message.isInternalNote)
+        .filter((message) => !message.isInternalNote && message.senderType !== 'system_note')
         .slice(-12)
         .map((message) => ({
           senderType: message.senderType,
@@ -11599,7 +11599,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 confidence: null,
                 retrievalSimilarityScore: bestSimilarity,
                 groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
-                executedTools: ['search_tenant_knowledge'],
+                executedTools: [
+                  ...(verifiedMatches.length > 0 ? ['search_tenant_knowledge'] : []),
+                  ...(customerOperationalEvidence.length > 0 ? ['search_customer_operational_context'] : []),
+                ],
                 abstained: !hasVerifiedKnowledge,
                 handoffTriggered: !hasVerifiedKnowledge,
                 handoffReason: hasVerifiedKnowledge
@@ -11626,7 +11629,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 confidence: null,
                 retrievalSimilarityScore: bestSimilarity,
                 groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
-                executedTools: ['search_tenant_knowledge'],
+                executedTools: [
+                  ...(verifiedMatches.length > 0 ? ['search_tenant_knowledge'] : []),
+                  ...(customerOperationalEvidence.length > 0 ? ['search_customer_operational_context'] : []),
+                ],
                 abstained: !hasVerifiedKnowledge,
                 handoffTriggered: !hasVerifiedKnowledge,
                 handoffReason: aiRun.handoffReason,
@@ -11640,8 +11646,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                     step: 2,
                     name: 'server_knowledge_revalidation',
                     outcome: hasVerifiedKnowledge
-                      ? `verified ${citations.length} published tenant citation(s)`
-                      : 'no published tenant evidence; replaced answer with safe abstention',
+                      ? `server-revalidated ${verifiedMatches.length} published tenant and ${customerOperationalEvidence.length} same-customer CRM citation(s)`
+                      : 'no authorized tenant or same-customer CRM evidence; replaced answer with safe abstention',
                   },
                 ],
               };
