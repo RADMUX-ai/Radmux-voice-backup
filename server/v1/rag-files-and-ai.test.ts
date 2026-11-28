@@ -540,7 +540,7 @@ test('AI business scope guard refuses unrelated questions without handing off or
         '# کشنده شاکمن X5000',
         '',
         'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
-      ].join('\\n'),
+      ].join('\n'),
       publishImmediately: true,
     });
 
