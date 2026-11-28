@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { HONEST_PERSIAN_ABSTENTION_MESSAGE } from './ai-orchestrator';
+import { HONEST_PERSIAN_ABSTENTION_MESSAGE, isPersianGreetingPrefix } from './ai-orchestrator';
 import { evaluateV1ApiRequest } from './api-router';
 import { InMemoryV1DomainRepository } from './domain-repository';
 
@@ -17,6 +17,15 @@ const CUSTOMER_HEADERS = {
 const OWNER_HEADERS = {
   authorization: 'Bearer test_token_tenant-arasb-001__tenant_owner__owner-1',
 };
+
+test('grounded response greeting detection recognizes multi-word Persian greetings', () => {
+  assert.equal(isPersianGreetingPrefix('وقت بخیر'), true);
+  assert.equal(isPersianGreetingPrefix('وقت بخیر، مشخصات موتور X5000 را می‌خواستم.'), true);
+  assert.equal(isPersianGreetingPrefix('خسته نباشید'), true);
+  assert.equal(isPersianGreetingPrefix('خسته نباشید، درباره گارانتی سؤال دارم.'), true);
+  assert.equal(isPersianGreetingPrefix('سلام، درباره محصول سؤال دارم.'), true);
+  assert.equal(isPersianGreetingPrefix('مشخصات فنی کشنده X5000 چیست؟'), false);
+});
 
 test('AI Evaluation Suite (35 Persian Cases): Categories 1–3 — Product Specs, Sales/Installment Policies & Warranty Grounding without Robotic Preambles or Fabricated Confidence', async () => {
   const repo = new InMemoryV1DomainRepository(true);
