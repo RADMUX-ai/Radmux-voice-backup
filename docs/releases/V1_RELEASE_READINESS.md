@@ -1,6 +1,8 @@
 # RADMUX AI — V1 Commercial Release Readiness & Existing-Infrastructure Go/No-Go Matrix
 
-**Assessment Date:** 2026-11-25 (Production Cloud Reconciliation & Release Readiness)
+> **Authoritative current status:** [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). Current code-level CI is green, but Production remains NO-GO: two migrations are unapplied, business knowledge is still Draft pending owner sign-off, and post-deployment Gemini Text/Live acceptance has not been verified. Historical gates below are retained for audit traceability.
+
+**Assessment Date:** 2026-11-28 (Current release gate; see authoritative snapshot below)
 **GitHub Source of Truth:** `main` in `RADMUX-ai/Radmux-voice-backup`; current HEAD must be re-read before each release action. CI success must be verified against the final HEAD SHA.
 **Existing Supabase Target:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL `17.11`, `ACTIVE_HEALTHY`). The project owner has confirmed this is Production. Do not create a replacement project or run Staging fixtures against it.
 **Existing Vercel Target:** `radmux-voice-backup` is already connected to this repository. `vercel.json` still has `deploymentEnabled: false`; keep automatic Production deployment paused until the release gates pass, then deploy deliberately to this same project. Do not create another Vercel project.
