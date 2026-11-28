@@ -429,8 +429,8 @@ function hasOnlyContextualFollowUpTerms(
 ): boolean {
   const normalizedCurrent = normalizePersianKnowledgeText(currentQuery);
   const normalizedPrior = normalizePersianKnowledgeText(priorContext);
-  const priorTokens = new Set(normalizedPrior.split(/\\s+/).filter(Boolean));
-  const currentTokens = normalizedCurrent.split(/\\s+/).filter(Boolean);
+  const priorTokens = new Set(normalizedPrior.split(/\s+/).filter(Boolean));
+  const currentTokens = normalizedCurrent.split(/\s+/).filter(Boolean);
   const meaningfulTokens = currentTokens.filter((token) =>
     token.length > 1 &&
     !HISTORY_FOLLOW_UP_INTENT_TOKENS.has(token) &&
