@@ -68,14 +68,14 @@ function getCustomerLifecycleMeta(status: CustomerLifecycleStatus): { labelFa: s
 function getCustomerMemoryApprovalMeta(
   state: V1CustomerMemoryReviewDto['approvalState'],
   isActive: boolean,
-): { labelFa: string; tone: 'success' | 'warning' | 'danger' | 'info' } {
+): { labelFa: string; tone: 'success' | 'warning' | 'danger' | 'neutral' } {
   if (state === 'approved') {
     return isActive
       ? { labelFa: 'تأییدشده و فعال برای AI', tone: 'success' }
       : { labelFa: 'تأییدشده؛ اما منقضی', tone: 'warning' };
   }
   if (state === 'rejected') return { labelFa: 'ردشده', tone: 'danger' };
-  if (state === 'revoked') return { labelFa: 'لغوشده', tone: 'info' };
+  if (state === 'revoked') return { labelFa: 'لغوشده', tone: 'neutral' };
   return { labelFa: 'در انتظار بازبینی', tone: 'warning' };
 }
 
