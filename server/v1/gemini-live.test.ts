@@ -31,6 +31,15 @@ test('Gemini Live model resolution rejects unapproved model identifiers', () => 
   );
 });
 
+test('Gemini Live knowledge tool requires tenant-specific retrieval and spoken evidence attribution', () => {
+  const declaration = GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL.functionDeclarations[0]!;
+  assert.equal(declaration.name, 'search_tenant_knowledge');
+  assert.match(declaration.description, /Call this tool before answering any tenant-specific business question/);
+  assert.match(declaration.description, /cite its source title\/code in spoken answers/);
+  assert.match(declaration.description, /does NOT query live prices, inventory/);
+  assert.deepEqual(declaration.parameters.required, ['query']);
+});
+
 test('Gemini Live token provisioning requires a server-only API key', async () => {
   await assert.rejects(
     () =>
