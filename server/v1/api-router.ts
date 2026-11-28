@@ -2589,7 +2589,7 @@ async function evaluateV1ApiRequestCore(ctx: {
         authoritativeFor: Array.isArray(body.authoritativeFor)
           ? body.authoritativeFor.map(String)
           : undefined,
-        publishImmediately: body.publishImmediately !== false,
+        publishImmediately: body.publishImmediately === true,
       });
       return {
         statusCode: 201,
