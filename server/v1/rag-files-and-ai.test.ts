@@ -287,9 +287,10 @@ test('R4 Vector Space Consistency: chunks stay uniform when Gemini fails mid-doc
     assert.equal(ch.embeddingProvider, 'deterministic_hybrid_64d');
   }
 
-  // A semantic chunk must not fall back to comparing a legacy 64d vector when Gemini is unavailable.
+  // Semantic and legacy vector spaces must never be compared against mismatched dimensions.
   const mixedChunk = {
     ...ingested.chunks[0]!,
+    embedding: [],
     semanticEmbedding: Array.from({ length: GEMINI_EMBEDDING_DIMENSION }, () => 0.1),
     semanticEmbeddingModel: 'gemini-embedding-2',
   };
