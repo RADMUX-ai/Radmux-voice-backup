@@ -230,4 +230,22 @@ test('portal tenant resolution rejects conflicting tenantId and slug instead of 
 
   assert.equal(result.statusCode, 403);
   assert.equal((result.body as any).error.code, 'TENANT_CONTEXT_MISMATCH');
+
+  const conflictingDuplicateIdentifier = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: '/api/v1/portal/me?tenantId=another-tenant-id',
+      headers: {
+        authorization: 'Bearer valid.firebase.jwt',
+        'x-radmux-tenant-id': DEFAULT_SANDBOX_TENANT_ID,
+      },
+    },
+    {
+      repo,
+      env: NON_PROD_SANDBOX_OFF_ENV,
+      verifyToken: async () => makeClaims('fb-portal-mismatch-uid', 'portal-mismatch@example.com'),
+    },
+  );
+  assert.equal(conflictingDuplicateIdentifier.statusCode, 403);
+  assert.equal((conflictingDuplicateIdentifier.body as any).error.code, 'TENANT_CONTEXT_MISMATCH');
 });
