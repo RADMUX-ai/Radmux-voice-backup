@@ -9773,11 +9773,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const nowIso = new Date().toISOString();
     const [ticketRows, memoryRows] = await Promise.all([
       this.restRequest<any[]>(
-        `tickets?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&deleted_at=is.null&select=ticket_code,title,category,status,created_at,updated_at&order=updated_at.desc&limit=8`,
+        `tickets?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&deleted_at=is.null&select=id,tenant_id,customer_id,deleted_at,ticket_code,title,category,status,created_at,updated_at&order=updated_at.desc&limit=8`,
         { caller, preferServiceRole },
       ).catch(() => []),
       this.restRequest<any[]>(
-        `customer_memories?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&approval_state=eq.approved&verification_status=in.(customer_confirmed,staff_verified)&sensitivity=eq.normal&is_active=eq.true&source_type=in.(customer_stated,staff_entered)&memory_type=in.(fact,preference,intent)&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=memory_type,content,confidence,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at&order=updated_at.desc&limit=12`,
+        `customer_memory_ai_context?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&is_active=eq.true&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=tenant_id,customer_id,memory_type,content,confidence,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at,is_active&order=updated_at.desc&limit=12`,
         { caller, preferServiceRole },
       ).catch((error) => {
         console.warn('[RADMUX] Approved customer memory context unavailable; failing closed.', {
