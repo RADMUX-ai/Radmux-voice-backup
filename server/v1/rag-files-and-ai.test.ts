@@ -253,6 +253,38 @@ test('R4 Vector Space Consistency: chunks stay uniform when Gemini fails mid-doc
   assert.equal(retrieved.length, 0);
 });
 
+test('RAG citations preserve the originating source heading with the retrieved evidence', async () => {
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-arasb-citation-test',
+    code: 'ARASB-CITATION-TEST',
+    title: 'کاتالوگ فنی تست آراسب',
+    category: 'vehicle_catalog',
+    fileType: 'MD',
+    content: [
+      '# مشخصات فنی',
+      '',
+      '## موتور و توان',
+      '',
+      'کشنده امپاور BD500 دارای قدرت موتور ۴۹۰ اسب بخار و گشتاور ۲۳۰۰ نیوتن‌متر است.',
+    ].join('\\n'),
+    publishImmediately: true,
+  });
+  const matches = await retrieveTenantGroundedChunks(
+    {
+      tenantId: 'tenant-arasb-citation-test',
+      query: 'قدرت موتور کشنده امپاور BD500 چند اسب بخار است؟',
+      topK: 3,
+    },
+    [ingested.document],
+    ingested.chunks,
+  );
+  assert.ok(matches.length > 0);
+  assert.equal(matches[0]!.citation.sourceCode, 'ARASB-CITATION-TEST');
+  assert.ok(matches[0]!.chunk.headingContext.length > 0);
+  assert.ok(matches[0]!.citation.excerpt.includes(matches[0]!.chunk.headingContext));
+  assert.ok(matches[0]!.citation.excerpt.includes('۴۹۰ اسب بخار'));
+});
+
 test('R6 AI Orchestration Timeout & Fallback Honesty: AbortController cancels slow Gemini provider and records null confidence without fake numbers', async () => {
   const ing = await runDocumentIngestionPipeline({
     tenantId: 'tenant-r4-test',
