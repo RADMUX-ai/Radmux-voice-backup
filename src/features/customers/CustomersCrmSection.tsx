@@ -85,10 +85,10 @@ function getCustomerMemorySourceLabel(sourceType: string): string {
       return 'اظهار ثبت‌شده مشتری';
     case 'staff_entered':
       return 'ثبت‌شده توسط کارشناس';
-    case 'ai_inferred':
+    case 'agent_inferred':
       return 'استنباط‌شده توسط AI';
-    case 'system_imported':
-      return 'واردشده از سیستم';
+    case 'system_derived':
+      return 'مشتق‌شده از داده‌های سیستم';
     default:
       return 'منشأ ثبت‌شده در سامانه';
   }
@@ -227,10 +227,12 @@ export function CustomersCrmSection(props: {
   const [newMemoryText, setNewMemoryText] = useState<string>('');
   const [newMemoryType, setNewMemoryType] = useState<V1CustomerMemoryType>('fact');
   const [customerMemories, setCustomerMemories] = useState<readonly V1CustomerMemoryReviewDto[]>([]);
+  const [canReviewCustomerMemories, setCanReviewCustomerMemories] = useState<boolean>(false);
   const [memoryLoading, setMemoryLoading] = useState<boolean>(false);
   const [memoryLoadError, setMemoryLoadError] = useState<string | null>(null);
   const [memoryReloadVersion, setMemoryReloadVersion] = useState<number>(0);
   const [verifiedMemoryIds, setVerifiedMemoryIds] = useState<readonly string[]>([]);
+  const [memoryExpiryDates, setMemoryExpiryDates] = useState<Record<string, string>>({});
   const [memoryReviewBusyId, setMemoryReviewBusyId] = useState<string | null>(null);
   const [duplicateGroups, setDuplicateGroups] = useState<readonly V1DuplicateCustomerGroupDto[] | null>(
     null,
@@ -308,6 +310,7 @@ export function CustomersCrmSection(props: {
     if (profileTab !== 'memory') return;
     if (!activeCustomerId || !activeCustomerIsLive) {
       setCustomerMemories([]);
+      setCanReviewCustomerMemories(false);
       setMemoryLoadError(null);
       setMemoryLoading(false);
       return;
@@ -317,12 +320,16 @@ export function CustomersCrmSection(props: {
     setMemoryLoading(true);
     setMemoryLoadError(null);
     fetchV1CustomerMemoriesApi(activeCustomerId, idToken)
-      .then((rows) => {
-        if (!cancelled) setCustomerMemories(rows);
+      .then((queue) => {
+        if (!cancelled) {
+          setCustomerMemories(queue.memories);
+          setCanReviewCustomerMemories(queue.canReview);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
           setCustomerMemories([]);
+          setCanReviewCustomerMemories(false);
           setMemoryLoadError(
             err instanceof Error ? err.message : 'خطا در دریافت صف بازبینی حافظه مشتری',
           );
@@ -339,6 +346,8 @@ export function CustomersCrmSection(props: {
 
   useEffect(() => {
     setVerifiedMemoryIds([]);
+    setMemoryExpiryDates({});
+    setCanReviewCustomerMemories(false);
   }, [activeCustomerId]);
 
   const handleCreateCustomer = async (e: FormEvent) => {
@@ -414,7 +423,7 @@ export function CustomersCrmSection(props: {
     memoryId: string,
     reviewState: 'approved' | 'rejected' | 'revoked',
   ) => {
-    if (!activeCustomer || !activeCustomerIsLive || memoryReviewBusyId) return;
+    if (!activeCustomer || !activeCustomerIsLive || !canReviewCustomerMemories || memoryReviewBusyId) return;
     if (reviewState === 'approved' && !verifiedMemoryIds.includes(memoryId)) {
       setFeedback({
         tone: 'warning',
@@ -423,13 +432,19 @@ export function CustomersCrmSection(props: {
       return;
     }
 
+    const selectedExpiryDate = reviewState === 'approved' ? memoryExpiryDates[memoryId] : undefined;
+    const expiryInstant = selectedExpiryDate
+      ? Date.parse(`${selectedExpiryDate}T23:59:59.999Z`)
+      : null;
+    if (selectedExpiryDate && (expiryInstant === null || !Number.isFinite(expiryInstant) || expiryInstant <= Date.now())) {
+      setFeedback({ tone: 'warning', message: 'تاریخ انقضا باید در آینده باشد.' });
+      return;
+    }
+
     setMemoryReviewBusyId(memoryId);
     setFeedback(null);
     try {
-      const expiresAt =
-        reviewState === 'approved'
-          ? new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString()
-          : null;
+      const expiresAt = selectedExpiryDate ? new Date(expiryInstant as number).toISOString() : null;
       const updated = await reviewV1CustomerMemoryApi(
         {
           customerId: activeCustomer.id,
@@ -444,11 +459,18 @@ export function CustomersCrmSection(props: {
         previous.map((row) => (row.id === updated.id ? updated : row)),
       );
       setVerifiedMemoryIds((previous) => previous.filter((id) => id !== memoryId));
+      setMemoryExpiryDates((previous) => {
+        const next = { ...previous };
+        delete next[memoryId];
+        return next;
+      });
       setFeedback({
         tone: 'success',
         message:
           reviewState === 'approved'
-            ? 'حافظه پس از تأیید کارشناسی فعال شد و ۱۸۰ روز دیگر منقضی می‌شود.'
+            ? selectedExpiryDate
+              ? 'حافظه پس از تأیید کارشناسی فعال شد و در پایان تاریخ انتخاب‌شده منقضی می‌شود.'
+              : 'حافظه پس از تأیید کارشناسی فعال شد؛ تاریخ انقضا تعیین نشده است.'
             : reviewState === 'rejected'
               ? 'حافظه رد شد و در پاسخ‌های AI استفاده نخواهد شد.'
               : 'تأیید حافظه لغو شد و دیگر در پاسخ‌های AI استفاده نمی‌شود.',
@@ -1302,7 +1324,23 @@ export function CustomersCrmSection(props: {
                                   </div>
 
                                   {memory.approvalState === 'pending_review' ? (
+                                    canReviewCustomerMemories ? (
                                     <div className="space-y-2 border-t border-slate-100 pt-3">
+                                      <label className="flex flex-col gap-1 text-[10px] leading-5 text-slate-600">
+                                        <span>تاریخ انقضا (اختیاری؛ خالی = بدون انقضا)</span>
+                                        <input
+                                          type="date"
+                                          min={new Date().toISOString().slice(0, 10)}
+                                          value={memoryExpiryDates[memory.id] ?? ''}
+                                          onChange={(event) =>
+                                            setMemoryExpiryDates((previous) => ({
+                                              ...previous,
+                                              [memory.id]: event.target.value,
+                                            }))
+                                          }
+                                          className="max-w-[220px] rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800"
+                                        />
+                                      </label>
                                       <label className="flex items-start gap-2 leading-5 text-slate-700">
                                         <input
                                           type="checkbox"
@@ -1325,7 +1363,7 @@ export function CustomersCrmSection(props: {
                                           onClick={() => void handleReviewCustomerMemory(memory.id, 'approved')}
                                           className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
                                         >
-                                          تأیید کارشناسی · اعتبار ۱۸۰ روز
+                                          تأیید کارشناسی
                                         </button>
                                         <button
                                           type="button"
@@ -1337,17 +1375,24 @@ export function CustomersCrmSection(props: {
                                         </button>
                                       </div>
                                     </div>
+                                    ) : (
+                                      <p className="border-t border-slate-100 pt-3 text-[10px] leading-5 text-slate-500">
+                                        این حافظه در انتظار بازبینی مسئول مجاز است؛ تا آن زمان به دستیار هوشمند ارائه نمی‌شود.
+                                      </p>
+                                    )
                                   ) : memory.approvalState === 'approved' && memory.isActive ? (
                                     <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
                                       <span className="text-[10px] text-emerald-700">این حافظه در حال حاضر مجاز به استفاده در Context دستیار است.</span>
-                                      <button
-                                        type="button"
-                                        disabled={reviewBusy}
-                                        onClick={() => void handleReviewCustomerMemory(memory.id, 'revoked')}
-                                        className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
-                                      >
-                                        لغو تأیید
-                                      </button>
+                                      {canReviewCustomerMemories ? (
+                                        <button
+                                          type="button"
+                                          disabled={reviewBusy}
+                                          onClick={() => void handleReviewCustomerMemory(memory.id, 'revoked')}
+                                          className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
+                                        >
+                                          لغو تأیید
+                                        </button>
+                                      ) : null}
                                     </div>
                                   ) : null}
                                 </li>

@@ -2298,7 +2298,11 @@ async function evaluateV1ApiRequestCore(ctx: {
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
-          body: { ok: true, memories },
+          body: {
+            ok: true,
+            memories,
+            canReview: caller.permissions.includes('tenant.settings.manage'),
+          },
         };
       }
 

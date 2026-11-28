@@ -2625,7 +2625,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     caller: V1CallerContext,
     customerId: string,
   ): Promise<V1CustomerMemoryRecord[]> {
-    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
     const customer = this.customers.get(customerId);
     if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
     assertTenantBoundary(caller, customer.tenantId);
@@ -2640,6 +2640,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     input: Parameters<V1DomainRepository['createCustomerMemory']>[2],
   ): Promise<V1CustomerMemoryRecord> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
     const customer = this.customers.get(customerId);
     if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
     assertTenantBoundary(caller, customer.tenantId);
@@ -8738,7 +8739,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     caller: V1CallerContext,
     customerId: string,
   ): Promise<V1CustomerMemoryRecord[]> {
-    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
     const customerRows = await this.restRequest<any[]>(
       `customers?id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id&limit=1`,
       { caller },
@@ -8844,10 +8845,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
   ): Promise<V1CustomerMemoryRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
-    if (
-      input.reviewState === 'approved' &&
-      !['customer_confirmed', 'staff_verified'].includes(String(input.verificationStatus))
-    ) {
+    if (input.reviewState === 'approved' && input.verificationStatus !== 'staff_verified') {
       throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
     }
     if (input.expiresAt && (!Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now())) {

@@ -324,7 +324,7 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
     title: 'سند تست Embedding معنایی',
     category: 'general',
     fileType: 'MD',
-    content: '# مشخصات محصول\\n\\nکشنده شاکمن X5000 دارای موتور ۵۲۰ اسب بخار است.',
+    content: ['# مشخصات محصول', '', 'کشنده شاکمن X5000 دارای موتور ۵۲۰ اسب بخار است.'].join('\n'),
     embedAdapter: adapter,
     publishImmediately: true,
   });
