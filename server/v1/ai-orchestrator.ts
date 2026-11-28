@@ -97,7 +97,7 @@ export const OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE =
   'من دستیار هوشمند این مجموعه هستم و فقط درباره محصولات، خدمات، شرایط فروش و امور پشتیبانی همین کسب‌وکار پاسخ می‌دهم. اگر پرسشی درباره مجموعه دارید، خوشحال می‌شوم راهنمایی‌تان کنم.';
 
 const BUSINESS_SCOPE_INTENT_PATTERN =
-  /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|فروش|خرید|قیمت|بها|نرخ|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|قطعات|فاکتور|مرجوعی|شکایت|پیگیری)/i;
+  /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|کالا|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|قطعات|فاکتور|مرجوعی|شکایت|پیگیری)/i;
 
 function isSimpleConversationalTurn(queryText: string): boolean {
   const normalized = normalizePersianKnowledgeText(queryText)
@@ -801,7 +801,7 @@ export async function executeAiOrchestrationTurn(
   }
 
   const evidenceLexicalScore = getBestBusinessEvidenceLexicalScore(normalizedQuery, matches);
-  const hasRelevantBusinessEvidence = matches.length > 0 && evidenceLexicalScore >= 0.12;
+  const hasRelevantBusinessEvidence = matches.length > 0 && evidenceLexicalScore >= 0.18;
   const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedQuery);
   const simpleConversationalTurn = isSimpleConversationalTurn(normalizedQuery);
 
