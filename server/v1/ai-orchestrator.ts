@@ -665,6 +665,11 @@ export function buildGroundedSystemPrompt(
  * Natural Persian conversational response synthesizer when running in deterministic grounded mode.
  * Directly answers the customer's question using the verified chunk text without robotic wrappers.
  */
+export function isPersianGreetingPrefix(queryText: string): boolean {
+  const normalized = normalizePersianKnowledgeText(queryText);
+  return /^(سلام|درود|وقت\s*بخیر|خسته\s*نباشید)/i.test(normalized);
+}
+
 function synthesizeNaturalPersianGroundedResponse(
   matches: readonly RetrievedChunkMatch[],
   effectiveQuery: string,
@@ -684,10 +689,11 @@ function synthesizeNaturalPersianGroundedResponse(
       : '';
 
   const normQuery = normalizePersianKnowledgeText(effectiveQuery);
+  const hasGreetingPrefix = isPersianGreetingPrefix(normQuery);
   const greetingPrefix =
-    /^(سلام|درود|وقت\\s*بخیر|خسته\\s*نباشید)/i.test(normQuery) && customerName && greetCustomerByName
+    hasGreetingPrefix && customerName && greetCustomerByName
       ? `سلام ${customerName} عزیز؛ `
-      : /^(سلام|درود|وقت\\s*بخیر)/i.test(normQuery)
+      : hasGreetingPrefix
         ? 'سلام، وقت شما بخیر؛ '
         : '';
 
