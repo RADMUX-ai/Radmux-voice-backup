@@ -1393,13 +1393,12 @@ export async function retrieveTenantGroundedChunks(
 
   // Keep the legacy deterministic and Gemini semantic vector spaces isolated.
   const queryVecByProvider = new Map<V1EmbeddingProviderId, readonly number[] | null>();
-  const distinctProviders = new Set<V1EmbeddingProviderId>(
-    candidateChunks.map((chunk) =>
-      chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION
-        ? 'gemini_embedding_2'
-        : 'deterministic_hybrid_64d',
-    ),
-  );
+  const distinctProviders = new Set<V1EmbeddingProviderId>([
+    'deterministic_hybrid_64d',
+    ...(candidateChunks.some((chunk) => chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION)
+      ? ['gemini_embedding_2' as const]
+      : []),
+  ]);
 
   const expandedQuery = expandPersianConversationalQuery(normalizedQuery);
 
@@ -1420,13 +1419,14 @@ export async function retrieveTenantGroundedChunks(
 
   for (const chunk of candidateChunks) {
     const parentDoc = publishedDocsById.get(chunk.documentId)!;
-    const usesSemanticEmbedding =
-      chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION;
-    const chunkProvider: V1EmbeddingProviderId = usesSemanticEmbedding
-      ? 'gemini_embedding_2'
-      : 'deterministic_hybrid_64d';
-    const chunkVector = usesSemanticEmbedding ? chunk.semanticEmbedding! : chunk.embedding;
-    const matchingQueryVec = queryVecByProvider.get(chunkProvider) ?? null;
+    const semanticQueryVector = queryVecByProvider.get('gemini_embedding_2') ?? null;
+    const canUseSemanticVector =
+      chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION &&
+      semanticQueryVector?.length === GEMINI_EMBEDDING_DIMENSION;
+    const chunkVector = canUseSemanticVector ? chunk.semanticEmbedding! : chunk.embedding;
+    const matchingQueryVec = canUseSemanticVector
+      ? semanticQueryVector
+      : queryVecByProvider.get('deterministic_hybrid_64d') ?? null;
 
     const vectorSpaceMatched =
       matchingQueryVec !== null && matchingQueryVec.length === chunkVector.length;
