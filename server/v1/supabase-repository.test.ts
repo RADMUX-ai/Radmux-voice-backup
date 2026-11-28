@@ -1156,7 +1156,12 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
   assert.equal(created.approvalState, 'pending_review');
   assert.equal(created.isActive, false);
 
-  const queue = await repo.listCustomerMemories(caller, customerId);
+  const readerCaller = makeCaller({
+    permissions: caller.permissions.filter((permission) => permission !== 'tenant.settings.manage'),
+  });
+  assert.ok(readerCaller.permissions.includes('conversations.read'));
+  assert.ok(!readerCaller.permissions.includes('tenant.settings.manage'));
+  const queue = await repo.listCustomerMemories(readerCaller, customerId);
   assert.equal(queue.length, 1);
   assert.equal(queue[0]?.approvalState, 'pending_review');
 
