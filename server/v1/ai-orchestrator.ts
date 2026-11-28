@@ -315,7 +315,7 @@ export function resolveCustomerOperationalEvidence(
         return { memory, overlap };
       })
       .sort((a, b) => b.overlap - a.overlap || b.memory.confidence - a.memory.confidence)
-      .filter((item) => tokens.length === 0 || item.overlap > 0)
+      .filter((item) => tokens.length > 0 && item.overlap > 0)
       .slice(0, 5);
     for (const { memory } of ranked) {
       const value = clean(memory.content, 280);
