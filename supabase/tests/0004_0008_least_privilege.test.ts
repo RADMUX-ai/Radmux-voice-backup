@@ -40,6 +40,8 @@ const EXPECTED_MIGRATIONS = [
   '20261125090000_pilot_registration_atomicity_and_rate_limits.sql',
   '20261127092359_require_verified_email_for_customer_claims.sql',
   '20261127135544_first_owner_json_jwt_role_guard.sql',
+  '20261128090000_customer_memory_verification_and_approval.sql',
+  '20261128140000_gemini_embedding_2_semantic_vectors.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
@@ -104,13 +106,13 @@ test('7. Migration 0008 is the recorded idempotent postgres default-table ACL ha
   assert.doesNotMatch(sql, /ALTER\s+DEFAULT\s+PRIVILEGES\s+FOR\s+ROLE\s+supabase_admin/i);
 });
 
-test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 41 tables, and performs no mutations', () => {
+test('8. PostgreSQL least-privilege regression SQL is transaction-bounded, covers 42 tables, and performs no mutations', () => {
   const sql = fs.readFileSync(SQL_TEST_PATH, 'utf8');
   const withoutComments = sql.replace(/--[^\n]*/g, '');
   const withoutStringLiterals = withoutComments.replace(/'(?:''|[^'])*'/g, "''");
   assert.match(sql.trim(), /^--[\s\S]*?\bBEGIN;/i);
   assert.match(sql.trim(), /ROLLBACK;\s*$/i);
-  assert.match(sql, /v_table_count\s*<>\s*41/);
+  assert.match(sql, /v_table_count\s*<>\s*42/);
   assert.doesNotMatch(
     withoutStringLiterals,
     /^\s*(INSERT\s+INTO|UPDATE\b|DELETE\s+FROM|DROP\b|ALTER\b|CREATE\b)/im
