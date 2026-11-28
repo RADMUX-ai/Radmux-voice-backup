@@ -15,6 +15,7 @@ import {
   resolveTenantProfileEvidence,
 } from './ai-orchestrator';
 import { evaluateV1ApiRequest } from './api-router';
+import { createTicketCode, extractTicketCode, getJalaliCalendarYear } from './ticket-code.ts';
 import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-repository';
 import {
   GEMINI_EMBEDDING_DIMENSION,
@@ -1165,6 +1166,28 @@ test('InMemory text AI does not promote unlinked conversation display names into
   }
 });
 
+
+
+test('ticket codes use the current Jalali year and parse the same format across year boundaries', () => {
+  const date1405 = new Date('2026-11-28T12:00:00.000Z');
+  const date1406 = new Date('2027-03-21T12:00:00.000Z');
+
+  assert.equal(getJalaliCalendarYear(date1405), '1405');
+  assert.equal(getJalaliCalendarYear(date1406), '1406');
+  assert.equal(
+    createTicketCode({ date: date1405, random: 0.5, suffixMinimum: 100, suffixRange: 899 }),
+    'TKT-1405-549',
+  );
+  assert.equal(
+    createTicketCode({ date: date1406, random: 0.5, suffixMinimum: 1000, suffixRange: 8999 }),
+    'TKT-1406-5499',
+  );
+
+  assert.equal(extractTicketCode('وضعیت تیکت TKT-1405-1111 من چیست؟'), 'TKT-1405-1111');
+  assert.equal(extractTicketCode('وضعیت تیکت TKT_1406_2222 من چیست؟'), 'TKT-1406-2222');
+  assert.equal(extractTicketCode('وضعیت تیکت TKT ۱۴۰۶ ۳۳۳۳ من چیست؟'), 'TKT-1406-3333');
+  assert.equal(extractTicketCode('این متن فقط سال ۱۴۰۶-۳۳۳۳ دارد و کد تیکت نیست'), null);
+});
 
 test('customer operational evidence is restricted to the linked customer ticket and cited as CRM evidence', () => {
   const customerContext = {
