@@ -138,8 +138,8 @@ test('Customer Portal voice turn enforces voiceTranscriptStorage / recordingCons
     () => repo.searchCustomerPortalVoiceKnowledge(portalCaller, textRelaySession.id, 'شرایط گارانتی چیست؟'),
     (error: unknown) =>
       error instanceof Error &&
-      'code' in error &&
-      error.code === 'VOICE_SESSION_NOT_LIVE',
+      'errorCode' in error &&
+      error.errorCode === 'VOICE_SESSION_NOT_LIVE',
     'Customer Portal knowledge tool must only be callable for an active Live WebRTC session',
   );
 });
