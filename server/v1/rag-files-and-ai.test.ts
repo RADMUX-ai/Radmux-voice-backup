@@ -865,6 +865,13 @@ test('trusted tenant profile answers explicitly configured company contact and w
       [],
       'the tenant display name must never be promoted to a legal name when the legal-name field is absent',
     );
+    assert.deepEqual(
+      resolveTenantProfileEvidence('نام حقوقی شرکت چیست؟', {
+        ...businessContext,
+        legalNameFa: 'شرکت نمونه آریا با مسئولیت محدود',
+      }).map((item) => ({ labelFa: item.labelFa, value: item.value })),
+      [{ labelFa: 'نام حقوقی مجموعه', value: 'شرکت نمونه آریا با مسئولیت محدود' }],
+    );
 
     const missingLegalNameTurn = await executeAiOrchestrationTurn({
       tenantId,
