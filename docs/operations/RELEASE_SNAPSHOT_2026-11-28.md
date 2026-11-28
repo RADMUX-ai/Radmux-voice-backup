@@ -2,7 +2,8 @@
 
 **Assessment date:** 2026-11-28  
 **Repository:** `RADMUX-ai/Radmux-voice-backup`  
-**Current `main`:** `b2389804d70343a606d57aa4040e3029716004b3`  
+**Application-code baseline (after PR #34):** `b2389804d70343a606d57aa4040e3029716004b3`  
+**Documentation-only reconciliation (PR #35):** `c6399d3f53220be46ffddf207f7d6bca70835cf2`  
 **Release decision:** **NO-GO for commercial Production release**
 
 This snapshot supersedes older status statements in `PROJECT_STATE.md`, `FEATURE_MATRIX.md`, `ACCEPTANCE_MATRIX.md`, and prior release reports. Historical records remain in place for audit traceability.
@@ -16,7 +17,7 @@ This snapshot supersedes older status statements in `PROJECT_STATE.md`, `FEATURE
 | #33 | Merged | Company/customer memory CRM permission correction, review queue UI/API, server-derived review capability, semantic embedding fixture regression fix |
 | #34 | Merged | Atomic Gemini Embedding 2 migration and regression asserting DDL begins only after transaction start |
 
-PRs #31 and #32 were closed as stale-base replacements; no code from those branches was merged. Their corrected replacements are #33 and #34.
+PRs #2 and #3 were closed as superseded; no code from those historical branches was merged. PR #2's standalone role-hierarchy trigger was not imported because its service-role bypass and owner-to-owner assignment rule are unsafe as written. PRs #31 and #32 were also closed as stale-base replacements; their corrected replacements #33 and #34 were merged.
 
 ## 2. CI evidence
 
