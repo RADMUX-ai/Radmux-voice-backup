@@ -1069,3 +1069,41 @@ test('text AI system prompt sanitizes tenant persona values and keeps platform g
   assert.match(prompt, /اصول مکالمه طبیعی فارسی و صحت اطلاعات/);
   assert.ok(prompt.length < 16_000);
 });
+
+
+test('InMemory text AI does not promote unlinked conversation display names into trusted CRM context', async () => {
+  const tenantId = 'tenant-unlinked-customer-context';
+  const repo = new InMemoryV1DomainRepository(true);
+  const caller: V1CallerContext = {
+    tenantId,
+    appUserId: 'owner-unlinked-context-test',
+    firebaseUid: 'firebase-owner-unlinked-context-test',
+    email: 'owner-unlinked@example.test',
+    displayName: 'مالک آزمایش',
+    roleName: 'tenant_owner',
+    permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+    isSandboxMode: true,
+  };
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const created = await repo.createConversation(caller, {
+      customerName: 'نام ارسالی و تأییدنشده از مرورگر',
+      customerCompany: 'شرکت اعلامی و تأییدنشده از مرورگر',
+      subject: 'پرسش اولیه مشتری مهمان',
+      initialMessage: 'سلام',
+      channel: 'web_chat',
+    });
+
+    const turn = await repo.runAiAssistantQuery(caller, {
+      conversationId: created.conversation.id,
+      queryText: 'سلام',
+    });
+
+    assert.doesNotMatch(turn.responseText, /نام ارسالی و تأییدنشده از مرورگر/);
+    assert.doesNotMatch(turn.responseText, /شرکت اعلامی و تأییدنشده از مرورگر/);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
+});
