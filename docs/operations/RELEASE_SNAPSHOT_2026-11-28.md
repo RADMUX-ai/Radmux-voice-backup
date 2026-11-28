@@ -3,7 +3,7 @@
 **Assessment date:** 2026-11-28  
 **Repository:** `RADMUX-ai/Radmux-voice-backup`  
 **Application-code baseline (after PR #34):** `b2389804d70343a606d57aa4040e3029716004b3`  
-**Documentation-only reconciliation (PR #35):** `c6399d3f53220be46ffddf207f7d6bca70835cf2`  
+**Documentation-only reconciliation (PR #36):** `ce67c895470a437c4a2eb00e4bebf3f4ac9924df`  
 **Release decision:** **NO-GO for commercial Production release**
 
 This snapshot supersedes older status statements in `PROJECT_STATE.md`, `FEATURE_MATRIX.md`, `ACCEPTANCE_MATRIX.md`, and prior release reports. Historical records remain in place for audit traceability.
@@ -51,7 +51,7 @@ These are local/CI acceptance results. They do not prove live Production provide
 - Retrieval compares vectors only within the matching embedding space.
 - PR #34 ensures the semantic migration is fully transactional and has a regression test for transaction boundaries.
 
-## 4. Read-only Production snapshot
+## 4. Production snapshot after schema migration
 
 **Supabase project:** `radmux-platform`  
 **Project ref:** `elsnfkftiyxutdcsswee`  
@@ -61,12 +61,16 @@ These are local/CI acceptance results. They do not prove live Production provide
 |---|---|
 | Public tables | 41/41 RLS enabled and FORCE RLS enabled |
 | Private operational tables | 6/6 RLS enabled; 0 policies; 0 direct SELECT grants to `anon`, `authenticated`, or `service_role`; FORCE RLS intentionally not used |
+| Customer memory review table | RLS + FORCE RLS; tenant-permission SELECT policy; no direct writes |
+| Customer memory views | `security_invoker=true` on both review queue and AI context views |
+| Review RPC | `authenticated` EXECUTE only; `anon` and `service_role` EXECUTE revoked |
+| Semantic vector column | `extensions.vector(1536)` present; metadata constraints and partial presence index present |
 
 | Metric | Current Production value |
 |---|---:|
-| Applied remote migrations | 28 |
+| Applied remote migrations | 30 |
 | Local repository migrations | 30 |
-| Pending local migrations | **2** |
+| Pending local migrations | **0** |
 | Tenants | 1 |
 | App users | 2 |
 | Active memberships | 1 |
@@ -82,17 +86,20 @@ These are local/CI acceptance results. They do not prove live Production provide
 | Knowledge chunks | 482 |
 | Semantic embedding chunks | 0 |
 
-The 482 existing chunks are all `deterministic-hybrid-64d` at 64 dimensions.
+The 482 existing chunks are all `deterministic-hybrid-64d` at 64 dimensions. All 482 legacy vectors remain intact; semantic vector count is currently 0, and no document has been semantically reindexed.
+
+The four Knowledge Base documents remain Draft, with 0 published documents and 0 populated Storage paths. There are 5 urgent open tickets and all 5 are unassigned; 5 human handoffs remain pending. The initial owner provisioning audit event exists and the `arasb-diesel` owner membership is active.
 
 ### Confirmed Production schema gaps
 
-The following are absent from the current Production schema:
+The following are now present in Production and were verified through PostgreSQL catalogs:
 - `public.customer_memory_reviews`
-- `public.customer_memory_review_queue`
-- `public.customer_memory_ai_context`
-- `public.knowledge_chunks.semantic_embedding`
+- `public.customer_memory_review_queue` (`security_invoker=true`)
+- `public.customer_memory_ai_context` (`security_invoker=true`)
+- `public.radmux_review_customer_memory(...)` (authenticated-only EXECUTE)
+- `public.knowledge_chunks.semantic_embedding` (`extensions.vector(1536)`)
 
-The two unapplied migrations are:
+The two migrations below are now applied and their canonical repository versions are recorded in `supabase_migrations.schema_migrations`:
 1. `20261128090000_customer_memory_verification_and_approval.sql`
 2. `20261128140000_gemini_embedding_2_semantic_vectors.sql`
 
@@ -100,20 +107,44 @@ The first-owner membership is present and active. Do not repeat owner provisioni
 
 ## 5. Release blockers — do not bypass
 
-1. **Production database change:** obtain a verified backup and successful restore proof, then obtain explicit owner approval before applying the two pending migrations. No Production migration was executed during this work.
+1. **Backup / recovery evidence:** the two additive schema migrations were applied on 2026-11-28 at the owner's explicit direction without taking a backup. No restore proof exists. This remains an operational recovery gap for commercial launch.
 2. **Semantic RAG activation:** after migration, verify the server-side Gemini Embedding 2 credential, reindex approved documents in bounded batches, and validate retrieval/citations and cross-Tenant isolation. Do not overwrite the legacy 64d vectors.
 3. **Business knowledge approval:** the four current knowledge documents remain Draft. The owner must review and approve the facts in `docs/operations/ARASB_DIESEL_OWNER_REVIEW_PACK_FA.md` before any document is published or used for customer answers.
 4. **Live AI acceptance:** a real Gemini Text round-trip and a post-current-deployment Gemini Live audio round-trip have not been verified in this session. Voice quality in Persian requires an actual microphone/speaker audition; automated PCM tests are not a substitute.
-5. **Deployment verification:** Vercel deployment inventory could not be reverified in this session because the connected Vercel access returned 403. No Production deployment or promotion was performed.
+5. **Deployment verification:** Vercel access is now available and the live inventory was rechecked. The latest READY Production deployment is `dpl_4NsuYvgvzT6xEVjzEqZsB1TiKLK9` on commit `17b632a8bc8b88c1a2474928672f52d114e20ce7`; current main (`ce67c895…`) is 59 commits ahead. `vercel.json` has `git.deploymentEnabled=false`. No Production deployment or promotion was performed. Production variables `GEMINI_API_KEY`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` are configured as sensitive; their values were not decrypted or provider-validated.
 6. **Operational end-to-end:** verify Storage upload/download, external Widget installation, Webhook delivery/retry, Privacy Deletion processing, and customer-to-agent CRM/Inbox/Ticket flows against the approved Production schema before commercial Go-Live.
 
 ## 6. Changes deliberately not performed
 
-- No Production migration or schema mutation.
+- No Production data mutation; the two explicitly authorized schema-only migrations were applied.
 - No customer-memory insertion or approval.
-- No Knowledge Base document publication or reindex.
+- No Knowledge Base document publication or reindex; all four documents remain Draft and have no Storage path.
 - No Tenant/customer data mutation or deletion.
 - No Vercel deployment or Production promotion.
 - No new paid Supabase/Vercel/Cloudflare resources.
 
-**Final classification:** code-level PR #33 and #34 are merged and CI-verified; Production data plane remains partially configured; commercial release remains **NO-GO** until the blockers above are resolved with owner approval and live evidence.
+**Final classification:** PRs #33/#34 and documentation PRs #35/#36 are merged; code CI is green; both pending schema migrations are now applied and verified (30/30, 0 pending). Production data and business operations remain partially configured; commercial release remains **NO-GO** until the remaining owner approvals, provider tests, Knowledge Base publication/reindex, and tested deployment are completed.
+
+## 7. Migration execution record
+
+- Applied `20261128090000_customer_memory_verification_and_approval.sql` from main via the Supabase migration execution tool.
+- Applied `20261128140000_gemini_embedding_2_semantic_vectors.sql` from main.
+- The migration tool initially wrote generated versions `20261128165539` and `20261128165551`; these two history rows were transactionally normalized to the repository's canonical versions `20261128090000` and `20261128140000`, preserving the migration names. `list_migrations` then returned 30 rows, matching the 30 repository migration files, with 0 pending.
+- Postflight verified the review table, both views, RPC, RLS/FORCE RLS, security-invoker view options, authenticated-only RPC grant, 1536-dimensional vector column, metadata constraints, and partial index.
+- No backup or restore was performed, at the owner's explicit instruction. No customer, ticket, conversation, knowledge-document, or chunk rows were inserted, updated, or deleted.
+
+## 8. Post-migration Supabase advisor findings
+
+- **Security INFO:** six private operational tables have RLS enabled with no policies. This is the existing service-only private-schema design; there are no direct SELECT grants to `anon`, `authenticated`, or `service_role`.
+- **Security WARN:** `public.radmux_review_customer_memory(...)` is a SECURITY DEFINER RPC callable by `authenticated`. This is intentional as the only append-only review write path: PUBLIC/anon/service_role EXECUTE are revoked, and the function checks JWT role, app-user identity, tenant permission, tenant/customer/memory ownership, provenance, sensitivity, verification and expiry.
+- **Performance WARN:** one duplicate customer-memory index and two permissive SELECT policies were detected on `customer_memories`; the policies provide the intended OR semantics (`conversations.read` OR `tenant.settings.manage`). These should be consolidated in a follow-up migration, not by editing an already-applied migration.
+- **Performance INFO/WARN:** advisors report unindexed foreign keys across the wider existing schema. Newly introduced customer-memory foreign keys should be included in the next index-hardening pass.
+
+These findings are documented, not hidden or marked as resolved.
+
+### Vercel and runtime verification addendum — 2026-11-28
+
+- Vercel project `radmux-voice-backup` is linked to `RADMUX-ai/Radmux-voice-backup`; the latest Production deployment is READY on commit `17b632a8`.
+- Current `main` is 59 commits ahead of that deployment. Git-triggered deployment is intentionally disabled in `vercel.json`; no deploy was started.
+- Production secret variable names for Gemini and Firebase Admin are present, but values were not decrypted and credentials were not tested by a provider round-trip.
+- Runtime error aggregation showed three historical groups on older deployments: an SSE timeout, a Gemini Live ephemeral-token request rejected for unsupported `liveConnectConstraints`/`lockAdditionalFields`, and a Realtime `MissingPartition` subscriber failure. These last occurred before the latest Production deployment. No matching error logs were returned for the last 30 minutes; that is not a substitute for a live acceptance test.
