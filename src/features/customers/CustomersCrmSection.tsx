@@ -85,10 +85,10 @@ function getCustomerMemorySourceLabel(sourceType: string): string {
       return 'اظهار ثبت‌شده مشتری';
     case 'staff_entered':
       return 'ثبت‌شده توسط کارشناس';
-    case 'ai_inferred':
+    case 'agent_inferred':
       return 'استنباط‌شده توسط AI';
-    case 'system_imported':
-      return 'واردشده از سیستم';
+    case 'system_derived':
+      return 'مشتق‌شده از داده‌های سیستم';
     default:
       return 'منشأ ثبت‌شده در سامانه';
   }
@@ -232,6 +232,7 @@ export function CustomersCrmSection(props: {
   const [memoryLoadError, setMemoryLoadError] = useState<string | null>(null);
   const [memoryReloadVersion, setMemoryReloadVersion] = useState<number>(0);
   const [verifiedMemoryIds, setVerifiedMemoryIds] = useState<readonly string[]>([]);
+  const [memoryExpiryDates, setMemoryExpiryDates] = useState<Record<string, string>>({});
   const [memoryReviewBusyId, setMemoryReviewBusyId] = useState<string | null>(null);
   const [duplicateGroups, setDuplicateGroups] = useState<readonly V1DuplicateCustomerGroupDto[] | null>(
     null,
@@ -345,6 +346,7 @@ export function CustomersCrmSection(props: {
 
   useEffect(() => {
     setVerifiedMemoryIds([]);
+    setMemoryExpiryDates({});
     setCanReviewCustomerMemories(false);
   }, [activeCustomerId]);
 
@@ -430,13 +432,19 @@ export function CustomersCrmSection(props: {
       return;
     }
 
+    const selectedExpiryDate = reviewState === 'approved' ? memoryExpiryDates[memoryId] : undefined;
+    const expiryInstant = selectedExpiryDate
+      ? Date.parse(`${selectedExpiryDate}T23:59:59.999Z`)
+      : null;
+    if (selectedExpiryDate && (!Number.isFinite(expiryInstant) || expiryInstant <= Date.now())) {
+      setFeedback({ tone: 'warning', message: 'تاریخ انقضا باید در آینده باشد.' });
+      return;
+    }
+
     setMemoryReviewBusyId(memoryId);
     setFeedback(null);
     try {
-      const expiresAt =
-        reviewState === 'approved'
-          ? new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString()
-          : null;
+      const expiresAt = selectedExpiryDate ? new Date(expiryInstant as number).toISOString() : null;
       const updated = await reviewV1CustomerMemoryApi(
         {
           customerId: activeCustomer.id,
@@ -451,11 +459,18 @@ export function CustomersCrmSection(props: {
         previous.map((row) => (row.id === updated.id ? updated : row)),
       );
       setVerifiedMemoryIds((previous) => previous.filter((id) => id !== memoryId));
+      setMemoryExpiryDates((previous) => {
+        const next = { ...previous };
+        delete next[memoryId];
+        return next;
+      });
       setFeedback({
         tone: 'success',
         message:
           reviewState === 'approved'
-            ? 'حافظه پس از تأیید کارشناسی فعال شد و ۱۸۰ روز دیگر منقضی می‌شود.'
+            ? selectedExpiryDate
+              ? 'حافظه پس از تأیید کارشناسی فعال شد و در پایان تاریخ انتخاب‌شده منقضی می‌شود.'
+              : 'حافظه پس از تأیید کارشناسی فعال شد؛ تاریخ انقضا تعیین نشده است.'
             : reviewState === 'rejected'
               ? 'حافظه رد شد و در پاسخ‌های AI استفاده نخواهد شد.'
               : 'تأیید حافظه لغو شد و دیگر در پاسخ‌های AI استفاده نمی‌شود.',
@@ -1311,6 +1326,21 @@ export function CustomersCrmSection(props: {
                                   {memory.approvalState === 'pending_review' ? (
                                     canReviewCustomerMemories ? (
                                     <div className="space-y-2 border-t border-slate-100 pt-3">
+                                      <label className="flex flex-col gap-1 text-[10px] leading-5 text-slate-600">
+                                        <span>تاریخ انقضا (اختیاری؛ خالی = بدون انقضا)</span>
+                                        <input
+                                          type="date"
+                                          min={new Date().toISOString().slice(0, 10)}
+                                          value={memoryExpiryDates[memory.id] ?? ''}
+                                          onChange={(event) =>
+                                            setMemoryExpiryDates((previous) => ({
+                                              ...previous,
+                                              [memory.id]: event.target.value,
+                                            }))
+                                          }
+                                          className="max-w-[220px] rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800"
+                                        />
+                                      </label>
                                       <label className="flex items-start gap-2 leading-5 text-slate-700">
                                         <input
                                           type="checkbox"
