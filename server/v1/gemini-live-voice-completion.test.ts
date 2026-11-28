@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-repository';
+import { GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL } from './gemini-live';
 import { isSimplePersianConversationalTurn } from './business-registration-rules';
 import { GeminiLiveBrowserSession } from '../../src/lib/gemini-live-browser';
 import type { V1CallerContext, V1CustomerPortalCallerContext } from './types';
@@ -244,4 +245,47 @@ test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTra
   assert.equal(completedTurns[0].knowledgeQuery, 'گارانتی کاما ۶ تن');
 
   session.close();
+});
+
+
+test('InMemory Gemini Live token response uses the canonical WebSocket endpoint accepted by the browser', async () => {
+  const repo = new InMemoryV1DomainRepository();
+  const caller: V1CallerContext = {
+    tenantId: 'tenant-arasb-001',
+    appUserId: 'owner-live-endpoint',
+    firebaseUid: 'fb-owner-live-endpoint',
+    email: 'owner-live-endpoint@arasbdiesel.com',
+    displayName: 'مدیر آزمایشی',
+    roleName: 'tenant_owner',
+    permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+    isSandboxMode: false,
+  };
+  const session = await repo.startVoiceSession(caller, {
+    customerName: 'مشتری آزمایشی',
+    direction: 'web_rtc',
+    connectionMode: 'live_webrtc',
+  });
+
+  const previousApiKey = process.env.GEMINI_API_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.GEMINI_API_KEY = 'test-gemini-api-key';
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        name: 'auth_tokens/sandbox-endpoint-test',
+        expireTime: new Date(Date.now() + 30 * 60_000).toISOString(),
+        newSessionExpireTime: new Date(Date.now() + 60_000).toISOString(),
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+
+  try {
+    const token = await repo.createVoiceLiveToken(caller, { sessionId: session.id });
+    assert.equal(token.mode, 'gemini_live_ephemeral');
+    assert.equal(token.wsEndpointHint, GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL);
+  } finally {
+    if (previousApiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousApiKey;
+    globalThis.fetch = previousFetch;
+  }
 });
