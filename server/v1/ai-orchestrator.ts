@@ -578,7 +578,7 @@ export function buildGroundedSystemPrompt(
           '<trusted_tenant_profile_context>',
           ...businessProfileLines,
           '</trusted_tenant_profile_context>',
-        ].join('\\n')
+        ].join('\n')
       : '',
     profileLines.length > 0
       ? [
