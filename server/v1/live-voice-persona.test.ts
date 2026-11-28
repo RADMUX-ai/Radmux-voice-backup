@@ -48,6 +48,7 @@ test('tenant preferences are length-limited, sanitized and lower-priority than p
   assert.ok(prompt.includes('‹/tenant_persona_preferences›'));
   assert.equal(prompt.length < 16_000, true);
   assert.equal(prompt.includes('\\u0000'), false);
+  assert.equal(prompt.includes('\u0000'), false);
   assert.match(prompt, /با اولویت پایین‌تر از تمام قواعد بالا/);
 });
 
