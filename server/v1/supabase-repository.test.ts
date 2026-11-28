@@ -1032,11 +1032,12 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
   const caller = makeCaller();
   const turn = await repo.runAiAssistantQuery(caller, {
     conversationId,
-    queryText: 'وضعیت تیکت من چیست؟',
+    queryText: 'وضعیت تیکت TKT-1405-1111 من چیست و قبلاً گفتم چه زمانی تماس پیگیری را ترجیح می‌دهم؟',
   });
 
   assert.equal(turn.abstained, false);
   assert.equal(turn.citations.some((citation) => citation.sourceCode === 'CRM-CUSTOMER-TICKET:TKT-1405-1111'), true);
+  assert.equal(turn.citations.some((citation) => citation.sourceCode === 'CRM-CUSTOMER-MEMORY'), true);
   assert.equal(modelContents.includes('TKT-1405-1111'), true);
   assert.equal(modelContents.includes('FOREIGN_CUSTOMER_TICKET_MUST_NOT_LEAK'), false);
   assert.equal(modelContents.includes('FOREIGN_TENANT_TICKET_MUST_NOT_LEAK'), false);
