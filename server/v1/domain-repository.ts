@@ -9674,7 +9674,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           })
         : [];
 
-    if (doc.embeddingProvider === 'gemini_embedding_2') {
+    const semanticEmbeddingCount = pipelineResult.chunks.filter(
+      (chunk) => chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION,
+    ).length;
+    if (semanticEmbeddingCount > 0) {
       await this.restRequest<any[]>('usage_records', {
         method: 'POST',
         caller,
@@ -9682,8 +9685,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           id: randomUUID(),
           tenant_id: caller.tenantId,
           usage_type: 'knowledge_embedding',
-          model_name: doc.embeddingModel,
-          units_consumed: chunkPayloads.length,
+          model_name: 'gemini-embedding-2',
+          units_consumed: semanticEmbeddingCount,
           reference_id: docUuid,
         }),
       });
