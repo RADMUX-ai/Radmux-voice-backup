@@ -35,6 +35,8 @@ import {
 import {
   detectUnsupportedLiveBusinessDataIntent,
   executeAiOrchestrationTurn,
+  formatCustomerOperationalEvidenceResponse,
+  resolveCustomerOperationalEvidence,
   HONEST_PERSIAN_ABSTENTION_MESSAGE,
   synthesizePersianSpeechWavBase64,
   transcribeCustomerAudioBase64,
@@ -9575,6 +9577,85 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     },
   ): Promise<OrchestrateAiTurnOutput> {
     return this.runAiAssistantQueryInternal(caller, input, false);
+  }
+
+  private async loadTrustedCustomerOperationalContext(
+    caller: V1CallerContext,
+    customerId: string,
+    preferServiceRole = false,
+  ): Promise<{
+    readonly tickets: readonly {
+      readonly ticketCode: string;
+      readonly title: string;
+      readonly category?: string;
+      readonly status: string;
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }[];
+    readonly memories: readonly {
+      readonly memoryType: 'fact' | 'preference' | 'intent';
+      readonly content: string;
+      readonly sourceType: string;
+      readonly confidence: number;
+      readonly approvedAt: string;
+      readonly expiresAt?: string;
+    }[];
+  }> {
+    const scopedCustomerId = encodeURIComponent(customerId);
+    const scopedTenantId = encodeURIComponent(caller.tenantId);
+    const nowIso = new Date().toISOString();
+    const [ticketRows, memoryRows] = await Promise.all([
+      this.restRequest<any[]>(
+        `tickets?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&deleted_at=is.null&select=ticket_code,title,category,status,created_at,updated_at&order=updated_at.desc&limit=8`,
+        { caller, preferServiceRole },
+      ).catch(() => []),
+      this.restRequest<any[]>(
+        `customer_memories?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&approval_state=eq.approved&verification_status=in.(customer_confirmed,staff_verified)&sensitivity=eq.normal&is_active=eq.true&source_type=in.(customer_stated,staff_entered)&memory_type=in.(fact,preference,intent)&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=memory_type,content,confidence,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at&order=updated_at.desc&limit=12`,
+        { caller, preferServiceRole },
+      ).catch((error) => {
+        console.warn('[RADMUX] Approved customer memory context unavailable; failing closed.', {
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
+        return [];
+      }),
+    ]);
+
+    const tickets = ticketRows
+      .filter((row) => row && typeof row.ticket_code === 'string' && typeof row.status === 'string')
+      .map((row) => ({
+        ticketCode: String(row.ticket_code).replace(/[<>\\u0000-\\u001F]/g, ' ').trim().slice(0, 40),
+        title: String(row.title ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 120),
+        category: row.category ? String(row.category).slice(0, 60) : undefined,
+        status: String(row.status).slice(0, 40),
+        createdAt: String(row.created_at ?? ''),
+        updatedAt: String(row.updated_at ?? ''),
+      }))
+      .slice(0, 8);
+
+    const memories = memoryRows
+      .filter((row) =>
+        row &&
+        row.approval_state === 'approved' &&
+        ['customer_confirmed', 'staff_verified'].includes(String(row.verification_status)) &&
+        row.sensitivity === 'normal' &&
+        row.is_active !== false &&
+        ['customer_stated', 'staff_entered'].includes(String(row.source_type)) &&
+        ['fact', 'preference', 'intent'].includes(String(row.memory_type)) &&
+        typeof row.approved_at === 'string' &&
+        (!row.expires_at || Date.parse(String(row.expires_at)) > Date.now()),
+      )
+      .map((row) => ({
+        memoryType: row.memory_type as 'fact' | 'preference' | 'intent',
+        content: String(row.content ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 280),
+        sourceType: String(row.source_type),
+        confidence: Math.max(0, Math.min(1, Number(row.confidence ?? 0))),
+        approvedAt: String(row.approved_at),
+        expiresAt: row.expires_at ? String(row.expires_at) : undefined,
+      }))
+      .filter((row) => row.content.length > 0)
+      .slice(0, 8);
+
+    return { tickets, memories };
   }
 
   private async runAiAssistantQueryInternal(
