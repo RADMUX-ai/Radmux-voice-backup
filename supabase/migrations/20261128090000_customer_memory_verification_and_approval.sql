@@ -47,6 +47,7 @@ CREATE INDEX customer_memory_reviews_latest_idx
   ON public.customer_memory_reviews (tenant_id, customer_id, memory_id, created_at DESC, id DESC);
 
 ALTER TABLE public.customer_memory_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.customer_memory_reviews FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY customer_memory_reviews_select_policy
   ON public.customer_memory_reviews
@@ -64,25 +65,32 @@ CREATE OR REPLACE FUNCTION public.radmux_review_customer_memory(
   p_memory_id uuid,
   p_review_state text,
   p_verification_status text,
-  p_reviewer_user_id uuid,
   p_expires_at timestamptz DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, private
+SET search_path = ''
 AS $$
 DECLARE
   v_memory public.customer_memories%ROWTYPE;
   v_review public.customer_memory_reviews%ROWTYPE;
-  v_role text := auth.role();
+  v_role text := current_setting('request.jwt.claim.role', true);
+  v_reviewer_user_id uuid := private.current_app_user_id();
 BEGIN
-  IF p_tenant_id IS NULL OR p_customer_id IS NULL OR p_memory_id IS NULL OR p_reviewer_user_id IS NULL THEN
+  IF v_role IS DISTINCT FROM 'authenticated' THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_AUTHENTICATION_REQUIRED';
+  END IF;
+
+  IF p_tenant_id IS NULL OR p_customer_id IS NULL OR p_memory_id IS NULL THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_ARGUMENT_REQUIRED';
   END IF;
 
-  IF v_role IS DISTINCT FROM 'service_role'
-     AND NOT private.has_tenant_permission(p_tenant_id, 'tenant.settings.manage'::text) THEN
+  IF v_reviewer_user_id IS NULL THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_ACTOR_UNRESOLVED';
+  END IF;
+
+  IF NOT private.has_tenant_permission(p_tenant_id, 'tenant.settings.manage'::text) THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_FORBIDDEN';
   END IF;
 
@@ -115,7 +123,7 @@ BEGIN
     IF p_verification_status NOT IN ('customer_confirmed', 'staff_verified') THEN
       RAISE EXCEPTION 'CUSTOMER_MEMORY_REQUIRES_INDEPENDENT_VERIFICATION';
     END IF;
-    IF p_expires_at IS NOT NULL AND p_expires_at <= now() THEN
+    IF p_expires_at IS NOT NULL AND p_expires_at <= pg_catalog.now() THEN
       RAISE EXCEPTION 'CUSTOMER_MEMORY_EXPIRY_MUST_BE_IN_FUTURE';
     END IF;
   END IF;
@@ -135,12 +143,12 @@ BEGIN
     p_memory_id,
     p_review_state,
     p_verification_status,
-    p_reviewer_user_id,
+    v_reviewer_user_id,
     p_expires_at
   )
   RETURNING * INTO v_review;
 
-  RETURN jsonb_build_object(
+  RETURN pg_catalog.jsonb_build_object(
     'id', v_review.id,
     'tenant_id', v_review.tenant_id,
     'customer_id', v_review.customer_id,
@@ -154,8 +162,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, uuid, timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, uuid, timestamptz) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamptz) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamptz) TO authenticated;
 
 CREATE OR REPLACE VIEW public.customer_memory_review_queue
 WITH (security_invoker = true)
