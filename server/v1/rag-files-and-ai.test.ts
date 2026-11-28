@@ -612,7 +612,7 @@ test('AI system prompt receives only minimal trusted CRM context and instructs o
   assert.match(prompt, /در نخستین پاسخ این گفتگوی تازه/);
   assert.match(prompt, /محدوده پاسخ فقط محصولات، خدمات، فروش، گارانتی، پشتیبانی/);
   assert.doesNotMatch(prompt, /0914\d{7,}/);
-  assert.doesNotMatch(prompt, /m\\.rezaei@/);
+  assert.doesNotMatch(prompt, /m[.]rezaei@/);
 });
 
 test('relevant published company knowledge still produces a cited grounded answer and greets CRM customer once', async () => {
@@ -659,4 +659,41 @@ test('relevant published company knowledge still produces a cited grounded answe
     if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
     else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
   }
+});
+
+
+test('conversation creation resolves display identity from tenant CRM instead of caller-supplied names', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const env = { NODE_ENV: 'test', RADMUX_ENABLE_V1_SANDBOX: 'true' };
+  const ownerHeader = {
+    authorization: 'Bearer test_token_tenant-arasb-001__tenant_owner__owner-1',
+  };
+
+  const created = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/conversations',
+      headers: ownerHeader,
+      body: {
+        customerId: 'cust-arasb-101',
+        customerName: 'نام جعلی ارسالی از مرورگر',
+        customerCompany: 'شرکت جعلی مرورگر',
+        customerPhone: '09990000000',
+        subject: 'شروع گفتگوی CRM',
+        initialMessage: 'سلام',
+      },
+    },
+    { repo, env },
+  );
+
+  assert.equal(created.statusCode, 201);
+  const conversation = (created.body as any).conversation;
+  const aiTurn = (created.body as any).aiTurn;
+  assert.equal(conversation.customerName, 'حاج مهدی رضایی');
+  assert.equal(conversation.customerCompany, 'شرکت حمل‌ونقل بین‌المللی ستاره ترابر تبریز');
+  assert.equal(conversation.customerPhone, '09141158890');
+  assert.equal(conversation.messages[0].senderName, 'حاج مهدی رضایی');
+  assert.match(aiTurn.responseText, /حاج مهدی رضایی عزیز/);
+  assert.doesNotMatch(aiTurn.responseText, /نام جعلی ارسالی از مرورگر/);
+  assert.doesNotMatch(aiTurn.responseText, /09990000000/);
 });
