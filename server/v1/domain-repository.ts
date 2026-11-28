@@ -95,6 +95,7 @@ import type {
   V1KnowledgeChunkRecord,
   V1KnowledgeDocumentCategory,
   V1KnowledgeDocumentRecord,
+  V1KnowledgeReindexProgress,
   V1KnowledgeFileType,
   V1MessageRecord,
   V1NotificationRecord,
