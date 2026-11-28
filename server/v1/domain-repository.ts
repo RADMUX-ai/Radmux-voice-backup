@@ -11540,17 +11540,54 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 liveKnowledgeQuery,
                 5,
               );
-              const citations = verifiedMatches.map((match) => match.citation);
+              const liveCrmRows = existing.customerId
+                ? await this.restRequest<any[]>(
+                    `customers?id=eq.${encodeURIComponent(existing.customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+                    { caller, preferServiceRole: caller.appUserId === 'portal-public-gateway' },
+                  )
+                : [];
+              const liveCrmCustomer = liveCrmRows[0]?.tenant_id === caller.tenantId
+                ? liveCrmRows[0]
+                : null;
+              const liveCustomerContext = liveCrmCustomer
+                ? {
+                    name: String(liveCrmCustomer.full_name ?? ''),
+                    companyName: String(liveCrmCustomer.company_name ?? ''),
+                    interestedProduct: liveCrmCustomer.interested_product
+                      ? String(liveCrmCustomer.interested_product)
+                      : undefined,
+                    ...(await this.loadTrustedCustomerOperationalContext(
+                      caller,
+                      String(liveCrmCustomer.id),
+                      caller.appUserId === 'portal-public-gateway',
+                    )),
+                  }
+                : undefined;
+              const customerOperationalEvidence = resolveCustomerOperationalEvidence(
+                spokenText,
+                liveCustomerContext,
+              );
+              const citations = [
+                ...verifiedMatches.map((match) => match.citation),
+                ...customerOperationalEvidence.map((item) => item.citation),
+              ];
               const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(spokenText, {
                 tenantId: caller.tenantId,
               });
-              const hasVerifiedKnowledge = citations.length > 0 && !liveDataGuardrailReason;
+              const hasVerifiedKnowledge =
+                (verifiedMatches.length > 0 || customerOperationalEvidence.length > 0) &&
+                !liveDataGuardrailReason;
               const groundedResponseText = liveDataGuardrailReason
                 ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
-                : hasVerifiedKnowledge
-                  ? liveResponseText
-                  : HONEST_PERSIAN_ABSTENTION_MESSAGE;
-              const bestSimilarity = verifiedMatches[0]?.similarityScore ?? 0;
+                : customerOperationalEvidence.length > 0
+                  ? formatCustomerOperationalEvidenceResponse(customerOperationalEvidence)
+                  : verifiedMatches.length > 0
+                    ? liveResponseText
+                    : HONEST_PERSIAN_ABSTENTION_MESSAGE;
+              const bestSimilarity =
+                verifiedMatches[0]?.similarityScore ??
+                customerOperationalEvidence[0]?.citation.similarityScore ??
+                0;
               const aiRun: V1AiRunRecord = {
                 id: aiRunId,
                 tenantId: caller.tenantId,
