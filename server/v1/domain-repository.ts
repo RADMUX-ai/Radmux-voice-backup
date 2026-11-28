@@ -2605,7 +2605,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
 
-    const customerName = (input.customerName ?? '').trim();
+    const linkedCustomer = input.customerId ? this.customers.get(input.customerId) : undefined;
+    if (input.customerId && (!linkedCustomer || linkedCustomer.tenantId !== caller.tenantId)) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'پرونده مشتری در این محیط کاری یافت نشد.');
+    }
+    const customerName = (linkedCustomer?.fullName ?? input.customerName ?? '').trim();
     const subject = (input.subject ?? '').trim();
     if (!customerName || !subject) {
       throw new V1AuthError(400, 'INVALID_CONVERSATION_INPUT', 'نام مشتری و موضوع گفتگو الزامی است.');
@@ -2631,10 +2635,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const record: V1ConversationRecord = {
       id: convId,
       tenantId: caller.tenantId,
-      customerId: input.customerId ?? null,
+      customerId: linkedCustomer?.id ?? null,
       customerName,
-      customerCompany: (input.customerCompany ?? '').trim() || 'مشتری',
-      customerPhone: (input.customerPhone ?? '').trim() || '—',
+      customerCompany: (linkedCustomer?.companyName ?? input.customerCompany ?? '').trim() || 'مشتری',
+      customerPhone: (linkedCustomer?.phone ?? input.customerPhone ?? '').trim() || '—',
+      customerEmail: linkedCustomer?.email ?? undefined,
       subject,
       channel: input.channel ?? 'web_chat',
       status: 'ai_handling',
@@ -3197,18 +3202,42 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const existingConv = input.conversationId
       ? this.conversations.get(input.conversationId)
       : undefined;
-    const conversationHistory =
-      existingConv && existingConv.tenantId === caller.tenantId
-        ? existingConv.messages
-            .filter((m) => !m.isInternalNote && m.senderType !== 'system_note')
-            .map((m) => ({ senderType: m.senderType, body: m.body }))
-        : undefined;
+    const trustedConversation =
+      existingConv && existingConv.tenantId === caller.tenantId ? existingConv : undefined;
+    const conversationHistory = trustedConversation
+      ? trustedConversation.messages
+          .filter((m) => !m.isInternalNote && m.senderType !== 'system_note')
+          .map((m) => ({ senderType: m.senderType, body: m.body }))
+      : undefined;
+    const crmCustomer = trustedConversation?.customerId
+      ? this.customers.get(trustedConversation.customerId)
+      : undefined;
+    const customerContext = crmCustomer?.tenantId === caller.tenantId
+      ? {
+          name: crmCustomer.fullName,
+          companyName: crmCustomer.companyName,
+          interestedProduct: crmCustomer.interestedProduct,
+        }
+      : undefined;
+    const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
+    const businessContext = workspaceSettings
+      ? {
+          displayNameFa: workspaceSettings.displayNameFa,
+          legalNameFa: workspaceSettings.legalNameFa,
+          supportPhone: workspaceSettings.supportPhone,
+          supportEmail: workspaceSettings.supportEmail,
+          workingHoursFa: workspaceSettings.workingHoursFa,
+          primaryDomain: workspaceSettings.primaryDomain,
+        }
+      : undefined;
 
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId ?? null,
       queryText: input.queryText,
-      customerName: input.customerName,
+      customerName: customerContext?.name,
+      customerContext,
+      businessContext,
       assistantConfig: config,
       documents: allDocs,
       chunks: allChunks,
@@ -3782,7 +3811,27 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     }
 
     const assistantConfig = await this.getAssistantConfig(caller);
-    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig);
+    const crmCustomer = session.customerId ? this.customers.get(session.customerId) : undefined;
+    const customerContext = {
+      name: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.fullName : '',
+      companyName: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.companyName : undefined,
+      interestedProduct: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.interestedProduct : undefined,
+    };
+    const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
+    const businessContext = workspaceSettings
+      ? {
+          displayNameFa: workspaceSettings.displayNameFa,
+          legalNameFa: workspaceSettings.legalNameFa,
+          supportPhone: workspaceSettings.supportPhone,
+          supportEmail: workspaceSettings.supportEmail,
+          workingHoursFa: workspaceSettings.workingHoursFa,
+          primaryDomain: workspaceSettings.primaryDomain,
+        }
+      : undefined;
+    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig, {
+      customerContext,
+      businessContext,
+    });
 
     let token;
     try {
@@ -5660,6 +5709,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     ) {
       throw new V1AuthError(403, 'CUSTOMER_OWNERSHIP_VIOLATION', 'دسترسی به نشست صوتی مشتری دیگر مجاز نیست.');
     }
+    if (session.status !== 'active' || session.connectionMode !== 'live_webrtc') {
+      throw new V1AuthError(409, 'VOICE_SESSION_NOT_LIVE', 'جست‌وجوی دانش فقط برای نشست زنده و فعال مجاز است.');
+    }
 
     const gatewayCaller = this.buildPortalSystemCaller(
       portalCaller.tenantId,
@@ -6104,7 +6156,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: found.id,
       tenantSlug: found.slug,
       displayNameFa: ws?.displayNameFa ?? found.displayNameFa,
-      legalNameFa: ws?.legalNameFa ?? found.name,
+      legalNameFa: ws?.legalNameFa ?? '',
       primaryDomain: ws?.primaryDomain ?? found.primaryDomain,
       domainVerifiedAt: found.domainVerifiedAt,
       supportPhone: ws?.supportPhone ?? found.supportPhone,
@@ -6183,7 +6235,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: newTenantId,
       tenantSlug: cleanSlug,
       displayNameFa: cleanName,
-      legalNameFa: cleanName,
+      legalNameFa: '',
       supportPhone: summary.supportPhone,
       supportEmail: summary.supportEmail,
       workingHoursFa: summary.workingHoursFa,
@@ -6295,7 +6347,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       tenantId: newTenantId,
       tenantSlug: clean.tenantSlug,
       displayNameFa: clean.companyName,
-      legalNameFa: clean.companyName,
+      legalNameFa: '',
       supportPhone: clean.supportPhone,
       supportEmail: clean.supportEmail,
       workingHoursFa: clean.workingHoursFa,
@@ -8513,7 +8565,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   }> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
 
-    const customerName = (input.customerName ?? '').trim();
+    const linkedCustomer = input.customerId
+      ? await this.getCustomerById(caller, input.customerId)
+      : null;
+    const customerName = (linkedCustomer?.fullName ?? input.customerName ?? '').trim();
     const subject = (input.subject ?? '').trim();
     if (!customerName || !subject) {
       throw new V1AuthError(400, 'INVALID_CONVERSATION_INPUT', 'نام مشتری و موضوع گفتگو الزامی است.');
@@ -8521,6 +8576,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
     const convRequestHash = this.computeQuotaRequestHash('ai_runs', 1, {
       op: 'createConversation',
+      customerId: linkedCustomer?.id ?? null,
       customerName,
       subject,
       channel: input.channel ?? 'web_chat',
@@ -8547,10 +8603,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         body: JSON.stringify({
           id: convId,
           tenant_id: caller.tenantId,
-          customer_id: input.customerId ?? null,
+          customer_id: linkedCustomer?.id ?? null,
           customer_name: customerName,
-          customer_company: (input.customerCompany ?? '').trim() || 'مشتری',
-          customer_phone: (input.customerPhone ?? '').trim() || '—',
+          customer_company: (linkedCustomer?.companyName ?? input.customerCompany ?? '').trim() || 'مشتری',
+          customer_phone: (linkedCustomer?.phone ?? input.customerPhone ?? '').trim() || '—',
           subject,
           channel: input.channel ?? 'web_chat',
           status: 'ai_handling',
@@ -9551,7 +9607,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
     try {
 
-    const [config, docRows, chunkRows, conversationContext] = await Promise.all([
+    const [config, docRows, chunkRows, conversationContext, tenantRows, tenantSettingsRows] = await Promise.all([
       this.getAssistantConfig(caller),
       this.restRequest<any[]>(
         `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=*`,
@@ -9569,17 +9625,60 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             preferServiceRole,
           )
         : Promise.resolve(null),
+      this.restRequest<any[]>(
+        `tenants?id=eq.${encodeURIComponent(caller.tenantId)}&select=id,name,slug&limit=1`,
+        { caller, preferServiceRole },
+      ),
+      this.restRequest<any[]>(
+        `tenant_settings?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&select=settings_json,updated_at&limit=1`,
+        { caller, preferServiceRole },
+      ),
     ]);
 
     if (input.conversationId && !conversationContext) {
       throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مورد نظر یافت نشد.');
     }
 
+    // CRM identity and customer context are resolved from server-owned, tenant-scoped rows.
+    // Never trust customerName from request JSON as an identity source.
+    const crmCustomerRows = conversationContext?.customerId
+      ? await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(conversationContext.customerId)}&tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+          { caller, preferServiceRole },
+        )
+      : [];
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    const customerContext = crmCustomer
+      ? {
+          name: String(crmCustomer.full_name ?? ''),
+          companyName: String(crmCustomer.company_name ?? ''),
+          interestedProduct: crmCustomer.interested_product
+            ? String(crmCustomer.interested_product)
+            : undefined,
+        }
+      : undefined;
+    const tenantRow = tenantRows[0];
+    const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
+    const businessContext = tenantRow
+      ? {
+          displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? ''),
+          supportPhone: String(tenantSettings.supportPhone ?? ''),
+          supportEmail: String(tenantSettings.supportEmail ?? ''),
+          workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
+          primaryDomain: String(tenantSettings.primaryDomain ?? 'localhost'),
+        }
+      : undefined;
+
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId ?? null,
       queryText: input.queryText,
-      customerName: input.customerName,
+      customerName: customerContext?.name,
+      customerContext,
+      businessContext,
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
@@ -9733,7 +9832,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         recipientScope: 'operator',
         category: 'handoff',
         severity: 'urgent',
-        title: `ارجاع فوری گفتگو به کارشناس (${input.customerName ?? 'مشتری'})`,
+        title: `ارجاع فوری گفتگو به کارشناس (${customerContext?.name ?? conversationContext?.customerName ?? 'مشتری'})`,
         body: result.handoffReason ?? 'هوش مصنوعی گفتگو را به کارشناس انسانی ارجاع داد.',
         referenceType: 'conversation',
         referenceId: input.conversationId,
@@ -10346,8 +10445,49 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(409, 'VOICE_SESSION_NOT_LIVE', 'برای نشست غیرزنده یا پایان‌یافته نمی‌توان توکن Gemini Live صادر کرد.');
     }
 
-    const assistantConfig = await this.getAssistantConfig(caller);
-    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig);
+    const [assistantConfig, crmCustomerRows, tenantRows, tenantSettingsRows] = await Promise.all([
+      this.getAssistantConfig(caller),
+      session.customerId
+        ? this.restRequest<any[]>(
+            `customers?id=eq.${encodeURIComponent(session.customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+            { caller, preferServiceRole: true },
+          )
+        : Promise.resolve([]),
+      this.restRequest<any[]>(
+        `tenants?id=eq.${encodeURIComponent(caller.tenantId)}&select=id,name,slug&limit=1`,
+        { caller, preferServiceRole: true },
+      ),
+      this.restRequest<any[]>(
+        `tenant_settings?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&select=settings_json&limit=1`,
+        { caller, preferServiceRole: true },
+      ),
+    ]);
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    const tenantRow = tenantRows[0];
+    const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
+    const customerContext = {
+      name: String(crmCustomer?.full_name ?? ''),
+      companyName: String(crmCustomer?.company_name ?? ''),
+      interestedProduct: crmCustomer?.interested_product
+        ? String(crmCustomer.interested_product)
+        : undefined,
+    };
+    const businessContext = tenantRow
+      ? {
+          displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? ''),
+          supportPhone: String(tenantSettings.supportPhone ?? ''),
+          supportEmail: String(tenantSettings.supportEmail ?? ''),
+          workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
+          primaryDomain: String(tenantSettings.primaryDomain ?? 'localhost'),
+        }
+      : undefined;
+    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig, {
+      customerContext,
+      businessContext,
+    });
 
     let token;
     try {
@@ -10648,7 +10788,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     input: {
       readonly queryText: string;
       readonly conversationId: string | null;
-      readonly customerName: string;
     },
   ): Promise<{
     readonly aiTurn: OrchestrateAiTurnOutput;
@@ -10679,12 +10818,31 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       .filter((message) => !message.isInternalNote)
       .slice(-12)
       .map((message) => ({ senderType: message.senderType, body: message.body }));
+    const crmCustomerRows = conversationContext?.customerId
+      ? await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(conversationContext.customerId)}&tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+          { caller, preferServiceRole },
+        )
+      : [];
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    // Operator voice personalization requires a same-tenant CRM record.
+    // Session and conversation display names can originate from browser input and are not identity evidence.
+    const customerContext = {
+      name: String(crmCustomer?.full_name ?? ''),
+      companyName: String(crmCustomer?.company_name ?? ''),
+      interestedProduct: crmCustomer?.interested_product
+        ? String(crmCustomer.interested_product)
+        : undefined,
+    };
     const orchestrateFn = this.voiceAiOrchestrator ?? executeAiOrchestrationTurn;
     const rawResult = await orchestrateFn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId,
       queryText: input.queryText,
-      customerName: input.customerName,
+      customerName: customerContext.name,
+      customerContext,
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
@@ -11329,7 +11487,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             const orchestrated = await this.executePureVoiceAiOrchestration(caller, {
               queryText: spokenText,
               conversationId: existing.conversationId,
-              customerName: existing.customerName,
             });
 
             aiOutcome = {
@@ -11671,7 +11828,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tenantId: t.id,
       tenantSlug: t.slug,
       displayNameFa: s.displayNameFa ?? t.name,
-      legalNameFa: s.legalNameFa ?? t.name,
+      legalNameFa: s.legalNameFa ?? '',
       supportPhone: s.supportPhone ?? '',
       supportEmail: s.supportEmail ?? '',
       workingHoursFa: s.workingHoursFa ?? '',
@@ -12673,8 +12830,12 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
     }
     const sessions = await this.listCustomerPortalVoiceSessions(portalCaller);
-    if (!sessions.some((session) => session.id === sessionId)) {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) {
       throw new V1AuthError(404, 'VOICE_SESSION_NOT_FOUND', 'نشست صوتی متعلق به این حساب یافت نشد.');
+    }
+    if (session.status !== 'active' || session.connectionMode !== 'live_webrtc') {
+      throw new V1AuthError(409, 'VOICE_SESSION_NOT_LIVE', 'جست‌وجوی دانش فقط برای نشست زنده و فعال مجاز است.');
     }
 
     const gatewayCaller = this.createInternalPortalGatewayCaller(
@@ -13000,7 +13161,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tenantId: t.id,
       tenantSlug: t.slug,
       displayNameFa: s.displayNameFa ?? t.name,
-      legalNameFa: s.legalNameFa ?? t.name,
+      legalNameFa: s.legalNameFa ?? '',
       primaryDomain: t.primary_domain ?? s.primaryDomain ?? 'localhost',
       domainVerifiedAt: t.domain_verified_at ?? null,
       supportPhone: s.supportPhone ?? '',
@@ -13088,7 +13249,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const plan = PLAN_CATALOG[planCode] ?? PLAN_CATALOG.growth;
     const settingsJson = {
       displayNameFa: cleanName,
-      legalNameFa: cleanName,
+      legalNameFa: '',
       supportPhone: input.supportPhone?.trim() || '',
       supportEmail: input.supportEmail?.trim() || '',
       workingHoursFa: input.workingHoursFa?.trim() || '',
@@ -13209,7 +13370,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const acceptedAt = new Date().toISOString();
     const settingsJson = {
       displayNameFa: clean.companyName,
-      legalNameFa: clean.companyName,
+      legalNameFa: '',
       supportPhone: clean.supportPhone,
       supportEmail: clean.supportEmail,
       workingHoursFa: clean.workingHoursFa,
@@ -14402,8 +14563,47 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       );
     }
 
-    const assistantConfig = await this.getAssistantConfigForVerifiedPortalTenant(portalCaller.tenantId);
-    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig);
+    const [assistantConfig, crmCustomerRows, tenantRows, tenantSettingsRows] = await Promise.all([
+      this.getAssistantConfigForVerifiedPortalTenant(portalCaller.tenantId),
+      this.restRequest<any[]>(
+        `customers?id=eq.${encodeURIComponent(portalCaller.customerId)}&tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+        { preferServiceRole: true },
+      ),
+      this.restRequest<any[]>(
+        `tenants?id=eq.${encodeURIComponent(portalCaller.tenantId)}&select=id,name,slug&limit=1`,
+        { preferServiceRole: true },
+      ),
+      this.restRequest<any[]>(
+        `tenant_settings?tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&select=settings_json&limit=1`,
+        { preferServiceRole: true },
+      ),
+    ]);
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === portalCaller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    const tenantRow = tenantRows[0];
+    const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
+    const customerContext = {
+      name: String(crmCustomer?.full_name ?? portalCaller.fullName),
+      companyName: String(crmCustomer?.company_name ?? ''),
+      interestedProduct: crmCustomer?.interested_product
+        ? String(crmCustomer.interested_product)
+        : undefined,
+    };
+    const businessContext = tenantRow
+      ? {
+          displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? ''),
+          supportPhone: String(tenantSettings.supportPhone ?? ''),
+          supportEmail: String(tenantSettings.supportEmail ?? ''),
+          workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
+          primaryDomain: String(tenantSettings.primaryDomain ?? 'localhost'),
+        }
+      : undefined;
+    const systemInstruction = buildProfessionalPersianLiveVoicePrompt(assistantConfig, {
+      customerContext,
+      businessContext,
+    });
 
     let token;
     try {

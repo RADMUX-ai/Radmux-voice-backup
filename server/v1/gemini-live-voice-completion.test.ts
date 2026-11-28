@@ -131,6 +131,18 @@ test('Customer Portal voice turn enforces voiceTranscriptStorage / recordingCons
   assert.equal(optedInTurn.session.transcriptRedactedByConsent, false);
   assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('سلام مجدد')), true);
   assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('در خدمت شما هستم')), true);
+
+  const textRelaySession = await repo.startCustomerPortalVoiceSession(portalCaller, {
+    connectionMode: 'partial_text_relay',
+  });
+  await assert.rejects(
+    () => repo.searchCustomerPortalVoiceKnowledge(portalCaller, textRelaySession.id, 'شرایط گارانتی چیست؟'),
+    (error: unknown) =>
+      error instanceof Error &&
+      'errorCode' in error &&
+      error.errorCode === 'VOICE_SESSION_NOT_LIVE',
+    'Customer Portal knowledge tool must only be callable for an active Live WebRTC session',
+  );
 });
 
 test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTranscription, tracks lastKnowledgeQuery, and plays audio even without onAudioActivity callback', async () => {
