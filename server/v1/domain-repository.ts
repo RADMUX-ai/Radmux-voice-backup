@@ -3810,7 +3810,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       mode: 'gemini_live_ephemeral',
       model: token.model,
       sessionId,
-      wsEndpointHint: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+      wsEndpointHint: GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL,
       ephemeralToken: token.name,
       audioWorkletSampleRateHz: 16000,
       outputSampleRateHz: 24000,
