@@ -56,6 +56,11 @@ These are local/CI acceptance results. They do not prove live Production provide
 **Project ref:** `elsnfkftiyxutdcsswee`  
 **Database:** PostgreSQL 17.11
 
+| Security surface | Read-only Production verification |
+|---|---|
+| Public tables | 41/41 RLS enabled and FORCE RLS enabled |
+| Private operational tables | 6/6 RLS enabled; 0 policies; 0 direct SELECT grants to `anon`, `authenticated`, or `service_role`; FORCE RLS intentionally not used |
+
 | Metric | Current Production value |
 |---|---:|
 | Applied remote migrations | 28 |
