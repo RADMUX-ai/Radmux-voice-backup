@@ -576,7 +576,52 @@ test('AI business scope guard refuses unrelated questions without handing off or
       assert.equal(turn.aiRun.abstained, true);
       assert.equal(turn.aiRun.handoffTriggered, false);
     }
-    assert.equal(modelCalled, false, 'out-of-scope questions must not reach Gemini');
+
+    const priorBusinessHistory = [
+      { senderType: 'customer', body: 'قدرت موتور کشنده شاکمن X5000 چقدر است؟' },
+      { senderType: 'ai_assistant', body: 'قدرت موتور ۵۲۰ اسب بخار است.' },
+    ] as const;
+    const offTopicAfterBusinessContext = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: 'conversation-scope-history',
+      queryText: 'قیمت دلار امروز چنده؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [ingested.document],
+      chunks: ingested.chunks,
+      conversationHistory: priorBusinessHistory,
+      modelAdapter: {
+        async generateContent() {
+          modelCalled = true;
+          return { text: 'پاسخ خارج از حوزه کسب‌وکار' };
+        },
+      },
+    });
+    assert.equal(offTopicAfterBusinessContext.responseText, OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE);
+    assert.equal(offTopicAfterBusinessContext.handoffTriggered, false);
+    assert.equal(offTopicAfterBusinessContext.citations.length, 0);
+    assert.deepEqual(offTopicAfterBusinessContext.executedTools, []);
+
+    const courtesyAfterBusinessContext = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: 'conversation-courtesy-history',
+      queryText: 'ممنون',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [ingested.document],
+      chunks: ingested.chunks,
+      conversationHistory: priorBusinessHistory,
+      modelAdapter: {
+        async generateContent() {
+          modelCalled = true;
+          return { text: 'نباید اجرا شود.' };
+        },
+      },
+    });
+    assert.match(courtesyAfterBusinessContext.responseText, /^خواهش می‌کنم/);
+    assert.equal(courtesyAfterBusinessContext.abstained, false);
+    assert.equal(courtesyAfterBusinessContext.handoffTriggered, false);
+    assert.deepEqual(courtesyAfterBusinessContext.executedTools, []);
+
+    assert.equal(modelCalled, false, 'out-of-scope and courtesy turns must not reach Gemini');
   } finally {
     if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
     else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
@@ -627,6 +672,8 @@ test('AI system prompt receives only minimal trusted CRM context and instructs o
   assert.match(prompt, /محصول موردعلاقه ثبت‌شده: کشنده شاکمن X5000/);
   assert.match(prompt, /در نخستین پاسخ این گفتگوی تازه/);
   assert.match(prompt, /محدوده پاسخ فقط محصولات، خدمات، فروش، گارانتی، پشتیبانی/);
+  assert.match(prompt, /VERIFIED_ON_SOURCE فقط یعنی مطلب در منبع مشاهده شده/);
+  assert.match(prompt, /HISTORICAL، PENDING_REVIEW، DYNAMIC_UNVERIFIED، CONFLICT/);
   assert.doesNotMatch(prompt, /0914\d{7,}/);
   assert.doesNotMatch(prompt, /m[.]rezaei@/);
 });
