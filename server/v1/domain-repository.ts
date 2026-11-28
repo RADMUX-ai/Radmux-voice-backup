@@ -10793,7 +10793,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     input: {
       readonly queryText: string;
       readonly conversationId: string | null;
-      readonly customerName: string;
     },
   ): Promise<{
     readonly aiTurn: OrchestrateAiTurnOutput;
@@ -10833,9 +10832,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
       ? crmCustomerRows[0]
       : null;
+    // Operator voice personalization requires a same-tenant CRM record.
+    // Session and conversation display names can originate from browser input and are not identity evidence.
     const customerContext = {
-      name: String(crmCustomer?.full_name ?? conversationContext?.customerName ?? input.customerName),
-      companyName: String(crmCustomer?.company_name ?? conversationContext?.customerCompany ?? ''),
+      name: String(crmCustomer?.full_name ?? ''),
+      companyName: String(crmCustomer?.company_name ?? ''),
       interestedProduct: crmCustomer?.interested_product
         ? String(crmCustomer.interested_product)
         : undefined,
@@ -11491,7 +11492,6 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             const orchestrated = await this.executePureVoiceAiOrchestration(caller, {
               queryText: spokenText,
               conversationId: existing.conversationId,
-              customerName: existing.customerName,
             });
 
             aiOutcome = {
