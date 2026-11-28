@@ -709,3 +709,46 @@ test('conversation creation resolves display identity from tenant CRM instead of
   assert.doesNotMatch(aiTurn.responseText, /نام جعلی ارسالی از مرورگر/);
   assert.doesNotMatch(aiTurn.responseText, /09990000000/);
 });
+
+
+test('business scope evaluates short follow-ups using the resolved prior business context', async () => {
+  const tenantId = 'tenant-business-scope-followup';
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const ingested = await runDocumentIngestionPipeline({
+      tenantId,
+      code: 'SCOPE-VEHICLE-FOLLOWUP-01',
+      title: 'کاتالوگ کشنده شاکمن',
+      category: 'vehicle_catalog',
+      fileType: 'MD',
+      content: [
+        '# کشنده شاکمن X5000',
+        '',
+        'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
+      ].join('\\n'),
+      publishImmediately: true,
+    });
+
+    const turn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: 'conversation-business-followup',
+      queryText: 'توانش چقدره؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [ingested.document],
+      chunks: ingested.chunks,
+      conversationHistory: [
+        { senderType: 'customer', body: 'مشخصات موتور کشنده شاکمن X5000 چیست؟' },
+        { senderType: 'ai_assistant', body: 'بفرمایید کدام مشخصه مدنظرتان است؟' },
+      ],
+    });
+
+    assert.equal(turn.abstained, false);
+    assert.equal(turn.handoffTriggered, false);
+    assert.ok(turn.citations.length > 0);
+    assert.match(turn.responseText, /۵۲۰ اسب بخار/);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
+});
