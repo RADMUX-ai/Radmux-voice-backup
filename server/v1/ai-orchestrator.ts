@@ -102,7 +102,7 @@ export const OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE =
   'من دستیار هوشمند این مجموعه هستم و فقط درباره محصولات، خدمات، شرایط فروش و امور پشتیبانی همین کسب‌وکار پاسخ می‌دهم. اگر پرسشی درباره مجموعه دارید، خوشحال می‌شوم راهنمایی‌تان کنم.';
 
 const BUSINESS_SCOPE_INTENT_PATTERN =
-  /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|کالا|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|قطعات|فاکتور|مرجوعی|شکایت|پیگیری)/i;
+  /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|کالا|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|تلفن|ایمیل|ساعت|ساعات|نام|وب.?سایت|دامنه|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|قطعات|فاکتور|مرجوعی|شکایت|پیگیری)/i;
 
 function isSimpleConversationalTurn(queryText: string): boolean {
   const normalized = normalizePersianKnowledgeText(queryText)
@@ -547,7 +547,7 @@ export function buildGroundedSystemPrompt(
     interestedProduct ? `محصول موردعلاقه ثبت‌شده: ${interestedProduct}` : '',
   ].filter(Boolean);
   const cleanBusiness = (value: string | undefined, max: number) =>
-    (value ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);
+    (value ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
   const businessProfileLines = [
     businessContext?.displayNameFa ? `نام نمایشی کسب‌وکار: ${cleanBusiness(businessContext.displayNameFa, 120)}` : '',
     businessContext?.legalNameFa ? `نام قانونی کسب‌وکار: ${cleanBusiness(businessContext.legalNameFa, 140)}` : '',
@@ -571,6 +571,7 @@ export function buildGroundedSystemPrompt(
     '6. محدوده پاسخ فقط محصولات، خدمات، فروش، گارانتی، پشتیبانی و سایر امور مرتبط با همین کسب‌وکار است. درباره موضوعات عمومی یا نامرتبط پاسخ محتوایی ندهید؛ محترمانه بگویید که فقط پاسخگوی پرسش‌های مرتبط با مجموعه هستید.',
     '7. شباهت برداری به‌تنهایی شاهد پاسخ نیست؛ متن بازیابی‌شده باید از نظر واژگان و مفهوم با خود پرسش ارتباط واقعی داشته باشد. در نبود تطابق واقعی، پاسخ‌سازی نکنید.',
     '8. اطلاعات ثبتی همین کسب‌وکار مانند نام، شماره تماس، ایمیل پشتیبانی، وب‌سایت و ساعات کاری را فقط از بخش <trusted_tenant_profile_context> بیان کنید؛ فیلدی که در آن بخش وجود ندارد را حدس نزنید.',
+    'هنگام استفاده از فیلدهای پروفایل کسب‌وکار، منبع را کوتاه و طبیعی معرفی کنید؛ مثلاً «طبق اطلاعات ثبت‌شده مجموعه». آن را با سند کاتالوگ یا دانش فنی اشتباه نگیرید.',
     businessProfileLines.length > 0
       ? [
           'اطلاعات ساختاریافته و مجاز کسب‌وکار برای پاسخ به پرسش‌های تماس و ساعات کاری؛ فقط دادهٔ ثبت‌شده را نقل کن:',
@@ -1126,7 +1127,7 @@ export async function executeAiOrchestrationTurn(
         if (candidateText && candidateText.length > 5) {
           responseText = candidateText;
           providerMode = 'gemini_live_api';
-          modelConfidence = topSimilarity;
+          modelConfidence = matches.length > 0 ? topSimilarity : null;
           inputTokens = adapterRes.inputTokens ?? 0;
           outputTokens = adapterRes.outputTokens ?? 0;
         } else {
@@ -1153,7 +1154,7 @@ export async function executeAiOrchestrationTurn(
         if (candidateText && candidateText.length > 5) {
           responseText = candidateText;
           providerMode = 'gemini_live_api';
-          modelConfidence = topSimilarity;
+          modelConfidence = matches.length > 0 ? topSimilarity : null;
           inputTokens = genResponse.usageMetadata?.promptTokenCount ?? 0;
           outputTokens = genResponse.usageMetadata?.candidatesTokenCount ?? 0;
         } else {
