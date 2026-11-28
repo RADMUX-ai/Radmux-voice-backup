@@ -8,8 +8,20 @@ const CORPUS_PATH = new URL(
   import.meta.url,
 );
 
+async function withDeterministicEmbeddings<T>(run: () => Promise<T>): Promise<T> {
+  const previous = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previous;
+  }
+}
+
 test('ARASB v0.2 corpus: Persian business questions retrieve their own source sections and evidence', async () => {
-  const corpus = readFileSync(CORPUS_PATH, 'utf8');
+  await withDeterministicEmbeddings(async () => {
+    const corpus = readFileSync(CORPUS_PATH, 'utf8');
   assert.match(corpus, /پایگاه دانش جامع کسب‌وکار آراسب دیزل/);
   assert.match(corpus, /KAM-064/);
   assert.match(corpus, /SHA-061/);
@@ -81,5 +93,6 @@ test('ARASB v0.2 corpus: Persian business questions retrieve their own source se
       ),
       `citation lost its source heading for ${item.label}`,
     );
-  }
+    }
+  });
 });
