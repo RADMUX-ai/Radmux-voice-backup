@@ -522,9 +522,9 @@ function synthesizeNaturalPersianGroundedResponse(
 
   const normQuery = normalizePersianKnowledgeText(effectiveQuery);
   const greetingPrefix =
-    /^(سلام|درود|وقت\s*بخیر|خسته\s*نباشید)/i.test(normQuery) && customerName
+    /^(سلام|درود|وقت\\s*بخیر|خسته\\s*نباشید)/i.test(normQuery) && customerName && greetCustomerByName
       ? `سلام ${customerName} عزیز؛ `
-      : /^(سلام|درود|وقت\s*بخیر)/i.test(normQuery)
+      : /^(سلام|درود|وقت\\s*بخیر)/i.test(normQuery)
         ? 'سلام، وقت شما بخیر؛ '
         : '';
 
@@ -833,9 +833,9 @@ export async function executeAiOrchestrationTurn(
       providerMode: 'policy_guardrail',
       confidence: null,
       retrievalSimilarityScore: topSimilarity,
-      groundingStatus: 'abstained',
-      executedTools: ['search_knowledge'],
-      abstained: true,
+      groundingStatus: simpleConversationalTurn ? 'grounded' : 'abstained',
+      executedTools: [],
+      abstained: !simpleConversationalTurn,
       handoffTriggered: false,
       handoffReason: simpleConversationalTurn ? null : reason,
       promptInjectionDetected: false,
