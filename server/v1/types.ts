@@ -257,6 +257,14 @@ export type V1KnowledgeApprovalState =
 
 export type V1EmbeddingProviderId = 'gemini_embedding_2' | 'deterministic_hybrid_64d';
 
+export interface V1KnowledgeReindexProgress {
+  readonly documentId: string;
+  readonly processed: number;
+  readonly nextOffset: number;
+  readonly remaining: number;
+  readonly complete: boolean;
+}
+
 export interface V1KnowledgeChunkRecord {
   readonly id: string;
   readonly tenantId: string;
