@@ -80,7 +80,7 @@ CI enforces automated bundle secret scans over `dist/` on every run.
 | `GEMINI_API_KEY` | Server-only | **Required (Prod)** | `server/v1/ai-orchestrator.ts`, `server/v1/gemini-live.ts`, `server/v1/domain-repository.ts`, `server/config/env-diagnostics.ts` | Valid Google Gemini API key (non-placeholder; rejects `MY_GEMINI_API_KEY`) | **Do NOT set** | **Required** | Presence yields `CONFIGURED_UNVERIFIED` (never `LIVE_VERIFIED` without real text/live token verification) |
 | `GEMINI_LIVE_MODEL` | Server-only | Optional (defaulted) | `server/v1/gemini-live.ts`, `server/config/env-diagnostics.ts` | Allowlisted model (default: `gemini-3.1-flash-live-preview`) | Not required (default used) | Recommended explicit `gemini-3.1-flash-live-preview` | Invalid/retired models are rejected fail-closed (`GEMINI_LIVE_MODEL_INVALID`) |
 | `GEMINI_TEXT_MODEL` | Server-only | Optional (defaulted) | `server/v1/ai-orchestrator.ts`, `server/config/env-diagnostics.ts` | Gemini text model ID (default: `gemini-3.8-flash`) | Not required | Optional | Validated in `diagnostics.geminiAi.textModel` |
-| `GEMINI_EMBEDDING_MODEL` | Server-only | Optional (defaulted) | `server/v1/knowledge-ingestion.ts`, `server/config/env-diagnostics.ts` | Embedding model ID (default: `gemini-embedding-001`) | Not required | Optional | Validated in `diagnostics.geminiAi.embeddingModel` |
+`GEMINI_EMBEDDING_MODEL` is not an active runtime variable. The production RAG pipeline pins `gemini-embedding-2` and 1536 dimensions in `server/v1/rag-pipeline.ts`; diagnostics report this fixed implementation model. Do not add an environment override unless the embedding pipeline and vector-space migrations are changed together.
 
 ### 3.5 Operational Security, Webhooks & Background Workers
 
