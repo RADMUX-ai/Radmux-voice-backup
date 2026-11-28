@@ -1052,12 +1052,12 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
   const memoryQuery = calls.find((call) => call.url.includes('/rest/v1/customer_memory_ai_context?tenant_id=eq.'));
   assert.ok(ticketQuery);
   assert.ok(memoryQuery);
-  assert.match(ticketQuery.url, new RegExp(`tenant_id=eq.\${tenantId}`));
-  assert.match(ticketQuery.url, new RegExp(`customer_id=eq.\${customerId}`));
+  assert.ok(ticketQuery.url.includes('tenant_id=eq.' + tenantId));
+  assert.ok(ticketQuery.url.includes('customer_id=eq.' + customerId));
   assert.match(ticketQuery.url, /deleted_at=is.null/);
   assert.doesNotMatch(ticketQuery.url, /select=.*description|assignee|resolution_summary/);
-  assert.match(memoryQuery.url, new RegExp(`tenant_id=eq.\${tenantId}`));
-  assert.match(memoryQuery.url, new RegExp(`customer_id=eq.\${customerId}`));
+  assert.ok(memoryQuery.url.includes('tenant_id=eq.' + tenantId));
+  assert.ok(memoryQuery.url.includes('customer_id=eq.' + customerId));
   assert.match(memoryQuery.url, /is_active=eq.true/);
   assert.match(memoryQuery.url, /memory_type/);
   assert.match(memoryQuery.url, /verification_status/);
