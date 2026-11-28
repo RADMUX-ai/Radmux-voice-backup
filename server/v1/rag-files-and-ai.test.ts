@@ -527,44 +527,56 @@ test('R7 Voice Honesty: startVoiceSession reports PARTIAL status and ephemeralTo
 
 test('AI business scope guard refuses unrelated questions without handing off or calling Gemini', async () => {
   const tenantId = 'tenant-business-scope-test';
-  const ingested = await runDocumentIngestionPipeline({
-    tenantId,
-    code: 'SCOPE-VEHICLE-01',
-    title: 'کاتالوگ کشنده شاکمن',
-    category: 'vehicle_catalog',
-    fileType: 'MD',
-    content: [
-      '# کشنده شاکمن X5000',
-      '',
-      'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
-    ].join('\n'),
-    publishImmediately: true,
-  });
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const ingested = await runDocumentIngestionPipeline({
+      tenantId,
+      code: 'SCOPE-VEHICLE-01',
+      title: 'کاتالوگ کشنده شاکمن',
+      category: 'vehicle_catalog',
+      fileType: 'MD',
+      content: [
+        '# کشنده شاکمن X5000',
+        '',
+        'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
+      ].join('\\n'),
+      publishImmediately: true,
+    });
 
-  let modelCalled = false;
-  const turn = await executeAiOrchestrationTurn({
-    tenantId,
-    conversationId: null,
-    queryText: 'پایتخت کشور فرانسه کجاست؟',
-    assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
-    documents: [ingested.document],
-    chunks: ingested.chunks,
-    modelAdapter: {
-      async generateContent() {
-        modelCalled = true;
-        return { text: 'پاریس پایتخت فرانسه است.' };
-      },
-    },
-  });
+    let modelCalled = false;
+    for (const queryText of [
+      'پایتخت کشور فرانسه کجاست؟',
+      'قیمت دلار امروز چنده؟',
+    ]) {
+      const turn = await executeAiOrchestrationTurn({
+        tenantId,
+        conversationId: null,
+        queryText,
+        assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+        documents: [ingested.document],
+        chunks: ingested.chunks,
+        modelAdapter: {
+          async generateContent() {
+            modelCalled = true;
+            return { text: 'پاسخ خارج از حوزه کسب‌وکار' };
+          },
+        },
+      });
 
-  assert.equal(turn.responseText, OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE);
-  assert.equal(turn.abstained, true);
-  assert.equal(turn.handoffTriggered, false);
-  assert.equal(turn.citations.length, 0);
-  assert.equal(turn.providerMode, 'policy_guardrail');
-  assert.equal(modelCalled, false, 'out-of-scope questions must not reach Gemini');
-  assert.equal(turn.aiRun.abstained, true);
-  assert.equal(turn.aiRun.handoffTriggered, false);
+      assert.equal(turn.responseText, OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE);
+      assert.equal(turn.abstained, true);
+      assert.equal(turn.handoffTriggered, false);
+      assert.equal(turn.citations.length, 0);
+      assert.equal(turn.providerMode, 'policy_guardrail');
+      assert.equal(turn.aiRun.abstained, true);
+      assert.equal(turn.aiRun.handoffTriggered, false);
+    }
+    assert.equal(modelCalled, false, 'out-of-scope questions must not reach Gemini');
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
 });
 
 test('AI business scope guard preserves simple greetings and naturally addresses a known customer by CRM name', async () => {
