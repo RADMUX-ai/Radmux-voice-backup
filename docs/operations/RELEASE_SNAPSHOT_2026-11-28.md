@@ -111,7 +111,7 @@ The first-owner membership is present and active. Do not repeat owner provisioni
 2. **Semantic RAG activation:** after migration, verify the server-side Gemini Embedding 2 credential, reindex approved documents in bounded batches, and validate retrieval/citations and cross-Tenant isolation. Do not overwrite the legacy 64d vectors.
 3. **Business knowledge approval:** the four current knowledge documents remain Draft. The owner must review and approve the facts in `docs/operations/ARASB_DIESEL_OWNER_REVIEW_PACK_FA.md` before any document is published or used for customer answers.
 4. **Live AI acceptance:** a real Gemini Text round-trip and a post-current-deployment Gemini Live audio round-trip have not been verified in this session. Voice quality in Persian requires an actual microphone/speaker audition; automated PCM tests are not a substitute.
-5. **Deployment verification:** Vercel deployment inventory could not be reverified in this session because the connected Vercel access returned 403. No Production deployment or promotion was performed.
+5. **Deployment verification:** Vercel access is now available and the live inventory was rechecked. The latest READY Production deployment is `dpl_4NsuYvgvzT6xEVjzEqZsB1TiKLK9` on commit `17b632a8bc8b88c1a2474928672f52d114e20ce7`; current main (`ce67c895…`) is 59 commits ahead. `vercel.json` has `git.deploymentEnabled=false`. No Production deployment or promotion was performed. Production variables `GEMINI_API_KEY`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` are configured as sensitive; their values were not decrypted or provider-validated.
 6. **Operational end-to-end:** verify Storage upload/download, external Widget installation, Webhook delivery/retry, Privacy Deletion processing, and customer-to-agent CRM/Inbox/Ticket flows against the approved Production schema before commercial Go-Live.
 
 ## 6. Changes deliberately not performed
@@ -123,7 +123,7 @@ The first-owner membership is present and active. Do not repeat owner provisioni
 - No Vercel deployment or Production promotion.
 - No new paid Supabase/Vercel/Cloudflare resources.
 
-**Final classification:** code-level PR #33 and #34 are merged and CI-verified; Production data plane remains partially configured; commercial release remains **NO-GO** until the blockers above are resolved with owner approval and live evidence.
+**Final classification:** PRs #33/#34 and documentation PRs #35/#36 are merged; code CI is green; both pending schema migrations are now applied and verified (30/30, 0 pending). Production data and business operations remain partially configured; commercial release remains **NO-GO** until the remaining owner approvals, provider tests, Knowledge Base publication/reindex, and tested deployment are completed.
 
 ## 7. Migration execution record
 
@@ -141,3 +141,10 @@ The first-owner membership is present and active. Do not repeat owner provisioni
 - **Performance INFO/WARN:** advisors report unindexed foreign keys across the wider existing schema. Newly introduced customer-memory foreign keys should be included in the next index-hardening pass.
 
 These findings are documented, not hidden or marked as resolved.
+
+### Vercel and runtime verification addendum — 2026-11-28
+
+- Vercel project `radmux-voice-backup` is linked to `RADMUX-ai/Radmux-voice-backup`; the latest Production deployment is READY on commit `17b632a8`.
+- Current `main` is 59 commits ahead of that deployment. Git-triggered deployment is intentionally disabled in `vercel.json`; no deploy was started.
+- Production secret variable names for Gemini and Firebase Admin are present, but values were not decrypted and credentials were not tested by a provider round-trip.
+- Runtime error aggregation showed three historical groups on older deployments: an SSE timeout, a Gemini Live ephemeral-token request rejected for unsupported `liveConnectConstraints`/`lockAdditionalFields`, and a Realtime `MissingPartition` subscriber failure. These last occurred before the latest Production deployment. No matching error logs were returned for the last 30 minutes; that is not a substitute for a live acceptance test.
