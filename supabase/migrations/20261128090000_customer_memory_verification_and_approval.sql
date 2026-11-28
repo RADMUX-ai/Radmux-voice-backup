@@ -65,6 +65,9 @@ CREATE POLICY customer_memories_manage_select_policy
   USING (private.has_tenant_permission(tenant_id, 'tenant.settings.manage'::text));
 
 GRANT SELECT ON public.customer_memory_reviews TO authenticated;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+  ON TABLE public.customer_memory_reviews
+  FROM authenticated, anon;
 
 -- A review is a new immutable event; no UPDATE/DELETE grants or policies are added
 -- to either append-only memory table. The SECURITY DEFINER RPC is the only write path.
