@@ -7,6 +7,7 @@ ALTER TABLE public.knowledge_chunks
 
 BEGIN;
 
+
 ALTER TABLE public.knowledge_documents
   ADD COLUMN IF NOT EXISTS semantic_embedding_model text,
   ADD COLUMN IF NOT EXISTS semantic_embedding_dimension integer,
