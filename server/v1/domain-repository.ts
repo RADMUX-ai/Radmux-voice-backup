@@ -2611,6 +2611,95 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return updated;
   }
 
+  public async listCustomerMemories(
+    caller: V1CallerContext,
+    customerId: string,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
+    assertTenantBoundary(caller, customer.tenantId);
+    return Array.from(this.customerMemories.values())
+      .filter((memory) => memory.tenantId === caller.tenantId && memory.customerId === customerId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  public async createCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    input: Parameters<V1DomainRepository['createCustomerMemory']>[2],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
+    assertTenantBoundary(caller, customer.tenantId);
+    const content = (input.content ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim();
+    if (!content || content.length > 2_000) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
+    }
+    const now = new Date().toISOString();
+    const memory: V1CustomerMemoryRecord = {
+      id: randomUUID(),
+      tenantId: caller.tenantId,
+      customerId,
+      memoryType: input.memoryType,
+      content,
+      confidence: Math.max(0, Math.min(1, Number(input.confidence ?? 0.7))),
+      sourceConversationId: input.sourceConversationId ?? null,
+      sourceMessageId: input.sourceMessageId ?? null,
+      sourceType: 'staff_entered',
+      verificationStatus: 'unverified',
+      approvalState: 'pending_review',
+      sensitivity: 'normal',
+      approvedByUserId: null,
+      approvedAt: null,
+      expiresAt: null,
+      isActive: false,
+      createdByUserId: caller.appUserId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.customerMemories.set(memory.id, memory);
+    return memory;
+  }
+
+  public async reviewCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    memoryId: string,
+    input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const memory = this.customerMemories.get(memoryId);
+    if (!memory || memory.tenantId !== caller.tenantId || memory.customerId !== customerId) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
+    }
+    if (input.reviewState === 'approved') {
+      if (!['customer_confirmed', 'staff_verified'].includes(String(input.verificationStatus))) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
+      }
+      if (memory.sensitivity !== 'normal' || !['customer_stated', 'staff_entered'].includes(memory.sourceType)) {
+        throw new V1AuthError(409, 'CUSTOMER_MEMORY_NOT_APPROVABLE', 'منشأ یا سطح حساسیت این حافظه اجازه استفاده در پاسخ مشتری را نمی‌دهد.');
+      }
+      if (input.expiresAt && Date.parse(input.expiresAt) <= Date.now()) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+      }
+    }
+    const now = new Date().toISOString();
+    const updated: V1CustomerMemoryRecord = {
+      ...memory,
+      approvalState: input.reviewState,
+      verificationStatus: input.reviewState === 'approved' ? input.verificationStatus! : memory.verificationStatus,
+      approvedByUserId: input.reviewState === 'approved' ? caller.appUserId : null,
+      approvedAt: input.reviewState === 'approved' ? now : null,
+      expiresAt: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
+      isActive: input.reviewState === 'approved',
+      updatedAt: now,
+    };
+    this.customerMemories.set(memoryId, updated);
+    return updated;
+  }
+
   public async listConversations(caller: V1CallerContext): Promise<V1ConversationRecord[]> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
