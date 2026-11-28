@@ -3197,18 +3197,39 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const existingConv = input.conversationId
       ? this.conversations.get(input.conversationId)
       : undefined;
-    const conversationHistory =
-      existingConv && existingConv.tenantId === caller.tenantId
-        ? existingConv.messages
-            .filter((m) => !m.isInternalNote && m.senderType !== 'system_note')
-            .map((m) => ({ senderType: m.senderType, body: m.body }))
-        : undefined;
+    const trustedConversation =
+      existingConv && existingConv.tenantId === caller.tenantId ? existingConv : undefined;
+    const conversationHistory = trustedConversation
+      ? trustedConversation.messages
+          .filter((m) => !m.isInternalNote && m.senderType !== 'system_note')
+          .map((m) => ({ senderType: m.senderType, body: m.body }))
+      : undefined;
+    const crmCustomer = trustedConversation?.customerId
+      ? this.customers.get(trustedConversation.customerId)
+      : undefined;
+    const customerContext = trustedConversation
+      ? {
+          name:
+            crmCustomer?.tenantId === caller.tenantId
+              ? crmCustomer.fullName
+              : trustedConversation.customerName,
+          companyName:
+            crmCustomer?.tenantId === caller.tenantId
+              ? crmCustomer.companyName
+              : trustedConversation.customerCompany,
+          interestedProduct:
+            crmCustomer?.tenantId === caller.tenantId
+              ? crmCustomer.interestedProduct
+              : undefined,
+        }
+      : undefined;
 
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId ?? null,
       queryText: input.queryText,
-      customerName: input.customerName,
+      customerName: customerContext?.name,
+      customerContext,
       assistantConfig: config,
       documents: allDocs,
       chunks: allChunks,
@@ -9574,11 +9595,33 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مورد نظر یافت نشد.');
     }
 
+    // CRM identity and customer context are resolved from server-owned, tenant-scoped rows.
+    // Never trust customerName from request JSON as an identity source.
+    const crmCustomerRows = conversationContext?.customerId
+      ? await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(conversationContext.customerId)}&tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+          { caller, preferServiceRole },
+        )
+      : [];
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    const customerContext = conversationContext
+      ? {
+          name: String(crmCustomer?.full_name ?? conversationContext.customerName),
+          companyName: String(crmCustomer?.company_name ?? conversationContext.customerCompany ?? ''),
+          interestedProduct: crmCustomer?.interested_product
+            ? String(crmCustomer.interested_product)
+            : undefined,
+        }
+      : undefined;
+
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId ?? null,
       queryText: input.queryText,
-      customerName: input.customerName,
+      customerName: customerContext?.name,
+      customerContext,
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
@@ -9732,7 +9775,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         recipientScope: 'operator',
         category: 'handoff',
         severity: 'urgent',
-        title: `ارجاع فوری گفتگو به کارشناس (${input.customerName ?? 'مشتری'})`,
+        title: `ارجاع فوری گفتگو به کارشناس (${customerContext?.name ?? conversationContext?.customerName ?? 'مشتری'})`,
         body: result.handoffReason ?? 'هوش مصنوعی گفتگو را به کارشناس انسانی ارجاع داد.',
         referenceType: 'conversation',
         referenceId: input.conversationId,
@@ -10678,12 +10721,29 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       .filter((message) => !message.isInternalNote)
       .slice(-12)
       .map((message) => ({ senderType: message.senderType, body: message.body }));
+    const crmCustomerRows = conversationContext?.customerId
+      ? await this.restRequest<any[]>(
+          `customers?id=eq.${encodeURIComponent(conversationContext.customerId)}&tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+          { caller, preferServiceRole },
+        )
+      : [];
+    const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
+      ? crmCustomerRows[0]
+      : null;
+    const customerContext = {
+      name: String(crmCustomer?.full_name ?? conversationContext?.customerName ?? input.customerName),
+      companyName: String(crmCustomer?.company_name ?? conversationContext?.customerCompany ?? ''),
+      interestedProduct: crmCustomer?.interested_product
+        ? String(crmCustomer.interested_product)
+        : undefined,
+    };
     const orchestrateFn = this.voiceAiOrchestrator ?? executeAiOrchestrationTurn;
     const rawResult = await orchestrateFn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId,
       queryText: input.queryText,
-      customerName: input.customerName,
+      customerName: customerContext.name,
+      customerContext,
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
