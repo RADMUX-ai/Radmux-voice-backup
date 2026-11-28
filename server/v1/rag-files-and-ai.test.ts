@@ -548,6 +548,8 @@ test('AI business scope guard refuses unrelated questions without handing off or
     for (const queryText of [
       'پایتخت کشور فرانسه کجاست؟',
       'قیمت دلار امروز چنده؟',
+      'کد رهگیری مرسوله پستی خودم کجاست؟',
+      'نرخ دقیق ارز نیمایی فردا صبح در بانک مرکزی چقدر تعیین می‌شود؟',
     ]) {
       const turn = await executeAiOrchestrationTurn({
         tenantId,
