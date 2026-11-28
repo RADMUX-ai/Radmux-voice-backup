@@ -3228,6 +3228,17 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
               : undefined,
         }
       : undefined;
+    const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
+    const businessContext = workspaceSettings
+      ? {
+          displayNameFa: workspaceSettings.displayNameFa,
+          legalNameFa: workspaceSettings.legalNameFa,
+          supportPhone: workspaceSettings.supportPhone,
+          supportEmail: workspaceSettings.supportEmail,
+          workingHoursFa: workspaceSettings.workingHoursFa,
+          primaryDomain: workspaceSettings.primaryDomain,
+        }
+      : undefined;
 
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
@@ -3235,6 +3246,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       queryText: input.queryText,
       customerName: customerContext?.name,
       customerContext,
+      businessContext,
       assistantConfig: config,
       documents: allDocs,
       chunks: allChunks,
@@ -9580,7 +9592,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
     try {
 
-    const [config, docRows, chunkRows, conversationContext] = await Promise.all([
+    const [config, docRows, chunkRows, conversationContext, tenantRows, tenantSettingsRows] = await Promise.all([
       this.getAssistantConfig(caller),
       this.restRequest<any[]>(
         `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&select=*`,
@@ -9598,6 +9610,14 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             preferServiceRole,
           )
         : Promise.resolve(null),
+      this.restRequest<any[]>(
+        `tenants?id=eq.${encodeURIComponent(caller.tenantId)}&select=id,name,slug&limit=1`,
+        { caller, preferServiceRole },
+      ),
+      this.restRequest<any[]>(
+        `tenant_settings?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&select=settings_json,updated_at&limit=1`,
+        { caller, preferServiceRole },
+      ),
     ]);
 
     if (input.conversationId && !conversationContext) {
@@ -9624,6 +9644,18 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
             : undefined,
         }
       : undefined;
+    const tenantRow = tenantRows[0];
+    const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
+    const businessContext = tenantRow
+      ? {
+          displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
+          legalNameFa: String(tenantSettings.legalNameFa ?? tenantRow.name ?? ''),
+          supportPhone: String(tenantSettings.supportPhone ?? ''),
+          supportEmail: String(tenantSettings.supportEmail ?? ''),
+          workingHoursFa: String(tenantSettings.workingHoursFa ?? ''),
+          primaryDomain: String(tenantSettings.primaryDomain ?? 'localhost'),
+        }
+      : undefined;
 
     const result = await executeAiOrchestrationTurn({
       tenantId: caller.tenantId,
@@ -9631,6 +9663,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       queryText: input.queryText,
       customerName: customerContext?.name,
       customerContext,
+      businessContext,
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
