@@ -7,7 +7,7 @@ import {
 } from '../supabase/admin-client';
 import type { VerifiedFirebaseTokenClaims } from '../types/foundation';
 import { evaluateV1ApiRequest } from './api-router';
-import { InMemoryV1DomainRepository } from './domain-repository';
+import { DEFAULT_SANDBOX_TENANT_ID, InMemoryV1DomainRepository } from './domain-repository';
 
 const SANDBOX_DISABLED_ENV = {
   NODE_ENV: 'production',
@@ -210,4 +210,42 @@ test('R1 Auth & Membership: user with zero active memberships receives 403 ACCES
   );
   assert.equal(foreignTenantRes.statusCode, 403);
   assert.equal((foreignTenantRes.body as any).error.code, 'TENANT_ACCESS_DENIED');
+});
+
+
+test('portal tenant resolution rejects conflicting tenantId and slug instead of silently preferring tenantId', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const result = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: `/api/v1/portal/me?tenantId=${encodeURIComponent(DEFAULT_SANDBOX_TENANT_ID)}&slug=another-tenant`,
+      headers: { authorization: 'Bearer valid.firebase.jwt' },
+    },
+    {
+      repo,
+      env: NON_PROD_SANDBOX_OFF_ENV,
+      verifyToken: async () => makeClaims('fb-portal-mismatch-uid', 'portal-mismatch@example.com'),
+    },
+  );
+
+  assert.equal(result.statusCode, 403);
+  assert.equal((result.body as any).error.code, 'TENANT_CONTEXT_MISMATCH');
+
+  const conflictingDuplicateIdentifier = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: '/api/v1/portal/me?tenantId=another-tenant-id',
+      headers: {
+        authorization: 'Bearer valid.firebase.jwt',
+        'x-radmux-tenant-id': DEFAULT_SANDBOX_TENANT_ID,
+      },
+    },
+    {
+      repo,
+      env: NON_PROD_SANDBOX_OFF_ENV,
+      verifyToken: async () => makeClaims('fb-portal-mismatch-uid', 'portal-mismatch@example.com'),
+    },
+  );
+  assert.equal(conflictingDuplicateIdentifier.statusCode, 403);
+  assert.equal((conflictingDuplicateIdentifier.body as any).error.code, 'TENANT_CONTEXT_MISMATCH');
 });

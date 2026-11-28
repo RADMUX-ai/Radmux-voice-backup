@@ -738,3 +738,30 @@ test(
     assert.ok(Array.isArray(docs));
   },
 );
+
+
+test('Supabase tenant resolver applies every supplied identifier and rejects mismatched tenant context', async () => {
+  const requestedTenantId = '00000000-0000-4000-8000-000000000001';
+  const requestedSlug = 'another-tenant';
+  const requestedUrls: string[] = [];
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: async (input) => {
+      requestedUrls.push(typeof input === 'string' ? input : input.toString());
+      return new Response('[]', { status: 200 });
+    },
+  });
+
+  await assert.rejects(
+    () => repo.resolvePublicTenantBranding({ tenantId: requestedTenantId, slug: requestedSlug }),
+    (error: any) => error?.errorCode === 'TENANT_CONTEXT_MISMATCH' && error?.statusCode === 403,
+  );
+
+  assert.equal(requestedUrls.length, 1);
+  assert.match(requestedUrls[0]!, /id=eq\.00000000-0000-4000-8000-000000000001/);
+  assert.match(requestedUrls[0]!, /slug=eq\.another-tenant/);
+});
