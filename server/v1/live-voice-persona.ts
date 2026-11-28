@@ -111,9 +111,18 @@ export function buildProfessionalPersianLiveVoicePrompt(
       const updated = cleanTenantText(ticket.updatedAt, 40);
       return [code ? `تیکت ${code}` : '', title ? `عنوان: ${title}` : '', status ? `وضعیت: ${status}` : '', updated ? `آخرین به‌روزرسانی: ${updated}` : ''].filter(Boolean).join('؛ ');
     }),
-    ...(trustedContext.customerContext?.memories ?? []).slice(0, 5).map((memory) =>
-      cleanTenantText(memory.content, 240),
-    ),
+    ...(trustedContext.customerContext?.memories ?? [])
+      .filter((memory) =>
+        memory.approvalState === 'approved' &&
+        ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
+        memory.sensitivity === 'normal' &&
+        memory.isActive === true &&
+        ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
+        Boolean(memory.approvedAt) &&
+        (!memory.expiresAt || Date.parse(memory.expiresAt) > Date.now()),
+      )
+      .slice(0, 5)
+      .map((memory) => cleanTenantText(memory.content, 240)),
   ].filter(Boolean);
 
   return [
@@ -138,7 +147,7 @@ export function buildProfessionalPersianLiveVoicePrompt(
           '<untrusted_customer_operational_context>',
           ...customerOperationalContext,
           '</untrusted_customer_operational_context>',
-        ].join('\\n')
+        ].join('\n')
       : 'تیکت یا حافظه تأییدشده مرتبط با این مشتری در دسترس نیست؛ وضعیت یا سابقه‌ای را حدس نزن.',
     businessProfile.length > 0
       ? [
