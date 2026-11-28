@@ -129,6 +129,9 @@ export interface V1KnowledgeDocumentServerDto {
   readonly embeddingProvider: string;
   readonly embeddingModel: string;
   readonly embeddingDimension: number;
+  readonly semanticEmbeddingModel?: string | null;
+  readonly semanticEmbeddingDimension?: number | null;
+  readonly semanticEmbeddingCount?: number;
   readonly authoritativeFor: readonly string[];
   readonly updatedAt: string;
 }
