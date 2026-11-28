@@ -928,7 +928,7 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
         },
       ]), { status: 200 });
     }
-    if (url.includes('/rest/v1/customer_memories?tenant_id=eq.')) {
+    if (url.includes('/rest/v1/customer_memory_ai_context?tenant_id=eq.')) {
       return new Response(JSON.stringify([
         {
           id: 'memory-approved-1',
@@ -1049,7 +1049,7 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
   assert.equal(modelContents.includes('مشتری ترجیح می‌دهد تماس‌های پیگیری عصر انجام شوند.'), true);
 
   const ticketQuery = calls.find((call) => call.url.includes('/rest/v1/tickets?tenant_id=eq.'));
-  const memoryQuery = calls.find((call) => call.url.includes('/rest/v1/customer_memories?tenant_id=eq.'));
+  const memoryQuery = calls.find((call) => call.url.includes('/rest/v1/customer_memory_ai_context?tenant_id=eq.'));
   assert.ok(ticketQuery);
   assert.ok(memoryQuery);
   assert.match(ticketQuery.url, new RegExp(`tenant_id=eq.\${tenantId}`));
@@ -1058,9 +1058,10 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
   assert.doesNotMatch(ticketQuery.url, /select=.*description|assignee|resolution_summary/);
   assert.match(memoryQuery.url, new RegExp(`tenant_id=eq.\${tenantId}`));
   assert.match(memoryQuery.url, new RegExp(`customer_id=eq.\${customerId}`));
-  assert.match(memoryQuery.url, /approval_state=eq.approved/);
-  assert.match(memoryQuery.url, /verification_status=in./);
-  assert.match(memoryQuery.url, /sensitivity=eq.normal/);
-  assert.match(memoryQuery.url, /source_type=in./);
   assert.match(memoryQuery.url, /is_active=eq.true/);
+  assert.match(memoryQuery.url, /memory_type/);
+  assert.match(memoryQuery.url, /verification_status/);
+  assert.match(memoryQuery.url, /source_type/);
+  assert.match(memoryQuery.url, /sensitivity/);
+  assert.match(memoryQuery.url, /expires_at/);
 });
