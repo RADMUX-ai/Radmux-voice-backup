@@ -108,7 +108,7 @@ const EXPLICITLY_OFF_BUSINESS_SCOPE_PATTERNS: readonly RegExp[] = [
   /(قیمت|نرخ)\s*(دلار|یورو|پوند|درهم|لیر|ارز)/i,
   /(ارز\s*نیمایی|نرخ\s*ارز|بورس\s*اوراق|بانک\s*مرکزی)/i,
   /(پایتخت|جمعیت\s*(جهان|کشور)|آب.?و.?هوا|هواشناسی)/i,
-  /(برنامه.?نویسی|کدنویسی|کد\s*(پایتون|جاوااسکریپت)|دیباگ\s*کد)/i,
+  /(برنامه.?نویسی|کدنویسی|پایتون|python|جاوااسکریپت|javascript|کد\s*(پایتون|جاوااسکریپت)|دیباگ\s*کد)/i,
 ];
 
 export function isExplicitlyOffBusinessScope(queryText: string): boolean {
@@ -415,7 +415,7 @@ const HISTORY_FOLLOW_UP_INTENT_TOKENS = new Set([
   'قیمت', 'قیمتش', 'بها', 'نرخ', 'چند', 'چنده', 'چقدر', 'چقدره', 'چطور', 'چطوره',
   'گارانتی', 'گارانتی‌ش', 'ضمانت', 'اقساط', 'اقساطی', 'قسطی', 'نقدی', 'تحویل',
   'زمان', 'مدت', 'شرایط', 'شرایطش', 'مشخصات', 'مدل', 'مدلش', 'موتور', 'موتورش',
-  'گیربکس', 'گیربکسش', 'مصرف', 'ظرفیت', 'ظرفیتش', 'قدرت', 'قدرتش', 'گشتاور',
+  'گیربکس', 'گیربکسش', 'مصرف', 'ظرفیت', 'ظرفیتش', 'قدرت', 'قدرتش', 'گشتاور', 'توان', 'توانش', 'اسب', 'بخار', 'مشخصه',
   'رنگ', 'رنگش', 'کابین', 'تجهیزات', 'ابعاد', 'وزن', 'پیش', 'پرداخت', 'پیش‌پرداخت',
   'تخفیف', 'سرویس', 'قطعات', 'قطعه', 'خرابی', 'تعمیر', 'نگهداری', 'رزرو',
   'این', 'اون', 'همون', 'آن', 'اش', 'ش', 'شون', 'چی', 'چیه', 'چیست', 'کدوم',
@@ -429,8 +429,8 @@ function hasOnlyContextualFollowUpTerms(
 ): boolean {
   const normalizedCurrent = normalizePersianKnowledgeText(currentQuery);
   const normalizedPrior = normalizePersianKnowledgeText(priorContext);
-  const priorTokens = new Set(normalizedPrior.split(/\s+/).filter(Boolean));
-  const currentTokens = normalizedCurrent.split(/\s+/).filter(Boolean);
+  const priorTokens = new Set(normalizedPrior.split(/[\s،,؛.!؟?()«»"']+/).filter(Boolean));
+  const currentTokens = normalizedCurrent.split(/[\s،,؛.!؟?()«»"']+/).filter(Boolean);
   const meaningfulTokens = currentTokens.filter((token) =>
     token.length > 1 &&
     !HISTORY_FOLLOW_UP_INTENT_TOKENS.has(token) &&
