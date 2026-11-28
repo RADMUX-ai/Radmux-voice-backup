@@ -211,12 +211,12 @@ export function resolveCustomerOperationalEvidence(
   customerContext?: OrchestrateAiTurnInput['customerContext'],
 ): readonly CustomerOperationalEvidence[] {
   if (!customerContext) return [];
-  const query = normalizePersianKnowledgeText(rawQuery).replace(/\\s+/g, ' ').trim();
+  const query = normalizePersianKnowledgeText(rawQuery).replace(/\s+/g, ' ').trim();
   const evidence: CustomerOperationalEvidence[] = [];
   const clean = (value: string | undefined, max = 220) =>
-    (value ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);
+    (value ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
-  const ticketCode = query.match(/\\bTKT[-_ ]?1405[-_ ]?\\d{3,8}\\b/i)?.[0]?.replace(/[ _]/g, '-').toUpperCase();
+  const ticketCode = query.match(/\bTKT[-_ ]?1405[-_ ]?\d{3,8}\b/i)?.[0]?.replace(/[ _]/g, '-').toUpperCase();
   const ticketIntent = Boolean(ticketCode) || /تیکت|درخواست پشتیبانی|وضعیت درخواست|پیگیری درخواست|شماره درخواست|کد پیگیری|شکایت ثبت|درخواست ثبت شده|درخواست ثبت‌شده/i.test(query);
   if (ticketIntent && customerContext.tickets?.length) {
     const candidates = ticketCode
@@ -267,7 +267,7 @@ export function resolveCustomerOperationalEvidence(
   const memoryIntent =
     /(قبلا|قبلاً|پیشتر|سابقه|ترجیح|ترجیحات|علاقه|علاقه.?مند|یادت|به خاطر|ثبت کرده بودم|قبلا گفته بودم|قبلاً گفته بودم)/i.test(query);
   if (memoryIntent && customerContext.memories?.length) {
-    const tokens = query.split(/[\\s،,؛.!؟?()«»"']+/).filter((token) => token.length >= 3);
+    const tokens = query.split(/[\s،,؛.!؟?()«»"']+/).filter((token) => token.length >= 3);
     const ranked = customerContext.memories
       .filter((memory) => {
         if (
