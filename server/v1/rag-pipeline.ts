@@ -1408,7 +1408,13 @@ export async function retrieveTenantGroundedChunks(
         citation: {
           sourceCode: parentDoc.code,
           sourceTitle: parentDoc.title,
-          excerpt: chunk.content.slice(0, 240),
+          // Preserve the source heading in the evidence excerpt so voice answers can
+          // identify the relevant section without inventing a page number or locator.
+          excerpt: (
+            chunk.headingContext.trim()
+              ? `${chunk.headingContext.trim()} — ${chunk.content}`
+              : chunk.content
+          ).slice(0, 360),
           documentId: parentDoc.id,
           chunkId: chunk.id,
           similarityScore: combinedScore,
