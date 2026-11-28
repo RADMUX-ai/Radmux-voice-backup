@@ -17,6 +17,7 @@ import {
 import { evaluateV1ApiRequest } from './api-router';
 import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-repository';
 import {
+  GEMINI_EMBEDDING_DIMENSION,
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
   splitDocumentIntoChunks,
@@ -279,25 +280,77 @@ test('R4 Vector Space Consistency: chunks stay uniform when Gemini fails mid-doc
     publishImmediately: true,
   });
 
-  // Because chunk 2 threw during Gemini embedding, pipeline falls back uniformly so ALL chunks use deterministic_hybrid_64d
+  // A short 64d response is rejected for Gemini Embedding 2; a later provider failure never corrupts the legacy 64d vectors.
   assert.ok(ingested.chunks.length >= 2);
   assert.equal(ingested.embeddingProvider, 'deterministic_hybrid_64d');
   for (const ch of ingested.chunks) {
     assert.equal(ch.embeddingProvider, 'deterministic_hybrid_64d');
   }
 
-  // Suppose an existing chunk is stamped with gemini_embedding_2, while current query uses deterministic_hybrid_64d:
+  // A semantic chunk must not fall back to comparing a legacy 64d vector when Gemini is unavailable.
   const mixedChunk = {
     ...ingested.chunks[0]!,
-    embeddingProvider: 'gemini_embedding_2' as const,
-    embeddingModel: 'gemini-embedding-001',
+    semanticEmbedding: Array.from({ length: GEMINI_EMBEDDING_DIMENSION }, () => 0.1),
+    semanticEmbeddingModel: 'gemini-embedding-2',
   };
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const retrieved = await retrieveTenantGroundedChunks(
+      { tenantId: 'tenant-r4-test', query: 'شاکمن' },
+      [ingested.document],
+      [mixedChunk],
+    );
+    assert.equal(retrieved.length, 0);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
+});
+
+test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors without replacing the legacy 64d vector', async () => {
+  const requestedDimensions: number[] = [];
+  const adapter = {
+    async embedText({ dimension }: { dimension: number }) {
+      requestedDimensions.push(dimension);
+      return Array.from({ length: dimension }, (_, index) => (index % 17) + 1);
+    },
+  };
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-semantic-embedding-test',
+    code: 'SEMANTIC-1536-01',
+    title: 'سند تست Embedding معنایی',
+    category: 'general',
+    fileType: 'MD',
+    content: '# مشخصات محصول\\n\\nکشنده شاکمن X5000 دارای موتور ۵۲۰ اسب بخار است.',
+    embedAdapter: adapter,
+    publishImmediately: true,
+  });
+
+  assert.ok(ingested.chunks.length > 0);
+  assert.equal(ingested.chunks[0]?.embedding.length, 64);
+  assert.equal(ingested.chunks[0]?.semanticEmbedding?.length, GEMINI_EMBEDDING_DIMENSION);
+  assert.equal(ingested.chunks[0]?.semanticEmbeddingModel, 'gemini-embedding-2');
+  assert.ok(requestedDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
+
+  const retrievalDimensions: number[] = [];
   const retrieved = await retrieveTenantGroundedChunks(
-    { tenantId: 'tenant-r4-test', query: 'شاکمن' },
+    {
+      tenantId: 'tenant-semantic-embedding-test',
+      query: 'قدرت موتور شاکمن X5000 چند اسب بخار است؟',
+      embedAdapter: {
+        async embedText({ dimension }: { dimension: number }) {
+          retrievalDimensions.push(dimension);
+          return Array.from({ length: dimension }, (_, index) => (index % 17) + 1);
+        },
+      },
+    },
     [ingested.document],
-    [mixedChunk],
+    ingested.chunks,
   );
-  assert.equal(retrieved.length, 0);
+  assert.ok(retrieved.length > 0);
+  assert.ok(retrievalDimensions.length > 0);
+  assert.ok(retrievalDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
 });
 
 test('RAG chunking keeps Markdown table rows atomic and repeats table headers across chunks', () => {
