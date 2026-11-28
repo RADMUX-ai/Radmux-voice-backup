@@ -102,7 +102,9 @@ function mapServerDocToUiRecord(srv: V1KnowledgeDocumentServerDto): KnowledgeDoc
     fileType: srv.fileType === 'TXT' ? 'MD' : srv.fileType,
     fileSizeLabel: `${Math.max(1, Math.round(srv.fileSizeBytes / 1024))} KB`,
     chunksCount: srv.chunkCount,
-    embeddingStatusFa: `${srv.embeddingProvider} · ${srv.embeddingDimension}d`,
+    embeddingStatusFa: srv.semanticEmbeddingModel
+      ? `${srv.semanticEmbeddingModel} · ${srv.semanticEmbeddingDimension ?? 1536}d (${srv.semanticEmbeddingCount ?? 0}/${srv.chunkCount} قطعه)`
+      : `${srv.embeddingProvider} · ${srv.embeddingDimension}d (بردار معنایی هنوز کامل نشده)`,
     updatedAtFa: new Date(srv.updatedAt).toLocaleDateString('fa-IR'),
     sha256Preview: `${srv.checksumSha256.slice(0, 16)}...`,
     provenanceFa: srv.storagePath
