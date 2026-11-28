@@ -900,6 +900,7 @@ const KNOWN_WORKSPACE_V1_PATHS = new Set<string>([
   '/api/v1/dashboard/metrics',
   '/api/v1/health/product-readiness',
   '/api/v1/customers',
+  '/api/v1/customers/memories',
   '/api/v1/tenants',
   '/api/v1/analytics/overview',
   '/api/v1/customers/duplicates',
@@ -912,6 +913,7 @@ const KNOWN_WORKSPACE_V1_PATHS = new Set<string>([
   '/api/v1/knowledge/documents',
   '/api/v1/knowledge/documents/archive',
   '/api/v1/knowledge/ingest',
+  '/api/v1/knowledge/reindex',
   '/api/v1/knowledge/retrieve',
   '/api/v1/assistant/config',
   '/api/v1/assistant/versions',
@@ -2284,6 +2286,77 @@ async function evaluateV1ApiRequestCore(ctx: {
     }
 
     // ------------------------------------------------------------------------
+    // 2A.4 Customer Memory Review Queue (tenant/customer scoped, never auto-approved)
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/v1/customers/memories') {
+      if (method === 'GET') {
+        const customerId = String(parsedUrl.searchParams.get('customerId') ?? '').trim();
+        if (!customerId) {
+          throw new V1AuthError(400, 'CUSTOMER_ID_REQUIRED', 'شناسه مشتری برای دریافت حافظه‌ها الزامی است.');
+        }
+        const memories = await repo.listCustomerMemories(caller, customerId);
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memories },
+        };
+      }
+
+      if (method === 'POST') {
+        const body = parseJsonBody(req.body);
+        const customerId = String(body.customerId ?? '').trim();
+        const memoryType = String(body.memoryType ?? 'fact');
+        if (!customerId) {
+          throw new V1AuthError(400, 'CUSTOMER_ID_REQUIRED', 'شناسه مشتری برای ثبت حافظه الزامی است.');
+        }
+        if (!['fact', 'preference', 'intent', 'summary'].includes(memoryType)) {
+          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
+        }
+        const memory = await repo.createCustomerMemory(caller, customerId, {
+          memoryType: memoryType as 'fact' | 'preference' | 'intent' | 'summary',
+          content: String(body.content ?? ''),
+          confidence: body.confidence === undefined ? undefined : Number(body.confidence),
+          sourceConversationId: body.sourceConversationId ? String(body.sourceConversationId) : null,
+          sourceMessageId: body.sourceMessageId ? String(body.sourceMessageId) : null,
+        });
+        return {
+          statusCode: 201,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memory },
+        };
+      }
+
+      if (method === 'PATCH') {
+        const body = parseJsonBody(req.body);
+        const customerId = String(body.customerId ?? parsedUrl.searchParams.get('customerId') ?? '').trim();
+        const memoryId = String(body.memoryId ?? parsedUrl.searchParams.get('memoryId') ?? '').trim();
+        const reviewState = String(body.reviewState ?? '');
+        const verificationStatus = body.verificationStatus
+          ? String(body.verificationStatus)
+          : undefined;
+        if (!customerId || !memoryId) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_REQUIRED', 'شناسه مشتری و حافظه برای بررسی الزامی است.');
+        }
+        if (!['approved', 'rejected', 'revoked'].includes(reviewState)) {
+          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_REVIEW_STATE', 'وضعیت بررسی حافظه معتبر نیست.');
+        }
+        if (verificationStatus && verificationStatus !== 'staff_verified') {
+          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_VERIFICATION', 'مسیر مدیریتی فقط اجازه تأیید کارشناسی را دارد.');
+        }
+        const memory = await repo.reviewCustomerMemory(caller, customerId, memoryId, {
+          reviewState: reviewState as 'approved' | 'rejected' | 'revoked',
+          verificationStatus: verificationStatus as 'staff_verified' | undefined,
+          expiresAt: body.expiresAt ? String(body.expiresAt) : null,
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memory },
+        };
+      }
+    }
+
+    // ------------------------------------------------------------------------
     // 2B. Multi-Tenant Provisioning & Analytics (/api/v1/tenants, /api/v1/analytics/overview)
     // ------------------------------------------------------------------------
     if (pathname === '/api/v1/tenants') {
@@ -2611,6 +2684,25 @@ async function evaluateV1ApiRequestCore(ctx: {
         statusCode: 201,
         headers: DEFAULT_JSON_HEADERS,
         body: { ok: true, deduplicated: ingestion.deduplicated, ingestion },
+      };
+    }
+
+    if (pathname === '/api/v1/knowledge/reindex' && method === 'POST') {
+      const body = parseJsonBody(req.body);
+      const documentId = String(body.documentId ?? '').trim();
+      if (!documentId) {
+        throw new V1AuthError(400, 'KNOWLEDGE_DOCUMENT_ID_REQUIRED', 'شناسه سند برای بازسازی Embedding الزامی است.');
+      }
+      const offset = body.offset === undefined ? 0 : Number(body.offset);
+      const batchSize = body.batchSize === undefined ? 8 : Number(body.batchSize);
+      if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 16) {
+        throw new V1AuthError(400, 'INVALID_KNOWLEDGE_REINDEX_BATCH', 'بازه بازسازی باید offset غیرمنفی و batchSize بین ۱ تا ۱۶ داشته باشد.');
+      }
+      const progress = await repo.reindexKnowledgeDocumentEmbeddings(caller, documentId, offset, batchSize);
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, progress },
       };
     }
 

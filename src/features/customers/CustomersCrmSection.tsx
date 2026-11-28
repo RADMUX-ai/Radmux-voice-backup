@@ -28,9 +28,14 @@ import { filterCustomers } from '../../utils/workspace-domain.ts';
 import {
   createV1CustomerApi,
   createV1CustomerClaimTokenApi,
+  createV1CustomerMemoryApi,
+  fetchV1CustomerMemoriesApi,
   fetchV1Customers,
   scanV1CrmDuplicates,
+  reviewV1CustomerMemoryApi,
   updateV1CustomerApi,
+  type V1CustomerMemoryReviewDto,
+  type V1CustomerMemoryType,
   type V1CustomerClaimInvitationDto,
   type V1CustomerServerDto,
   type V1DuplicateCustomerGroupDto,
@@ -58,6 +63,41 @@ function getCustomerLifecycleMeta(status: CustomerLifecycleStatus): { labelFa: s
     default:
       return { labelFa: 'سرنخ فروش' };
   }
+}
+
+function getCustomerMemoryApprovalMeta(
+  state: V1CustomerMemoryReviewDto['approvalState'],
+  isActive: boolean,
+): { labelFa: string; tone: 'success' | 'warning' | 'danger' | 'neutral' } {
+  if (state === 'approved') {
+    return isActive
+      ? { labelFa: 'تأییدشده و فعال برای AI', tone: 'success' }
+      : { labelFa: 'تأییدشده؛ اما منقضی', tone: 'warning' };
+  }
+  if (state === 'rejected') return { labelFa: 'ردشده', tone: 'danger' };
+  if (state === 'revoked') return { labelFa: 'لغوشده', tone: 'neutral' };
+  return { labelFa: 'در انتظار بازبینی', tone: 'warning' };
+}
+
+function getCustomerMemorySourceLabel(sourceType: string): string {
+  switch (sourceType) {
+    case 'customer_stated':
+      return 'اظهار ثبت‌شده مشتری';
+    case 'staff_entered':
+      return 'ثبت‌شده توسط کارشناس';
+    case 'ai_inferred':
+      return 'استنباط‌شده توسط AI';
+    case 'system_imported':
+      return 'واردشده از سیستم';
+    default:
+      return 'منشأ ثبت‌شده در سامانه';
+  }
+}
+
+function formatCustomerMemoryDate(value: string | null): string {
+  if (!value) return 'بدون تاریخ انقضا';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'نامشخص' : date.toLocaleDateString('fa-IR');
 }
 
 const LIFECYCLE_TABS: readonly {
@@ -127,7 +167,7 @@ function mapServerCustomerToUiRecord(srv: V1CustomerServerDto): CustomerCrmRecor
             ? 'ترجیح مشتری'
             : 'واقعیت ثبت‌شده',
       valueFa: m.content,
-      verificationStatus: m.confidence >= 0.8 ? 'verified' : 'unverified',
+      verificationStatus: 'unverified',
       provenance: 'پرونده واقعی CRM',
       updatedAtFa: new Date(m.updatedAt).toLocaleDateString('fa-IR'),
     })),
@@ -183,8 +223,15 @@ export function CustomersCrmSection(props: {
   const [newProduct, setNewProduct] = useState<string>('');
   const [newNotes, setNewNotes] = useState<string>('');
 
-  // Add memory / note state
+  // Customer memory is loaded and reviewed through the governed server API.
   const [newMemoryText, setNewMemoryText] = useState<string>('');
+  const [newMemoryType, setNewMemoryType] = useState<V1CustomerMemoryType>('fact');
+  const [customerMemories, setCustomerMemories] = useState<readonly V1CustomerMemoryReviewDto[]>([]);
+  const [memoryLoading, setMemoryLoading] = useState<boolean>(false);
+  const [memoryLoadError, setMemoryLoadError] = useState<string | null>(null);
+  const [memoryReloadVersion, setMemoryReloadVersion] = useState<number>(0);
+  const [verifiedMemoryIds, setVerifiedMemoryIds] = useState<readonly string[]>([]);
+  const [memoryReviewBusyId, setMemoryReviewBusyId] = useState<string | null>(null);
   const [duplicateGroups, setDuplicateGroups] = useState<readonly V1DuplicateCustomerGroupDto[] | null>(
     null,
   );
@@ -254,6 +301,46 @@ export function CustomersCrmSection(props: {
     [filteredCustomers, selectedCustomerId],
   );
 
+  const activeCustomerId = activeCustomer?.id ?? '';
+  const activeCustomerIsLive = Boolean(activeCustomerId && rawCustomerById[activeCustomerId]);
+
+  useEffect(() => {
+    if (profileTab !== 'memory') return;
+    if (!activeCustomerId || !activeCustomerIsLive) {
+      setCustomerMemories([]);
+      setMemoryLoadError(null);
+      setMemoryLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setMemoryLoading(true);
+    setMemoryLoadError(null);
+    fetchV1CustomerMemoriesApi(activeCustomerId, idToken)
+      .then((rows) => {
+        if (!cancelled) setCustomerMemories(rows);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCustomerMemories([]);
+          setMemoryLoadError(
+            err instanceof Error ? err.message : 'خطا در دریافت صف بازبینی حافظه مشتری',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMemoryLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profileTab, activeCustomerId, activeCustomerIsLive, idToken, memoryReloadVersion]);
+
+  useEffect(() => {
+    setVerifiedMemoryIds([]);
+  }, [activeCustomerId]);
+
   const handleCreateCustomer = async (e: FormEvent) => {
     e.preventDefault();
     if (!newFullName.trim() || !newPhone.trim() || busy) return;
@@ -295,34 +382,84 @@ export function CustomersCrmSection(props: {
   };
 
   const handleAddCustomerMemory = async () => {
-    if (!activeCustomer || !newMemoryText.trim() || busy) return;
+    if (!activeCustomer || !activeCustomerIsLive || !newMemoryText.trim() || busy) return;
     setBusy(true);
     setFeedback(null);
     try {
-      await updateV1CustomerApi(
+      const created = await createV1CustomerMemoryApi(
         {
-          id: activeCustomer.id,
-          addMemory: {
-            memoryType: 'fact',
-            content: newMemoryText.trim(),
-            confidence: 0.95,
-          },
+          customerId: activeCustomer.id,
+          memoryType: newMemoryType,
+          content: newMemoryText.trim(),
         },
         idToken,
       );
+      setCustomerMemories((previous) => [created, ...previous.filter((row) => row.id !== created.id)]);
       setNewMemoryText('');
-      await refreshCustomers();
       setFeedback({
         tone: 'success',
-        message: 'نکته کلیدی در حافظه پرونده مشتری ثبت گردید.',
+        message: 'حافظه در پرونده مشتری ذخیره شد و تا تأیید کارشناس در صف بازبینی باقی می‌ماند؛ هنوز به AI ارسال نمی‌شود.',
       });
     } catch (err) {
       setFeedback({
         tone: 'danger',
-        message: err instanceof Error ? err.message : 'خطا در بروزرسانی پرونده مشتری',
+        message: err instanceof Error ? err.message : 'خطا در ثبت حافظه مشتری',
       });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleReviewCustomerMemory = async (
+    memoryId: string,
+    reviewState: 'approved' | 'rejected' | 'revoked',
+  ) => {
+    if (!activeCustomer || !activeCustomerIsLive || memoryReviewBusyId) return;
+    if (reviewState === 'approved' && !verifiedMemoryIds.includes(memoryId)) {
+      setFeedback({
+        tone: 'warning',
+        message: 'برای تأیید، ابتدا صحت محتوا، منشأ معتبر و غیرحساس بودن آن را صریحاً تأیید کنید.',
+      });
+      return;
+    }
+
+    setMemoryReviewBusyId(memoryId);
+    setFeedback(null);
+    try {
+      const expiresAt =
+        reviewState === 'approved'
+          ? new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString()
+          : null;
+      const updated = await reviewV1CustomerMemoryApi(
+        {
+          customerId: activeCustomer.id,
+          memoryId,
+          reviewState,
+          verificationStatus: reviewState === 'approved' ? 'staff_verified' : undefined,
+          expiresAt,
+        },
+        idToken,
+      );
+      setCustomerMemories((previous) =>
+        previous.map((row) => (row.id === updated.id ? updated : row)),
+      );
+      setVerifiedMemoryIds((previous) => previous.filter((id) => id !== memoryId));
+      setFeedback({
+        tone: 'success',
+        message:
+          reviewState === 'approved'
+            ? 'حافظه پس از تأیید کارشناسی فعال شد و ۱۸۰ روز دیگر منقضی می‌شود.'
+            : reviewState === 'rejected'
+              ? 'حافظه رد شد و در پاسخ‌های AI استفاده نخواهد شد.'
+              : 'تأیید حافظه لغو شد و دیگر در پاسخ‌های AI استفاده نمی‌شود.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'ثبت تصمیم بازبینی حافظه ناموفق بود.',
+      });
+    } finally {
+      setMemoryReviewBusyId(null);
     }
   };
 
@@ -1055,55 +1192,171 @@ export function CustomersCrmSection(props: {
                   </>
                 ) : profileTab === 'memory' ? (
                   <div className="space-y-4">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                         <Sparkles className="w-3.5 h-3.5 text-[#0066CC]" />
-                        <span>حقایق و ترجیحات استخراج‌شده برای شخصی‌سازی پاسخ‌ها</span>
+                        <span>حافظه مشتری و صف بازبینی انسانی</span>
                       </div>
+                      {activeCustomerIsLive ? (
+                        <button
+                          type="button"
+                          onClick={() => setMemoryReloadVersion((value) => value + 1)}
+                          disabled={memoryLoading}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-600 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${memoryLoading ? 'animate-spin' : ''}`} />
+                          <span>تازه‌سازی</span>
+                        </button>
+                      ) : null}
                     </div>
 
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={newMemoryText}
-                        onChange={(e) => setNewMemoryText(e.target.value)}
-                        placeholder="ثبت واقعیت جدید (مثال: متقاضی خرید ۵ دستگاه کاما با تسهیلات لیزینگ)..."
-                        className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-900 focus:border-[#0066CC] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={busy || !newMemoryText.trim()}
-                        onClick={() => void handleAddCustomerMemory()}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>افزودن</span>
-                      </button>
-                    </div>
+                    {!activeCustomerIsLive ? (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-6 text-amber-900">
+                        این پرونده از Fixture نمایشی است. عملیات حافظه فقط برای مشتریان دریافت‌شده از CRM زنده فعال است.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-xs leading-6 text-blue-900">
+                          حافظه جدید ابتدا با وضعیت «در انتظار بازبینی» ذخیره می‌شود. تا زمانی که کارشناس مجاز آن را با منبع معتبر بررسی و تأیید نکند، وارد Context دستیار متنی یا صوتی نخواهد شد.
+                        </div>
 
-                    <ul className="divide-y divide-slate-200/75 border border-slate-200/80 rounded-xl overflow-hidden">
-                      {activeCustomer.memories.map((mem) => (
-                        <li key={mem.id} className="p-3.5 bg-white space-y-1 text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-slate-900">{mem.labelFa}</span>
-                            <StatusDotText
-                              label={
-                                mem.verificationStatus === 'verified'
-                                  ? 'تاییدشده'
-                                  : 'نیازمند بررسی'
-                              }
-                              tone={
-                                mem.verificationStatus === 'verified' ? 'success' : 'warning'
-                              }
+                        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[150px_minmax(0,1fr)_auto]">
+                            <select
+                              aria-label="نوع حافظه مشتری"
+                              value={newMemoryType}
+                              onChange={(event) => setNewMemoryType(event.target.value as V1CustomerMemoryType)}
+                              className="rounded-lg border border-slate-200 px-2.5 py-2 text-xs text-slate-800 focus:border-[#0066CC] focus:outline-none"
+                            >
+                              <option value="fact">واقعیت تأییدپذیر</option>
+                              <option value="preference">ترجیح مشتری</option>
+                              <option value="intent">قصد یا برنامه مشتری</option>
+                              <option value="summary">خلاصه تعامل</option>
+                            </select>
+                            <textarea
+                              value={newMemoryText}
+                              onChange={(event) => setNewMemoryText(event.target.value)}
+                              rows={2}
+                              maxLength={2000}
+                              placeholder="اطلاعات دقیق و غیرحساس را بنویسید؛ مثلاً مشتری برای خرید ۵ دستگاه کاما در حال بررسی تسهیلات است."
+                              className="min-w-0 resize-y rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-[#0066CC] focus:outline-none"
                             />
+                            <button
+                              type="button"
+                              disabled={busy || !newMemoryText.trim() || !activeCustomerIsLive}
+                              onClick={() => void handleAddCustomerMemory()}
+                              className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#0066CC] px-3 py-2 text-xs font-medium text-white hover:bg-[#0052A3] disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>ثبت در صف</span>
+                            </button>
                           </div>
-                          <p className="text-slate-700 leading-relaxed">{mem.valueFa}</p>
-                          <div className="text-[11px] text-slate-400 tabular-nums">
-                            منبع: {mem.provenance} · بروزرسانی: {mem.updatedAtFa}
+                          <p className="text-[10px] leading-5 text-slate-500">
+                            متن ثبت‌شده به‌صورت پیش‌فرض تأیید نشده است. اطلاعات شخصی حساس، یادداشت داخلی و حدس AI را در این بخش ثبت نکنید.
+                          </p>
+                        </div>
+
+                        {memoryLoading ? (
+                          <div className="rounded-xl border border-slate-200 p-5 text-center text-xs text-slate-500">
+                            در حال دریافت صف حافظه مشتری…
                           </div>
-                        </li>
-                      ))}
-                    </ul>
+                        ) : memoryLoadError ? (
+                          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs leading-6 text-rose-800">
+                            {memoryLoadError}
+                          </div>
+                        ) : customerMemories.length === 0 ? (
+                          <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs leading-6 text-slate-500">
+                            هنوز حافظه‌ای برای این مشتری ثبت نشده است.
+                          </div>
+                        ) : (
+                          <ul className="space-y-2">
+                            {customerMemories.map((memory) => {
+                              const state = getCustomerMemoryApprovalMeta(memory.approvalState, memory.isActive);
+                              const staffConfirmed = verifiedMemoryIds.includes(memory.id);
+                              const reviewBusy = memoryReviewBusyId === memory.id;
+                              return (
+                                <li key={memory.id} className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0 space-y-1">
+                                      <p className="break-words font-semibold leading-6 text-slate-900">{memory.content}</p>
+                                      <p className="text-[11px] text-slate-500">
+                                        {memory.memoryType === 'fact'
+                                          ? 'واقعیت'
+                                          : memory.memoryType === 'preference'
+                                            ? 'ترجیح'
+                                            : memory.memoryType === 'intent'
+                                              ? 'قصد یا برنامه'
+                                              : 'خلاصه تعامل'}
+                                        {' · '}
+                                        {getCustomerMemorySourceLabel(memory.sourceType)}
+                                      </p>
+                                    </div>
+                                    <StatusDotText label={state.labelFa} tone={state.tone} />
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-500">
+                                    <span>تأیید: {memory.verificationStatus === 'staff_verified' ? 'کارشناس' : memory.verificationStatus === 'customer_confirmed' ? 'مشتری' : 'ندارد'}</span>
+                                    <span>حساسیت: {memory.sensitivity === 'normal' ? 'عادی' : 'نیازمند بررسی امنیتی'}</span>
+                                    <span>ثبت: {formatCustomerMemoryDate(memory.createdAt)}</span>
+                                    <span>انقضا: {formatCustomerMemoryDate(memory.expiresAt)}</span>
+                                  </div>
+
+                                  {memory.approvalState === 'pending_review' ? (
+                                    <div className="space-y-2 border-t border-slate-100 pt-3">
+                                      <label className="flex items-start gap-2 leading-5 text-slate-700">
+                                        <input
+                                          type="checkbox"
+                                          checked={staffConfirmed}
+                                          onChange={(event) =>
+                                            setVerifiedMemoryIds((previous) =>
+                                              event.target.checked
+                                                ? [...previous, memory.id]
+                                                : previous.filter((id) => id !== memory.id),
+                                            )
+                                          }
+                                          className="mt-1"
+                                        />
+                                        <span>منشأ معتبر را بررسی کرده‌ام؛ محتوا دقیق، غیرحساس و فاقد یادداشت داخلی یا اطلاعات مشتری دیگر است.</span>
+                                      </label>
+                                      <div className="flex flex-wrap gap-2">
+                                        <button
+                                          type="button"
+                                          disabled={reviewBusy || !staffConfirmed || memory.sensitivity !== 'normal'}
+                                          onClick={() => void handleReviewCustomerMemory(memory.id, 'approved')}
+                                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
+                                        >
+                                          تأیید کارشناسی · اعتبار ۱۸۰ روز
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={reviewBusy}
+                                          onClick={() => void handleReviewCustomerMemory(memory.id, 'rejected')}
+                                          className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
+                                        >
+                                          رد حافظه
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : memory.approvalState === 'approved' && memory.isActive ? (
+                                    <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                                      <span className="text-[10px] text-emerald-700">این حافظه در حال حاضر مجاز به استفاده در Context دستیار است.</span>
+                                      <button
+                                        type="button"
+                                        disabled={reviewBusy}
+                                        onClick={() => void handleReviewCustomerMemory(memory.id, 'revoked')}
+                                        className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
+                                      >
+                                        لغو تأیید
+                                      </button>
+                                    </div>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </>
+                    )}
                   </div>
                 ) : (
                   <ul className="divide-y divide-slate-200/75 text-xs">

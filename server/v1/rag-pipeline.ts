@@ -49,6 +49,7 @@ export const ALLOWED_MIME_TYPES_BY_FILE_TYPE: Readonly<
 };
 
 export const EMBEDDING_DIMENSION = 64;
+export const GEMINI_EMBEDDING_DIMENSION = 1536;
 export const MAX_DOCUMENT_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export function resolveRagTimeoutMs(env: Record<string, string | undefined> = process.env): number {
@@ -989,6 +990,7 @@ export async function generateConsistentEmbedding(options: {
   readonly strictProvider?: boolean;
   readonly timeoutMs?: number;
   readonly embedAdapter?: EmbeddingProviderAdapter;
+  readonly dimension?: number;
 }): Promise<{
   readonly vector: readonly number[] | null;
   readonly provider: V1EmbeddingProviderId;
@@ -997,6 +999,7 @@ export async function generateConsistentEmbedding(options: {
   readonly fallbackReason?: string;
 }> {
   const timeoutMs = options.timeoutMs ?? resolveRagTimeoutMs();
+  const outputDimension = Math.max(1, Math.floor(options.dimension ?? EMBEDDING_DIMENSION));
 
   if (options.preferredProvider === 'deterministic_hybrid_64d') {
     return {
@@ -1016,7 +1019,7 @@ export async function generateConsistentEmbedding(options: {
       if (options.embedAdapter) {
         rawValues = await options.embedAdapter.embedText({
           text: options.normalizedText,
-          dimension: EMBEDDING_DIMENSION,
+          dimension: outputDimension,
           signal: controller.signal,
         });
       } else if (apiKey) {
@@ -1032,19 +1035,19 @@ export async function generateConsistentEmbedding(options: {
           model: 'gemini-embedding-2',
           contents: options.normalizedText,
           config: {
-            outputDimensionality: EMBEDDING_DIMENSION,
+            outputDimensionality: outputDimension,
             abortSignal: controller.signal,
           },
         });
         rawValues = res.embeddings?.[0]?.values;
       }
 
-      if (rawValues && rawValues.length >= EMBEDDING_DIMENSION) {
+      if (rawValues && rawValues.length >= outputDimension) {
         return {
-          vector: l2Normalize(rawValues, EMBEDDING_DIMENSION),
+          vector: l2Normalize(rawValues, outputDimension),
           provider: 'gemini_embedding_2',
           model: 'gemini-embedding-2',
-          dimension: EMBEDDING_DIMENSION,
+          dimension: outputDimension,
         };
       }
       throw new Error('EMBED_EMPTY_OR_SHORT_VECTOR');
@@ -1055,7 +1058,7 @@ export async function generateConsistentEmbedding(options: {
           vector: null,
           provider: 'gemini_embedding_2',
           model: 'gemini-embedding-2',
-          dimension: EMBEDDING_DIMENSION,
+          dimension: outputDimension,
           fallbackReason: reason,
         };
       }
@@ -1076,7 +1079,7 @@ export async function generateConsistentEmbedding(options: {
       vector: null,
       provider: 'gemini_embedding_2',
       model: 'gemini-embedding-2',
-      dimension: EMBEDDING_DIMENSION,
+      dimension: outputDimension,
       fallbackReason: 'GEMINI_API_KEY_UNCONFIGURED',
     };
   }
@@ -1223,62 +1226,37 @@ export async function runDocumentIngestionPipeline(
   const nowIso = new Date().toISOString();
   const builtChunks: V1KnowledgeChunkRecord[] = [];
 
-  // Lock embedding provider on chunk 0 so all chunks in a document live in the exact same vector space
-  let lockedProvider: V1EmbeddingProviderId | undefined;
-  let embeddingModel = 'deterministic-hybrid-64d';
+  // Every chunk keeps the legacy 64d vector for backward compatibility.
+  // Small uploads also receive 1536d Gemini vectors inline; large uploads defer
+  // semantic work to the bounded reindex endpoint to avoid serverless timeouts.
+  const semanticByChunkIndex = new Map<number, readonly number[]>();
+  if (rawChunks.length <= 16) {
+    for (let batchOffset = 0; batchOffset < rawChunks.length; batchOffset += 4) {
+      const group = rawChunks.slice(batchOffset, batchOffset + 4);
+      const results = await Promise.all(
+        group.map((chunk) =>
+          generateConsistentEmbedding({
+            normalizedText: chunk.normalizedContent,
+            preferredProvider: 'gemini_embedding_2',
+            strictProvider: true,
+            embedAdapter: input.embedAdapter,
+            dimension: GEMINI_EMBEDDING_DIMENSION,
+          }),
+        ),
+      );
+      results.forEach((result, index) => {
+        if (result.vector?.length === GEMINI_EMBEDDING_DIMENSION) {
+          semanticByChunkIndex.set(group[index]!.chunkIndex, result.vector);
+        }
+      });
+    }
+  }
+  const semanticEmbeddingCount = semanticByChunkIndex.size;
+  const embeddingModel = 'deterministic-hybrid-64d';
 
   for (const rawChunk of rawChunks) {
-    const emb = await generateConsistentEmbedding({
-      normalizedText: rawChunk.normalizedContent,
-      preferredProvider: lockedProvider,
-      strictProvider: Boolean(lockedProvider === 'gemini_embedding_2'),
-      embedAdapter: input.embedAdapter,
-    });
-
-    if (!lockedProvider) {
-      lockedProvider = emb.provider;
-      embeddingModel = emb.model;
-    }
-
-    // If a subsequent chunk fails Gemini while chunk 0 used Gemini, fall back entire document consistently
-    if (!emb.vector) {
-      const deterministicRetry = await generateConsistentEmbedding({
-        normalizedText: rawChunk.normalizedContent,
-        preferredProvider: 'deterministic_hybrid_64d',
-      });
-      lockedProvider = 'deterministic_hybrid_64d';
-      embeddingModel = deterministicRetry.model;
-      for (let i = 0; i < builtChunks.length; i += 1) {
-        const prev = builtChunks[i]!;
-        builtChunks[i] = {
-          ...prev,
-          embedding: computeDeterministicVector64(prev.normalizedContent),
-          embeddingProvider: 'deterministic_hybrid_64d',
-          embeddingModel: 'deterministic-hybrid-64d',
-          embeddingDimension: EMBEDDING_DIMENSION,
-        };
-      }
-      builtChunks.push({
-        id: `${docId}-chk-${rawChunk.chunkIndex + 1}`,
-        tenantId: input.tenantId,
-        documentId: docId,
-        documentCode: code,
-        documentTitle: input.title.trim(),
-        documentVersion: version,
-        chunkIndex: rawChunk.chunkIndex,
-        headingContext: rawChunk.headingContext,
-        content: rawChunk.content,
-        normalizedContent: rawChunk.normalizedContent,
-        tokenEstimate: rawChunk.tokenEstimate,
-        checksumSha256: rawChunk.checksumSha256,
-        embedding: deterministicRetry.vector!,
-        embeddingProvider: 'deterministic_hybrid_64d',
-        embeddingModel: 'deterministic-hybrid-64d',
-        embeddingDimension: EMBEDDING_DIMENSION,
-        createdAt: nowIso,
-      });
-      continue;
-    }
+    const legacyVector = computeDeterministicVector64(rawChunk.normalizedContent);
+    const semanticEmbedding = semanticByChunkIndex.get(rawChunk.chunkIndex) ?? null;
 
     builtChunks.push({
       id: `${docId}-chk-${rawChunk.chunkIndex + 1}`,
@@ -1293,21 +1271,23 @@ export async function runDocumentIngestionPipeline(
       normalizedContent: rawChunk.normalizedContent,
       tokenEstimate: rawChunk.tokenEstimate,
       checksumSha256: rawChunk.checksumSha256,
-      embedding: emb.vector,
-      embeddingProvider: emb.provider,
-      embeddingModel: emb.model,
-      embeddingDimension: emb.dimension,
+      embedding: legacyVector,
+      embeddingProvider: 'deterministic_hybrid_64d',
+      embeddingModel: 'deterministic-hybrid-64d',
+      embeddingDimension: EMBEDDING_DIMENSION,
+      semanticEmbedding,
+      semanticEmbeddingModel: semanticEmbedding ? 'gemini-embedding-2' : null,
       createdAt: nowIso,
     });
   }
 
-  const finalProvider: V1EmbeddingProviderId = lockedProvider ?? 'deterministic_hybrid_64d';
+  const finalProvider: V1EmbeddingProviderId = 'deterministic_hybrid_64d';
 
   stages.push({
     stageNumber: 9,
     stageKey: 'embedding_generation',
     status: 'passed',
-    detail: `Generated ${builtChunks.length} vectors via ${finalProvider} (${embeddingModel}, ${EMBEDDING_DIMENSION}d)`,
+    detail: `Generated ${builtChunks.length} legacy vectors and ${semanticEmbeddingCount} Gemini Embedding 2 semantic vectors (${GEMINI_EMBEDDING_DIMENSION}d)`,
   });
 
   stages.push({
@@ -1351,6 +1331,9 @@ export async function runDocumentIngestionPipeline(
     embeddingProvider: finalProvider,
     embeddingModel,
     embeddingDimension: EMBEDDING_DIMENSION,
+    semanticEmbeddingModel: semanticEmbeddingCount > 0 ? 'gemini-embedding-2' : null,
+    semanticEmbeddingDimension: semanticEmbeddingCount > 0 ? GEMINI_EMBEDDING_DIMENSION : null,
+    semanticEmbeddingCount,
     authoritativeFor: input.authoritativeFor ?? [input.title.trim()],
     errorMessage: null,
     createdAt: nowIso,
@@ -1421,11 +1404,14 @@ export async function retrieveTenantGroundedChunks(
     return [];
   }
 
-  // Generate one query vector per distinct embeddingProvider present in candidate chunks
+  // Keep the legacy deterministic and Gemini semantic vector spaces isolated.
   const queryVecByProvider = new Map<V1EmbeddingProviderId, readonly number[] | null>();
-  const distinctProviders = new Set<V1EmbeddingProviderId>(
-    candidateChunks.map((c) => c.embeddingProvider ?? 'deterministic_hybrid_64d'),
-  );
+  const distinctProviders = new Set<V1EmbeddingProviderId>([
+    'deterministic_hybrid_64d',
+    ...(candidateChunks.some((chunk) => chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION)
+      ? ['gemini_embedding_2' as const]
+      : []),
+  ]);
 
   const expandedQuery = expandPersianConversationalQuery(normalizedQuery);
 
@@ -1435,6 +1421,7 @@ export async function retrieveTenantGroundedChunks(
       preferredProvider: provider,
       strictProvider: true,
       embedAdapter: input.embedAdapter,
+      dimension: provider === 'gemini_embedding_2' ? GEMINI_EMBEDDING_DIMENSION : EMBEDDING_DIMENSION,
     });
     queryVecByProvider.set(provider, queryEmb.vector);
   }
@@ -1445,16 +1432,22 @@ export async function retrieveTenantGroundedChunks(
 
   for (const chunk of candidateChunks) {
     const parentDoc = publishedDocsById.get(chunk.documentId)!;
-    const chunkProvider = chunk.embeddingProvider ?? 'deterministic_hybrid_64d';
-    const matchingQueryVec = queryVecByProvider.get(chunkProvider) ?? null;
+    const semanticQueryVector = queryVecByProvider.get('gemini_embedding_2') ?? null;
+    const canUseSemanticVector =
+      chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION &&
+      semanticQueryVector?.length === GEMINI_EMBEDDING_DIMENSION;
+    const chunkVector = canUseSemanticVector ? chunk.semanticEmbedding! : chunk.embedding;
+    const matchingQueryVec = canUseSemanticVector
+      ? semanticQueryVector
+      : queryVecByProvider.get('deterministic_hybrid_64d') ?? null;
 
     const vectorSpaceMatched =
-      matchingQueryVec !== null && matchingQueryVec.length === chunk.embedding.length;
+      matchingQueryVec !== null && matchingQueryVec.length === chunkVector.length;
     if (!vectorSpaceMatched) {
       continue;
     }
 
-    const vecScore = cosineSimilarity(matchingQueryVec!, chunk.embedding);
+    const vecScore = cosineSimilarity(matchingQueryVec!, chunkVector);
     const lexScore = lexicalOverlapScore(
       normalizedQuery,
       `${parentDoc.title} ${parentDoc.code} ${parentDoc.authoritativeFor.join(' ')} ${chunk.headingContext} ${chunk.normalizedContent}`,

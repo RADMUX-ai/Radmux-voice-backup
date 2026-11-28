@@ -129,6 +129,9 @@ export interface V1KnowledgeDocumentServerDto {
   readonly embeddingProvider: string;
   readonly embeddingModel: string;
   readonly embeddingDimension: number;
+  readonly semanticEmbeddingModel?: string | null;
+  readonly semanticEmbeddingDimension?: number | null;
+  readonly semanticEmbeddingCount?: number;
   readonly authoritativeFor: readonly string[];
   readonly updatedAt: string;
 }
@@ -246,6 +249,35 @@ export interface V1CustomerMemoryDto {
   readonly memoryType: 'fact' | 'preference' | 'summary' | 'purchase_intent';
   readonly content: string;
   readonly confidence: number;
+  readonly updatedAt: string;
+}
+
+export type V1CustomerMemoryType = 'fact' | 'preference' | 'intent' | 'summary';
+export type V1CustomerMemoryApprovalState =
+  | 'pending_review'
+  | 'approved'
+  | 'rejected'
+  | 'revoked';
+
+export interface V1CustomerMemoryReviewDto {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly customerId: string;
+  readonly memoryType: V1CustomerMemoryType;
+  readonly content: string;
+  readonly confidence: number;
+  readonly sourceConversationId: string | null;
+  readonly sourceMessageId: string | null;
+  readonly sourceType: string;
+  readonly verificationStatus: 'unverified' | 'customer_confirmed' | 'staff_verified';
+  readonly approvalState: V1CustomerMemoryApprovalState;
+  readonly sensitivity: string;
+  readonly approvedByUserId: string | null;
+  readonly approvedAt: string | null;
+  readonly expiresAt: string | null;
+  readonly isActive: boolean;
+  readonly createdByUserId: string | null;
+  readonly createdAt: string;
   readonly updatedAt: string;
 }
 
@@ -1164,11 +1196,6 @@ export async function updateV1CustomerApi(
     readonly leadStage?: string;
     readonly interestedProduct?: string;
     readonly notesSummary?: string;
-    readonly addMemory?: {
-      readonly memoryType: 'fact' | 'preference' | 'summary' | 'purchase_intent';
-      readonly content: string;
-      readonly confidence?: number;
-    };
   },
   idToken?: string | null,
 ): Promise<V1CustomerServerDto> {
@@ -1182,6 +1209,67 @@ export async function updateV1CustomerApi(
     throw new Error(data.error?.message || 'خطا در بروزرسانی پرونده مشتری');
   }
   return data.customer as V1CustomerServerDto;
+}
+
+export async function fetchV1CustomerMemoriesApi(
+  customerId: string,
+  idToken?: string | null,
+): Promise<readonly V1CustomerMemoryReviewDto[]> {
+  const query = new URLSearchParams({ customerId });
+  const res = await fetch(`/api/v1/customers/memories?${query.toString()}`, {
+    method: 'GET',
+    headers: buildWorkspaceHeaders(idToken),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در دریافت حافظه‌های پرونده مشتری');
+  }
+  return Array.isArray(data.memories) ? (data.memories as V1CustomerMemoryReviewDto[]) : [];
+}
+
+export async function createV1CustomerMemoryApi(
+  input: {
+    readonly customerId: string;
+    readonly memoryType: V1CustomerMemoryType;
+    readonly content: string;
+    readonly confidence?: number;
+    readonly sourceConversationId?: string | null;
+    readonly sourceMessageId?: string | null;
+  },
+  idToken?: string | null,
+): Promise<V1CustomerMemoryReviewDto> {
+  const res = await fetch('/api/v1/customers/memories', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok || !data.memory) {
+    throw new Error(data.error?.message || 'ذخیره حافظه مشتری تأیید نشد');
+  }
+  return data.memory as V1CustomerMemoryReviewDto;
+}
+
+export async function reviewV1CustomerMemoryApi(
+  input: {
+    readonly customerId: string;
+    readonly memoryId: string;
+    readonly reviewState: 'approved' | 'rejected' | 'revoked';
+    readonly verificationStatus?: 'staff_verified';
+    readonly expiresAt?: string | null;
+  },
+  idToken?: string | null,
+): Promise<V1CustomerMemoryReviewDto> {
+  const res = await fetch('/api/v1/customers/memories', {
+    method: 'PATCH',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok || !data.memory) {
+    throw new Error(data.error?.message || 'ثبت تصمیم بازبینی حافظه انجام نشد');
+  }
+  return data.memory as V1CustomerMemoryReviewDto;
 }
 
 export interface V1CustomerClaimInvitationDto {
@@ -2978,6 +3066,32 @@ export async function archiveOrDeleteV1KnowledgeDocumentApi(
     throw new Error(data.error?.message || 'خطا در بایگانی یا حذف سند دانش');
   }
   return data.result as { readonly id: string; readonly status: string; readonly removedChunks: number };
+}
+
+export interface V1KnowledgeReindexProgressDto {
+  readonly documentId: string;
+  readonly processed: number;
+  readonly nextOffset: number;
+  readonly remaining: number;
+  readonly complete: boolean;
+}
+
+export async function reindexV1KnowledgeDocumentEmbeddingsApi(
+  documentId: string,
+  offset = 0,
+  batchSize = 16,
+  idToken?: string | null,
+): Promise<V1KnowledgeReindexProgressDto> {
+  const res = await fetch('/api/v1/knowledge/reindex', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ documentId, offset, batchSize }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در بازسازی Embedding معنایی سند');
+  }
+  return data.progress as V1KnowledgeReindexProgressDto;
 }
 
 export interface V1KnowledgeRetrievedMatchDto {

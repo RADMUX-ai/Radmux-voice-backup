@@ -44,6 +44,9 @@ DECLARE
     'webhook_endpoints',
     'tenant_subscriptions'
   ];
+  v_v1_rpc_write_tables TEXT[] := ARRAY[
+    'customer_memory_reviews'
+  ];
   v_v1_append_only_tables TEXT[] := ARRAY[
     'customer_memories',
     'messages',
@@ -61,7 +64,7 @@ DECLARE
   v_expected_all TEXT[] := ARRAY[
     'tenants', 'tenant_settings', 'app_users', 'roles', 'permissions',
     'role_permissions', 'memberships', 'audit_logs', 'events',
-    'customers', 'customer_memories', 'conversations', 'messages',
+    'customers', 'customer_memories', 'customer_memory_reviews', 'conversations', 'messages',
     'conversation_notes', 'conversation_assignments', 'tickets', 'ticket_events',
     'knowledge_sources', 'knowledge_documents', 'knowledge_document_versions',
     'knowledge_processing_jobs', 'knowledge_chunks', 'assistant_configurations',
@@ -78,8 +81,8 @@ BEGIN
   JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p');
 
-  IF v_table_count <> 41 THEN
-    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 41 canonical public tables (9 U0 foundation + 32 V1 operational), got %', v_table_count;
+  IF v_table_count <> 42 THEN
+    RAISE EXCEPTION 'TEST_FAILURE: expected exactly 42 canonical public tables (9 U0 foundation + 33 V1 operational), got %', v_table_count;
   END IF;
 
   SELECT COALESCE(array_agg(c.relname ORDER BY c.relname), ARRAY[]::TEXT[])
@@ -176,6 +179,16 @@ BEGIN
       THEN
         RAISE EXCEPTION 'TEST_FAILURE: append-only V1 table % must not grant UPDATE or DELETE to authenticated', v_table.qualified_name;
       END IF;
+    ELSIF v_table.relname = ANY(v_v1_rpc_write_tables) THEN
+      IF NOT has_table_privilege('authenticated', v_table.qualified_name, 'SELECT') THEN
+        RAISE EXCEPTION 'TEST_FAILURE: RPC-write-only table % must grant SELECT to authenticated', v_table.qualified_name;
+      END IF;
+      IF has_table_privilege('authenticated', v_table.qualified_name, 'INSERT')
+         OR has_table_privilege('authenticated', v_table.qualified_name, 'UPDATE')
+         OR has_table_privilege('authenticated', v_table.qualified_name, 'DELETE')
+      THEN
+        RAISE EXCEPTION 'TEST_FAILURE: RPC-write-only table % must not grant direct DML to authenticated', v_table.qualified_name;
+      END IF;
     END IF;
   END LOOP;
 
@@ -235,6 +248,25 @@ BEGIN
   IF has_function_privilege('anon', 'public.match_tenant_knowledge_chunks(uuid, extensions.vector, text, integer)', 'EXECUTE') THEN
     RAISE EXCEPTION 'TEST_FAILURE: anon must not execute match_tenant_knowledge_chunks';
   END IF;
+  IF has_function_privilege('anon', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
+  THEN
+    RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must be executable only by authenticated users';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname = 'radmux_review_customer_memory'
+      AND p.prosecdef = true
+      AND COALESCE(array_to_string(p.proconfig, ','), '') LIKE '%search_path=%'
+  ) THEN
+    RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must use a pinned search_path and controlled SECURITY DEFINER';
+  END IF;
+
 
   IF EXISTS (
     SELECT 1
@@ -271,7 +303,7 @@ BEGIN
     RAISE EXCEPTION 'TEST_FAILURE: set_updated_at_timestamp must remain attached to exactly four triggers, got %', v_trigger_count;
   END IF;
 
-  RAISE NOTICE 'PASS: All 41 tables (9 U0 foundation + 32 V1 operational) verified for postgres ownership, RLS/FORCE RLS, anon denial, least-privilege grants, postgres defaults, and trigger-only execution restriction.';
+  RAISE NOTICE 'PASS: All 42 tables (9 U0 foundation + 33 V1 operational) verified for postgres ownership, RLS/FORCE RLS, anon denial, least-privilege grants, postgres defaults, and trigger-only execution restriction.';
 END;
 $least_privilege$;
 

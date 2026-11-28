@@ -27,6 +27,7 @@ import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
 import { CANONICAL_PERMISSION_KEYS } from '../types/foundation.ts';
 import { createGeminiLiveEphemeralToken, GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL, GeminiLiveProvisioningError, resolveGeminiLiveModel } from './gemini-live.ts';
 import { buildProfessionalPersianLiveVoicePrompt } from './live-voice-persona.ts';
+import { createTicketCode } from './ticket-code.ts';
 import {
   computeHonestAiResolutionRatePercent,
   isSimplePersianConversationalTurn,
@@ -35,6 +36,8 @@ import {
 import {
   detectUnsupportedLiveBusinessDataIntent,
   executeAiOrchestrationTurn,
+  formatCustomerOperationalEvidenceResponse,
+  resolveCustomerOperationalEvidence,
   HONEST_PERSIAN_ABSTENTION_MESSAGE,
   synthesizePersianSpeechWavBase64,
   transcribeCustomerAudioBase64,
@@ -46,6 +49,8 @@ import {
   computeDeterministicVector64,
   computeSha256Hex,
   normalizePersianKnowledgeText,
+  generateConsistentEmbedding,
+  GEMINI_EMBEDDING_DIMENSION,
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
   type DocumentIngestionInput,
@@ -91,6 +96,7 @@ import type {
   V1KnowledgeChunkRecord,
   V1KnowledgeDocumentCategory,
   V1KnowledgeDocumentRecord,
+  V1KnowledgeReindexProgress,
   V1KnowledgeFileType,
   V1MessageRecord,
   V1NotificationRecord,
@@ -711,6 +717,28 @@ export interface V1DomainRepository {
 
   listCustomers(caller: V1CallerContext): Promise<V1CustomerRecord[]>;
   getCustomerById(caller: V1CallerContext, customerId: string): Promise<V1CustomerRecord>;
+  listCustomerMemories(caller: V1CallerContext, customerId: string): Promise<V1CustomerMemoryRecord[]>;
+  createCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    input: {
+      readonly memoryType: 'fact' | 'preference' | 'intent' | 'summary';
+      readonly content: string;
+      readonly confidence?: number;
+      readonly sourceConversationId?: string | null;
+      readonly sourceMessageId?: string | null;
+    },
+  ): Promise<V1CustomerMemoryRecord>;
+  reviewCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    memoryId: string,
+    input: {
+      readonly reviewState: 'approved' | 'rejected' | 'revoked';
+      readonly verificationStatus?: 'staff_verified';
+      readonly expiresAt?: string | null;
+    },
+  ): Promise<V1CustomerMemoryRecord>;
   createCustomer(
     caller: V1CallerContext,
     input: {
@@ -828,6 +856,12 @@ export interface V1DomainRepository {
       readonly approvalState?: V1KnowledgeDocumentRecord['approvalState'];
     },
   ): Promise<V1KnowledgeDocumentRecord>;
+  reindexKnowledgeDocumentEmbeddings(
+    caller: V1CallerContext,
+    documentId: string,
+    offset?: number,
+    batchSize?: number,
+  ): Promise<V1KnowledgeReindexProgress>;
   retrieveKnowledgeForTenant(
     caller: V1CallerContext,
     query: string,
@@ -2587,6 +2621,122 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return updated;
   }
 
+  public async listCustomerMemories(
+    caller: V1CallerContext,
+    customerId: string,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
+    assertTenantBoundary(caller, customer.tenantId);
+    return Array.from(this.customerMemories.values())
+      .filter((memory) => memory.tenantId === caller.tenantId && memory.customerId === customerId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  public async createCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    input: Parameters<V1DomainRepository['createCustomerMemory']>[2],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
+    assertTenantBoundary(caller, customer.tenantId);
+    if (!['fact', 'preference', 'intent', 'summary'].includes(input.memoryType)) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
+    }
+    const confidence = Number(input.confidence ?? 0.7);
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_CONFIDENCE', 'اطمینان حافظه باید بین صفر و یک باشد.');
+    }
+    const content = (input.content ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!content || content.length > 2_000) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
+    }
+    const sourceConversationId = input.sourceConversationId ?? null;
+    if (input.sourceMessageId && !sourceConversationId) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_CONVERSATION_REQUIRED', 'برای اتصال پیام منبع، شناسه گفتگوی همان مشتری نیز الزامی است.');
+    }
+    if (sourceConversationId) {
+      const sourceConversation = this.conversations.get(sourceConversationId);
+      if (
+        !sourceConversation ||
+        sourceConversation.tenantId !== caller.tenantId ||
+        sourceConversation.customerId !== customerId
+      ) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
+      }
+      if (input.sourceMessageId) {
+        const sourceMessage = sourceConversation.messages.find((message) => message.id === input.sourceMessageId);
+        if (!sourceMessage || sourceMessage.isInternalNote || sourceMessage.senderType === 'system_note') {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع معتبر یا قابل استفاده برای حافظه مشتری نیست.');
+        }
+      }
+    }
+    const now = new Date().toISOString();
+    const memory: V1CustomerMemoryRecord = {
+      id: randomUUID(),
+      tenantId: caller.tenantId,
+      customerId,
+      memoryType: input.memoryType,
+      content,
+      confidence,
+      sourceConversationId: input.sourceConversationId ?? null,
+      sourceMessageId: input.sourceMessageId ?? null,
+      sourceType: 'staff_entered',
+      verificationStatus: 'unverified',
+      approvalState: 'pending_review',
+      sensitivity: 'normal',
+      approvedByUserId: null,
+      approvedAt: null,
+      expiresAt: null,
+      isActive: false,
+      createdByUserId: caller.appUserId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.customerMemories.set(memory.id, memory);
+    return memory;
+  }
+
+  public async reviewCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    memoryId: string,
+    input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const memory = this.customerMemories.get(memoryId);
+    if (!memory || memory.tenantId !== caller.tenantId || memory.customerId !== customerId) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
+    }
+    if (input.reviewState === 'approved') {
+      if (input.verificationStatus !== 'staff_verified') {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
+      }
+      if (memory.sensitivity !== 'normal' || !['customer_stated', 'staff_entered'].includes(memory.sourceType)) {
+        throw new V1AuthError(409, 'CUSTOMER_MEMORY_NOT_APPROVABLE', 'منشأ یا سطح حساسیت این حافظه اجازه استفاده در پاسخ مشتری را نمی‌دهد.');
+      }
+      if (input.expiresAt && Date.parse(input.expiresAt) <= Date.now()) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+      }
+    }
+    const now = new Date().toISOString();
+    const updated: V1CustomerMemoryRecord = {
+      ...memory,
+      approvalState: input.reviewState,
+      verificationStatus: input.reviewState === 'approved' ? input.verificationStatus! : memory.verificationStatus,
+      approvedByUserId: input.reviewState === 'approved' ? caller.appUserId : null,
+      approvedAt: input.reviewState === 'approved' ? now : null,
+      expiresAt: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
+      isActive: input.reviewState === 'approved',
+      updatedAt: now,
+    };
+    this.customerMemories.set(memoryId, updated);
+    return updated;
+  }
+
   public async listConversations(caller: V1CallerContext): Promise<V1ConversationRecord[]> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
     this.ensureTenantSeeded(caller.tenantId);
@@ -2861,7 +3011,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const nowIso = new Date().toISOString();
     const ticketId = `tkt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const ticketCode = `TKT-1405-${Math.floor(100 + Math.random() * 899)}`;
+    const ticketCode = createTicketCode({ suffixMinimum: 100, suffixRange: 899 });
 
     const initialEvent: V1TicketEventRecord = {
       id: `tevt-${Date.now().toString(36)}-1`,
@@ -3057,6 +3207,56 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return updated;
   }
 
+  public async reindexKnowledgeDocumentEmbeddings(
+    caller: V1CallerContext,
+    documentId: string,
+    offset = 0,
+    batchSize = 8,
+  ): Promise<V1KnowledgeReindexProgress> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const document = this.documents.get(documentId);
+    if (!document) throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند مورد نظر یافت نشد.');
+    assertTenantBoundary(caller, document.tenantId);
+    const cursor = Math.max(0, Math.floor(offset));
+    const limit = Math.max(1, Math.min(16, Math.floor(batchSize)));
+    const allChunks = Array.from(this.chunks.values())
+      .filter((chunk) => chunk.tenantId === caller.tenantId && chunk.documentId === documentId)
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+    const batch = allChunks
+      .filter((chunk) => chunk.chunkIndex >= cursor && chunk.semanticEmbedding?.length !== GEMINI_EMBEDDING_DIMENSION)
+      .slice(0, limit);
+
+    for (const chunk of batch) {
+      const semantic = await generateConsistentEmbedding({
+        normalizedText: chunk.normalizedContent,
+        preferredProvider: 'gemini_embedding_2',
+        strictProvider: true,
+        dimension: GEMINI_EMBEDDING_DIMENSION,
+      });
+      if (semantic.vector?.length !== GEMINI_EMBEDDING_DIMENSION) {
+        throw new V1AuthError(503, 'GEMINI_SEMANTIC_EMBEDDING_UNAVAILABLE', semantic.fallbackReason ?? 'Gemini Embedding 2 is unavailable.');
+      }
+      this.chunks.set(chunk.id, {
+        ...chunk,
+        semanticEmbedding: semantic.vector,
+        semanticEmbeddingModel: 'gemini-embedding-2',
+      });
+    }
+
+    const nextOffset = batch.length > 0 ? batch[batch.length - 1]!.chunkIndex + 1 : cursor;
+    const remaining = allChunks.filter(
+      (chunk) => chunk.chunkIndex >= nextOffset && chunk.semanticEmbedding?.length !== GEMINI_EMBEDDING_DIMENSION,
+    ).length;
+    return {
+      documentId,
+      processed: batch.length,
+      nextOffset,
+      remaining,
+      complete: remaining === 0,
+    };
+  }
+
   public async retrieveKnowledgeForTenant(
     caller: V1CallerContext,
     query: string,
@@ -3217,6 +3417,44 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           name: crmCustomer.fullName,
           companyName: crmCustomer.companyName,
           interestedProduct: crmCustomer.interestedProduct,
+          tickets: Array.from(this.tickets.values())
+            .filter((ticket) => ticket.tenantId === caller.tenantId && ticket.customerId === crmCustomer.id)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 8)
+            .map((ticket) => ({
+              ticketCode: ticket.ticketCode,
+              title: ticket.title,
+              category: ticket.category,
+              status: ticket.status,
+              createdAt: ticket.createdAt,
+              updatedAt: ticket.updatedAt,
+            })),
+          memories: Array.from(this.customerMemories.values())
+            .filter((memory) =>
+              memory.tenantId === caller.tenantId &&
+              memory.customerId === crmCustomer.id &&
+              memory.isActive &&
+              memory.approvalState === 'approved' &&
+              ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
+              memory.sensitivity === 'normal' &&
+              ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
+              ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
+              Boolean(memory.approvedAt) &&
+              (!memory.expiresAt || Date.parse(memory.expiresAt) > Date.now()),
+            )
+            .slice(0, 8)
+            .map((memory) => ({
+              memoryType: memory.memoryType as 'fact' | 'preference' | 'intent',
+              content: memory.content,
+              sourceType: memory.sourceType,
+              verificationStatus: memory.verificationStatus as 'customer_confirmed' | 'staff_verified',
+              approvalState: 'approved' as const,
+              sensitivity: 'normal' as const,
+              isActive: true as const,
+              confidence: memory.confidence,
+              approvedAt: memory.approvedAt!,
+              expiresAt: memory.expiresAt ?? undefined,
+            })),
         }
       : undefined;
     const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
@@ -3812,11 +4050,51 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const assistantConfig = await this.getAssistantConfig(caller);
     const crmCustomer = session.customerId ? this.customers.get(session.customerId) : undefined;
-    const customerContext = {
-      name: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.fullName : '',
-      companyName: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.companyName : undefined,
-      interestedProduct: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.interestedProduct : undefined,
-    };
+    const customerContext = crmCustomer?.tenantId === caller.tenantId
+      ? {
+          name: crmCustomer.fullName,
+          companyName: crmCustomer.companyName,
+          interestedProduct: crmCustomer.interestedProduct,
+          tickets: Array.from(this.tickets.values())
+            .filter((ticket) => ticket.tenantId === caller.tenantId && ticket.customerId === crmCustomer.id)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 8)
+            .map((ticket) => ({
+              ticketCode: ticket.ticketCode,
+              title: ticket.title,
+              category: ticket.category,
+              status: ticket.status,
+              createdAt: ticket.createdAt,
+              updatedAt: ticket.updatedAt,
+            })),
+          memories: Array.from(this.customerMemories.values())
+            .filter((memory) =>
+              memory.tenantId === caller.tenantId &&
+              memory.customerId === crmCustomer.id &&
+              memory.isActive &&
+              memory.approvalState === 'approved' &&
+              ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
+              memory.sensitivity === 'normal' &&
+              ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
+              ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
+              Boolean(memory.approvedAt) &&
+              (!memory.expiresAt || Date.parse(memory.expiresAt) > Date.now()),
+            )
+            .slice(0, 8)
+            .map((memory) => ({
+              memoryType: memory.memoryType as 'fact' | 'preference' | 'intent',
+              content: memory.content,
+              sourceType: memory.sourceType,
+              verificationStatus: memory.verificationStatus as 'customer_confirmed' | 'staff_verified',
+              approvalState: 'approved' as const,
+              sensitivity: 'normal' as const,
+              isActive: true as const,
+              confidence: memory.confidence,
+              approvedAt: memory.approvedAt!,
+              expiresAt: memory.expiresAt ?? undefined,
+            })),
+        }
+      : undefined;
     const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
     const businessContext = workspaceSettings
       ? {
@@ -8000,6 +8278,30 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
   }
 
 
+  private mapCustomerMemoryRow(row: any): V1CustomerMemoryRecord {
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      customerId: String(row.customer_id),
+      memoryType: row.memory_type,
+      content: String(row.content ?? ''),
+      confidence: Math.max(0, Math.min(1, Number(row.confidence ?? 0))),
+      sourceConversationId: row.source_conversation_id ?? null,
+      sourceMessageId: row.source_message_id ?? null,
+      sourceType: row.source_type,
+      verificationStatus: row.verification_status,
+      approvalState: row.approval_state,
+      sensitivity: row.sensitivity,
+      approvedByUserId: row.approved_by_user_id ?? null,
+      approvedAt: row.approved_at ?? null,
+      expiresAt: row.expires_at ?? null,
+      isActive: Boolean(row.is_active),
+      createdByUserId: row.created_by_user_id ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at ?? row.created_at,
+    };
+  }
+
   private mapCustomerRow(row: any): V1CustomerRecord {
     return {
       id: row.id,
@@ -8106,6 +8408,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       embeddingProvider: (row.embedding_provider as V1EmbeddingProviderId) ?? 'deterministic_hybrid_64d',
       embeddingModel: row.embedding_model ?? 'deterministic-hybrid-64d',
       embeddingDimension: Number(row.embedding_dimension ?? 64),
+      semanticEmbeddingModel: row.semantic_embedding_model ?? null,
+      semanticEmbeddingDimension: row.semantic_embedding_dimension == null ? null : Number(row.semantic_embedding_dimension),
+      semanticEmbeddingCount: Number(row.semantic_embedding_count ?? 0),
       authoritativeFor: Array.isArray(row.authoritative_for) ? row.authoritative_for : [],
       errorMessage: row.error_message ?? null,
       createdAt: row.created_at,
@@ -8128,6 +8433,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tokenEstimate: Number(row.token_estimate ?? 0),
       checksumSha256: row.checksum_sha256,
       embedding: parsePgVectorString(row.embedding),
+      semanticEmbedding: row.semantic_embedding ? parsePgVectorString(row.semantic_embedding) : null,
+      semanticEmbeddingModel: row.semantic_embedding_model ?? null,
       embeddingProvider: (row.embedding_provider as V1EmbeddingProviderId) ?? 'deterministic_hybrid_64d',
       embeddingModel: row.embedding_model ?? 'deterministic-hybrid-64d',
       embeddingDimension: Number(row.embedding_dimension ?? 64),
@@ -8427,6 +8734,147 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return this.mapCustomerRow(row);
   }
 
+  public async listCustomerMemories(
+    caller: V1CallerContext,
+    customerId: string,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const customerRows = await this.restRequest<any[]>(
+      `customers?id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id&limit=1`,
+      { caller },
+    );
+    if (!customerRows[0]) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر در این فضای کاری یافت نشد.');
+    }
+    const rows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&select=*&order=updated_at.desc,created_at.desc`,
+      { caller },
+    );
+    return rows.map((row) => this.mapCustomerMemoryRow(row));
+  }
+
+  public async createCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    input: Parameters<V1DomainRepository['createCustomerMemory']>[2],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    // The create path performs a tenant/customer-scoped readback after insert;
+    // require the corresponding read permission before any write to avoid a persisted
+    // memory being reported as failed when the caller cannot read the review queue.
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
+    const customerRows = await this.restRequest<any[]>(
+      `customers?id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id&limit=1`,
+      { caller },
+    );
+    if (!customerRows[0]) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر در این فضای کاری یافت نشد.');
+    }
+    if (!['fact', 'preference', 'intent', 'summary'].includes(input.memoryType)) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
+    }
+    const confidence = Number(input.confidence ?? 0.7);
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_CONFIDENCE', 'اطمینان حافظه باید بین صفر و یک باشد.');
+    }
+    const content = (input.content ?? '')
+      .replace(/[<>\u0000-\u001F]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!content || content.length > 2_000) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
+    }
+    const sourceConversationId = input.sourceConversationId ?? null;
+    if (input.sourceMessageId && !sourceConversationId) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_CONVERSATION_REQUIRED', 'برای اتصال پیام منبع، شناسه گفتگوی همان مشتری نیز الزامی است.');
+    }
+    if (sourceConversationId) {
+      const conversationRows = await this.restRequest<any[]>(
+        `conversations?id=eq.${encodeURIComponent(sourceConversationId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&deleted_at=is.null&select=id,tenant_id,customer_id&limit=1`,
+        { caller },
+      );
+      if (!conversationRows[0]) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
+      }
+      if (input.sourceMessageId) {
+        const messageRows = await this.restRequest<any[]>(
+          `messages?id=eq.${encodeURIComponent(input.sourceMessageId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&conversation_id=eq.${encodeURIComponent(sourceConversationId)}&is_internal_note=eq.false&sender_type=in.(customer,human_agent,ai_assistant)&select=id,conversation_id&limit=1`,
+          { caller },
+        );
+        if (!messageRows[0]) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع معتبر یا قابل استفاده برای حافظه مشتری نیست.');
+        }
+      }
+    }
+    const rows = await this.restRequest<any[]>('customer_memories', {
+      method: 'POST',
+      caller,
+      extraHeaders: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        tenant_id: caller.tenantId,
+        customer_id: customerId,
+        memory_type: input.memoryType,
+        content,
+        confidence: Math.max(0, Math.min(1, Number(input.confidence ?? 0.7))),
+        source_conversation_id: sourceConversationId,
+        source_message_id: input.sourceMessageId ?? null,
+        source_type: 'staff_entered',
+        sensitivity: 'normal',
+        created_by_user_id: caller.appUserId,
+      }),
+    });
+    const created = rows[0];
+    if (!created?.id) {
+      throw new V1AuthError(502, 'CUSTOMER_MEMORY_CREATE_FAILED', 'ذخیره حافظه مشتری تأیید نشد.');
+    }
+    const reviewRows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?id=eq.${encodeURIComponent(String(created.id))}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&select=*&limit=1`,
+      { caller },
+    );
+    if (!reviewRows[0]) {
+      throw new V1AuthError(502, 'CUSTOMER_MEMORY_READBACK_FAILED', 'حافظه ذخیره شد اما بازخوانی امن آن تأیید نشد.');
+    }
+    return this.mapCustomerMemoryRow(reviewRows[0]);
+  }
+
+  public async reviewCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    memoryId: string,
+    input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    if (
+      input.reviewState === 'approved' &&
+      !['customer_confirmed', 'staff_verified'].includes(String(input.verificationStatus))
+    ) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
+    }
+    if (input.expiresAt && (!Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now())) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+    }
+    await this.restRequest<any>('rpc/radmux_review_customer_memory', {
+      method: 'POST',
+      caller,
+      body: JSON.stringify({
+        p_tenant_id: caller.tenantId,
+        p_customer_id: customerId,
+        p_memory_id: memoryId,
+        p_review_state: input.reviewState,
+        p_verification_status: input.verificationStatus ?? 'unverified',
+        p_expires_at: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
+      }),
+    });
+    const rows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?id=eq.${encodeURIComponent(memoryId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&select=*&limit=1`,
+      { caller },
+    );
+    if (!rows[0]) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
+    }
+    return this.mapCustomerMemoryRow(rows[0]);
+  }
+
   public async createCustomer(
     caller: V1CallerContext,
     input: Parameters<V1DomainRepository['createCustomer']>[1],
@@ -8680,7 +9128,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly aiTurn?: OrchestrateAiTurnOutput;
   }> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
     const existing = await this.getConversationByIdInternal(
       caller.tenantId,
       conversationId,
@@ -8898,7 +9346,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       caller.appUserId === 'widget-public-gateway' ||
       caller.appUserId === 'portal-public-gateway';
     const ticketId = randomUUID();
-    const ticketCode = `TKT-1405-${Math.floor(1000 + Math.random() * 8999)}`;
+    const ticketCode = createTicketCode({ suffixMinimum: 1000, suffixRange: 8999 });
     const nowIso = new Date().toISOString();
 
     const rows = await this.restRequest<any[]>('tickets', {
@@ -9170,6 +9618,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         embedding_provider: doc.embeddingProvider,
         embedding_model: doc.embeddingModel,
         embedding_dimension: doc.embeddingDimension,
+        semantic_embedding_model: doc.semanticEmbeddingModel ?? null,
+        semantic_embedding_dimension: doc.semanticEmbeddingDimension ?? null,
+        semantic_embedding_count: doc.semanticEmbeddingCount ?? 0,
         authoritative_for: [...doc.authoritativeFor],
       }),
     });
@@ -9217,6 +9668,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       token_estimate: c.tokenEstimate,
       checksum_sha256: c.checksumSha256,
       embedding: formatPgVector(c.embedding),
+      semantic_embedding: c.semanticEmbedding ? formatPgVector(c.semanticEmbedding) : null,
+      semantic_embedding_model: c.semanticEmbedding ? 'gemini-embedding-2' : null,
+      semantic_embedding_dimension: c.semanticEmbedding ? 1536 : null,
       embedding_provider: c.embeddingProvider,
       embedding_model: c.embeddingModel,
       embedding_dimension: c.embeddingDimension,
@@ -9232,7 +9686,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           })
         : [];
 
-    if (doc.embeddingProvider === 'gemini_embedding_2') {
+    const semanticEmbeddingCount = pipelineResult.chunks.filter(
+      (chunk) => chunk.semanticEmbedding?.length === GEMINI_EMBEDDING_DIMENSION,
+    ).length;
+    if (semanticEmbeddingCount > 0) {
       await this.restRequest<any[]>('usage_records', {
         method: 'POST',
         caller,
@@ -9240,8 +9697,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           id: randomUUID(),
           tenant_id: caller.tenantId,
           usage_type: 'knowledge_embedding',
-          model_name: doc.embeddingModel,
-          units_consumed: chunkPayloads.length,
+          model_name: 'gemini-embedding-2',
+          units_consumed: semanticEmbeddingCount,
           reference_id: docUuid,
         }),
       });
@@ -9292,13 +9749,122 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return this.mapDocumentRow(rows[0]);
   }
 
+  public async reindexKnowledgeDocumentEmbeddings(
+    caller: V1CallerContext,
+    documentId: string,
+    offset = 0,
+    batchSize = 8,
+  ): Promise<V1KnowledgeReindexProgress> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    const cursor = Math.max(0, Math.floor(offset));
+    const limit = Math.max(1, Math.min(16, Math.floor(batchSize)));
+    const documentRows = await this.restRequest<any[]>(
+      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id&limit=1`,
+      { caller },
+    );
+    if (!documentRows[0]) {
+      throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند مورد نظر در این فضای کاری یافت نشد.');
+    }
+
+    const chunkRows = await this.restRequest<any[]>(
+      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&chunk_index=gte.${cursor}&semantic_embedding=is.null&select=id,normalized_content,chunk_index&order=chunk_index.asc&limit=${limit}`,
+      { caller },
+    );
+
+    for (let batchIndex = 0; batchIndex < chunkRows.length; batchIndex += 4) {
+      const group = chunkRows.slice(batchIndex, batchIndex + 4);
+      const embeddedGroup = await Promise.all(
+        group.map(async (chunk) => {
+          const semantic = await generateConsistentEmbedding({
+            normalizedText: String(chunk.normalized_content ?? ''),
+            preferredProvider: 'gemini_embedding_2',
+            strictProvider: true,
+            embedAdapter: this.embedAdapter,
+            dimension: GEMINI_EMBEDDING_DIMENSION,
+          });
+          if (semantic.vector?.length !== GEMINI_EMBEDDING_DIMENSION) {
+            throw new V1AuthError(503, 'GEMINI_SEMANTIC_EMBEDDING_UNAVAILABLE', semantic.fallbackReason ?? 'Gemini Embedding 2 is unavailable.');
+          }
+          return { chunk, vector: semantic.vector };
+        }),
+      );
+
+      await Promise.all(
+        embeddedGroup.map(({ chunk, vector }) =>
+          this.restRequest<any[]>(
+            `knowledge_chunks?id=eq.${encodeURIComponent(String(chunk.id))}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}`,
+            {
+              method: 'PATCH',
+              caller,
+              preferServiceRole: true,
+              extraHeaders: { Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                semantic_embedding: formatPgVector(vector),
+                semantic_embedding_model: 'gemini-embedding-2',
+                semantic_embedding_dimension: GEMINI_EMBEDDING_DIMENSION,
+              }),
+            },
+          ),
+        ),
+      );
+    }
+
+    const nextOffset = chunkRows.length > 0
+      ? Math.max(...chunkRows.map((row) => Number(row.chunk_index))) + 1
+      : cursor;
+    const remainingRows = await this.restRequest<any[]>(
+      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&semantic_embedding=is.null&select=id&limit=1000`,
+      { caller },
+    );
+    const semanticRows = await this.restRequest<any[]>(
+      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&semantic_embedding=not.is.null&select=id&limit=1000`,
+      { caller },
+    );
+    if (chunkRows.length > 0) {
+      await this.restRequest<any[]>('usage_records', {
+        method: 'POST',
+        caller,
+        body: JSON.stringify({
+          id: randomUUID(),
+          tenant_id: caller.tenantId,
+          usage_type: 'knowledge_embedding',
+          model_name: 'gemini-embedding-2',
+          units_consumed: chunkRows.length,
+          reference_id: documentId,
+        }),
+      });
+    }
+    await this.restRequest<any[]>(
+      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
+      {
+        method: 'PATCH',
+        caller,
+        preferServiceRole: true,
+        extraHeaders: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          semantic_embedding_model: semanticRows.length > 0 ? 'gemini-embedding-2' : null,
+          semantic_embedding_dimension: semanticRows.length > 0 ? GEMINI_EMBEDDING_DIMENSION : null,
+          semantic_embedding_count: semanticRows.length,
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    );
+    return {
+      documentId,
+      processed: chunkRows.length,
+      nextOffset,
+      remaining: remainingRows.length,
+      complete: remainingRows.length === 0,
+    };
+  }
+
   public async retrieveKnowledgeForTenant(
     caller: V1CallerContext,
     query: string,
     topK = 4,
   ): Promise<readonly RetrievedChunkMatch[]> {
     assertCallerPermission(caller, 'knowledge.read', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
     const docRows = await this.restRequest<any[]>(
       `knowledge_documents?tenant_id=eq.${caller.tenantId}&deleted_at=is.null&status=eq.published&approval_state=eq.published&select=*`,
       { caller, preferServiceRole },
@@ -9350,7 +9916,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
 
   public async getAssistantConfig(caller: V1CallerContext): Promise<V1AssistantConfigRecord> {
     assertCallerPermission(caller, 'knowledge.read', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
     const rows = await this.restRequest<any[]>(
       `assistant_configurations?tenant_id=eq.${caller.tenantId}&select=*&limit=1`,
       { caller, preferServiceRole },
@@ -9577,6 +10143,102 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return this.runAiAssistantQueryInternal(caller, input, false);
   }
 
+  private async loadTrustedCustomerOperationalContext(
+    caller: V1CallerContext,
+    customerId: string,
+    preferServiceRole = false,
+  ): Promise<{
+    readonly tickets: readonly {
+      readonly ticketCode: string;
+      readonly title: string;
+      readonly category?: string;
+      readonly status: string;
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }[];
+    readonly memories: readonly {
+      readonly memoryType: 'fact' | 'preference' | 'intent';
+      readonly content: string;
+      readonly sourceType: string;
+      readonly verificationStatus: 'customer_confirmed' | 'staff_verified';
+      readonly approvalState: 'approved';
+      readonly sensitivity: 'normal';
+      readonly isActive: true;
+      readonly confidence: number;
+      readonly approvedAt: string;
+      readonly expiresAt?: string;
+    }[];
+  }> {
+    const scopedCustomerId = encodeURIComponent(customerId);
+    const scopedTenantId = encodeURIComponent(caller.tenantId);
+    const nowIso = new Date().toISOString();
+    const [ticketRows, memoryRows] = await Promise.all([
+      this.restRequest<any[]>(
+        `tickets?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&deleted_at=is.null&select=id,tenant_id,customer_id,deleted_at,ticket_code,title,category,status,created_at,updated_at&order=updated_at.desc&limit=8`,
+        { caller, preferServiceRole },
+      ).catch(() => []),
+      this.restRequest<any[]>(
+        `customer_memory_ai_context?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&is_active=eq.true&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=tenant_id,customer_id,memory_type,content,confidence,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at,is_active&order=updated_at.desc&limit=12`,
+        { caller, preferServiceRole },
+      ).catch((error) => {
+        console.warn('[RADMUX] Approved customer memory context unavailable; failing closed.', {
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
+        return [];
+      }),
+    ]);
+
+    const tickets = ticketRows
+      .filter((row) =>
+        row &&
+        row.tenant_id === caller.tenantId &&
+        row.customer_id === customerId &&
+        row.deleted_at == null &&
+        typeof row.ticket_code === 'string' &&
+        typeof row.status === 'string',
+      )
+      .map((row) => ({
+        ticketCode: String(row.ticket_code).replace(/[<>\u0000-\u001F]/g, ' ').trim().slice(0, 40),
+        title: String(row.title ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120),
+        category: row.category ? String(row.category).slice(0, 60) : undefined,
+        status: String(row.status).slice(0, 40),
+        createdAt: String(row.created_at ?? ''),
+        updatedAt: String(row.updated_at ?? ''),
+      }))
+      .slice(0, 8);
+
+    const memories = memoryRows
+      .filter((row) =>
+        row &&
+        row.tenant_id === caller.tenantId &&
+        row.customer_id === customerId &&
+        row.approval_state === 'approved' &&
+        ['customer_confirmed', 'staff_verified'].includes(String(row.verification_status)) &&
+        row.sensitivity === 'normal' &&
+        row.is_active === true &&
+        ['customer_stated', 'staff_entered'].includes(String(row.source_type)) &&
+        ['fact', 'preference', 'intent'].includes(String(row.memory_type)) &&
+        typeof row.approved_at === 'string' &&
+        (!row.expires_at || Date.parse(String(row.expires_at)) > Date.now()),
+      )
+      .map((row) => ({
+        memoryType: row.memory_type as 'fact' | 'preference' | 'intent',
+        content: String(row.content ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280),
+        sourceType: String(row.source_type),
+        verificationStatus: row.verification_status as 'customer_confirmed' | 'staff_verified',
+        approvalState: row.approval_state as 'approved',
+        sensitivity: row.sensitivity as 'normal',
+        isActive: true as const,
+        confidence: Math.max(0, Math.min(1, Number(row.confidence ?? 0))),
+        approvedAt: String(row.approved_at),
+        expiresAt: row.expires_at ? String(row.expires_at) : undefined,
+      }))
+      .filter((row) => row.content.length > 0)
+      .slice(0, 8);
+
+    return { tickets, memories };
+  }
+
   private async runAiAssistantQueryInternal(
     caller: V1CallerContext,
     input: {
@@ -9603,7 +10265,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           300,
           { requestHash: aiRequestHash },
         );
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
 
     try {
 
@@ -9657,6 +10319,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           interestedProduct: crmCustomer.interested_product
             ? String(crmCustomer.interested_product)
             : undefined,
+          ...(await this.loadTrustedCustomerOperationalContext(
+            caller,
+            String(crmCustomer.id),
+            preferServiceRole,
+          )),
         }
       : undefined;
     const tenantRow = tenantRows[0];
@@ -9683,7 +10350,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       documents: docRows.map((d) => this.mapDocumentRow(d)),
       chunks: chunkRows.map((c) => this.mapChunkRow(c)),
       conversationHistory: (conversationContext?.messages ?? [])
-        .filter((message) => !message.isInternalNote)
+        .filter((message) => !message.isInternalNote && message.senderType !== 'system_note')
         .slice(-12)
         .map((message) => ({
           senderType: message.senderType,
@@ -10467,13 +11134,16 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       : null;
     const tenantRow = tenantRows[0];
     const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
-    const customerContext = {
-      name: String(crmCustomer?.full_name ?? ''),
-      companyName: String(crmCustomer?.company_name ?? ''),
-      interestedProduct: crmCustomer?.interested_product
-        ? String(crmCustomer.interested_product)
-        : undefined,
-    };
+    const customerContext = crmCustomer
+      ? {
+          name: String(crmCustomer.full_name ?? ''),
+          companyName: String(crmCustomer.company_name ?? ''),
+          interestedProduct: crmCustomer.interested_product
+            ? String(crmCustomer.interested_product)
+            : undefined,
+          ...(await this.loadTrustedCustomerOperationalContext(caller, String(crmCustomer.id), true)),
+        }
+      : undefined;
     const businessContext = tenantRow
       ? {
           displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
@@ -10522,7 +11192,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       mode: 'gemini_live_ephemeral',
       model: token.model,
       sessionId,
-      wsEndpointHint: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+      wsEndpointHint: GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL,
       ephemeralToken: token.name,
       audioWorkletSampleRateHz: 16000,
       outputSampleRateHz: 24000,
@@ -10795,7 +11465,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly autoCreateTicketOnHandoff: boolean;
   }> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole =
+      caller.appUserId === 'widget-public-gateway' ||
+      caller.appUserId === 'portal-public-gateway';
 
     const [config, docRows, chunkRows, conversationContext] = await Promise.all([
       this.getAssistantConfig(caller),
@@ -10815,7 +11487,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مرتبط با نشست صوتی یافت نشد.');
     }
     const conversationHistory = (conversationContext?.messages ?? [])
-      .filter((message) => !message.isInternalNote)
+      .filter((message) => !message.isInternalNote && message.senderType !== 'system_note')
       .slice(-12)
       .map((message) => ({ senderType: message.senderType, body: message.body }));
     const crmCustomerRows = conversationContext?.customerId
@@ -10829,19 +11501,26 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       : null;
     // Operator voice personalization requires a same-tenant CRM record.
     // Session and conversation display names can originate from browser input and are not identity evidence.
-    const customerContext = {
-      name: String(crmCustomer?.full_name ?? ''),
-      companyName: String(crmCustomer?.company_name ?? ''),
-      interestedProduct: crmCustomer?.interested_product
-        ? String(crmCustomer.interested_product)
-        : undefined,
-    };
+    const customerContext = crmCustomer
+      ? {
+          name: String(crmCustomer.full_name ?? ''),
+          companyName: String(crmCustomer.company_name ?? ''),
+          interestedProduct: crmCustomer.interested_product
+            ? String(crmCustomer.interested_product)
+            : undefined,
+          ...(await this.loadTrustedCustomerOperationalContext(
+            caller,
+            String(crmCustomer.id),
+            preferServiceRole,
+          )),
+        }
+      : undefined;
     const orchestrateFn = this.voiceAiOrchestrator ?? executeAiOrchestrationTurn;
     const rawResult = await orchestrateFn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId,
       queryText: input.queryText,
-      customerName: customerContext.name,
+      customerName: customerContext?.name,
       customerContext,
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
@@ -11408,17 +12087,54 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 liveKnowledgeQuery,
                 5,
               );
-              const citations = verifiedMatches.map((match) => match.citation);
+              const liveCrmRows = existing.customerId
+                ? await this.restRequest<any[]>(
+                    `customers?id=eq.${encodeURIComponent(existing.customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id,full_name,company_name,interested_product&limit=1`,
+                    { caller, preferServiceRole: caller.appUserId === 'portal-public-gateway' },
+                  )
+                : [];
+              const liveCrmCustomer = liveCrmRows[0]?.tenant_id === caller.tenantId
+                ? liveCrmRows[0]
+                : null;
+              const liveCustomerContext = liveCrmCustomer
+                ? {
+                    name: String(liveCrmCustomer.full_name ?? ''),
+                    companyName: String(liveCrmCustomer.company_name ?? ''),
+                    interestedProduct: liveCrmCustomer.interested_product
+                      ? String(liveCrmCustomer.interested_product)
+                      : undefined,
+                    ...(await this.loadTrustedCustomerOperationalContext(
+                      caller,
+                      String(liveCrmCustomer.id),
+                      caller.appUserId === 'portal-public-gateway',
+                    )),
+                  }
+                : undefined;
+              const customerOperationalEvidence = resolveCustomerOperationalEvidence(
+                spokenText,
+                liveCustomerContext,
+              );
+              const citations = [
+                ...verifiedMatches.map((match) => match.citation),
+                ...customerOperationalEvidence.map((item) => item.citation),
+              ];
               const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(spokenText, {
                 tenantId: caller.tenantId,
               });
-              const hasVerifiedKnowledge = citations.length > 0 && !liveDataGuardrailReason;
+              const hasVerifiedKnowledge =
+                (verifiedMatches.length > 0 || customerOperationalEvidence.length > 0) &&
+                !liveDataGuardrailReason;
               const groundedResponseText = liveDataGuardrailReason
                 ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
-                : hasVerifiedKnowledge
-                  ? liveResponseText
-                  : HONEST_PERSIAN_ABSTENTION_MESSAGE;
-              const bestSimilarity = verifiedMatches[0]?.similarityScore ?? 0;
+                : customerOperationalEvidence.length > 0
+                  ? formatCustomerOperationalEvidenceResponse(customerOperationalEvidence)
+                  : verifiedMatches.length > 0
+                    ? liveResponseText
+                    : HONEST_PERSIAN_ABSTENTION_MESSAGE;
+              const bestSimilarity =
+                verifiedMatches[0]?.similarityScore ??
+                customerOperationalEvidence[0]?.citation.similarityScore ??
+                0;
               const aiRun: V1AiRunRecord = {
                 id: aiRunId,
                 tenantId: caller.tenantId,
@@ -11430,7 +12146,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 confidence: null,
                 retrievalSimilarityScore: bestSimilarity,
                 groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
-                executedTools: ['search_tenant_knowledge'],
+                executedTools: [
+                  ...(verifiedMatches.length > 0 ? ['search_tenant_knowledge'] : []),
+                  ...(customerOperationalEvidence.length > 0 ? ['search_customer_operational_context'] : []),
+                ],
                 abstained: !hasVerifiedKnowledge,
                 handoffTriggered: !hasVerifiedKnowledge,
                 handoffReason: hasVerifiedKnowledge
@@ -11457,7 +12176,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 confidence: null,
                 retrievalSimilarityScore: bestSimilarity,
                 groundingStatus: hasVerifiedKnowledge ? 'grounded' : 'abstained',
-                executedTools: ['search_tenant_knowledge'],
+                executedTools: [
+                  ...(verifiedMatches.length > 0 ? ['search_tenant_knowledge'] : []),
+                  ...(customerOperationalEvidence.length > 0 ? ['search_customer_operational_context'] : []),
+                ],
                 abstained: !hasVerifiedKnowledge,
                 handoffTriggered: !hasVerifiedKnowledge,
                 handoffReason: aiRun.handoffReason,
@@ -11471,8 +12193,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                     step: 2,
                     name: 'server_knowledge_revalidation',
                     outcome: hasVerifiedKnowledge
-                      ? `verified ${citations.length} published tenant citation(s)`
-                      : 'no published tenant evidence; replaced answer with safe abstention',
+                      ? `server-revalidated ${verifiedMatches.length} published tenant and ${customerOperationalEvidence.length} same-customer CRM citation(s)`
+                      : 'no authorized tenant or same-customer CRM evidence; replaced answer with safe abstention',
                   },
                 ],
               };

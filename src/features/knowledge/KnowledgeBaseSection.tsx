@@ -11,6 +11,7 @@ import {
   BookOpen,
   Search,
   Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   KnowledgeCategory,
@@ -29,6 +30,7 @@ import {
   ingestV1KnowledgeDocumentApi,
   retrieveV1KnowledgeApi,
   updateV1KnowledgeDocumentStateApi,
+  reindexV1KnowledgeDocumentEmbeddingsApi,
   type V1KnowledgeChunkSummaryDto,
   type V1KnowledgeDocumentServerDto,
   type V1KnowledgeIngestionResultDto,
@@ -100,7 +102,9 @@ function mapServerDocToUiRecord(srv: V1KnowledgeDocumentServerDto): KnowledgeDoc
     fileType: srv.fileType === 'TXT' ? 'MD' : srv.fileType,
     fileSizeLabel: `${Math.max(1, Math.round(srv.fileSizeBytes / 1024))} KB`,
     chunksCount: srv.chunkCount,
-    embeddingStatusFa: `${srv.embeddingProvider} · ${srv.embeddingDimension}d`,
+    embeddingStatusFa: srv.semanticEmbeddingModel
+      ? `${srv.semanticEmbeddingModel} · ${srv.semanticEmbeddingDimension ?? 1536}d (${srv.semanticEmbeddingCount ?? 0}/${srv.chunkCount} قطعه)`
+      : `${srv.embeddingProvider} · ${srv.embeddingDimension}d (بردار معنایی هنوز کامل نشده)`,
     updatedAtFa: new Date(srv.updatedAt).toLocaleDateString('fa-IR'),
     sha256Preview: `${srv.checksumSha256.slice(0, 16)}...`,
     provenanceFa: srv.storagePath
@@ -151,6 +155,8 @@ export function KnowledgeBaseSection(props: {
   const [publishImmediately, setPublishImmediately] = useState<boolean>(false);
   const [ingesting, setIngesting] = useState<boolean>(false);
   const [stateUpdating, setStateUpdating] = useState<boolean>(false);
+  const [reindexingDocId, setReindexingDocId] = useState<string | null>(null);
+  const [reindexProgress, setReindexProgress] = useState<{ documentId: string; processed: number; remaining: number } | null>(null);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
   const [ragQuery, setRagQuery] = useState<string>('');
   const [ragSearching, setRagSearching] = useState<boolean>(false);
@@ -295,6 +301,49 @@ export function KnowledgeBaseSection(props: {
       });
     } finally {
       setStateUpdating(false);
+    }
+  };
+
+  const handleSemanticReindex = async (docId: string) => {
+    setReindexingDocId(docId);
+    setReindexProgress({ documentId: docId, processed: 0, remaining: 0 });
+    setFeedback(null);
+    try {
+      let offset = 0;
+      let processedTotal = 0;
+      let complete = false;
+      let iterations = 0;
+      while (!complete && iterations < 100) {
+        const progress = await reindexV1KnowledgeDocumentEmbeddingsApi(docId, offset, 16, idToken);
+        processedTotal += progress.processed;
+        complete = progress.complete;
+        setReindexProgress({
+          documentId: docId,
+          processed: processedTotal,
+          remaining: progress.remaining,
+        });
+        if (complete) break;
+        if (progress.processed === 0 || progress.nextOffset <= offset) {
+          throw new Error('پیشرفت بازسازی متوقف شد؛ وضعیت قطعات باقی‌مانده را بررسی کنید.');
+        }
+        offset = progress.nextOffset;
+        iterations += 1;
+      }
+      if (!complete) {
+        throw new Error('بازسازی در سقف تعداد دسته‌ها کامل نشد؛ عملیات را دوباره اجرا کنید تا ادامه یابد.');
+      }
+      setFeedback({
+        tone: 'success',
+        message: `بازسازی Embedding معنایی ۱۵۳۶‌بُعدی کامل شد؛ ${processedTotal} قطعه پردازش شد. انتشار سند همچنان نیازمند تأیید جداگانه مدیر است.`,
+      });
+      await refreshLiveDocuments();
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'خطا در بازسازی Embedding معنایی',
+      });
+    } finally {
+      setReindexingDocId(null);
     }
   };
 
@@ -582,6 +631,21 @@ export function KnowledgeBaseSection(props: {
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>تایید و انتشار برای دستیار هوشمند</span>
                   </button>
+                  <button
+                    type="button"
+                    data-testid="kb-semantic-reindex-btn"
+                    disabled={stateUpdating || reindexingDocId !== null || activeDoc.chunksCount <= 0}
+                    onClick={() => void handleSemanticReindex(activeDoc.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${reindexingDocId === activeDoc.id ? 'animate-spin' : ''}`} />
+                    <span>{reindexingDocId === activeDoc.id ? 'در حال بازسازی معنایی...' : 'بازسازی Embedding معنایی'}</span>
+                  </button>
+                  {reindexProgress?.documentId === activeDoc.id && reindexingDocId === activeDoc.id ? (
+                    <span className="text-[11px] text-blue-700">
+                      {reindexProgress.processed} قطعه پردازش شده · {reindexProgress.remaining} باقی‌مانده
+                    </span>
+                  ) : null}
                   <button
                     type="button"
                     data-testid="kb-archive-doc-btn"
