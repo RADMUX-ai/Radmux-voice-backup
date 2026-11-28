@@ -104,6 +104,17 @@ export const OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE =
 const BUSINESS_SCOPE_INTENT_PATTERN =
   /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|قطعات یدکی|لوازم یدکی|فیلتر|لاستیک|سنسور|کلاچ|روغن|باتری|کالا|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|تلفن|ایمیل|ساعت|ساعات|نام|وب.?سایت|دامنه|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|فاکتور|مرجوعی|شکایت|پیگیری|شرایط فروش|طرح فروش|بخشنامه|استعلام|ناوگان)/i;
 
+const EXPLICITLY_OFF_BUSINESS_SCOPE_PATTERNS: readonly RegExp[] = [
+  /(قیمت|نرخ)\\s*(دلار|یورو|پوند|درهم|لیر|ارز)/i,
+  /(ارز\\s*نیمایی|نرخ\\s*ارز|بورس\\s*اوراق|بانک\\s*مرکزی)/i,
+  /(پایتخت|جمعیت\\s*(جهان|کشور)|آب.?و.?هوا|هواشناسی)/i,
+  /(برنامه.?نویسی|کدنویسی|کد\\s*(پایتون|جاوااسکریپت)|دیباگ\\s*کد)/i,
+];
+
+export function isExplicitlyOffBusinessScope(queryText: string): boolean {
+  return EXPLICITLY_OFF_BUSINESS_SCOPE_PATTERNS.some((pattern) => pattern.test(queryText));
+}
+
 function isSimpleConversationalTurn(queryText: string): boolean {
   const normalized = normalizePersianKnowledgeText(queryText)
     .replace(/[،.!؟?]/g, ' ')
@@ -406,6 +417,9 @@ export function resolveConversationalQueryWithHistory(
   options?: { readonly tenantId?: string; readonly documents?: readonly V1KnowledgeDocumentRecord[] },
 ): { readonly effectiveQuery: string; readonly resolvedFromHistory: boolean } {
   const cleanQuery = normalizePersianKnowledgeText(queryText);
+  if (isExplicitlyOffBusinessScope(queryText)) {
+    return { effectiveQuery: queryText, resolvedFromHistory: false };
+  }
   if (!history || history.length === 0) {
     return { effectiveQuery: queryText, resolvedFromHistory: false };
   }
@@ -856,12 +870,19 @@ export async function executeAiOrchestrationTurn(
   const hasRelevantBusinessEvidence =
     hasRelevantKnowledgeEvidence || tenantProfileEvidence.length > 0;
   const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedEffectiveQuery);
-  const simpleConversationalTurn = isSimpleConversationalTurn(normalizedQuery);
+  const simpleConversationalTurn = isSimpleConversationalTurn(
+    normalizePersianKnowledgeText(input.queryText),
+  );
+  const explicitlyOffBusinessScope = isExplicitlyOffBusinessScope(input.queryText);
 
   // Decline unrelated prompts even if vector search returns an accidental neighbouring chunk.
   // Business questions with missing approved evidence continue to the normal abstention + handoff path.
-  if (!hasRelevantBusinessEvidence && !hasBusinessIntent) {
-    const normalizedSimpleTurn = normalizePersianKnowledgeText(normalizedQuery);
+  if (
+    explicitlyOffBusinessScope ||
+    simpleConversationalTurn ||
+    (!hasRelevantBusinessEvidence && !hasBusinessIntent)
+  ) {
+    const normalizedSimpleTurn = normalizePersianKnowledgeText(input.queryText);
     const customerName = (input.customerContext?.name ?? input.customerName ?? '').trim();
     const firstAiReply = !input.conversationHistory?.some((message) => message.senderType === 'ai_assistant');
     const isGreeting = /^(سلام|درود|وقت بخیر|خسته نباشید)/.test(normalizedSimpleTurn);
