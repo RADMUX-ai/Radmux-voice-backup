@@ -900,6 +900,7 @@ const KNOWN_WORKSPACE_V1_PATHS = new Set<string>([
   '/api/v1/dashboard/metrics',
   '/api/v1/health/product-readiness',
   '/api/v1/customers',
+  '/api/v1/customers/memories',
   '/api/v1/tenants',
   '/api/v1/analytics/overview',
   '/api/v1/customers/duplicates',
@@ -2279,6 +2280,77 @@ async function evaluateV1ApiRequestCore(ctx: {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
           body: { ok: true, customer },
+        };
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // 2A.4 Customer Memory Review Queue (tenant/customer scoped, never auto-approved)
+    // ------------------------------------------------------------------------
+    if (pathname === '/api/v1/customers/memories') {
+      if (method === 'GET') {
+        const customerId = String(parsedUrl.searchParams.get('customerId') ?? '').trim();
+        if (!customerId) {
+          throw new V1AuthError(400, 'CUSTOMER_ID_REQUIRED', 'شناسه مشتری برای دریافت حافظه‌ها الزامی است.');
+        }
+        const memories = await repo.listCustomerMemories(caller, customerId);
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memories },
+        };
+      }
+
+      if (method === 'POST') {
+        const body = parseJsonBody(req.body);
+        const customerId = String(body.customerId ?? '').trim();
+        const memoryType = String(body.memoryType ?? 'fact');
+        if (!customerId) {
+          throw new V1AuthError(400, 'CUSTOMER_ID_REQUIRED', 'شناسه مشتری برای ثبت حافظه الزامی است.');
+        }
+        if (!['fact', 'preference', 'intent', 'summary'].includes(memoryType)) {
+          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
+        }
+        const memory = await repo.createCustomerMemory(caller, customerId, {
+          memoryType: memoryType as 'fact' | 'preference' | 'intent' | 'summary',
+          content: String(body.content ?? ''),
+          confidence: body.confidence === undefined ? undefined : Number(body.confidence),
+          sourceConversationId: body.sourceConversationId ? String(body.sourceConversationId) : null,
+          sourceMessageId: body.sourceMessageId ? String(body.sourceMessageId) : null,
+        });
+        return {
+          statusCode: 201,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memory },
+        };
+      }
+
+      if (method === 'PATCH') {
+        const body = parseJsonBody(req.body);
+        const customerId = String(body.customerId ?? parsedUrl.searchParams.get('customerId') ?? '').trim();
+        const memoryId = String(body.memoryId ?? parsedUrl.searchParams.get('memoryId') ?? '').trim();
+        const reviewState = String(body.reviewState ?? '');
+        const verificationStatus = body.verificationStatus
+          ? String(body.verificationStatus)
+          : undefined;
+        if (!customerId || !memoryId) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_REQUIRED', 'شناسه مشتری و حافظه برای بررسی الزامی است.');
+        }
+        if (!['approved', 'rejected', 'revoked'].includes(reviewState)) {
+          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_REVIEW_STATE', 'وضعیت بررسی حافظه معتبر نیست.');
+        }
+        if (verificationStatus && !['customer_confirmed', 'staff_verified'].includes(verificationStatus)) {
+          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_VERIFICATION', 'نوع تأیید حافظه معتبر نیست.');
+        }
+        const memory = await repo.reviewCustomerMemory(caller, customerId, memoryId, {
+          reviewState: reviewState as 'approved' | 'rejected' | 'revoked',
+          verificationStatus: verificationStatus as 'customer_confirmed' | 'staff_verified' | undefined,
+          expiresAt: body.expiresAt ? String(body.expiresAt) : null,
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memory },
         };
       }
     }
