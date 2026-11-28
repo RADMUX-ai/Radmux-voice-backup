@@ -102,7 +102,7 @@ export const OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE =
   'من دستیار هوشمند این مجموعه هستم و فقط درباره محصولات، خدمات، شرایط فروش و امور پشتیبانی همین کسب‌وکار پاسخ می‌دهم. اگر پرسشی درباره مجموعه دارید، خوشحال می‌شوم راهنمایی‌تان کنم.';
 
 const BUSINESS_SCOPE_INTENT_PATTERN =
-  /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|کالا|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|تلفن|ایمیل|ساعت|ساعات|نام|وب.?سایت|دامنه|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|قطعات|فاکتور|مرجوعی|شکایت|پیگیری)/i;
+  /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|قطعات یدکی|لوازم یدکی|فیلتر|لاستیک|سنسور|کلاچ|روغن|باتری|کالا|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|تلفن|ایمیل|ساعت|ساعات|نام|وب.?سایت|دامنه|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|فاکتور|مرجوعی|شکایت|پیگیری|شرایط فروش|طرح فروش|بخشنامه|استعلام|ناوگان)/i;
 
 function isSimpleConversationalTurn(queryText: string): boolean {
   const normalized = normalizePersianKnowledgeText(queryText)
@@ -175,6 +175,15 @@ function getBestBusinessEvidenceLexicalScore(
   normalizedQuery: string,
   matches: readonly RetrievedChunkMatch[],
 ): number {
+  const genericCommerceTerms = new Set([
+    'قیمت', 'بها', 'نرخ', 'چند', 'چنده', 'چقدر', 'امروز', 'الان',
+  ]);
+  const queryTokens = normalizePersianKnowledgeText(normalizedQuery)
+    .split(/[\\s،,؛.!؟?()«»"']+/)
+    .filter((token) => token.length > 1 && !genericCommerceTerms.has(token));
+  const specificQuery = queryTokens.join(' ').trim();
+  if (!specificQuery) return 0;
+
   return matches.reduce((best, match) => {
     const evidenceText = [
       match.document.title,
@@ -185,7 +194,7 @@ function getBestBusinessEvidenceLexicalScore(
     ].join(' ');
     return Math.max(
       best,
-      lexicalOverlapScore(normalizedQuery, evidenceText, match.chunk.headingContext),
+      lexicalOverlapScore(specificQuery, evidenceText, match.chunk.headingContext),
     );
   }, 0);
 }
