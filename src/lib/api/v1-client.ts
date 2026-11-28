@@ -259,6 +259,11 @@ export type V1CustomerMemoryApprovalState =
   | 'rejected'
   | 'revoked';
 
+export interface V1CustomerMemoryQueueDto {
+  readonly memories: readonly V1CustomerMemoryReviewDto[];
+  readonly canReview: boolean;
+}
+
 export interface V1CustomerMemoryReviewDto {
   readonly id: string;
   readonly tenantId: string;
@@ -1214,7 +1219,7 @@ export async function updateV1CustomerApi(
 export async function fetchV1CustomerMemoriesApi(
   customerId: string,
   idToken?: string | null,
-): Promise<readonly V1CustomerMemoryReviewDto[]> {
+): Promise<V1CustomerMemoryQueueDto> {
   const query = new URLSearchParams({ customerId });
   const res = await fetch(`/api/v1/customers/memories?${query.toString()}`, {
     method: 'GET',
@@ -1224,7 +1229,10 @@ export async function fetchV1CustomerMemoriesApi(
   if (!res.ok || !data.ok) {
     throw new Error(data.error?.message || 'خطا در دریافت حافظه‌های پرونده مشتری');
   }
-  return Array.isArray(data.memories) ? (data.memories as V1CustomerMemoryReviewDto[]) : [];
+  return {
+    memories: Array.isArray(data.memories) ? (data.memories as V1CustomerMemoryReviewDto[]) : [],
+    canReview: data.canReview === true,
+  };
 }
 
 export async function createV1CustomerMemoryApi(
