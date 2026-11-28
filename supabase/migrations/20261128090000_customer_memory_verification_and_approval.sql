@@ -53,7 +53,16 @@ CREATE POLICY customer_memory_reviews_select_policy
   ON public.customer_memory_reviews
   FOR SELECT
   TO authenticated
-  USING (private.has_tenant_permission(tenant_id, 'conversations.read'::text));
+  USING (
+    private.has_tenant_permission(tenant_id, 'conversations.read'::text)
+    OR private.has_tenant_permission(tenant_id, 'tenant.settings.manage'::text)
+  );
+
+CREATE POLICY customer_memories_manage_select_policy
+  ON public.customer_memories
+  FOR SELECT
+  TO authenticated
+  USING (private.has_tenant_permission(tenant_id, 'tenant.settings.manage'::text));
 
 GRANT SELECT ON public.customer_memory_reviews TO authenticated;
 
