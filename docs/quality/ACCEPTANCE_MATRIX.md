@@ -1,8 +1,8 @@
 # RADMUX AI — Engineering Acceptance Matrix (Workflows A–L, Security Hardening & Staging Gates)
 
-> Current release status and live Production evidence: [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). Local CI success does not imply Production migration, Gemini provider, Storage, or live Voice acceptance.
+> Current release status and live Production evidence: [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). The two schema migrations are now applied and catalog-verified in Production; this does not prove live Gemini provider calls, Storage, or live Voice acceptance.
 
-**Last Verified:** 2026-11-28 (Local CI Runs #720 and #722; Production gates remain explicitly blocked)  
+**Last Verified:** 2026-11-28 (Local CI Runs #720, #722, #726; Production schema migrations applied and catalog-verified)  
 **Classification Discipline:** Every result is strictly classified as `LOCAL_VERIFIED`, `STAGING_VERIFIED`, `PRODUCTION_VERIFIED`, `BLOCKED`, or `NOT_TESTED`. Local passes NEVER prove live Supabase RLS, live Firebase Auth, or live Staging/Production execution.  
 **Browser QA & Retention:** Reproducible runner `scripts/verify-ui-acceptance.mjs` captures 9 screens + SHA-256 `ui-acceptance-manifest.json` (retained 90 days via GitHub Actions `actions/upload-artifact` in `.github/workflows/u0-2-remediation.yml`).  
 **Executable Staging Sequence:** Steps **A–S** in `docs/releases/V1_RELEASE_READINESS.md` + protected workflow `.github/workflows/staging-live-verification.yml`.
@@ -37,3 +37,15 @@
 - **Migration safety:** PR #34 moves the first DDL under the migration's single `BEGIN`/`COMMIT` boundary and adds a contract test that rejects DDL before `BEGIN`.
 - **Local evidence:** GitHub Actions Run #722 — clean PostgreSQL 17 migration replay, SQL security regression, migration contract, RAG tests, UI Acceptance, and WebKit all passed.
 - **Live Production:** `BLOCKED` until migration `20261128140000_gemini_embedding_2_semantic_vectors.sql` is applied and Gemini Embedding 2 credentials are validated. Production currently contains 482 legacy 64-dimensional chunks and no semantic embedding column.
+
+## Workflow M — Customer Memory Governance schema deployment
+
+- **Production schema:** `PRODUCTION_VERIFIED` — migration `20261128090000_customer_memory_verification_and_approval.sql` is recorded at its canonical version; review table, queue view, AI-context view and RPC exist.
+- **Security controls:** review table has RLS + FORCE RLS; both views are `security_invoker=true`; only `authenticated` can execute the RPC, while `anon` and `service_role` cannot.
+- **Behavioral acceptance:** `NOT_TESTED` in Production. There are 0 memory rows and no live authenticated approval transaction was performed. CI Run #720 and #726 cover the implementation contract locally.
+
+## Workflow N — Gemini Embedding 2 semantic schema deployment
+
+- **Production schema:** `PRODUCTION_VERIFIED` — migration `20261128140000_gemini_embedding_2_semantic_vectors.sql` is recorded at its canonical version; `semantic_embedding` is `vector(1536)`, metadata constraints and presence index exist.
+- **Data preservation:** 482 legacy 64-dimensional vectors remain unchanged; semantic vector count is 0.
+- **Behavioral acceptance:** `NOT_TESTED` in Production. Gemini Embedding 2 provider round-trip and bounded reindex have not run; four knowledge documents remain Draft and unpublished. CI Run #722 covers clean PostgreSQL 17 replay and RAG regressions locally.
