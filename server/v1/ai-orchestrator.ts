@@ -800,9 +800,10 @@ export async function executeAiOrchestrationTurn(
     };
   }
 
-  const evidenceLexicalScore = getBestBusinessEvidenceLexicalScore(normalizedQuery, matches);
+  const normalizedEffectiveQuery = normalizePersianKnowledgeText(effectiveQuery);
+  const evidenceLexicalScore = getBestBusinessEvidenceLexicalScore(normalizedEffectiveQuery, matches);
   const hasRelevantBusinessEvidence = matches.length > 0 && evidenceLexicalScore >= 0.18;
-  const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedQuery);
+  const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedEffectiveQuery);
   const simpleConversationalTurn = isSimpleConversationalTurn(normalizedQuery);
 
   // Decline unrelated prompts even if vector search returns an accidental neighbouring chunk.
