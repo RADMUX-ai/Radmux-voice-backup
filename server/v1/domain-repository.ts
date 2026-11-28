@@ -48,6 +48,8 @@ import {
   computeDeterministicVector64,
   computeSha256Hex,
   normalizePersianKnowledgeText,
+  generateConsistentEmbedding,
+  GEMINI_EMBEDDING_DIMENSION,
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
   type DocumentIngestionInput,
@@ -852,6 +854,12 @@ export interface V1DomainRepository {
       readonly approvalState?: V1KnowledgeDocumentRecord['approvalState'];
     },
   ): Promise<V1KnowledgeDocumentRecord>;
+  reindexKnowledgeDocumentEmbeddings(
+    caller: V1CallerContext,
+    documentId: string,
+    offset?: number,
+    batchSize?: number,
+  ): Promise<V1KnowledgeReindexProgress>;
   retrieveKnowledgeForTenant(
     caller: V1CallerContext,
     query: string,
