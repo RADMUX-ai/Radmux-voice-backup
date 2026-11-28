@@ -8682,7 +8682,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly aiTurn?: OrchestrateAiTurnOutput;
   }> {
     assertCallerPermission(caller, 'conversations.write', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole = caller.appUserId === 'widget-public-gateway' || caller.appUserId === 'portal-public-gateway';
     const existing = await this.getConversationByIdInternal(
       caller.tenantId,
       conversationId,
@@ -9596,6 +9596,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       readonly memoryType: 'fact' | 'preference' | 'intent';
       readonly content: string;
       readonly sourceType: string;
+      readonly verificationStatus: 'customer_confirmed' | 'staff_verified';
+      readonly approvalState: 'approved';
+      readonly sensitivity: 'normal';
+      readonly isActive: true;
       readonly confidence: number;
       readonly approvedAt: string;
       readonly expiresAt?: string;
@@ -9648,6 +9652,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         memoryType: row.memory_type as 'fact' | 'preference' | 'intent',
         content: String(row.content ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 280),
         sourceType: String(row.source_type),
+        verificationStatus: row.verification_status as 'customer_confirmed' | 'staff_verified',
+        approvalState: row.approval_state as 'approved',
+        sensitivity: row.sensitivity as 'normal',
+        isActive: true as const,
         confidence: Math.max(0, Math.min(1, Number(row.confidence ?? 0))),
         approvedAt: String(row.approved_at),
         expiresAt: row.expires_at ? String(row.expires_at) : undefined,
@@ -9738,6 +9746,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
           interestedProduct: crmCustomer.interested_product
             ? String(crmCustomer.interested_product)
             : undefined,
+          ...(await this.loadTrustedCustomerOperationalContext(
+            caller,
+            String(crmCustomer.id),
+            preferServiceRole,
+          )),
         }
       : undefined;
     const tenantRow = tenantRows[0];
