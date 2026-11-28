@@ -855,6 +855,7 @@ export function splitDocumentIntoChunks(
   readonly checksumSha256: string;
 }[] {
   const lines = rawContent.replace(/\r\n/g, '\n').split('\n');
+  const headingStack: string[] = [];
   let currentHeading = 'بخش اصلی سند';
   const blocks: { heading: string; text: string }[] = [];
   let buffer: string[] = [];
@@ -869,9 +870,13 @@ export function splitDocumentIntoChunks(
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^#{1,4}\s+/.test(trimmed)) {
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
       flushBuffer();
-      currentHeading = trimmed.replace(/^#{1,4}\s+/, '').trim();
+      const level = headingMatch[1]!.length;
+      headingStack.length = level - 1;
+      headingStack[level - 1] = headingMatch[2]!.trim();
+      currentHeading = headingStack.filter(Boolean).join(' > ') || 'بخش اصلی سند';
     } else if (trimmed === '') {
       flushBuffer();
     } else {
