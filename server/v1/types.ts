@@ -306,6 +306,9 @@ export interface V1KnowledgeDocumentRecord {
   readonly embeddingProvider: V1EmbeddingProviderId;
   readonly embeddingModel: string;
   readonly embeddingDimension: number;
+  readonly semanticEmbeddingModel?: string | null;
+  readonly semanticEmbeddingDimension?: number | null;
+  readonly semanticEmbeddingCount?: number;
   readonly authoritativeFor: readonly string[];
   readonly errorMessage: string | null;
   readonly createdAt: string;
