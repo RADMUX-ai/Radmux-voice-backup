@@ -95,8 +95,8 @@ test('Gemini Live browser session connects with constrained one-use token and do
   assert.equal(setup.setup.model, 'models/gemini-3.8-live');
   assert.deepEqual(setup.setup.generationConfig.responseModalities, ['AUDIO']);
   assert.deepEqual(setup.setup.generationConfig.speechConfig, {
-    languageCode: 'fa-IR',
-    voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } },
+    languageCode: 'fa',
+    voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Gacrux' } },
   });
   assert.equal('responseModalities' in setup.setup, false);
   assert.equal('contextWindowCompression' in setup.setup, false);

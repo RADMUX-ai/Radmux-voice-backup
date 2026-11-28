@@ -148,7 +148,7 @@ export function KnowledgeBaseSection(props: {
   const [selectedFileName, setSelectedFileName] = useState<string>('');
   const [selectedFileMime, setSelectedFileMime] = useState<string>('');
   const [selectedFileBase64, setSelectedFileBase64] = useState<string>('');
-  const [publishImmediately, setPublishImmediately] = useState<boolean>(true);
+  const [publishImmediately, setPublishImmediately] = useState<boolean>(false);
   const [ingesting, setIngesting] = useState<boolean>(false);
   const [stateUpdating, setStateUpdating] = useState<boolean>(false);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
@@ -866,7 +866,7 @@ export function KnowledgeBaseSection(props: {
               onChange={(e) => setPublishImmediately(e.target.checked)}
               className="rounded border-white/20 text-[#2563EB]"
             />
-            <span>انتشار فوری و فعال‌سازی در پاسخ‌های دستیار هوشمند پس از پردازش</span>
+            <span>انتشار فوری پس از بررسی و تأیید مدیر (در غیر این صورت سند در Draft می‌ماند)</span>
           </label>
 
           {lastIngestedResult ? (

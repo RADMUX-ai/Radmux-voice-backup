@@ -806,6 +806,43 @@ export function decodeAndExtractDocumentContent(input: DocumentIngestionInput): 
 /**
  * Stage 8: Deterministic Semantic Chunking with heading preservation.
  */
+function splitMarkdownTableBlock(
+  rawTableBlock: string,
+  maxCharsPerChunk: number,
+): readonly string[] | null {
+  const lines = rawTableBlock.split('\n').map((line) => line.trim()).filter(Boolean);
+  const separator = lines[1] ?? '';
+  const isMarkdownTable =
+    lines.length >= 3 &&
+    lines.every((line) => line.startsWith('|')) &&
+    /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(separator);
+  if (!isMarkdownTable) return null;
+
+  // Keep table headers attached to their values. Repeating the header per
+  // chunk prevents a row such as "490 HP" from losing the BD500 column label.
+  // Each row is atomic: an unusually long row can exceed the target size,
+  // but it is never split across unrelated chunks.
+  const header = String(lines[0]) + '\n' + separator;
+  const chunks: string[] = [];
+  let current = header;
+  let rowCount = 0;
+
+  for (const row of lines.slice(2)) {
+    const candidate = current + '\n' + row;
+    if (rowCount > 0 && candidate.length > maxCharsPerChunk) {
+      chunks.push(current);
+      current = header + '\n' + row;
+      rowCount = 1;
+    } else {
+      current = candidate;
+      rowCount += 1;
+    }
+  }
+
+  if (rowCount > 0) chunks.push(current);
+  return chunks;
+}
+
 export function splitDocumentIntoChunks(
   rawContent: string,
   maxCharsPerChunk = 520,
@@ -818,6 +855,7 @@ export function splitDocumentIntoChunks(
   readonly checksumSha256: string;
 }[] {
   const lines = rawContent.replace(/\r\n/g, '\n').split('\n');
+  const headingStack: string[] = [];
   let currentHeading = 'بخش اصلی سند';
   const blocks: { heading: string; text: string }[] = [];
   let buffer: string[] = [];
@@ -832,9 +870,13 @@ export function splitDocumentIntoChunks(
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^#{1,4}\s+/.test(trimmed)) {
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
       flushBuffer();
-      currentHeading = trimmed.replace(/^#{1,4}\s+/, '').trim();
+      const level = headingMatch[1]!.length;
+      headingStack.length = level - 1;
+      headingStack[level - 1] = headingMatch[2]!.trim();
+      currentHeading = headingStack.filter(Boolean).join(' > ') || 'بخش اصلی سند';
     } else if (trimmed === '') {
       flushBuffer();
     } else {
@@ -858,7 +900,7 @@ export function splitDocumentIntoChunks(
   const pushChunk = (heading: string, content: string) => {
     const cleanContent = content.trim();
     if (!cleanContent) return;
-    const normalizedContent = normalizePersianKnowledgeText(`${heading}\n${cleanContent}`);
+    const normalizedContent = normalizePersianKnowledgeText(heading + '\n' + cleanContent);
     const words = normalizedContent.split(/\s+/).filter(Boolean).length;
     finalChunks.push({
       chunkIndex: finalChunks.length,
@@ -871,26 +913,48 @@ export function splitDocumentIntoChunks(
   };
 
   for (const block of blocks) {
-    if (
-      currentText.length > 0 &&
-      (currentText.length + block.text.length > maxCharsPerChunk || block.heading !== activeHeading)
-    ) {
-      pushChunk(activeHeading, currentText);
-      currentText = block.text;
-      activeHeading = block.heading;
-    } else {
-      if (currentText.length === 0) {
-        activeHeading = block.heading;
-        currentText = block.text;
-      } else {
-        currentText = `${currentText}\n${block.text}`;
-      }
-    }
+    const tableChunks = splitMarkdownTableBlock(block.text, maxCharsPerChunk);
+    const segments = tableChunks ?? [block.text];
 
-    while (currentText.length > maxCharsPerChunk) {
-      const slice = currentText.slice(0, maxCharsPerChunk);
-      pushChunk(activeHeading, slice);
-      currentText = currentText.slice(maxCharsPerChunk).trim();
+    for (const segment of segments) {
+      const isOversizedAtomicTableRowGroup =
+        tableChunks !== null && segment.length > maxCharsPerChunk;
+      if (isOversizedAtomicTableRowGroup) {
+        if (currentText.trim()) pushChunk(activeHeading, currentText);
+        pushChunk(block.heading, segment);
+        currentText = '';
+        activeHeading = block.heading;
+        continue;
+      }
+
+      if (
+        currentText.length > 0 &&
+        (currentText.length + segment.length > maxCharsPerChunk || block.heading !== activeHeading)
+      ) {
+        pushChunk(activeHeading, currentText);
+        currentText = segment;
+        activeHeading = block.heading;
+      } else if (currentText.length === 0) {
+        activeHeading = block.heading;
+        currentText = segment;
+      } else {
+        currentText = currentText + '\n' + segment;
+      }
+
+      // For non-table text retain semantic word/line boundaries where possible.
+      // Table blocks are already split by complete rows above.
+      while (currentText.length > maxCharsPerChunk) {
+        const newlineBoundary = currentText.lastIndexOf('\n', maxCharsPerChunk);
+        const spaceBoundary = currentText.lastIndexOf(' ', maxCharsPerChunk);
+        const boundary =
+          newlineBoundary > Math.floor(maxCharsPerChunk * 0.55)
+            ? newlineBoundary
+            : spaceBoundary > Math.floor(maxCharsPerChunk * 0.55)
+              ? spaceBoundary
+              : maxCharsPerChunk;
+        pushChunk(activeHeading, currentText.slice(0, boundary));
+        currentText = currentText.slice(boundary).trim();
+      }
     }
   }
 
@@ -1260,7 +1324,7 @@ export async function runDocumentIngestionPipeline(
     detail: `Verified ${builtChunks.length} indexed chunks in vector space ${finalProvider}`,
   });
 
-  const publishNow = input.publishImmediately !== false;
+  const publishNow = input.publishImmediately === true;
   const status: V1KnowledgeDocumentStatus = publishNow ? 'published' : 'draft';
   const approvalState: V1KnowledgeApprovalState = publishNow ? 'published' : 'draft';
 
@@ -1408,7 +1472,13 @@ export async function retrieveTenantGroundedChunks(
         citation: {
           sourceCode: parentDoc.code,
           sourceTitle: parentDoc.title,
-          excerpt: chunk.content.slice(0, 240),
+          // Preserve the source heading in the evidence excerpt so voice answers can
+          // identify the relevant section without inventing a page number or locator.
+          excerpt: (
+            chunk.headingContext.trim()
+              ? `${chunk.headingContext.trim()} — ${chunk.content}`
+              : chunk.content
+          ).slice(0, 360),
           documentId: parentDoc.id,
           chunkId: chunk.id,
           similarityScore: combinedScore,

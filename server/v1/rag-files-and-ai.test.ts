@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { deflateRawSync, deflateSync } from 'node:zlib';
 import { executeAiOrchestrationTurn } from './ai-orchestrator';
 import { evaluateV1ApiRequest } from './api-router';
@@ -7,6 +8,7 @@ import { InMemoryV1DomainRepository } from './domain-repository';
 import {
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
+  splitDocumentIntoChunks,
 } from './rag-pipeline';
 import type { V1AssistantConfigRecord } from './types';
 
@@ -131,6 +133,39 @@ const DEFAULT_ASSISTANT_CONFIG: V1AssistantConfigRecord = {
   updatedAt: '2026-11-15T00:00:00Z',
 };
 
+test('RAG chunk headings preserve the full Markdown section hierarchy', () => {
+  const chunks = splitDocumentIntoChunks([
+    '# کسب‌وکار آراسب',
+    '',
+    '## محصولات',
+    '',
+    '### کشنده‌ها',
+    '',
+    '#### امپاور BD500 و BD560',
+    '',
+    'مشخصات فنی موتور و گشتاور در این بخش آمده است.',
+  ].join('\n'));
+  assert.equal(chunks.length, 1);
+  assert.equal(
+    chunks[0]!.headingContext,
+    'کسب‌وکار آراسب > محصولات > کشنده‌ها > امپاور BD500 و BD560',
+  );
+});
+
+test('knowledge ingestion defaults to draft until publication is explicitly requested', async () => {
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-knowledge-default-draft',
+    code: 'ARASB-DEFAULT-DRAFT',
+    title: 'سند نیازمند بررسی انسانی',
+    category: 'general',
+    fileType: 'MD',
+    content: '# سند آزمایشی\\n\\nاین سند باید تا زمان تأیید مدیر منتشرنشده باقی بماند.',
+  });
+  assert.equal(ingested.document.status, 'draft');
+  assert.equal(ingested.document.approvalState, 'draft');
+  assert.equal(ingested.document.chunkCount, ingested.chunks.length);
+});
+
 test('R4 Real File Parsing: extracts native text from binary PDF, DOCX, and CSV and rejects spoofed executables & empty PDFs', async () => {
   // 1. Real FlateDecode PDF
   const pdfBuf = buildMinimalPdfBuffer('Shacman X5000 Engine Output 520 HP and FAST AMT Gearbox');
@@ -251,6 +286,157 @@ test('R4 Vector Space Consistency: chunks stay uniform when Gemini fails mid-doc
     [mixedChunk],
   );
   assert.equal(retrieved.length, 0);
+});
+
+test('RAG chunking keeps Markdown table rows atomic and repeats table headers across chunks', () => {
+  const chunks = splitDocumentIntoChunks([
+    '# مشخصات کشنده',
+    '',
+    '## موتور و توان',
+    '',
+    '| مشخصه | BD500 | BD560 |',
+    '|---|---:|---:|',
+    '| قدرت موتور | ۴۹۰ اسب بخار | ۵۶۰ اسب بخار |',
+    '| گشتاور | ۲۳۰۰ نیوتن‌متر | ۲۶۰۰ نیوتن‌متر |',
+    '| حجم موتور | ۱۱٫۸ لیتر | ۱۳ لیتر |',
+  ].join('\n'), 95);
+
+  const powerChunk = chunks.find((chunk) => chunk.content.includes('| قدرت موتور'));
+  const torqueChunk = chunks.find((chunk) => chunk.content.includes('| گشتاور'));
+  assert.ok(powerChunk, 'power row must remain intact in a chunk');
+  assert.ok(torqueChunk, 'torque row must remain intact in a chunk');
+  assert.match(powerChunk.content, /\| مشخصه \| BD500 \| BD560 \|/);
+  assert.match(torqueChunk.content, /\| مشخصه \| BD500 \| BD560 \|/);
+  assert.match(powerChunk.content, /۴۹۰ اسب بخار/);
+  assert.match(torqueChunk.content, /۲۳۰۰ نیوتن‌متر/);
+  assert.equal(powerChunk.headingContext, 'مشخصات کشنده > موتور و توان');
+  assert.equal(torqueChunk.headingContext, 'مشخصات کشنده > موتور و توان');
+});
+
+test('RAG citations preserve the originating source heading with the retrieved evidence', async () => {
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-arasb-citation-test',
+    code: 'ARASB-CITATION-TEST',
+    title: 'کاتالوگ فنی تست آراسب',
+    category: 'vehicle_catalog',
+    fileType: 'MD',
+    content: [
+      '# مشخصات فنی',
+      '',
+      '## موتور و توان',
+      '',
+      'کشنده امپاور BD500 دارای قدرت موتور ۴۹۰ اسب بخار و گشتاور ۲۳۰۰ نیوتن‌متر است.',
+    ].join('\n'),
+    publishImmediately: true,
+  });
+  const matches = await retrieveTenantGroundedChunks(
+    {
+      tenantId: 'tenant-arasb-citation-test',
+      query: 'قدرت موتور کشنده امپاور BD500 چند اسب بخار است؟',
+      topK: 3,
+    },
+    [ingested.document],
+    ingested.chunks,
+  );
+  assert.ok(matches.length > 0);
+  assert.equal(matches[0]!.citation.sourceCode, 'ARASB-CITATION-TEST');
+  assert.ok(matches[0]!.chunk.headingContext.length > 0);
+  assert.ok(matches[0]!.citation.excerpt.includes(matches[0]!.chunk.headingContext));
+  assert.ok(matches[0]!.citation.excerpt.includes('۴۹۰ اسب بخار'));
+});
+
+test('Arasb v0.2 business corpus retrieves real company, service, product, branch, and bulletin facts', async () => {
+  const corpusUrl = new URL(
+    '../../public/assets/aistudio/ARASB_DIESEL_COMPLETE_WEBSITE_KNOWLEDGE_BASE_FA_v0.2_2e175e31.md',
+    import.meta.url,
+  );
+  const corpus = readFileSync(corpusUrl, 'utf8');
+  assert.ok(corpus.length > 90_000, 'the checked-in Arasb v0.2 corpus must be present and non-truncated');
+  assert.ok(corpus.includes('**نسخه:** 0.2.0'), 'the corpus header must match its v0.2 source identity');
+
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const ingested = await runDocumentIngestionPipeline({
+      tenantId: 'tenant-arasb-corpus-eval',
+      code: 'ARASB-COMPLETE-WEBSITE-KB-EVAL',
+      title: 'پایگاه دانش جامع وب‌سایت و کسب‌وکار آراسب دیزل — نسخه ۰.۲',
+      category: 'general',
+      fileType: 'MD',
+      content: corpus,
+      version: '0.2.0-eval',
+      publishImmediately: true,
+    });
+    assert.ok(ingested.chunks.length > 100, 'real corpus must produce a substantial chunk set');
+
+    const cases = [
+      {
+        query: 'گروه خودرویی آراسب از چه سالی فعالیت خود را آغاز کرده است؟',
+        expected: ['۱۳۸۸'],
+      },
+      {
+        query: 'قدرت موتور و گشتاور کشنده امپاور BD500 چقدر است؟',
+        expected: ['۴۹۰ اسب بخار', '۲۳۰۰ نیوتن‌متر'],
+      },
+      {
+        query: 'آراسب دیزل چه خدماتی در حوزه خودروهای تجاری ارائه می‌کند؟',
+        expected: ['تأمین قطعات', 'خدمات حقوقی'],
+      },
+      {
+        query: 'آدرس و شماره تلفن شعبه تهران صادقیه آراسب دیزل چیست؟',
+        expected: ['برج نگین رضا', '021-48000990'],
+      },
+      {
+        query: 'بخشنامه KAM-064 مربوط به کدام خودرو است و چه تاریخی دارد؟',
+        expected: ['۱۴۰۵/۰۶/۲۹', 'کمپرسی کامل P7 6×4'],
+      },
+      {
+        query: 'در بخشنامه SAI-081 قیمت کشنده KX520 و مبلغ نقد مرحله اول و چک یک ماهه مرحله دوم چقدر ثبت شده؟',
+        expected: ['KX520', '۲۵۵٬۰۰۰٬۰۰۰٬۰۰۰', '۵۰٬۰۰۰٬۰۰۰٬۰۰۰', '۸۵٬۰۰۰٬۰۰۰٬۰۰۰'],
+      },
+      {
+        query: 'بخشنامه تاریخی SHA-061 پیش پرداخت کامیونت Q1 پنج و نیم تن چقدر بوده و وضعیت طرح چیست؟',
+        expected: ['Q1 5.5T', '۱۹٬۵۰۰٬۰۰۰٬۰۰۰', 'تاریخی'],
+      },
+    ] as const;
+
+    for (const scenario of cases) {
+      const matches = await retrieveTenantGroundedChunks(
+        {
+          tenantId: 'tenant-arasb-corpus-eval',
+          query: scenario.query,
+          topK: 8,
+        },
+        [ingested.document],
+        ingested.chunks,
+      );
+      assert.ok(matches.length > 0, `RAG returned no evidence for: ${scenario.query}`);
+      const evidence = matches
+        .map((match) => [
+          match.chunk.headingContext,
+          match.chunk.content,
+          match.citation.excerpt,
+        ].join(' '))
+        .join('\n');
+      for (const expectedFragment of scenario.expected) {
+        assert.ok(
+          evidence.includes(expectedFragment),
+          `RAG failed to retrieve "${expectedFragment}" for: ${scenario.query}`,
+        );
+      }
+      assert.ok(
+        matches.every((match) => match.citation.sourceCode === 'ARASB-COMPLETE-WEBSITE-KB-EVAL'),
+        'every evidence item must retain the correct source identity',
+      );
+      assert.ok(
+        matches.every((match) => match.citation.excerpt.includes(match.chunk.headingContext)),
+        'every citation must retain its source heading',
+      );
+    }
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
 });
 
 test('R6 AI Orchestration Timeout & Fallback Honesty: AbortController cancels slow Gemini provider and records null confidence without fake numbers', async () => {

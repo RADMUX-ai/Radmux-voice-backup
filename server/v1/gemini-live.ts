@@ -39,12 +39,20 @@ export function resolveGeminiLiveModel(configuredModel?: string): string {
   return model;
 }
 
+/**
+ * Persian is explicitly listed as "fa" for Gemini 3.8 Live. Keep the legacy
+ * regional hint for 3.1 rather than silently changing its existing setup.
+ */
+export function resolveGeminiLiveSpeechLanguageCode(model: string): 'fa' | 'fa-IR' {
+  return model.trim() === 'gemini-3.8-live' ? 'fa' : 'fa-IR';
+}
+
 export const GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL = {
   functionDeclarations: [
     {
       name: 'search_tenant_knowledge',
       description:
-        'Search only the authenticated tenant\'s approved, published static knowledge documents for product specifications, service descriptions, warranty text, company policies and procedures. This tool does NOT query live prices, inventory, orders, payment status, current campaign validity or delivery status. For those requests, do not infer from documents; explain that a human must verify the operational system.',
+        'Call this tool before answering any tenant-specific business question about products, brands, models, specifications, services, warranty, policies or procedures. Search only the authenticated tenant\'s approved, published static knowledge documents. Use returned evidence only and cite its source title/code in spoken answers. This tool does NOT query live prices, inventory, orders, payment status, current campaign validity or delivery status; never infer those from historical/static documents, and explain that a human must verify the live operational system. Do not call it for ordinary greetings or unrelated small talk.',
       parameters: {
         type: 'OBJECT',
         properties: {
@@ -231,9 +239,9 @@ export async function createGeminiLiveEphemeralToken(
           contextWindowCompression: { slidingWindow: {} },
           tools: [GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL],
           speechConfig: {
-            languageCode: 'fa-IR',
+            languageCode: resolveGeminiLiveSpeechLanguageCode(model),
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Aoede' },
+              prebuiltVoiceConfig: { voiceName: 'Gacrux' },
             },
           },
           systemInstruction: {

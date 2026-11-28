@@ -600,6 +600,7 @@ export function CustomerLiveVoicePage(props: {
                 documentId: match.citation.documentId,
                 chunkId: match.citation.chunkId,
                 similarityScore: match.citation.similarityScore,
+                excerpt: match.citation.excerpt,
                 content: match.content,
               })),
             };

@@ -6,6 +6,7 @@ import {
   GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL,
   GeminiLiveProvisioningError,
   resolveGeminiLiveModel,
+  resolveGeminiLiveSpeechLanguageCode,
 } from './gemini-live';
 
 
@@ -13,6 +14,11 @@ test('Gemini Live model resolution defaults to the current realtime-audio compat
   assert.equal(resolveGeminiLiveModel(undefined), 'gemini-3.1-flash-live-preview');
   assert.equal(resolveGeminiLiveModel(' gemini-3.1-flash-live-preview '), 'gemini-3.1-flash-live-preview');
   assert.equal(resolveGeminiLiveModel('gemini-3.8-live'), 'gemini-3.8-live');
+});
+
+test('Gemini Live selects the documented Persian language code for each model family', () => {
+  assert.equal(resolveGeminiLiveSpeechLanguageCode('gemini-3.8-live'), 'fa');
+  assert.equal(resolveGeminiLiveSpeechLanguageCode('gemini-3.1-flash-live-preview'), 'fa-IR');
 });
 
 test('Gemini Live model resolution rejects unapproved model identifiers', () => {
@@ -23,6 +29,15 @@ test('Gemini Live model resolution rejects unapproved model identifiers', () => 
       error.code === 'GEMINI_LIVE_MODEL_INVALID' &&
       error.statusCode === 500,
   );
+});
+
+test('Gemini Live knowledge tool requires tenant-specific retrieval and spoken evidence attribution', () => {
+  const declaration = GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL.functionDeclarations[0]!;
+  assert.equal(declaration.name, 'search_tenant_knowledge');
+  assert.match(declaration.description, /Call this tool before answering any tenant-specific business question/);
+  assert.match(declaration.description, /cite its source title\/code in spoken answers/);
+  assert.match(declaration.description, /does NOT query live prices, inventory/);
+  assert.deepEqual(declaration.parameters.required, ['query']);
 });
 
 test('Gemini Live token provisioning requires a server-only API key', async () => {
@@ -83,6 +98,10 @@ test('Gemini Live token provisioning applies the configured Live model to the on
   assert.equal(
     body.bidiGenerateContentSetup.generationConfig.speechConfig.languageCode,
     'fa-IR',
+  );
+  assert.equal(
+    body.bidiGenerateContentSetup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+    'Gacrux',
   );
   assert.equal(
     body.bidiGenerateContentSetup.systemInstruction.parts[0].text,
