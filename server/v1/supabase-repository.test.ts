@@ -1212,7 +1212,18 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
         { id: chunkIds[1], normalized_content: 'شرایط گارانتی شاکمن X5000', chunk_index: 2 },
       ]), { status: 200 });
     }
-    if (url.includes('/rest/v1/knowledge_chunks?') && url.includes('select=id&limit=1000')) {
+    if (
+      url.includes('/rest/v1/knowledge_chunks?') &&
+      url.includes('semantic_embedding=not.is.null') &&
+      url.includes('select=id&limit=1000')
+    ) {
+      return new Response(JSON.stringify([{ id: chunkIds[0] }, { id: chunkIds[1] }]), { status: 200 });
+    }
+    if (
+      url.includes('/rest/v1/knowledge_chunks?') &&
+      url.includes('semantic_embedding=is.null') &&
+      url.includes('select=id&limit=1000')
+    ) {
       return new Response('[]', { status: 200 });
     }
     if (url.includes('/rest/v1/knowledge_chunks?id=eq.') && method === 'PATCH') {
