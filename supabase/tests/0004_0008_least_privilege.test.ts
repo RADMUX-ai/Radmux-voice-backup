@@ -517,6 +517,18 @@ test('26. Customer CRM claim RPC requires verified Firebase email and remains se
 
 
 
+test('28. Gemini Embedding 2 migration is atomic from its first DDL statement', () => {
+  const migration = fs.readFileSync(
+    path.join(MIGRATION_DIR, '20261128140000_gemini_embedding_2_semantic_vectors.sql'),
+    'utf8',
+  );
+  const executableSql = migration.replace(/^(?:\\s*--[^\\n]*(?:\\r?\\n|$)\\s*)+/, '').trimStart();
+  assert.match(executableSql, /^BEGIN\\s*;/i);
+  assert.match(migration.trim(), /COMMIT;\\s*$/i);
+  assert.equal((migration.match(/\\bBEGIN\\s*;/gi) ?? []).length, 1);
+  assert.equal((migration.match(/\\bCOMMIT\\s*;/gi) ?? []).length, 1);
+});
+
 test('27. First-owner corrective migration reads the PostgREST JSON JWT role and preserves service-role-only execution', () => {
   const migration = fs.readFileSync(
     path.join(MIGRATION_DIR, '20261127135544_first_owner_json_jwt_role_guard.sql'),
