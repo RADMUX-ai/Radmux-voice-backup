@@ -570,21 +570,20 @@ test('29. Customer-memory advisor cleanup preserves SELECT authorization and RLS
     path.join(MIGRATION_DIR, '20261128183000_customer_memory_policy_index_advisor_cleanup.sql'),
     'utf8',
   );
-  assert.match(migration.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
-  assert.match(migration, /DROP INDEX IF EXISTS public\\.idx_customer_memories_tenant_customer/i);
-  assert.match(migration, /conversations\\.read[\\s\\S]*OR[\\s\\S]*tenant\\.settings\\.manage/i);
-  assert.match(migration.trim(), /COMMIT;\\s*$/i);
-  assert.doesNotMatch(migration, /\\b(DROP TABLE|TRUNCATE|DELETE FROM|UPDATE public\\.customer_memories)\\b/i);
+  assert.match(migration.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(migration, /DROP INDEX IF EXISTS public\.idx_customer_memories_tenant_customer/i);
+  assert.match(migration, /conversations\.read[\s\S]*OR[\s\S]*tenant\.settings\.manage/i);
+  assert.match(migration.trim(), /COMMIT;\s*$/i);
+  assert.doesNotMatch(migration, /\b(DROP TABLE|TRUNCATE|DELETE FROM|UPDATE public\.customer_memories)\b/i);
 
   const testSql = fs.readFileSync(
     path.resolve(process.cwd(), 'supabase/tests/0021_customer_memory_policy_index_advisor_cleanup.sql'),
     'utf8',
   );
-  assert.match(testSql.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
-  assert.match(testSql.trim(), /ROLLBACK;\\s*$/i);
+  assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
   assert.match(testSql, /EXPECTED_ONE_CUSTOMER_MEMORY_SELECT_POLICY/);
   assert.match(testSql, /CUSTOMER_MEMORY_SELECT_POLICY_SEMANTICS_NOT_PRESERVED/);
   assert.match(testSql, /CUSTOMER_MEMORY_INDEX_DEDUPLICATION_FAILED/);
   assert.match(testSql, /relforcerowsecurity/i);
 });
-
