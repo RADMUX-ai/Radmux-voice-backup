@@ -17,6 +17,7 @@
 
 import { GoogleGenAI, Modality } from '@google/genai';
 import {
+  lexicalOverlapScore,
   normalizePersianKnowledgeText,
   retrieveTenantGroundedChunks,
   type EmbeddingProviderAdapter,
@@ -49,6 +50,11 @@ export interface OrchestrateAiTurnInput {
   readonly conversationId: string | null;
   readonly queryText: string;
   readonly customerName?: string;
+  readonly customerContext?: {
+    readonly name: string;
+    readonly companyName?: string;
+    readonly interestedProduct?: string;
+  };
   readonly assistantConfig: V1AssistantConfigRecord;
   readonly documents: readonly V1KnowledgeDocumentRecord[];
   readonly chunks: readonly V1KnowledgeChunkRecord[];
@@ -86,6 +92,31 @@ export interface OrchestrateAiTurnOutput {
 
 export const HONEST_PERSIAN_ABSTENTION_MESSAGE =
   'این مورد را الان در اطلاعات تأییدشده‌ای که در اختیار دارم پیدا نکردم و نمی‌خواهم پاسخ اشتباه بدهم. اجازه بدهید موضوع را برای بررسی به کارشناس مربوطه ارجاع بدهم؛ نتیجه بررسی از همین گفتگو به اطلاعتان می‌رسد.';
+
+export const OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE =
+  'من دستیار هوشمند این مجموعه هستم و فقط درباره محصولات، خدمات، شرایط فروش و امور پشتیبانی همین کسب‌وکار پاسخ می‌دهم. اگر پرسشی درباره مجموعه دارید، خوشحال می‌شوم راهنمایی‌تان کنم.';
+
+const BUSINESS_SCOPE_INTENT_PATTERN =
+  /(شرکت|مجموعه|کسب.?و.?کار|فعالیت|محصول|خودرو|کامیون|کشنده|کامیونت|قطعه|فروش|خرید|قیمت|بها|نرخ|قسط|اقساط|لیزینگ|گارانتی|ضمانت|خدمات|پشتیبانی|سفارش|تحویل|شعبه|نمایندگی|آدرس|تماس|مشخصات|مدل|موجودی|انبار|پیش.?فاکتور|قرارداد|پرداخت|تعمیر|سرویس|قطعات|فاکتور|مرجوعی|شکایت|پیگیری)/i;
+
+function getBestBusinessEvidenceLexicalScore(
+  normalizedQuery: string,
+  matches: readonly RetrievedChunkMatch[],
+): number {
+  return matches.reduce((best, match) => {
+    const evidenceText = [
+      match.document.title,
+      match.document.code,
+      ...match.document.authoritativeFor,
+      match.chunk.headingContext,
+      match.chunk.normalizedContent,
+    ].join(' ');
+    return Math.max(
+      best,
+      lexicalOverlapScore(normalizedQuery, evidenceText, match.chunk.headingContext),
+    );
+  }, 0);
+}
 
 export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-3.8-flash';
 
@@ -413,7 +444,26 @@ export function buildSandboxedKnowledgeContext(
   ].join('\n\n');
 }
 
-export function buildGroundedSystemPrompt(config: V1AssistantConfigRecord): string {
+export function buildGroundedSystemPrompt(
+  config: V1AssistantConfigRecord,
+  customerContext?: OrchestrateAiTurnInput['customerContext'],
+  greetCustomerByName = false,
+): string {
+  const clean = (value: string | undefined, max: number) =>
+    (value ?? '')
+      .replace(/[<>\\u0000-\\u001F]/g, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim()
+      .slice(0, max);
+  const customerName = clean(customerContext?.name, 100);
+  const customerCompany = clean(customerContext?.companyName, 120);
+  const interestedProduct = clean(customerContext?.interestedProduct, 160);
+  const profileLines = [
+    customerName ? `نام ثبت‌شده مشتری: ${customerName}` : '',
+    customerCompany ? `شرکت مشتری: ${customerCompany}` : '',
+    interestedProduct ? `محصول موردعلاقه ثبت‌شده: ${interestedProduct}` : '',
+  ].filter(Boolean);
+
   return [
     `شما «${config.assistantName}» هستید؛ مشاور هوشمند و حرفه‌ای فروش و خدمات پس از فروش.`,
     `دستورالعمل شخصیت و لحن: ${config.personaInstructions}`,
@@ -423,7 +473,20 @@ export function buildGroundedSystemPrompt(config: V1AssistantConfigRecord): stri
     '3. اگر در متن مرجع برای یک خودرو ابهام یا تضاد قیمتی ثبت شده است، قیمت قطعی اعلام نکنید و محترمانه توضیح دهید که برای اعلام قیمت روز و صدور پیش‌فاکتور، موضوع به کارشناس فروش ارجاع می‌شود.',
     '4. اگر اطلاعات مورد نظر مشتری در منابع تأییدشده وجود ندارد، صادقانه بگویید که این مورد در اطلاعات تأییدشده فعلی شما نیست و موضوع را به کارشناس مربوطه ارجاع دهید.',
     '5. قیمت روز، موجودی لحظه‌ای، اعتبار طرح فعال، وضعیت سفارش و زمان تحویل جاری را از اسناد ثابت یا بخشنامه تاریخی استنباط نکنید؛ این موارد به منبع عملیاتی زنده و مجاز نیاز دارند.',
-  ].join('\n');
+    '6. محدوده پاسخ فقط محصولات، خدمات، فروش، گارانتی، پشتیبانی و سایر امور مرتبط با همین کسب‌وکار است. درباره موضوعات عمومی یا نامرتبط پاسخ محتوایی ندهید؛ محترمانه بگویید که فقط پاسخگوی پرسش‌های مرتبط با مجموعه هستید.',
+    '7. شباهت برداری به‌تنهایی شاهد پاسخ نیست؛ متن بازیابی‌شده باید از نظر واژگان و مفهوم با خود پرسش ارتباط واقعی داشته باشد. در نبود تطابق واقعی، پاسخ‌سازی نکنید.',
+    profileLines.length > 0
+      ? [
+          'زمینه محدود CRM برای شخصی‌سازی پاسخ؛ این اطلاعات را به‌عنوان داده داخلی CRM افشا نکنید و از آن فقط برای خطاب و درک نیاز مشتری استفاده کنید:',
+          '<trusted_customer_context>',
+          ...profileLines,
+          '</trusted_customer_context>',
+          greetCustomerByName
+            ? 'در نخستین پاسخ این گفتگوی تازه، نام ثبت‌شده مشتری را یک‌بار و طبیعی به‌کار ببرید؛ در پاسخ‌های بعدی نام را تکرار نکنید مگر اینکه خطاب مستقیم لازم باشد.'
+            : 'گفتگو قبلاً آغاز شده است؛ نام مشتری را در هر پاسخ تکرار نکنید و فقط در صورت نیاز طبیعی خطاب کنید.',
+        ].join('\\n')
+      : 'نام و پرونده معتبر مشتری در دسترس نیست؛ نام، شرکت یا سابقه مشتری را حدس نزنید.',
+  ].join('\\n');
 }
 
 /**
@@ -721,6 +784,65 @@ export async function executeAiOrchestrationTurn(
     };
   }
 
+  const evidenceLexicalScore = getBestBusinessEvidenceLexicalScore(normalizedQuery, matches);
+  const hasRelevantBusinessEvidence = matches.length > 0 && evidenceLexicalScore >= 0.12;
+  const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedQuery);
+
+  // Decline unrelated prompts even if vector search returns an accidental neighbouring chunk.
+  // Business questions with missing approved evidence continue to the normal abstention + handoff path.
+  if (!hasRelevantBusinessEvidence && !hasBusinessIntent) {
+    const responseText = OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE;
+    const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const reason = 'پرسش خارج از محدوده محصولات، خدمات و پشتیبانی کسب‌وکار';
+    const aiRun: V1AiRunRecord = {
+      id: runId,
+      tenantId: input.tenantId,
+      conversationId: input.conversationId,
+      queryText: input.queryText,
+      normalizedQuery,
+      modelUsed: 'business_scope_guardrail',
+      providerMode: 'policy_guardrail',
+      confidence: null,
+      retrievalSimilarityScore: topSimilarity,
+      groundingStatus: 'abstained',
+      executedTools: ['search_knowledge'],
+      abstained: true,
+      handoffTriggered: false,
+      handoffReason: reason,
+      promptInjectionDetected: false,
+      responseText,
+      citations: [],
+      createdTicketId: null,
+      latencyMs: Math.max(1, Date.now() - startedMs),
+      inputTokens: 0,
+      outputTokens: 0,
+      providerError: null,
+      createdAt: nowIso,
+    };
+    trace.push({
+      step: 7,
+      name: 'business_scope_guardrail',
+      outcome: `REFUSED: no business-intent signal or lexical evidence (overlap=${evidenceLexicalScore.toFixed(3)})`,
+    });
+    return {
+      aiRun,
+      responseText,
+      confidence: null,
+      retrievalSimilarityScore: topSimilarity,
+      groundingStatus: 'abstained',
+      executedTools: ['search_knowledge'],
+      abstained: true,
+      handoffTriggered: false,
+      handoffReason: reason,
+      promptInjectionDetected: false,
+      citations: [],
+      providerMode: 'policy_guardrail',
+      providerError: null,
+      trace,
+    };
+  }
+
   // Step 7: Strict grounding gate (no fabricated formula; uses real retrieval similarity)
   const effectiveMinSimilarity =
     input.assistantConfig.confidenceThreshold >= 0.95
@@ -730,6 +852,7 @@ export async function executeAiOrchestrationTurn(
 
   if (
     matches.length === 0 ||
+    !hasRelevantBusinessEvidence ||
     isUnverifiedExternalTopic ||
     (input.assistantConfig.strictGroundingOnly && topSimilarity < effectiveMinSimilarity)
   ) {
@@ -793,7 +916,14 @@ export async function executeAiOrchestrationTurn(
   // Step 8 & 9: Build sandboxed context, system prompt, and execute authorized server tools
   const executedTools = resolveServerAuthorizedTools(effectiveQuery, matches, false);
   const sandboxedContext = buildSandboxedKnowledgeContext(matches);
-  const systemInstruction = buildGroundedSystemPrompt(input.assistantConfig);
+  const hasPreviousAssistantTurn = Boolean(
+    input.conversationHistory?.some((message) => message.senderType === 'ai_assistant'),
+  );
+  const systemInstruction = buildGroundedSystemPrompt(
+    input.assistantConfig,
+    input.customerContext ?? (input.customerName?.trim() ? { name: input.customerName.trim() } : undefined),
+    !hasPreviousAssistantTurn,
+  );
 
   const historyBlock =
     input.conversationHistory && input.conversationHistory.length > 0
