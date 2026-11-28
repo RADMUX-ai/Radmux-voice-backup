@@ -217,7 +217,9 @@ export function resolveCustomerOperationalEvidence(
     (value ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
   const ticketCode = query.match(/\bTKT[-_ ]?1405[-_ ]?\d{3,8}\b/i)?.[0]?.replace(/[ _]/g, '-').toUpperCase();
-  const ticketIntent = Boolean(ticketCode) || /تیکت|درخواست پشتیبانی|وضعیت درخواست|پیگیری درخواست|شماره درخواست|کد پیگیری|شکایت ثبت|درخواست ثبت شده|درخواست ثبت‌شده/i.test(query);
+  const ticketIntent =
+    Boolean(ticketCode) ||
+    /تیکت|درخواست پشتیبانی|وضعیت درخواست|پیگیری درخواست|شماره درخواست|کد پیگیری|شکایت ثبت|درخواست ثبت شده|درخواست ثبت‌شده|تیکت‌های من|تیکت های من|درخواست‌های من|درخواست های من|چه تیکت/i.test(query);
   if (ticketIntent && customerContext.tickets?.length) {
     const candidates = ticketCode
       ? customerContext.tickets.filter((ticket) =>
@@ -227,13 +229,24 @@ export function resolveCustomerOperationalEvidence(
     for (const ticket of candidates) {
       const code = clean(ticket.ticketCode, 40);
       const title = clean(ticket.title, 120);
-      const status = clean(ticket.status, 40);
+      const rawStatus = clean(ticket.status, 40);
+      const statusLabel: Readonly<Record<string, string>> = {
+        open: 'باز',
+        in_progress: 'در حال پیگیری',
+        waiting_on_customer: 'در انتظار پاسخ شما',
+        waiting_on_business: 'در انتظار اقدام مجموعه',
+        resolved: 'رفع‌شده',
+        closed: 'بسته‌شده',
+        pending: 'در انتظار بررسی',
+        escalated: 'ارجاع‌شده به کارشناس',
+      };
+      const status = statusLabel[rawStatus] ?? rawStatus;
       const updatedAt = clean(ticket.updatedAt, 40);
       if (!code || !status) continue;
       const value = [
-        title ? `عنوان: ${title}` : '',
+        title ? `موضوع ثبت‌شده: ${title}` : '',
         `وضعیت فعلی: ${status}`,
-        updatedAt ? `آخرین به‌روزرسانی: ${updatedAt}` : '',
+        updatedAt ? `آخرین به‌روزرسانی ثبت‌شده: ${updatedAt}` : '',
       ].filter(Boolean).join('؛ ');
       evidence.push({
         labelFa: `تیکت ${code}`,
@@ -267,7 +280,15 @@ export function resolveCustomerOperationalEvidence(
   const memoryIntent =
     /(قبلا|قبلاً|پیشتر|سابقه|ترجیح|ترجیحات|علاقه|علاقه.?مند|یادت|به خاطر|ثبت کرده بودم|قبلا گفته بودم|قبلاً گفته بودم)/i.test(query);
   if (memoryIntent && customerContext.memories?.length) {
-    const tokens = query.split(/[\s،,؛.!؟?()«»"']+/).filter((token) => token.length >= 3);
+    const memoryIntentStopWords = new Set([
+      'قبلا', 'قبلاً', 'پیشتر', 'سابقه', 'ترجیح', 'ترجیحات', 'علاقه',
+      'علاقه‌مند', 'علاقمند', 'یادت', 'خاطر', 'ثبت', 'کرده', 'بودم',
+      'گفته', 'گفتی', 'چه', 'چیزی', 'از', 'من', 'درباره', 'هست', 'هستم',
+      'دارم', 'برای', 'به', 'خودم', 'قبلی', 'اطلاعات', 'مورد',
+    ]);
+    const tokens = query
+      .split(/[\s،,؛.!؟?()«»"']+/)
+      .filter((token) => token.length >= 3 && !memoryIntentStopWords.has(token));
     const ranked = customerContext.memories
       .filter((memory) => {
         if (
