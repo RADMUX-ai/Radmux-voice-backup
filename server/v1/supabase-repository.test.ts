@@ -765,3 +765,301 @@ test('Supabase tenant resolver applies every supplied identifier and rejects mis
   assert.match(requestedUrls[0]!, /id=eq\.00000000-0000-4000-8000-000000000001/);
   assert.match(requestedUrls[0]!, /slug=eq\.another-tenant/);
 });
+
+
+test('Supabase AI context loader scopes tickets and approved customer memories to the conversation customer and excludes internal messages', async () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const customerId = '00000000-0000-4000-8000-000000000301';
+  const foreignCustomerId = '00000000-0000-4000-8000-000000000302';
+  const conversationId = '00000000-0000-4000-8000-000000000401';
+  const calls: Array<{ url: string; method: string; body: any }> = [];
+  let modelContents = '';
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = (init?.method ?? 'GET').toUpperCase();
+    let body: any = null;
+    if (typeof init?.body === 'string') {
+      try { body = JSON.parse(init.body); } catch { body = init.body; }
+    }
+    calls.push({ url, method, body });
+
+    if (url.includes('/rest/v1/rpc/radmux_reserve_tenant_quota')) {
+      return new Response(JSON.stringify([{ reservation_json: {
+        reservation_id: 'reservation-customer-context-1',
+        reserved_amount: 1,
+        idempotent_replay: false,
+        status: 'reserved',
+      } }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/tenant_subscriptions?tenant_id=')) {
+      return new Response(JSON.stringify([{
+        tenant_id: tenantId,
+        status: 'active',
+        ai_runs_limit: 100,
+        voice_minutes_limit: 100,
+        knowledge_docs_limit: 50,
+        seats_limit: 10,
+        current_period_start: '2026-11-01T00:00:00.000Z',
+        current_period_end: '2026-12-01T00:00:00.000Z',
+      }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/assistant_configurations?tenant_id=')) {
+      return new Response(JSON.stringify([{
+        tenant_id: tenantId,
+        assistant_name: 'دستیار آراسب',
+        persona_instructions: 'فقط از شواهد مجاز استفاده کن.',
+        tone: 'formal_technical',
+        primary_language: 'fa-IR',
+        text_model: 'gemini-2.5-flash',
+        embedding_model: 'deterministic-hybrid-64d',
+        voice_model: 'gemini-3.8-live',
+        confidence_threshold: 0.7,
+        strict_grounding_only: true,
+        price_disclosure_guardrail: true,
+        prompt_injection_shield: true,
+        auto_create_ticket_on_handoff: true,
+        fallback_message: 'نیاز به بررسی کارشناس.',
+        escalation_triggers: [],
+        updated_at: '2026-11-28T09:00:00.000Z',
+      }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/conversations?id=eq.')) {
+      return new Response(JSON.stringify([{
+        id: conversationId,
+        tenant_id: tenantId,
+        customer_id: customerId,
+        customer_name: 'نام نمایشی مکالمه',
+        customer_company: 'شرکت مشتری',
+        subject: 'پیگیری درخواست پشتیبانی',
+        channel: 'web_chat',
+        status: 'ai_handling',
+        priority: 'medium',
+        assigned_agent_name: 'دستیار',
+        ai_handled: true,
+        unread_count: 0,
+        tags: [],
+        last_message_preview: 'وضعیت تیکت من چیست؟',
+        last_message_at: '2026-11-28T09:00:00.000Z',
+        created_at: '2026-11-27T09:00:00.000Z',
+        updated_at: '2026-11-28T09:00:00.000Z',
+      }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/messages?conversation_id=')) {
+      return new Response(JSON.stringify([
+        {
+          id: 'message-visible-1',
+          tenant_id: tenantId,
+          conversation_id: conversationId,
+          sender_type: 'customer',
+          sender_name: 'مشتری',
+          body: 'وضعیت تیکت من چیست؟',
+          is_internal_note: false,
+          created_at: '2026-11-28T09:00:00.000Z',
+        },
+        {
+          id: 'message-private-1',
+          tenant_id: tenantId,
+          conversation_id: conversationId,
+          sender_type: 'operator',
+          sender_name: 'کارشناس',
+          body: 'PRIVATE_OPERATOR_NOTE_DO_NOT_SEND_TO_AI',
+          is_internal_note: true,
+          created_at: '2026-11-28T09:01:00.000Z',
+        },
+        {
+          id: 'message-system-1',
+          tenant_id: tenantId,
+          conversation_id: conversationId,
+          sender_type: 'system_note',
+          sender_name: 'system',
+          body: 'SYSTEM_NOTE_DO_NOT_SEND_TO_AI',
+          is_internal_note: false,
+          created_at: '2026-11-28T09:02:00.000Z',
+        },
+      ]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/customers?id=eq.')) {
+      return new Response(JSON.stringify([{
+        id: customerId,
+        tenant_id: tenantId,
+        full_name: 'مشتری تأییدشده',
+        company_name: 'شرکت مشتری',
+        interested_product: 'فیلتر روغن',
+      }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/tickets?tenant_id=eq.')) {
+      return new Response(JSON.stringify([
+        {
+          id: 'ticket-own-1',
+          tenant_id: tenantId,
+          customer_id: customerId,
+          ticket_code: 'TKT-1405-1111',
+          title: 'پیگیری گارانتی فیلتر',
+          category: 'warranty',
+          status: 'in_progress',
+          created_at: '2026-11-27T10:00:00.000Z',
+          updated_at: '2026-11-28T08:00:00.000Z',
+          deleted_at: null,
+        },
+        {
+          id: 'ticket-foreign-customer',
+          tenant_id: tenantId,
+          customer_id: foreignCustomerId,
+          ticket_code: 'TKT-1405-9999',
+          title: 'FOREIGN_CUSTOMER_TICKET_MUST_NOT_LEAK',
+          category: 'warranty',
+          status: 'closed',
+          created_at: '2026-11-27T10:00:00.000Z',
+          updated_at: '2026-11-28T08:00:00.000Z',
+          deleted_at: null,
+        },
+        {
+          id: 'ticket-foreign-tenant',
+          tenant_id: '00000000-0000-4000-8000-000000000099',
+          customer_id: customerId,
+          ticket_code: 'TKT-1405-8888',
+          title: 'FOREIGN_TENANT_TICKET_MUST_NOT_LEAK',
+          category: 'warranty',
+          status: 'closed',
+          created_at: '2026-11-27T10:00:00.000Z',
+          updated_at: '2026-11-28T08:00:00.000Z',
+          deleted_at: null,
+        },
+      ]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/customer_memories?tenant_id=eq.')) {
+      return new Response(JSON.stringify([
+        {
+          id: 'memory-approved-1',
+          tenant_id: tenantId,
+          customer_id: customerId,
+          memory_type: 'preference',
+          content: 'مشتری ترجیح می‌دهد تماس‌های پیگیری عصر انجام شوند.',
+          source_type: 'customer_stated',
+          verification_status: 'customer_confirmed',
+          approval_state: 'approved',
+          sensitivity: 'normal',
+          is_active: true,
+          confidence: 0.97,
+          approved_at: '2026-11-27T09:00:00.000Z',
+          expires_at: null,
+          updated_at: '2026-11-27T09:00:00.000Z',
+        },
+        {
+          id: 'memory-pending',
+          tenant_id: tenantId,
+          customer_id: customerId,
+          memory_type: 'fact',
+          content: 'PENDING_MEMORY_MUST_NOT_LEAK',
+          source_type: 'agent_inferred',
+          verification_status: 'unverified',
+          approval_state: 'pending_review',
+          sensitivity: 'normal',
+          is_active: true,
+          confidence: 0.5,
+          approved_at: null,
+          expires_at: null,
+          updated_at: '2026-11-27T09:00:00.000Z',
+        },
+        {
+          id: 'memory-sensitive',
+          tenant_id: tenantId,
+          customer_id: customerId,
+          memory_type: 'fact',
+          content: 'SENSITIVE_MEMORY_MUST_NOT_LEAK',
+          source_type: 'staff_entered',
+          verification_status: 'staff_verified',
+          approval_state: 'approved',
+          sensitivity: 'sensitive',
+          is_active: true,
+          confidence: 1,
+          approved_at: '2026-11-27T09:00:00.000Z',
+          expires_at: null,
+          updated_at: '2026-11-27T09:00:00.000Z',
+        },
+        {
+          id: 'memory-foreign',
+          tenant_id: tenantId,
+          customer_id: foreignCustomerId,
+          memory_type: 'fact',
+          content: 'FOREIGN_CUSTOMER_MEMORY_MUST_NOT_LEAK',
+          source_type: 'staff_entered',
+          verification_status: 'staff_verified',
+          approval_state: 'approved',
+          sensitivity: 'normal',
+          is_active: true,
+          confidence: 1,
+          approved_at: '2026-11-27T09:00:00.000Z',
+          expires_at: null,
+          updated_at: '2026-11-27T09:00:00.000Z',
+        },
+      ]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/tenants?id=eq.')) {
+      return new Response(JSON.stringify([{ id: tenantId, name: 'آراسب دیزل', slug: 'arasb-diesel' }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/tenant_settings?tenant_id=')) {
+      return new Response(JSON.stringify([{ tenant_id: tenantId, settings_json: {} }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/knowledge_documents?tenant_id=')) {
+      return new Response('[]', { status: 200 });
+    }
+    if (url.includes('/rest/v1/knowledge_chunks?tenant_id=')) {
+      return new Response('[]', { status: 200 });
+    }
+    if (method === 'POST' || method === 'PATCH') {
+      return new Response(JSON.stringify(Array.isArray(body) ? body : [{ id: 'saved-1', ...body }]), { status: 201 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: mockFetch,
+    modelAdapter: {
+      generateContent: async ({ contents }) => {
+        modelContents = contents;
+        return { text: 'تیکت شما در حال پیگیری است.', inputTokens: 50, outputTokens: 12 };
+      },
+    },
+  });
+
+  const caller = makeCaller();
+  const turn = await repo.runAiAssistantQuery(caller, {
+    conversationId,
+    queryText: 'وضعیت تیکت من چیست؟',
+  });
+
+  assert.equal(turn.abstained, false);
+  assert.equal(turn.citations.some((citation) => citation.sourceCode === 'CRM-CUSTOMER-TICKET:TKT-1405-1111'), true);
+  assert.equal(modelContents.includes('TKT-1405-1111'), true);
+  assert.equal(modelContents.includes('FOREIGN_CUSTOMER_TICKET_MUST_NOT_LEAK'), false);
+  assert.equal(modelContents.includes('FOREIGN_TENANT_TICKET_MUST_NOT_LEAK'), false);
+  assert.equal(modelContents.includes('PRIVATE_OPERATOR_NOTE_DO_NOT_SEND_TO_AI'), false);
+  assert.equal(modelContents.includes('SYSTEM_NOTE_DO_NOT_SEND_TO_AI'), false);
+  assert.equal(modelContents.includes('PENDING_MEMORY_MUST_NOT_LEAK'), false);
+  assert.equal(modelContents.includes('SENSITIVE_MEMORY_MUST_NOT_LEAK'), false);
+  assert.equal(modelContents.includes('FOREIGN_CUSTOMER_MEMORY_MUST_NOT_LEAK'), false);
+  assert.equal(modelContents.includes('مشتری ترجیح می‌دهد تماس‌های پیگیری عصر انجام شوند.'), true);
+
+  const ticketQuery = calls.find((call) => call.url.includes('/rest/v1/tickets?tenant_id=eq.'));
+  const memoryQuery = calls.find((call) => call.url.includes('/rest/v1/customer_memories?tenant_id=eq.'));
+  assert.ok(ticketQuery);
+  assert.ok(memoryQuery);
+  assert.match(ticketQuery.url, new RegExp(`tenant_id=eq.\${tenantId}`));
+  assert.match(ticketQuery.url, new RegExp(`customer_id=eq.\${customerId}`));
+  assert.match(ticketQuery.url, /deleted_at=is.null/);
+  assert.doesNotMatch(ticketQuery.url, /select=.*description|assignee|resolution_summary/);
+  assert.match(memoryQuery.url, new RegExp(`tenant_id=eq.\${tenantId}`));
+  assert.match(memoryQuery.url, new RegExp(`customer_id=eq.\${customerId}`));
+  assert.match(memoryQuery.url, /approval_state=eq.approved/);
+  assert.match(memoryQuery.url, /verification_status=in./);
+  assert.match(memoryQuery.url, /sensitivity=eq.normal/);
+  assert.match(memoryQuery.url, /source_type=in./);
+  assert.match(memoryQuery.url, /is_active=eq.true/);
+});
