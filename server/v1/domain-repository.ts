@@ -3231,6 +3231,32 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
               createdAt: ticket.createdAt,
               updatedAt: ticket.updatedAt,
             })),
+          memories: Array.from(this.customerMemories.values())
+            .filter((memory) =>
+              memory.tenantId === caller.tenantId &&
+              memory.customerId === crmCustomer.id &&
+              memory.isActive &&
+              memory.approvalState === 'approved' &&
+              ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
+              memory.sensitivity === 'normal' &&
+              ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
+              ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
+              Boolean(memory.approvedAt) &&
+              (!memory.expiresAt || Date.parse(memory.expiresAt) > Date.now()),
+            )
+            .slice(0, 8)
+            .map((memory) => ({
+              memoryType: memory.memoryType as 'fact' | 'preference' | 'intent',
+              content: memory.content,
+              sourceType: memory.sourceType,
+              verificationStatus: memory.verificationStatus as 'customer_confirmed' | 'staff_verified',
+              approvalState: 'approved' as const,
+              sensitivity: 'normal' as const,
+              isActive: true as const,
+              confidence: memory.confidence,
+              approvedAt: memory.approvedAt!,
+              expiresAt: memory.expiresAt ?? undefined,
+            })),
         }
       : undefined;
     const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
