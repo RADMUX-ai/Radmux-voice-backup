@@ -132,6 +132,20 @@ const DEFAULT_ASSISTANT_CONFIG: V1AssistantConfigRecord = {
   updatedAt: '2026-11-15T00:00:00Z',
 };
 
+test('knowledge ingestion defaults to draft until publication is explicitly requested', async () => {
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-knowledge-default-draft',
+    code: 'ARASB-DEFAULT-DRAFT',
+    title: 'سند نیازمند بررسی انسانی',
+    category: 'general',
+    fileType: 'MD',
+    content: '# سند آزمایشی\\n\\nاین سند باید تا زمان تأیید مدیر منتشرنشده باقی بماند.',
+  });
+  assert.equal(ingested.document.status, 'draft');
+  assert.equal(ingested.document.approvalState, 'draft');
+  assert.equal(ingested.document.chunkCount, ingested.chunks.length);
+});
+
 test('R4 Real File Parsing: extracts native text from binary PDF, DOCX, and CSV and rejects spoofed executables & empty PDFs', async () => {
   // 1. Real FlateDecode PDF
   const pdfBuf = buildMinimalPdfBuffer('Shacman X5000 Engine Output 520 HP and FAST AMT Gearbox');
