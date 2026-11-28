@@ -144,7 +144,7 @@ test('RAG chunk headings preserve the full Markdown section hierarchy', () => {
     '#### امپاور BD500 و BD560',
     '',
     'مشخصات فنی موتور و گشتاور در این بخش آمده است.',
-  ].join('\\n'));
+  ].join('\n'));
   assert.equal(chunks.length, 1);
   assert.equal(
     chunks[0]!.headingContext,
