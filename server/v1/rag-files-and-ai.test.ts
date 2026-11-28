@@ -856,6 +856,29 @@ test('trusted tenant profile answers explicitly configured company contact and w
     assert.match(companyNameTurn.responseText, /شرکت نمونه آریا/);
     assert.equal(companyNameTurn.citations[0]?.sourceCode, 'TENANT-WORKSPACE-PROFILE');
 
+    const missingLegalNameEvidence = resolveTenantProfileEvidence(
+      'نام حقوقی شرکت چیست؟',
+      { ...businessContext, legalNameFa: '' },
+    );
+    assert.deepEqual(
+      missingLegalNameEvidence,
+      [],
+      'the tenant display name must never be promoted to a legal name when the legal-name field is absent',
+    );
+
+    const missingLegalNameTurn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: null,
+      queryText: 'نام حقوقی شرکت چیست؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [],
+      chunks: [],
+      businessContext: { ...businessContext, legalNameFa: '' },
+    });
+    assert.equal(missingLegalNameTurn.abstained, true);
+    assert.equal(missingLegalNameTurn.handoffTriggered, true);
+    assert.equal(missingLegalNameTurn.citations.length, 0);
+
     const missingAddressTurn = await executeAiOrchestrationTurn({
       tenantId,
       conversationId: null,
