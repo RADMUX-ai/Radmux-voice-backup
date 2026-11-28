@@ -110,7 +110,7 @@ BEGIN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_STATE_INVALID';
   END IF;
 
-  IF p_verification_status NOT IN ('unverified', 'customer_confirmed', 'staff_verified') THEN
+  IF p_verification_status NOT IN ('unverified', 'staff_verified') THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_VERIFICATION_STATUS_INVALID';
   END IF;
 
@@ -132,7 +132,9 @@ BEGIN
     IF v_memory.source_type NOT IN ('customer_stated', 'staff_entered') THEN
       RAISE EXCEPTION 'CUSTOMER_MEMORY_PROVENANCE_BLOCKS_APPROVAL';
     END IF;
-    IF p_verification_status NOT IN ('customer_confirmed', 'staff_verified') THEN
+    -- This administrative path may attest only staff verification. Customer confirmation
+    -- must be written by a separately authenticated customer-portal confirmation flow.
+    IF p_verification_status <> 'staff_verified' THEN
       RAISE EXCEPTION 'CUSTOMER_MEMORY_REQUIRES_INDEPENDENT_VERIFICATION';
     END IF;
     IF p_expires_at IS NOT NULL AND p_expires_at <= pg_catalog.now() THEN
