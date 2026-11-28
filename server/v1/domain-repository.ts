@@ -3205,6 +3205,56 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return updated;
   }
 
+  public async reindexKnowledgeDocumentEmbeddings(
+    caller: V1CallerContext,
+    documentId: string,
+    offset = 0,
+    batchSize = 8,
+  ): Promise<V1KnowledgeReindexProgress> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    this.ensureTenantSeeded(caller.tenantId);
+    const document = this.documents.get(documentId);
+    if (!document) throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند مورد نظر یافت نشد.');
+    assertTenantBoundary(caller, document.tenantId);
+    const cursor = Math.max(0, Math.floor(offset));
+    const limit = Math.max(1, Math.min(16, Math.floor(batchSize)));
+    const allChunks = Array.from(this.chunks.values())
+      .filter((chunk) => chunk.tenantId === caller.tenantId && chunk.documentId === documentId)
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+    const batch = allChunks
+      .filter((chunk) => chunk.chunkIndex >= cursor && chunk.semanticEmbedding?.length !== GEMINI_EMBEDDING_DIMENSION)
+      .slice(0, limit);
+
+    for (const chunk of batch) {
+      const semantic = await generateConsistentEmbedding({
+        normalizedText: chunk.normalizedContent,
+        preferredProvider: 'gemini_embedding_2',
+        strictProvider: true,
+        dimension: GEMINI_EMBEDDING_DIMENSION,
+      });
+      if (semantic.vector?.length !== GEMINI_EMBEDDING_DIMENSION) {
+        throw new V1AuthError(503, 'GEMINI_SEMANTIC_EMBEDDING_UNAVAILABLE', semantic.fallbackReason ?? 'Gemini Embedding 2 is unavailable.');
+      }
+      this.chunks.set(chunk.id, {
+        ...chunk,
+        semanticEmbedding: semantic.vector,
+        semanticEmbeddingModel: 'gemini-embedding-2',
+      });
+    }
+
+    const nextOffset = batch.length > 0 ? batch[batch.length - 1]!.chunkIndex + 1 : cursor;
+    const remaining = allChunks.filter(
+      (chunk) => chunk.chunkIndex >= nextOffset && chunk.semanticEmbedding?.length !== GEMINI_EMBEDDING_DIMENSION,
+    ).length;
+    return {
+      documentId,
+      processed: batch.length,
+      nextOffset,
+      remaining,
+      complete: remaining === 0,
+    };
+  }
+
   public async retrieveKnowledgeForTenant(
     caller: V1CallerContext,
     query: string,
@@ -9682,6 +9732,71 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       },
     );
     return this.mapDocumentRow(rows[0]);
+  }
+
+  public async reindexKnowledgeDocumentEmbeddings(
+    caller: V1CallerContext,
+    documentId: string,
+    offset = 0,
+    batchSize = 8,
+  ): Promise<V1KnowledgeReindexProgress> {
+    assertCallerPermission(caller, 'knowledge.manage', caller.tenantId);
+    const cursor = Math.max(0, Math.floor(offset));
+    const limit = Math.max(1, Math.min(16, Math.floor(batchSize)));
+    const documentRows = await this.restRequest<any[]>(
+      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id&limit=1`,
+      { caller },
+    );
+    if (!documentRows[0]) {
+      throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند مورد نظر در این فضای کاری یافت نشد.');
+    }
+
+    const chunkRows = await this.restRequest<any[]>(
+      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&chunk_index=gte.${cursor}&semantic_embedding=is.null&select=id,normalized_content,chunk_index&order=chunk_index.asc&limit=${limit}`,
+      { caller },
+    );
+
+    for (const chunk of chunkRows) {
+      const semantic = await generateConsistentEmbedding({
+        normalizedText: String(chunk.normalized_content ?? ''),
+        preferredProvider: 'gemini_embedding_2',
+        strictProvider: true,
+        embedAdapter: this.embedAdapter,
+        dimension: GEMINI_EMBEDDING_DIMENSION,
+      });
+      if (semantic.vector?.length !== GEMINI_EMBEDDING_DIMENSION) {
+        throw new V1AuthError(503, 'GEMINI_SEMANTIC_EMBEDDING_UNAVAILABLE', semantic.fallbackReason ?? 'Gemini Embedding 2 is unavailable.');
+      }
+      await this.restRequest<any[]>(
+        `knowledge_chunks?id=eq.${encodeURIComponent(String(chunk.id))}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}`,
+        {
+          method: 'PATCH',
+          caller,
+          preferServiceRole: true,
+          extraHeaders: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            semantic_embedding: formatPgVector(semantic.vector),
+            semantic_embedding_model: 'gemini-embedding-2',
+            semantic_embedding_dimension: GEMINI_EMBEDDING_DIMENSION,
+          }),
+        },
+      );
+    }
+
+    const nextOffset = chunkRows.length > 0
+      ? Math.max(...chunkRows.map((row) => Number(row.chunk_index))) + 1
+      : cursor;
+    const remainingRows = await this.restRequest<any[]>(
+      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&semantic_embedding=is.null&select=id&limit=1000`,
+      { caller },
+    );
+    return {
+      documentId,
+      processed: chunkRows.length,
+      nextOffset,
+      remaining: remainingRows.length,
+      complete: remainingRows.length === 0,
+    };
   }
 
   public async retrieveKnowledgeForTenant(
