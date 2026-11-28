@@ -927,6 +927,7 @@ test('off-topic detector recognizes currency, geography and general programming 
     'نرخ دقیق ارز نیمایی فردا صبح در بانک مرکزی چقدر تعیین می‌شود؟',
     'پایتخت کشور فرانسه کجاست؟',
     'چطور در پایتون یک API بنویسم؟',
+    'چطور در Python یک API بنویسم؟',
   ]) {
     assert.equal(isExplicitlyOffBusinessScope(query), true, `expected off-topic classification: ${query}`);
   }
@@ -967,4 +968,8 @@ test('conversation history is stitched only for a genuine elliptical follow-up, 
   const capacity = resolveConversationalQueryWithHistory('شش تن', history, options);
   assert.equal(capacity.resolvedFromHistory, true);
   assert.match(capacity.effectiveQuery, /کامیونت کاما شکموتو/);
+
+  const powerFollowUp = resolveConversationalQueryWithHistory('توانش چقدره؟', history, options);
+  assert.equal(powerFollowUp.resolvedFromHistory, true);
+  assert.match(powerFollowUp.effectiveQuery, /شاکمن X5000/);
 });
