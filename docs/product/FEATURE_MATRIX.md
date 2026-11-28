@@ -1,9 +1,12 @@
 # RADMUX AI — Evidence-Based Feature Matrix (V1 Release Audit)
 
+> **Current status (2026-11-28):** The authoritative release snapshot is [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). The matrix below is retained as the earlier capability audit; its historical migration counts and environment notes are superseded by that snapshot. Current local verification: GitHub Actions Runs #720 and #722 succeeded. Production remains NO-GO with two unapplied migrations.
+
+
 Every capability in the RADMUX dual-portal platform is classified using strict 8-layer engineering evidence (`ui`, `api`, `database`, `authRls`, `storage`, `provider`, `worker`, `deployment`) and **zero synthetic completion percentages**:
 - **`LIVE` / `VERIFIED (Local Sandbox)`**: Implemented end-to-end, backed by persistent repository/API routes, verified by automated tests and/or real headless Chromium QA.
 - **`PARTIAL`**: Core architecture and deterministic fallback are implemented and tested locally, while live cloud providers (`GEMINI_API_KEY`, live Supabase service role, live Firebase Admin) are `ENVIRONMENT_UNVERIFIED` in sandbox.
-- **`ENVIRONMENT_UNVERIFIED` / `BLOCKED`**: Requires live external cloud credentials, remote migration push (8 pending migrations on `elsnfkftiyxutdcsswee`), or deployed staging infrastructure (`vercel.json` paused).
+- **`ENVIRONMENT_UNVERIFIED` / `BLOCKED`**: Requires live external cloud credentials, remote migration push (2 pending migrations on `elsnfkftiyxutdcsswee`), or deployed staging infrastructure (`vercel.json` paused).
 
 | ID | Domain | Capability | Local Status | Live Staging / Production Status | Verification Evidence |
 |---|---|---|---|---|---|
@@ -21,4 +24,13 @@ Every capability in the RADMUX dual-portal platform is classified using strict 8
 | `cap-portal-warm-light-ux` | App B — Portal | Warm Light-First Customer Portal (Home, AI Chat, Voice UI, Tickets, Notifications, Profile & Mobile Bottom Nav) | `LOCAL_VERIFIED` (Desktop + Mobile Browser + Manifest) | `BLOCKED` | `scripts/verify-ui-acceptance.mjs`, `qa_p5_portal_tickets.png`, `qa_p5_portal_notifications.png`, `qa_p5_portal_profile.png`, `qa_p5_portal_mobile.png` |
 | `cap-webhooks-realtime-workers` | Infra & Workers | Durable Signed Webhook Outbox & Distributed Realtime Broadcast | `LOCAL_VERIFIED` (Unit + Mocked Adapter) | `BLOCKED` (Staging Cron & Multi-Instance Deploy) | `webhook-outbox-worker.test.ts`, `realtime-distributed.test.ts`, `docs/releases/V1_RELEASE_READINESS.md` |
 | `cap-private-operational-rls-hardening` | Security & Data Layer | RLS hardening for four postgres-owned private operational queue tables (zero policies; no FORCE) | `LOCAL_VERIFIED` (Migration #25 + SQL test 0018 in CI Run #392) | `BLOCKED` (Migration #25 not applied to Cloud) | `20261123010000_private_operational_tables_rls_hardening.sql`, `0018_private_operational_tables_rls_hardening.sql` |
+
+
+
+## Current capability addendum — 2026-11-28
+
+| ID | Domain | Capability | Local Status | Live Production Status | Verification Evidence |
+|---|---|---|---|---|---|
+| `cap-customer-memory-governance` | CRM & Customer Context | Tenant-scoped customer memory review queue; append-only review; staff verification; customer confirmation reserved for authenticated Customer Portal | `LOCAL_VERIFIED` — PR #33, CI Run #720, including Supabase repository, CRM permission, cross-tenant and UI/WebKit suites | `BLOCKED` — migration `20261128090000_customer_memory_verification_and_approval.sql` not applied; Production currently has 0 customer-memory rows | `server/v1/domain-repository.ts`, `src/features/customers/CustomersCrmSection.tsx`, `20261128090000_customer_memory_verification_and_approval.sql` |
+| `cap-gemini-embedding-2-semantic-rag` | AI, RAG & Knowledge | Separate 1536-dimensional Gemini Embedding 2 vectors, tenant/document-scoped batched reindex, legacy 64d vector preservation | `LOCAL_VERIFIED` — PR #29/#34, CI Runs #720/#722, clean PostgreSQL 17 replay and RAG regression | `BLOCKED` — migration `20261128140000_gemini_embedding_2_semantic_vectors.sql` not applied; Production still has 482 deterministic 64d chunks and no semantic vector column | `server/v1/rag-pipeline.ts`, `server/v1/domain-repository.ts`, `20261128140000_gemini_embedding_2_semantic_vectors.sql` |
 
