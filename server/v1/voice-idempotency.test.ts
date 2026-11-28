@@ -2003,6 +2003,78 @@ const SUPA_TEST_ENV = {
   SUPABASE_PUBLISHABLE_KEY: 'pub-key',
 };
 
+test('operator voice turn never promotes browser-originated session display names into CRM customer context', async () => {
+  const h = createStatefulVoiceTurnAtomicHarness();
+  h.db.session.customer_name = 'نام ارسالی و تأییدنشده از مرورگر';
+
+  let receivedCustomerContext: unknown;
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: SUPA_TEST_ENV,
+    fetchImpl: h.fetchImpl,
+    voiceAiOrchestrator: async (input) => {
+      receivedCustomerContext = input.customerContext;
+      const responseText = 'برای پاسخ دقیق باید اطلاعات تأییدشده بررسی شود.';
+      const createdAt = new Date().toISOString();
+      return {
+        aiRun: {
+          id: 'voice-context-test-run',
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          queryText: input.queryText,
+          normalizedQuery: input.queryText,
+          modelUsed: 'deterministic-fallback',
+          providerMode: 'policy_guardrail',
+          confidence: null,
+          retrievalSimilarityScore: 0,
+          groundingStatus: 'abstained',
+          executedTools: [],
+          abstained: true,
+          handoffTriggered: false,
+          handoffReason: null,
+          promptInjectionDetected: false,
+          responseText,
+          citations: [],
+          createdTicketId: null,
+          latencyMs: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          providerError: null,
+          createdAt,
+        },
+        responseText,
+        confidence: null,
+        retrievalSimilarityScore: 0,
+        groundingStatus: 'abstained',
+        executedTools: [],
+        abstained: true,
+        handoffTriggered: false,
+        handoffReason: null,
+        promptInjectionDetected: false,
+        citations: [],
+        providerMode: 'policy_guardrail',
+        providerError: null,
+        trace: [],
+      };
+    },
+    ttsAdapter: async () => ({
+      audioBase64Wav: 'UklGRk9L',
+      audioMimeType: 'audio/wav',
+      synthesizedBy: 'gemini_tts',
+    }),
+  });
+
+  await repo.processVoiceTurn(makeCaller(TENANT_A), h.sessionId, {
+    spokenText: 'شرایط پشتیبانی این محصول چیست؟',
+    idempotencyKey: 'voice-context-untrusted-session-name',
+  });
+
+  assert.deepEqual(
+    receivedCustomerContext,
+    { name: '', companyName: '', interestedProduct: undefined },
+    'without a same-tenant CRM relationship, operator voice must receive no customer identity context',
+  );
+});
+
 test('FI-01 & FI-02 Pre-commit failures (400 empty, 503 transcription unavailable, 402 quota exceeded) abort cleanly with ZERO side effects and allow safe retry on same key', async () => {
   const h = createStatefulVoiceTurnAtomicHarness();
   let transcribeAvailable = false;
