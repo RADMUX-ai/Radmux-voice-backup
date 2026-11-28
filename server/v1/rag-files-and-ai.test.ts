@@ -8,6 +8,7 @@ import { InMemoryV1DomainRepository } from './domain-repository';
 import {
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
+  splitDocumentIntoChunks,
 } from './rag-pipeline';
 import type { V1AssistantConfigRecord } from './types';
 
@@ -266,6 +267,31 @@ test('R4 Vector Space Consistency: chunks stay uniform when Gemini fails mid-doc
     [mixedChunk],
   );
   assert.equal(retrieved.length, 0);
+});
+
+test('RAG chunking keeps Markdown table rows atomic and repeats table headers across chunks', () => {
+  const chunks = splitDocumentIntoChunks([
+    '# مشخصات کشنده',
+    '',
+    '## موتور و توان',
+    '',
+    '| مشخصه | BD500 | BD560 |',
+    '|---|---:|---:|',
+    '| قدرت موتور | ۴۹۰ اسب بخار | ۵۶۰ اسب بخار |',
+    '| گشتاور | ۲۳۰۰ نیوتن‌متر | ۲۶۰۰ نیوتن‌متر |',
+    '| حجم موتور | ۱۱٫۸ لیتر | ۱۳ لیتر |',
+  ].join('\n'), 95);
+
+  const powerChunk = chunks.find((chunk) => chunk.content.includes('| قدرت موتور'));
+  const torqueChunk = chunks.find((chunk) => chunk.content.includes('| گشتاور'));
+  assert.ok(powerChunk, 'power row must remain intact in a chunk');
+  assert.ok(torqueChunk, 'torque row must remain intact in a chunk');
+  assert.match(powerChunk.content, /\| مشخصه \| BD500 \| BD560 \|/);
+  assert.match(torqueChunk.content, /\| مشخصه \| BD500 \| BD560 \|/);
+  assert.match(powerChunk.content, /۴۹۰ اسب بخار/);
+  assert.match(torqueChunk.content, /۲۳۰۰ نیوتن‌متر/);
+  assert.equal(powerChunk.headingContext, 'موتور و توان');
+  assert.equal(torqueChunk.headingContext, 'موتور و توان');
 });
 
 test('RAG citations preserve the originating source heading with the retrieved evidence', async () => {
