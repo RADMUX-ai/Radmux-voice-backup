@@ -271,6 +271,8 @@ export interface V1KnowledgeChunkRecord {
   readonly tokenEstimate: number;
   readonly checksumSha256: string;
   readonly embedding: readonly number[];
+  readonly semanticEmbedding?: readonly number[] | null;
+  readonly semanticEmbeddingModel?: string | null;
   readonly embeddingProvider: V1EmbeddingProviderId;
   readonly embeddingModel: string;
   readonly embeddingDimension: number;
