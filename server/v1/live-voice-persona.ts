@@ -37,10 +37,10 @@ export interface LiveVoiceTrustedContext {
     readonly companyName?: string;
     readonly interestedProduct?: string;
   };
-  readonly businessContext?: Pick<
+  readonly businessContext?: Partial<Pick<
     V1WorkspaceSettingsRecord,
     'displayNameFa' | 'legalNameFa' | 'supportPhone' | 'supportEmail' | 'workingHoursFa' | 'primaryDomain'
-  >;
+  >>;
 }
 
 export function buildProfessionalPersianLiveVoicePrompt(
