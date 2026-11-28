@@ -2068,9 +2068,9 @@ test('operator voice turn never promotes browser-originated session display name
     idempotencyKey: 'voice-context-untrusted-session-name',
   });
 
-  assert.deepEqual(
+  assert.equal(
     receivedCustomerContext,
-    { name: '', companyName: '', interestedProduct: undefined },
+    undefined,
     'without a same-tenant CRM relationship, operator voice must receive no customer identity context',
   );
 });
