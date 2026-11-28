@@ -48,6 +48,10 @@ export interface LiveVoiceTrustedContext {
       readonly memoryType: 'fact' | 'preference' | 'intent';
       readonly content: string;
       readonly sourceType: string;
+      readonly verificationStatus: 'customer_confirmed' | 'staff_verified';
+      readonly approvalState: 'approved';
+      readonly sensitivity: 'normal';
+      readonly isActive: true;
       readonly confidence: number;
       readonly approvedAt: string;
       readonly expiresAt?: string;
