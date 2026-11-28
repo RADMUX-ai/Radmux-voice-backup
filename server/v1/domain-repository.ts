@@ -8739,7 +8739,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     caller: V1CallerContext,
     customerId: string,
   ): Promise<V1CustomerMemoryRecord[]> {
-    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    assertCallerPermission(caller, 'conversations.read', caller.tenantId);
     const customerRows = await this.restRequest<any[]>(
       `customers?id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id&limit=1`,
       { caller },
