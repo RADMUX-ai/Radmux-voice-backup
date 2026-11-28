@@ -1226,24 +1226,37 @@ export async function runDocumentIngestionPipeline(
   const nowIso = new Date().toISOString();
   const builtChunks: V1KnowledgeChunkRecord[] = [];
 
-  // Every chunk keeps the legacy 64d vector for backward compatibility and
-  // receives a separate 1536d Gemini Embedding 2 vector when the provider is available.
-  // A failed semantic request never corrupts the legacy vector space.
-  let semanticEmbeddingCount = 0;
+  // Every chunk keeps the legacy 64d vector for backward compatibility.
+  // Small uploads also receive 1536d Gemini vectors inline; large uploads defer
+  // semantic work to the bounded reindex endpoint to avoid serverless timeouts.
+  const semanticByChunkIndex = new Map<number, readonly number[]>();
+  if (rawChunks.length <= 16) {
+    for (let batchOffset = 0; batchOffset < rawChunks.length; batchOffset += 4) {
+      const group = rawChunks.slice(batchOffset, batchOffset + 4);
+      const results = await Promise.all(
+        group.map((chunk) =>
+          generateConsistentEmbedding({
+            normalizedText: chunk.normalizedContent,
+            preferredProvider: 'gemini_embedding_2',
+            strictProvider: true,
+            embedAdapter: input.embedAdapter,
+            dimension: GEMINI_EMBEDDING_DIMENSION,
+          }),
+        ),
+      );
+      results.forEach((result, index) => {
+        if (result.vector?.length === GEMINI_EMBEDDING_DIMENSION) {
+          semanticByChunkIndex.set(group[index]!.chunkIndex, result.vector);
+        }
+      });
+    }
+  }
+  const semanticEmbeddingCount = semanticByChunkIndex.size;
   const embeddingModel = 'deterministic-hybrid-64d';
 
   for (const rawChunk of rawChunks) {
     const legacyVector = computeDeterministicVector64(rawChunk.normalizedContent);
-    const semantic = await generateConsistentEmbedding({
-      normalizedText: rawChunk.normalizedContent,
-      preferredProvider: 'gemini_embedding_2',
-      strictProvider: true,
-      embedAdapter: input.embedAdapter,
-      dimension: GEMINI_EMBEDDING_DIMENSION,
-    });
-    const semanticEmbedding =
-      semantic.vector?.length === GEMINI_EMBEDDING_DIMENSION ? semantic.vector : null;
-    if (semanticEmbedding) semanticEmbeddingCount += 1;
+    const semanticEmbedding = semanticByChunkIndex.get(rawChunk.chunkIndex) ?? null;
 
     builtChunks.push({
       id: `${docId}-chk-${rawChunk.chunkIndex + 1}`,
