@@ -5,6 +5,8 @@ ALTER TABLE public.knowledge_chunks
   ADD COLUMN IF NOT EXISTS semantic_embedding_model text,
   ADD COLUMN IF NOT EXISTS semantic_embedding_dimension integer;
 
+BEGIN;
+
 ALTER TABLE public.knowledge_documents
   ADD COLUMN IF NOT EXISTS semantic_embedding_model text,
   ADD COLUMN IF NOT EXISTS semantic_embedding_dimension integer,
@@ -48,3 +50,5 @@ COMMENT ON COLUMN public.knowledge_chunks.semantic_embedding_model IS
   'Semantic embedding model used for semantic_embedding; currently gemini-embedding-2 only.';
 COMMENT ON COLUMN public.knowledge_chunks.semantic_embedding_dimension IS
   'Semantic vector dimension; currently fixed at 1536 for Gemini Embedding 2.';
+
+COMMIT;
