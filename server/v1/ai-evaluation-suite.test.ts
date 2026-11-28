@@ -411,7 +411,7 @@ test('AI Evaluation Suite: Category 8 & 9 (17 Extra Cases -> 52 Total) — Multi
     authorization: `Bearer test_token_${clinicTenantId}__tenant_owner__owner-clinic`,
   };
 
-  await evaluateV1ApiRequest(
+  const clinicKnowledgeIngest = await evaluateV1ApiRequest(
     {
       method: 'POST',
       url: '/api/v1/knowledge/ingest',
@@ -423,9 +423,18 @@ test('AI Evaluation Suite: Category 8 & 9 (17 Extra Cases -> 52 Total) — Multi
         fileType: 'MD',
         content:
           'کلینیک تخصصی پارس از شنبه تا پنج‌شنبه ساعت ۹ تا ۲۰ فعال است. هزینه مشاوره اولیه ایمپلنت دیجیتال رایگان است و تصویربرداری CBCT در طبقه دوم انجام می‌شود. زمان ماندگاری روکش زیرکونیا با گارانتی پنج‌ساله ثبت می‌شود.',
+        // This fixture represents knowledge explicitly approved by the test tenant.
+        // Production ingestion defaults to Draft unless this flag is deliberately set.
+        publishImmediately: true,
       },
     },
     { repo, env: SANDBOX_ENV },
+  );
+  assert.equal(clinicKnowledgeIngest.statusCode, 201);
+  assert.equal(
+    (clinicKnowledgeIngest.body as any).ingestion.document.status,
+    'published',
+    'the clinic fixture must be published explicitly before grounded-answer assertions',
   );
 
   // Non-ARASB tenant must NOT trigger ARASB Kama 6T/9T clarification on generic pricing questions!
