@@ -913,6 +913,7 @@ const KNOWN_WORKSPACE_V1_PATHS = new Set<string>([
   '/api/v1/knowledge/documents',
   '/api/v1/knowledge/documents/archive',
   '/api/v1/knowledge/ingest',
+  '/api/v1/knowledge/reindex',
   '/api/v1/knowledge/retrieve',
   '/api/v1/assistant/config',
   '/api/v1/assistant/versions',
@@ -2683,6 +2684,25 @@ async function evaluateV1ApiRequestCore(ctx: {
         statusCode: 201,
         headers: DEFAULT_JSON_HEADERS,
         body: { ok: true, deduplicated: ingestion.deduplicated, ingestion },
+      };
+    }
+
+    if (pathname === '/api/v1/knowledge/reindex' && method === 'POST') {
+      const body = parseJsonBody(req.body);
+      const documentId = String(body.documentId ?? '').trim();
+      if (!documentId) {
+        throw new V1AuthError(400, 'KNOWLEDGE_DOCUMENT_ID_REQUIRED', 'شناسه سند برای بازسازی Embedding الزامی است.');
+      }
+      const offset = body.offset === undefined ? 0 : Number(body.offset);
+      const batchSize = body.batchSize === undefined ? 8 : Number(body.batchSize);
+      if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 16) {
+        throw new V1AuthError(400, 'INVALID_KNOWLEDGE_REINDEX_BATCH', 'بازه بازسازی باید offset غیرمنفی و batchSize بین ۱ تا ۱۶ داشته باشد.');
+      }
+      const progress = await repo.reindexKnowledgeDocumentEmbeddings(caller, documentId, offset, batchSize);
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: { ok: true, progress },
       };
     }
 
