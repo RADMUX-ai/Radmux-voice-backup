@@ -7,6 +7,7 @@ import {
   executeAiOrchestrationTurn,
   OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE,
   isExplicitlyOffBusinessScope,
+  resolveConversationalQueryWithHistory,
   resolveTenantProfileEvidence,
 } from './ai-orchestrator';
 import { evaluateV1ApiRequest } from './api-router';
@@ -937,4 +938,33 @@ test('off-topic detector recognizes currency, geography and general programming 
   ]) {
     assert.equal(isExplicitlyOffBusinessScope(query), false, `business query was incorrectly classified: ${query}`);
   }
+});
+
+
+test('conversation history is stitched only for a genuine elliptical follow-up, never a new entity/topic', () => {
+  const history = [
+    { senderType: 'customer', body: 'قدرت موتور کشنده شاکمن X5000 چقدر است؟' },
+    { senderType: 'ai_assistant', body: 'قدرت موتور ۵۲۰ اسب بخار است.' },
+  ] as const;
+  const options = { tenantId: 'tenant-arasb-001' };
+
+  const elliptical = resolveConversationalQueryWithHistory('قیمتش چنده؟', history, options);
+  assert.equal(elliptical.resolvedFromHistory, true);
+  assert.match(elliptical.effectiveQuery, /شاکمن X5000/);
+
+  for (const query of [
+    'قیمت دلار امروز چنده؟',
+    'قیمت گوشی چنده؟',
+    'فوتبال چطور است؟',
+    'پایتخت فرانسه کجاست؟',
+    'چطور با پایتون یک API بسازم؟',
+  ]) {
+    const resolved = resolveConversationalQueryWithHistory(query, history, options);
+    assert.equal(resolved.resolvedFromHistory, false, `unexpected history leak for: ${query}`);
+    assert.equal(resolved.effectiveQuery, query);
+  }
+
+  const capacity = resolveConversationalQueryWithHistory('شش تن', history, options);
+  assert.equal(capacity.resolvedFromHistory, true);
+  assert.match(capacity.effectiveQuery, /کامیونت کاما شکموتو/);
 });
