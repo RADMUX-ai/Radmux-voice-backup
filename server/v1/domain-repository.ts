@@ -27,6 +27,7 @@ import { createUserScopedRestHeaders } from '../supabase/user-client.ts';
 import { CANONICAL_PERMISSION_KEYS } from '../types/foundation.ts';
 import { createGeminiLiveEphemeralToken, GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL, GeminiLiveProvisioningError, resolveGeminiLiveModel } from './gemini-live.ts';
 import { buildProfessionalPersianLiveVoicePrompt } from './live-voice-persona.ts';
+import { createTicketCode } from './ticket-code.ts';
 import {
   computeHonestAiResolutionRatePercent,
   isSimplePersianConversationalTurn,
@@ -3010,7 +3011,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const nowIso = new Date().toISOString();
     const ticketId = `tkt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const ticketCode = `TKT-1405-${Math.floor(100 + Math.random() * 899)}`;
+    const ticketCode = createTicketCode({ suffixMinimum: 100, suffixRange: 899 });
 
     const initialEvent: V1TicketEventRecord = {
       id: `tevt-${Date.now().toString(36)}-1`,
@@ -9345,7 +9346,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       caller.appUserId === 'widget-public-gateway' ||
       caller.appUserId === 'portal-public-gateway';
     const ticketId = randomUUID();
-    const ticketCode = `TKT-1405-${Math.floor(1000 + Math.random() * 8999)}`;
+    const ticketCode = createTicketCode({ suffixMinimum: 1000, suffixRange: 8999 });
     const nowIso = new Date().toISOString();
 
     const rows = await this.restRequest<any[]>('tickets', {
