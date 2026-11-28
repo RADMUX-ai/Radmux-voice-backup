@@ -1,6 +1,8 @@
 -- Customer memories are append-only. Their review lifecycle is recorded as immutable events.
 -- Existing and newly captured facts remain pending until a manager explicitly verifies them.
 
+BEGIN;
+
 ALTER TABLE public.customer_memories
   ADD COLUMN IF NOT EXISTS source_type text NOT NULL DEFAULT 'agent_inferred',
   ADD COLUMN IF NOT EXISTS sensitivity text NOT NULL DEFAULT 'normal',
@@ -252,3 +254,5 @@ COMMENT ON TABLE public.customer_memory_reviews IS
   'Append-only verification, approval, rejection and revocation events for customer memories. Never UPDATE or DELETE review events.';
 COMMENT ON VIEW public.customer_memory_ai_context IS
   'Only approved, independently verified, normal-sensitivity, active, non-expired same-customer memories may enter customer-facing AI context.';
+
+COMMIT;
