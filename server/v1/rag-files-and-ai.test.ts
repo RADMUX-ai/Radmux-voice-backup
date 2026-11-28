@@ -266,7 +266,7 @@ test('RAG citations preserve the originating source heading with the retrieved e
       '## موتور و توان',
       '',
       'کشنده امپاور BD500 دارای قدرت موتور ۴۹۰ اسب بخار و گشتاور ۲۳۰۰ نیوتن‌متر است.',
-    ].join('\\n'),
+    ].join('\n'),
     publishImmediately: true,
   });
   const matches = await retrieveTenantGroundedChunks(
