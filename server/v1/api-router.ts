@@ -2340,12 +2340,12 @@ async function evaluateV1ApiRequestCore(ctx: {
         if (!['approved', 'rejected', 'revoked'].includes(reviewState)) {
           throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_REVIEW_STATE', 'وضعیت بررسی حافظه معتبر نیست.');
         }
-        if (verificationStatus && !['customer_confirmed', 'staff_verified'].includes(verificationStatus)) {
-          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_VERIFICATION', 'نوع تأیید حافظه معتبر نیست.');
+        if (verificationStatus && verificationStatus !== 'staff_verified') {
+          throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_VERIFICATION', 'مسیر مدیریتی فقط اجازه تأیید کارشناسی را دارد.');
         }
         const memory = await repo.reviewCustomerMemory(caller, customerId, memoryId, {
           reviewState: reviewState as 'approved' | 'rejected' | 'revoked',
-          verificationStatus: verificationStatus as 'customer_confirmed' | 'staff_verified' | undefined,
+          verificationStatus: verificationStatus as 'staff_verified' | undefined,
           expiresAt: body.expiresAt ? String(body.expiresAt) : null,
         });
         return {
