@@ -102,6 +102,7 @@ export interface V1CustomerMemoryRecord {
   readonly approvedAt?: string | null;
   readonly expiresAt?: string | null;
   readonly isActive: boolean;
+  readonly createdByUserId?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
