@@ -2633,9 +2633,36 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const customer = this.customers.get(customerId);
     if (!customer) throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر یافت نشد.');
     assertTenantBoundary(caller, customer.tenantId);
+    if (!['fact', 'preference', 'intent', 'summary'].includes(input.memoryType)) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
+    }
+    const confidence = Number(input.confidence ?? 0.7);
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_CONFIDENCE', 'اطمینان حافظه باید بین صفر و یک باشد.');
+    }
     const content = (input.content ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
+    }
+    const sourceConversationId = input.sourceConversationId ?? null;
+    if (input.sourceMessageId && !sourceConversationId) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_CONVERSATION_REQUIRED', 'برای اتصال پیام منبع، شناسه گفتگوی همان مشتری نیز الزامی است.');
+    }
+    if (sourceConversationId) {
+      const sourceConversation = this.conversations.get(sourceConversationId);
+      if (
+        !sourceConversation ||
+        sourceConversation.tenantId !== caller.tenantId ||
+        sourceConversation.customerId !== customerId
+      ) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
+      }
+      if (input.sourceMessageId) {
+        const sourceMessage = sourceConversation.messages.find((message) => message.id === input.sourceMessageId);
+        if (!sourceMessage || sourceMessage.isInternalNote || sourceMessage.senderType === 'system_note') {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع معتبر یا قابل استفاده برای حافظه مشتری نیست.');
+        }
+      }
     }
     const now = new Date().toISOString();
     const memory: V1CustomerMemoryRecord = {
@@ -2644,7 +2671,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       customerId,
       memoryType: input.memoryType,
       content,
-      confidence: Math.max(0, Math.min(1, Number(input.confidence ?? 0.7))),
+      confidence,
       sourceConversationId: input.sourceConversationId ?? null,
       sourceMessageId: input.sourceMessageId ?? null,
       sourceType: 'staff_entered',
@@ -8674,12 +8701,41 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!customerRows[0]) {
       throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر در این فضای کاری یافت نشد.');
     }
+    if (!['fact', 'preference', 'intent', 'summary'].includes(input.memoryType)) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
+    }
+    const confidence = Number(input.confidence ?? 0.7);
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_CONFIDENCE', 'اطمینان حافظه باید بین صفر و یک باشد.');
+    }
     const content = (input.content ?? '')
       .replace(/[<>\u0000-\u001F]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
+    }
+    const sourceConversationId = input.sourceConversationId ?? null;
+    if (input.sourceMessageId && !sourceConversationId) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_CONVERSATION_REQUIRED', 'برای اتصال پیام منبع، شناسه گفتگوی همان مشتری نیز الزامی است.');
+    }
+    if (sourceConversationId) {
+      const conversationRows = await this.restRequest<any[]>(
+        `conversations?id=eq.${encodeURIComponent(sourceConversationId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&deleted_at=is.null&select=id,tenant_id,customer_id&limit=1`,
+        { caller },
+      );
+      if (!conversationRows[0]) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
+      }
+      if (input.sourceMessageId) {
+        const messageRows = await this.restRequest<any[]>(
+          `messages?id=eq.${encodeURIComponent(input.sourceMessageId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&conversation_id=eq.${encodeURIComponent(sourceConversationId)}&is_internal_note=eq.false&sender_type=in.(customer,human_agent,ai_assistant)&select=id,conversation_id&limit=1`,
+          { caller },
+        );
+        if (!messageRows[0]) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع معتبر یا قابل استفاده برای حافظه مشتری نیست.');
+        }
+      }
     }
     const rows = await this.restRequest<any[]>('customer_memories', {
       method: 'POST',
@@ -8691,7 +8747,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         memory_type: input.memoryType,
         content,
         confidence: Math.max(0, Math.min(1, Number(input.confidence ?? 0.7))),
-        source_conversation_id: input.sourceConversationId ?? null,
+        source_conversation_id: sourceConversationId,
         source_message_id: input.sourceMessageId ?? null,
         source_type: 'staff_entered',
         sensitivity: 'normal',
