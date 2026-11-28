@@ -1,6 +1,6 @@
 # RADMUX AI — V1 Commercial Release Readiness & Existing-Infrastructure Go/No-Go Matrix
 
-> **Authoritative current status:** [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). The two Production schema migrations are now applied and catalog-verified (30/30, 0 pending). Commercial Production remains NO-GO: four knowledge documents are Draft with no Storage paths, semantic reindex has not run, live Gemini Text/Live acceptance is unverified, and the Vercel Production deployment is 59 commits behind current main. No backup/restore was performed at the owner's explicit instruction. Historical gates below are retained for audit traceability.
+> **Authoritative current status:** [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). Current main is deployed to Vercel Production (`dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA`, READY, SHA `fdf9be8750409ee1a5b73d98da8659d2f2b07e18`). Both Production schema migrations are applied and catalog-verified (30/30, 0 pending). Commercial launch remains NO-GO: four Knowledge Base documents are Draft with no Storage paths, semantic reindex has not run, live Gemini Text/Live acceptance is unverified, and the Arasb tenant domain is not verified. No backup/restore was performed at the owner's explicit instruction. Historical gates below are retained for audit traceability.
 
 **Assessment Date:** 2026-11-28 (Current release gate; see authoritative snapshot below)
 **GitHub Source of Truth:** `main` in `RADMUX-ai/Radmux-voice-backup`; current HEAD must be re-read before each release action. CI success must be verified against the final HEAD SHA.
@@ -14,7 +14,7 @@ This section is retained as a historical record. The authoritative current Cloud
 
 ### Release decision
 
-**NO-GO for commercial Production deployment.** The owner-confirmed Production database is live and contains partial V1 operational schema, but the latest application code is not deployed and the live acceptance workflows have not passed.
+**Application deployment: READY. Commercial Production launch: NO-GO.** The current main build is deployed and smoke-tested on Vercel Production; schema migrations are applied. Knowledge publication/reindex, real provider acceptance, domain verification, and live end-to-end workflows remain incomplete.
 
 ### Live cloud inventory
 
@@ -29,7 +29,7 @@ This section is retained as a historical record. The authoritative current Cloud
 | Migration history | 26 local, 20 remote, 12 timestamp mappings to reconcile, exactly 6 pending |
 | Storage | Two private buckets; 0 objects observed |
 | Extensions | `vector` 0.8.2 installed; `pg_cron` not installed |
-| Vercel Production | READY deployment remains on old commit `4ee893b63db0c197744761f428c7db79168f1099` |
+| Vercel Production | READY on current main SHA `fdf9be8750409ee1a5b73d98da8659d2f2b07e18` (deployment `dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA`) |
 | Vercel current `main` | Not deployed; automatic Git deployment remains disabled |
 | Vercel SSO | Enabled |
 | Production data | 1 tenant; 0 app users, memberships, customers, conversations, messages, tickets, AI runs, voice sessions or widget installations |
@@ -67,7 +67,7 @@ The Production source commit contains internal AI Studio corpus and commercial-f
 - Build/CI assertions for excluded internal assets: commit `30246f638b4be86e6c651f6be45f67f234d54e30`.
 - Production migration-history runbook and matrix corrected: commits `36872e7afa3e9226137dd0929882181ca8903bd7` and `2f87d81c458b428dc8a9926da3d5c204b23549b0`.
 
-No Production migration, migration-history repair, owner provisioning, worker activation, scheduler configuration or knowledge publication was performed. Three new sensitive variables were provisioned in Vercel Production; no deployment, promotion, alias change or SSO change was performed.
+Historical note: no Production deployment was performed during the earlier audit represented by this section. Subsequent work applied the two remaining schema migrations and deployed current main to the existing Vercel Production project. No customer-data migration, worker activation, scheduler configuration, or Knowledge Base publication has been performed.
 
 ### Mandatory next sequence
 
@@ -102,7 +102,8 @@ This snapshot supersedes the earlier migration/CI counts in this document.
 | :--- | :--- | :--- |
 | **Application Codebase, Asset Hygiene, Local Security/Bootstrap Contracts & Browser QA** | **GO (Ready for Authorized Staging Setup)** | Production build excludes dev widget fixture (`dist/widget-external-test.html` absent; `dist/widget/radmux-loader.js` present), TypeScript lint passes (`0` errors), local automated suite passes (`0` failures), and fresh current-build Chromium QA captures pass across Admin, Portal (Desktop & Mobile), and Dev Widget Harness with `0` console errors. |
 | **Staging Verification** | **PENDING INFRASTRUCTURE & CREDENTIALS** | Use the connected Firebase project `gen-lang-client-0822250250` and existing Vercel project. Supabase `elsnfkftiyxutdcsswee` is active but remains `ENVIRONMENT_UNVERIFIED`; do not treat it as Staging or Production without owner confirmation. The live RLS fixture suite intentionally refuses this ref. If no isolated Staging Supabase project is available, provisioning one requires explicit owner approval; no paid resource is created automatically. |
-| **Commercial Production Launch** | **NO-GO (Hard Blocked)** | Blocked until: (1) final `main` SHA passes GitHub Actions CI, (2) migration history reconciliation and dry-run prove **only** the 8 pending migrations, (3) Firebase/Gemini/Storage/worker and end-to-end workflows pass against the existing connected services using approved test identities, (4) backup/rollback evidence is recorded, and (5) owner authorizes a manual deployment to the existing Vercel project. No replacement project is created automatically; any isolated Staging resource requires owner authorization. |
+| **Application Deployment** | **READY** | Current main SHA is deployed to the existing Vercel Production project and HTTP smoke tests passed. |
+| **Commercial Production Launch** | **NO-GO (Hard Blocked)** | Remaining gates: Knowledge Base facts individually approved and published through the authenticated owner workflow; Storage upload/download; Gemini Embedding 2 reindex; live Gemini Text/Live round-trips; verified Arasb tenant domain; customer, Widget, Voice, Webhook, worker and privacy end-to-end tests. The prior backup/restore gate was explicitly waived by the owner; no backup or restore proof exists. |
 
 ---
 
@@ -193,3 +194,8 @@ A workflow is classified **`LIVE`** ONLY after executing and passing against the
 | **Q** | **Multi-Instance Realtime Delivery** | Open two distinct Staging server/browser instances on same tenant | Event published on Instance A arrives live on Instance B without leaking to Tenant B or exposing internal notes |
 | **R** | **Two-Tenant Security Isolation (CI PostgreSQL 17 + Read-Only Remote Review)** | Run cross-tenant/cross-customer SQL policies in the clean PostgreSQL 17 CI database; check live project RLS flags, role grants, RPC ACLs and private bucket configuration using read-only queries. Do not bypass the live-test project guard. | Positive tenant/customer/storage/RPC controls pass first; all cross-tenant, cross-customer, internal-note, private Storage, privileged RPC & mandatory cleanup assertions pass (0 skipped) |
 | **S** | **Customer Data Export & Deletion** | Call `GET /api/v1/portal/account/export` and `POST /api/v1/portal/account/deletion-request` as Staging Customer B | Valid JSON export downloaded; deletion job completes cleanly without affecting Customer A |
+
+
+## Current production deployment addendum — 2026-11-28
+
+The application deployment and commercial launch are separate gates. The current main commit is live on Vercel Production (deployment `dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA`, READY). Root, liveness, and environment-diagnostics smoke tests passed; the Supabase database probe is LIVE_VERIFIED and Storage bucket metadata is reachable. Firebase/Gemini remain CONFIGURED_UNVERIFIED, Storage upload/download NOT_TESTED, and voice/provider round-trips NOT_TESTED. Four Knowledge Base documents remain Draft with no Storage objects or semantic vectors. The Arasb tenant has no verified primary domain. The app is deployed; commercial launch is not approved by engineering evidence yet.

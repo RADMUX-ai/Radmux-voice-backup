@@ -212,7 +212,9 @@ export function evaluateEnvironmentDiagnostics(
 
   const hasGeminiKey = isRealEnvValue(env.GEMINI_API_KEY);
   const textModel = resolveGeminiTextModel(undefined, env);
-  const embeddingModel = (env.GEMINI_EMBEDDING_MODEL ?? '').trim() || 'gemini-embedding-001';
+  // The production RAG pipeline pins Gemini Embedding 2 to preserve the 1536d vector-space contract.
+  // Do not report the retired/legacy 001 default or imply an environment override is honored.
+  const embeddingModel = 'gemini-embedding-2';
   const liveModelResolution = resolveSafeLiveModel(env);
   const activeLiveModel = liveModelResolution.model;
 

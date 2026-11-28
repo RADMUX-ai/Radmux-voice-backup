@@ -111,7 +111,7 @@ The first-owner membership is present and active. Do not repeat owner provisioni
 2. **Semantic RAG activation:** after migration, verify the server-side Gemini Embedding 2 credential, reindex approved documents in bounded batches, and validate retrieval/citations and cross-Tenant isolation. Do not overwrite the legacy 64d vectors.
 3. **Business knowledge approval:** the four current knowledge documents remain Draft. The owner must review and approve the facts in `docs/operations/ARASB_DIESEL_OWNER_REVIEW_PACK_FA.md` before any document is published or used for customer answers.
 4. **Live AI acceptance:** a real Gemini Text round-trip and a post-current-deployment Gemini Live audio round-trip have not been verified in this session. Voice quality in Persian requires an actual microphone/speaker audition; automated PCM tests are not a substitute.
-5. **Deployment verification:** Vercel access is now available and the live inventory was rechecked. The latest READY Production deployment is `dpl_4NsuYvgvzT6xEVjzEqZsB1TiKLK9` on commit `17b632a8bc8b88c1a2474928672f52d114e20ce7`; current main (`ce67c895…`) is 59 commits ahead. `vercel.json` has `git.deploymentEnabled=false`. No Production deployment or promotion was performed. Production variables `GEMINI_API_KEY`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` are configured as sensitive; their values were not decrypted or provider-validated.
+5. **Deployment verification:** Vercel Production deployment `dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA` is `READY` on current main commit `fdf9be8750409ee1a5b73d98da8659d2f2b07e18`; alias `https://radmux-voice-backup.vercel.app` is assigned. The previous production commit `17b632a8` is superseded; deployment gap is now 0 commits. Git-triggered deployment remains disabled in `vercel.json`; this deployment was deliberately created through the Vercel API. Production secrets were not decrypted.
 6. **Operational end-to-end:** verify Storage upload/download, external Widget installation, Webhook delivery/retry, Privacy Deletion processing, and customer-to-agent CRM/Inbox/Ticket flows against the approved Production schema before commercial Go-Live.
 
 ## 6. Changes deliberately not performed
@@ -123,7 +123,7 @@ The first-owner membership is present and active. Do not repeat owner provisioni
 - No Vercel deployment or Production promotion.
 - No new paid Supabase/Vercel/Cloudflare resources.
 
-**Final classification:** PRs #33/#34 and documentation PRs #35/#36 are merged; code CI is green; both pending schema migrations are now applied and verified (30/30, 0 pending). Production data and business operations remain partially configured; commercial release remains **NO-GO** until the remaining owner approvals, provider tests, Knowledge Base publication/reindex, and tested deployment are completed.
+**Final classification:** PRs #33/#34, documentation PRs #35/#36/#37, and the Production deployment are complete. Both pending schema migrations are applied and verified (30/30, 0 pending); the latest main commit is deployed to Vercel Production and smoke-tested. Production data and business operations remain partially configured; commercial release remains **NO-GO** until Knowledge Base approval/publication and semantic reindex, real Gemini Text/Live acceptance, domain verification, and end-to-end operational tests are completed.
 
 ## 7. Migration execution record
 
@@ -144,7 +144,24 @@ These findings are documented, not hidden or marked as resolved.
 
 ### Vercel and runtime verification addendum — 2026-11-28
 
-- Vercel project `radmux-voice-backup` is linked to `RADMUX-ai/Radmux-voice-backup`; the latest Production deployment is READY on commit `17b632a8`.
-- Current `main` is 59 commits ahead of that deployment. Git-triggered deployment is intentionally disabled in `vercel.json`; no deploy was started.
-- Production secret variable names for Gemini and Firebase Admin are present, but values were not decrypted and credentials were not tested by a provider round-trip.
-- Runtime error aggregation showed three historical groups on older deployments: an SSE timeout, a Gemini Live ephemeral-token request rejected for unsupported `liveConnectConstraints`/`lockAdditionalFields`, and a Realtime `MissingPartition` subscriber failure. These last occurred before the latest Production deployment. No matching error logs were returned for the last 30 minutes; that is not a substitute for a live acceptance test.
+- Vercel project `radmux-voice-backup` is linked to `RADMUX-ai/Radmux-voice-backup`; Production deployment `dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA` is READY on current main commit `fdf9be8750409ee1a5b73d98da8659d2f2b07e18`, alias `https://radmux-voice-backup.vercel.app`.
+- Production smoke checks: `/` = HTTP 200; `/api/health` = HTTP 200 (legacy liveness-only endpoint); `/api/v1/diagnostics/env?probe=true` = HTTP 200; Supabase REST probe = HTTP 200 (`LIVE_VERIFIED`); private `knowledge-documents` bucket metadata probe = HTTP 200 (`PARTIAL`, upload/download still NOT_TESTED).
+- Diagnostics report `NODE_ENV=production`, `dataMode=live_supabase`, `sandboxEnabled=false`, all required Firebase Admin/Supabase/Gemini key records present, but Firebase and Gemini remain `CONFIGURED_UNVERIFIED` until real identity/provider round-trips are performed.
+- No Vercel runtime errors were returned for the 15-minute post-deploy window. This is a short-window observation, not a full reliability test.
+- The tenant `arasb-diesel` has `primary_domain=NULL` and `domain_verified_at=NULL`; no customer-facing custom domain has been verified. Do not bypass domain verification.
+- The 4 Knowledge Base documents remain Draft, `storage_path` is null for all 4, and semantic vector count is 0. The 482 legacy 64d vectors remain intact. No knowledge publication or reindex was run.
+- Current Production deployment has closed the previous 60-commit code deployment gap. Git-triggered deployment remains disabled in `vercel.json`; manual Vercel deployment was used.
+- Historical runtime error groups on older deployments included SSE timeout, Gemini Live ephemeral-token constraint rejection, and Realtime `MissingPartition`. No corresponding errors were observed in the short post-deploy window; live Text/Live acceptance remains NOT_TESTED.
+
+
+## 9. Production deployment and smoke-test evidence — 2026-11-28
+
+- Deployment ID: `dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA`; state `READY`; target `production`; source `main`; SHA `fdf9be8750409ee1a5b73d98da8659d2f2b07e18`.
+- Production alias: https://radmux-voice-backup.vercel.app
+- Vercel build: Bun 1.4.4, `bun run build`, Vite 8.3.6; 2,150 modules transformed; build completed in 11 seconds. One non-blocking bundle-size warning remains (main JS chunk ~1.38 MB before gzip).
+- HTTP smoke tests: application root 200; `/api/health` 200; `/api/v1/diagnostics/env?probe=true` 200. Supabase DB probe 200 and Storage bucket metadata probe 200. The latter does not prove actual object upload/download.
+- Runtime error aggregation returned no errors for the first 15 minutes after deployment.
+- Diagnostics: Production runtime and sandbox-off state verified; Supabase is `LIVE_VERIFIED`; Firebase Admin and Gemini are only `CONFIGURED_UNVERIFIED`; Storage is `PARTIAL`; scheduler and live voice are `NOT_TESTED`.
+- The diagnostics currently report the old embedding default `gemini-embedding-001` although the actual RAG pipeline pins `gemini-embedding-2`. This mismatch is corrected in the follow-up engineering change; no embeddings have yet been generated.
+- The Arasb Diesel tenant has no verified primary domain. Public tenant/domain resolution must remain fail-closed until domain ownership is verified and configured.
+- **Commercial launch remains NO-GO.** The application is deployed, but the customer-facing knowledge corpus is not published, Gemini provider round-trips are not verified, and customer/voice/widget end-to-end acceptance remains outstanding.

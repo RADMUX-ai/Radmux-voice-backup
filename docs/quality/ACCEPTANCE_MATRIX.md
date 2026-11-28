@@ -49,3 +49,21 @@
 - **Production schema:** `PRODUCTION_VERIFIED` — migration `20261128140000_gemini_embedding_2_semantic_vectors.sql` is recorded at its canonical version; `semantic_embedding` is `vector(1536)`, metadata constraints and presence index exist.
 - **Data preservation:** 482 legacy 64-dimensional vectors remain unchanged; semantic vector count is 0.
 - **Behavioral acceptance:** `NOT_TESTED` in Production. Gemini Embedding 2 provider round-trip and bounded reindex have not run; four knowledge documents remain Draft and unpublished. CI Run #722 covers clean PostgreSQL 17 replay and RAG regressions locally.
+
+## Production deployment smoke-test record — 2026-11-28
+
+| Check | Evidence | Result |
+|---|---|---|
+| Vercel Production deployment | `dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA`, current main SHA `fdf9be8750409ee1a5b73d98da8659d2f2b07e18` | PASS |
+| Application root | `GET /` → HTTP 200 | PASS |
+| Liveness | `GET /api/health` → HTTP 200 (liveness only) | PASS |
+| Environment diagnostics | `GET /api/v1/diagnostics/env?probe=true` → HTTP 200 | PASS |
+| Supabase database | service-role read-only HEAD probe → HTTP 200 | LIVE_VERIFIED |
+| Storage bucket metadata | `knowledge-documents` GET → HTTP 200 | PARTIAL; object upload/download NOT_TESTED |
+| Runtime errors | no errors in 15-minute post-deploy window | PASS (limited observation) |
+| Firebase Admin | secret records present; no real ID-token/claim round-trip | CONFIGURED_UNVERIFIED |
+| Gemini Text / Live | secret record present; no real provider round-trip | CONFIGURED_UNVERIFIED |
+| Gemini Embedding 2 | schema present; semantic vector count 0 | NOT_TESTED |
+| Knowledge Base | 4 Draft docs, 0 Storage paths, no published corpus | BLOCKED |
+| Tenant custom domain | primary_domain and domain_verified_at null | BLOCKED |
+| Commercial go-live | required workflows incomplete | NO-GO |
