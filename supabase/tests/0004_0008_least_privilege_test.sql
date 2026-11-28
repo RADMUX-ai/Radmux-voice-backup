@@ -64,7 +64,7 @@ DECLARE
   v_expected_all TEXT[] := ARRAY[
     'tenants', 'tenant_settings', 'app_users', 'roles', 'permissions',
     'role_permissions', 'memberships', 'audit_logs', 'events',
-    'customers', 'customer_memories', 'conversations', 'messages',
+    'customers', 'customer_memories', 'customer_memory_reviews', 'conversations', 'messages',
     'conversation_notes', 'conversation_assignments', 'tickets', 'ticket_events',
     'knowledge_sources', 'knowledge_documents', 'knowledge_document_versions',
     'knowledge_processing_jobs', 'knowledge_chunks', 'assistant_configurations',
