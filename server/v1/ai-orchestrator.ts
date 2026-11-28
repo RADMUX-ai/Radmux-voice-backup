@@ -411,6 +411,37 @@ export function detectUnsupportedLiveBusinessDataIntent(
  * like "شش تن.", "نقدی چطور؟", "گارانتیش چقدره؟", or "چند روزه تحویل میدید؟"
  * carry the active product/intent from previous turns.
  */
+const HISTORY_FOLLOW_UP_INTENT_TOKENS = new Set([
+  'قیمت', 'قیمتش', 'بها', 'نرخ', 'چند', 'چنده', 'چقدر', 'چقدره', 'چطور', 'چطوره',
+  'گارانتی', 'گارانتی‌ش', 'ضمانت', 'اقساط', 'اقساطی', 'قسطی', 'نقدی', 'تحویل',
+  'زمان', 'مدت', 'شرایط', 'شرایطش', 'مشخصات', 'مدل', 'مدلش', 'موتور', 'موتورش',
+  'گیربکس', 'گیربکسش', 'مصرف', 'ظرفیت', 'ظرفیتش', 'قدرت', 'قدرتش', 'گشتاور',
+  'رنگ', 'رنگش', 'کابین', 'تجهیزات', 'ابعاد', 'وزن', 'پیش', 'پرداخت', 'پیش‌پرداخت',
+  'تخفیف', 'سرویس', 'قطعات', 'قطعه', 'خرابی', 'تعمیر', 'نگهداری', 'رزرو',
+  'این', 'اون', 'همون', 'آن', 'اش', 'ش', 'شون', 'چی', 'چیه', 'چیست', 'کدوم',
+  'کدام', 'میشه', 'می‌شود', 'داره', 'دارد', 'هست', 'است', 'آیا', 'و', 'از',
+  'برای', 'به', 'را', 'چه', 'اون', 'هم',
+]);
+
+function hasOnlyContextualFollowUpTerms(
+  currentQuery: string,
+  priorContext: string,
+): boolean {
+  const normalizedCurrent = normalizePersianKnowledgeText(currentQuery);
+  const normalizedPrior = normalizePersianKnowledgeText(priorContext);
+  const priorTokens = new Set(normalizedPrior.split(/\\s+/).filter(Boolean));
+  const currentTokens = normalizedCurrent.split(/\\s+/).filter(Boolean);
+  const meaningfulTokens = currentTokens.filter((token) =>
+    token.length > 1 &&
+    !HISTORY_FOLLOW_UP_INTENT_TOKENS.has(token) &&
+    !/^[0-9۰-۹]+$/.test(token),
+  );
+
+  // A new subject/entity is a topic shift, not a follow-up. Do not attach old
+  // product context to questions about a different object (e.g. dollar, phone, football).
+  return meaningfulTokens.every((token) => priorTokens.has(token));
+}
+
 export function resolveConversationalQueryWithHistory(
   queryText: string,
   history?: readonly { readonly senderType: string; readonly body: string }[],
@@ -434,6 +465,9 @@ export function resolveConversationalQueryWithHistory(
   }
 
   const priorContext = recentCustomerTurns.join(' ');
+  if (!hasOnlyContextualFollowUpTerms(queryText, priorContext)) {
+    return { effectiveQuery: queryText, resolvedFromHistory: false };
+  }
   const automotiveContext =
     !options || isAutomotiveArasbContext(options.tenantId, options.documents);
 
