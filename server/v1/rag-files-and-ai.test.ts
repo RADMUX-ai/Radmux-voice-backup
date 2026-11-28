@@ -133,6 +133,25 @@ const DEFAULT_ASSISTANT_CONFIG: V1AssistantConfigRecord = {
   updatedAt: '2026-11-15T00:00:00Z',
 };
 
+test('RAG chunk headings preserve the full Markdown section hierarchy', () => {
+  const chunks = splitDocumentIntoChunks([
+    '# کسب‌وکار آراسب',
+    '',
+    '## محصولات',
+    '',
+    '### کشنده‌ها',
+    '',
+    '#### امپاور BD500 و BD560',
+    '',
+    'مشخصات فنی موتور و گشتاور در این بخش آمده است.',
+  ].join('\\n'));
+  assert.equal(chunks.length, 1);
+  assert.equal(
+    chunks[0]!.headingContext,
+    'کسب‌وکار آراسب > محصولات > کشنده‌ها > امپاور BD500 و BD560',
+  );
+});
+
 test('knowledge ingestion defaults to draft until publication is explicitly requested', async () => {
   const ingested = await runDocumentIngestionPipeline({
     tenantId: 'tenant-knowledge-default-draft',
