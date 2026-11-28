@@ -2980,6 +2980,32 @@ export async function archiveOrDeleteV1KnowledgeDocumentApi(
   return data.result as { readonly id: string; readonly status: string; readonly removedChunks: number };
 }
 
+export interface V1KnowledgeReindexProgressDto {
+  readonly documentId: string;
+  readonly processed: number;
+  readonly nextOffset: number;
+  readonly remaining: number;
+  readonly complete: boolean;
+}
+
+export async function reindexV1KnowledgeDocumentEmbeddingsApi(
+  documentId: string,
+  offset = 0,
+  batchSize = 16,
+  idToken?: string | null,
+): Promise<V1KnowledgeReindexProgressDto> {
+  const res = await fetch('/api/v1/knowledge/reindex', {
+    method: 'POST',
+    headers: buildWorkspaceHeaders(idToken),
+    body: JSON.stringify({ documentId, offset, batchSize }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error?.message || 'خطا در بازسازی Embedding معنایی سند');
+  }
+  return data.progress as V1KnowledgeReindexProgressDto;
+}
+
 export interface V1KnowledgeRetrievedMatchDto {
   readonly chunk: V1KnowledgeChunkSummaryDto & {
     readonly documentCode?: string;
