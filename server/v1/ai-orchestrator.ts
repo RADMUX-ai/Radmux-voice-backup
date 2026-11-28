@@ -828,8 +828,16 @@ export async function executeAiOrchestrationTurn(
     outcome: `Retrieved ${matches.length} published chunk(s) for tenant ${input.tenantId}`,
   });
 
-  // Only emit genuine citations from actual retrieved published chunks
-  const citations: V1CitationItem[] = matches.map((m) => m.citation);
+  // Tenant profile facts are server-owned settings, not generated knowledge.
+  const normalizedEffectiveQuery = normalizePersianKnowledgeText(effectiveQuery);
+  const tenantProfileEvidence = resolveTenantProfileEvidence(
+    normalizedEffectiveQuery,
+    input.businessContext,
+  );
+  const citations: V1CitationItem[] = [
+    ...matches.map((m) => m.citation),
+    ...tenantProfileEvidence.map((item) => item.citation),
+  ];
   const topSimilarity = Number((matches[0]?.similarityScore ?? 0).toFixed(4));
 
   // Guardrail / explicit handoff exit
@@ -895,9 +903,10 @@ export async function executeAiOrchestrationTurn(
     };
   }
 
-  const normalizedEffectiveQuery = normalizePersianKnowledgeText(effectiveQuery);
   const evidenceLexicalScore = getBestBusinessEvidenceLexicalScore(normalizedEffectiveQuery, matches);
-  const hasRelevantBusinessEvidence = matches.length > 0 && evidenceLexicalScore >= 0.18;
+  const hasRelevantKnowledgeEvidence = matches.length > 0 && evidenceLexicalScore >= 0.18;
+  const hasRelevantBusinessEvidence =
+    hasRelevantKnowledgeEvidence || tenantProfileEvidence.length > 0;
   const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedEffectiveQuery);
   const simpleConversationalTurn = isSimpleConversationalTurn(normalizedQuery);
 
@@ -977,10 +986,10 @@ export async function executeAiOrchestrationTurn(
   const isUnverifiedExternalTopic = detectUnverifiedExternalTopic(effectiveQuery, matches);
 
   if (
-    matches.length === 0 ||
+    (matches.length === 0 && tenantProfileEvidence.length === 0) ||
     !hasRelevantBusinessEvidence ||
     isUnverifiedExternalTopic ||
-    (input.assistantConfig.strictGroundingOnly && topSimilarity < effectiveMinSimilarity)
+    (matches.length > 0 && input.assistantConfig.strictGroundingOnly && topSimilarity < effectiveMinSimilarity)
   ) {
     const reason =
       'عدم وجود اطلاعات تأییدشده و منتشرشده در پایگاه دانش مستأجر برای پاسخگویی مطمئن';
@@ -1041,7 +1050,7 @@ export async function executeAiOrchestrationTurn(
 
   // Step 8 & 9: Build sandboxed context, system prompt, and execute authorized server tools
   const executedTools = resolveServerAuthorizedTools(effectiveQuery, matches, false);
-  const sandboxedContext = buildSandboxedKnowledgeContext(matches);
+  const sandboxedContext = buildSandboxedKnowledgeContext(matches, tenantProfileEvidence);
   const hasPreviousAssistantTurn = Boolean(
     input.conversationHistory?.some((message) => message.senderType === 'ai_assistant'),
   );
@@ -1049,6 +1058,7 @@ export async function executeAiOrchestrationTurn(
     input.assistantConfig,
     input.customerContext ?? (input.customerName?.trim() ? { name: input.customerName.trim() } : undefined),
     !hasPreviousAssistantTurn,
+    input.businessContext,
   );
 
   const historyBlock =
@@ -1160,12 +1170,20 @@ export async function executeAiOrchestrationTurn(
   }
 
   if (!responseText) {
-    responseText = synthesizeNaturalPersianGroundedResponse(
-      matches,
-      effectiveQuery,
-      input.customerContext?.name ?? input.customerName,
-      !hasPreviousAssistantTurn,
-    );
+    if (matches.length === 0 && tenantProfileEvidence.length > 0) {
+      const customerName = (input.customerContext?.name ?? input.customerName ?? '').trim();
+      const greeting = !hasPreviousAssistantTurn && customerName ? `سلام ${customerName}، ` : '';
+      responseText = greeting + tenantProfileEvidence
+        .map((item) => `${item.labelFa}: ${item.value}`)
+        .join('؛ ');
+    } else {
+      responseText = synthesizeNaturalPersianGroundedResponse(
+        matches,
+        effectiveQuery,
+        input.customerContext?.name ?? input.customerName,
+        !hasPreviousAssistantTurn,
+      );
+    }
     providerMode = 'deterministic_fallback';
     // Never invent a numerical AI confidence when fallback ran instead of Gemini
     modelConfidence = null;
