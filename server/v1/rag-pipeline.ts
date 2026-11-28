@@ -1047,7 +1047,7 @@ export async function generateConsistentEmbedding(options: {
           vector: l2Normalize(rawValues, outputDimension),
           provider: 'gemini_embedding_2',
           model: 'gemini-embedding-2',
-          dimension: EMBEDDING_DIMENSION,
+          dimension: outputDimension,
         };
       }
       throw new Error('EMBED_EMPTY_OR_SHORT_VECTOR');
@@ -1058,7 +1058,7 @@ export async function generateConsistentEmbedding(options: {
           vector: null,
           provider: 'gemini_embedding_2',
           model: 'gemini-embedding-2',
-          dimension: EMBEDDING_DIMENSION,
+          dimension: outputDimension,
           fallbackReason: reason,
         };
       }
@@ -1079,7 +1079,7 @@ export async function generateConsistentEmbedding(options: {
       vector: null,
       provider: 'gemini_embedding_2',
       model: 'gemini-embedding-2',
-      dimension: EMBEDDING_DIMENSION,
+      dimension: outputDimension,
       fallbackReason: 'GEMINI_API_KEY_UNCONFIGURED',
     };
   }
