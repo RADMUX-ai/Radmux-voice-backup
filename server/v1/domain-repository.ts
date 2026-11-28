@@ -2533,6 +2533,114 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return record;
   }
 
+  public async listCustomerMemories(
+    caller: V1CallerContext,
+    customerId: string,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const customerRows = await this.restRequest<any[]>(
+      `customers?id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id&limit=1`,
+      { caller },
+    );
+    if (!customerRows[0]) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر در این فضای کاری یافت نشد.');
+    }
+    const rows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&select=*&order=updated_at.desc,created_at.desc`,
+      { caller },
+    );
+    return rows.map((row) => this.mapCustomerMemoryRow(row));
+  }
+
+  public async createCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    input: Parameters<V1DomainRepository['createCustomerMemory']>[2],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'conversations.write', caller.tenantId);
+    const customerRows = await this.restRequest<any[]>(
+      `customers?id=eq.${encodeURIComponent(customerId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,tenant_id&limit=1`,
+      { caller },
+    );
+    if (!customerRows[0]) {
+      throw new V1AuthError(404, 'CUSTOMER_NOT_FOUND', 'مشتری مورد نظر در این فضای کاری یافت نشد.');
+    }
+    const content = (input.content ?? '')
+      .replace(/[<>\\u0000-\\u001F]/g, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim();
+    if (!content || content.length > 2_000) {
+      throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
+    }
+    const rows = await this.restRequest<any[]>('customer_memories', {
+      method: 'POST',
+      caller,
+      extraHeaders: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        tenant_id: caller.tenantId,
+        customer_id: customerId,
+        memory_type: input.memoryType,
+        content,
+        confidence: Math.max(0, Math.min(1, Number(input.confidence ?? 0.7))),
+        source_conversation_id: input.sourceConversationId ?? null,
+        source_message_id: input.sourceMessageId ?? null,
+        source_type: 'staff_entered',
+        sensitivity: 'normal',
+        created_by_user_id: caller.appUserId,
+      }),
+    });
+    const created = rows[0];
+    if (!created?.id) {
+      throw new V1AuthError(502, 'CUSTOMER_MEMORY_CREATE_FAILED', 'ذخیره حافظه مشتری تأیید نشد.');
+    }
+    const reviewRows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?id=eq.${encodeURIComponent(String(created.id))}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&select=*&limit=1`,
+      { caller },
+    );
+    if (!reviewRows[0]) {
+      throw new V1AuthError(502, 'CUSTOMER_MEMORY_READBACK_FAILED', 'حافظه ذخیره شد اما بازخوانی امن آن تأیید نشد.');
+    }
+    return this.mapCustomerMemoryRow(reviewRows[0]);
+  }
+
+  public async reviewCustomerMemory(
+    caller: V1CallerContext,
+    customerId: string,
+    memoryId: string,
+    input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
+  ): Promise<V1CustomerMemoryRecord> {
+    assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    if (
+      input.reviewState === 'approved' &&
+      !['customer_confirmed', 'staff_verified'].includes(String(input.verificationStatus))
+    ) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
+    }
+    if (input.expiresAt && (!Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now())) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+    }
+    await this.restRequest<any>('rpc/radmux_review_customer_memory', {
+      method: 'POST',
+      caller,
+      body: JSON.stringify({
+        p_tenant_id: caller.tenantId,
+        p_customer_id: customerId,
+        p_memory_id: memoryId,
+        p_review_state: input.reviewState,
+        p_verification_status: input.verificationStatus ?? 'unverified',
+        p_expires_at: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
+      }),
+    });
+    const rows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?id=eq.${encodeURIComponent(memoryId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&select=*&limit=1`,
+      { caller },
+    );
+    if (!rows[0]) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
+    }
+    return this.mapCustomerMemoryRow(rows[0]);
+  }
+
   public async createCustomer(
     caller: V1CallerContext,
     input: Parameters<V1DomainRepository['createCustomer']>[1],
@@ -8164,6 +8272,30 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
   }
 
+
+  private mapCustomerMemoryRow(row: any): V1CustomerMemoryRecord {
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      customerId: String(row.customer_id),
+      memoryType: row.memory_type,
+      content: String(row.content ?? ''),
+      confidence: Math.max(0, Math.min(1, Number(row.confidence ?? 0))),
+      sourceConversationId: row.source_conversation_id ?? null,
+      sourceMessageId: row.source_message_id ?? null,
+      sourceType: row.source_type,
+      verificationStatus: row.verification_status,
+      approvalState: row.approval_state,
+      sensitivity: row.sensitivity,
+      approvedByUserId: row.approved_by_user_id ?? null,
+      approvedAt: row.approved_at ?? null,
+      expiresAt: row.expires_at ?? null,
+      isActive: Boolean(row.is_active),
+      createdByUserId: row.created_by_user_id ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at ?? row.created_at,
+    };
+  }
 
   private mapCustomerRow(row: any): V1CustomerRecord {
     return {
