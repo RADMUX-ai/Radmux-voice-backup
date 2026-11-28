@@ -1,6 +1,6 @@
 # RADMUX AI — V1 Commercial Release Readiness & Existing-Infrastructure Go/No-Go Matrix
 
-> **Authoritative current status:** [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). Current code-level CI is green, but Production remains NO-GO: two migrations are unapplied, business knowledge is still Draft pending owner sign-off, and post-deployment Gemini Text/Live acceptance has not been verified. Historical gates below are retained for audit traceability.
+> **Authoritative current status:** [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). The two Production schema migrations are now applied and catalog-verified (30/30, 0 pending). Commercial Production remains NO-GO: four knowledge documents are Draft with no Storage paths, semantic reindex has not run, live Gemini Text/Live acceptance is unverified, and the Vercel Production deployment is 59 commits behind current main. No backup/restore was performed at the owner's explicit instruction. Historical gates below are retained for audit traceability.
 
 **Assessment Date:** 2026-11-28 (Current release gate; see authoritative snapshot below)
 **GitHub Source of Truth:** `main` in `RADMUX-ai/Radmux-voice-backup`; current HEAD must be re-read before each release action. CI success must be verified against the final HEAD SHA.
