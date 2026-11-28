@@ -1,12 +1,11 @@
 -- Add a real semantic vector space without destructively replacing the existing 64d index.
 -- Existing vectors remain readable while documents are re-embedded in bounded batches.
+BEGIN;
+
 ALTER TABLE public.knowledge_chunks
   ADD COLUMN IF NOT EXISTS semantic_embedding extensions.vector(1536),
   ADD COLUMN IF NOT EXISTS semantic_embedding_model text,
   ADD COLUMN IF NOT EXISTS semantic_embedding_dimension integer;
-
-BEGIN;
-
 
 ALTER TABLE public.knowledge_documents
   ADD COLUMN IF NOT EXISTS semantic_embedding_model text,
