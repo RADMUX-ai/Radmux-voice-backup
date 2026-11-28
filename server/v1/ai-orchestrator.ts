@@ -16,6 +16,7 @@
  */
 
 import { GoogleGenAI, Modality } from '@google/genai';
+import { extractTicketCode } from './ticket-code.ts';
 import {
   lexicalOverlapScore,
   normalizePersianKnowledgeText,
@@ -220,7 +221,7 @@ export function resolveCustomerOperationalEvidence(
   const clean = (value: string | undefined, max = 220) =>
     (value ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
-  const ticketCode = query.match(/\bTKT[-_ ]?1405[-_ ]?\d{3,8}\b/i)?.[0]?.replace(/[ _]/g, '-').toUpperCase();
+  const ticketCode = extractTicketCode(query);
   const ticketIntent =
     Boolean(ticketCode) ||
     /تیکت|درخواست پشتیبانی|وضعیت درخواست|پیگیری درخواست|شماره درخواست|کد پیگیری|شکایت ثبت|درخواست ثبت شده|درخواست ثبت‌شده|تیکت‌های من|تیکت های من|درخواست‌های من|درخواست های من|چه تیکت/i.test(query);
