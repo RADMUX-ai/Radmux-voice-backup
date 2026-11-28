@@ -66,6 +66,25 @@ export interface V1CustomerRecord {
   readonly updatedAt: string;
 }
 
+export type V1CustomerMemorySourceType =
+  | 'customer_stated'
+  | 'staff_entered'
+  | 'agent_inferred'
+  | 'system_derived';
+
+export type V1CustomerMemoryVerificationStatus =
+  | 'unverified'
+  | 'customer_confirmed'
+  | 'staff_verified';
+
+export type V1CustomerMemoryApprovalState =
+  | 'pending_review'
+  | 'approved'
+  | 'rejected'
+  | 'revoked';
+
+export type V1CustomerMemorySensitivity = 'normal' | 'sensitive' | 'restricted';
+
 export interface V1CustomerMemoryRecord {
   readonly id: string;
   readonly tenantId: string;
@@ -73,7 +92,18 @@ export interface V1CustomerMemoryRecord {
   readonly memoryType: 'fact' | 'preference' | 'intent' | 'summary';
   readonly content: string;
   readonly confidence: number;
+  readonly sourceConversationId?: string | null;
+  readonly sourceMessageId?: string | null;
+  readonly sourceType: V1CustomerMemorySourceType;
+  readonly verificationStatus: V1CustomerMemoryVerificationStatus;
+  readonly approvalState: V1CustomerMemoryApprovalState;
+  readonly sensitivity: V1CustomerMemorySensitivity;
+  readonly approvedByUserId?: string | null;
+  readonly approvedAt?: string | null;
+  readonly expiresAt?: string | null;
+  readonly isActive: boolean;
   readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
 export type V1ConversationChannel =
