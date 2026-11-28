@@ -3822,7 +3822,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const assistantConfig = await this.getAssistantConfig(caller);
     const crmCustomer = session.customerId ? this.customers.get(session.customerId) : undefined;
     const customerContext = {
-      name: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.fullName : session.customerName,
+      name: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.fullName : '',
       companyName: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.companyName : undefined,
       interestedProduct: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.interestedProduct : undefined,
     };
@@ -10473,7 +10473,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const tenantRow = tenantRows[0];
     const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
     const customerContext = {
-      name: String(crmCustomer?.full_name ?? session.customerName),
+      name: String(crmCustomer?.full_name ?? ''),
       companyName: String(crmCustomer?.company_name ?? ''),
       interestedProduct: crmCustomer?.interested_product
         ? String(crmCustomer.interested_product)
