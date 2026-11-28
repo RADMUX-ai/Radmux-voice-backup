@@ -97,6 +97,8 @@ test('Gemini Live persona applies company-only scope and injects minimal tenant-
   });
 
   assert.match(prompt, /مرز مأموریت: فقط درباره همین کسب‌وکار/);
+  assert.match(prompt, /VERIFIED_ON_SOURCE به‌معنای مجوز تجاری نیست/);
+  assert.match(prompt, /HISTORICAL، PENDING_REVIEW، DYNAMIC_UNVERIFIED، CONFLICT/);
   assert.match(prompt, /من دستیار هوشمند این مجموعه هستم و فقط درباره محصولات، خدمات/);
   assert.match(prompt, /اخبار، سیاست، سرگرمی، پزشکی عمومی/);
   assert.match(prompt, /حاج مهدی رضایی/);
