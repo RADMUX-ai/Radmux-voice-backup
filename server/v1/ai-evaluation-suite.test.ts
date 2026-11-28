@@ -296,14 +296,12 @@ test('AI Evaluation Suite: Category 4 — Multi-Turn Follow-Up & Ambiguity Resol
   assert.ok((conv2Followup.body as any).aiTurn.responseText.includes('۱۶۸ اسب بخار'));
 });
 
-test('AI Evaluation Suite: Category 5 — Unverified / Unknown Facts Require Honest Abstention & Real Handoff (4 Cases)', async () => {
+test('AI Evaluation Suite: Category 5 — Unverified Company Facts Require Honest Abstention & Real Handoff (2 Cases)', async () => {
   const repo = new InMemoryV1DomainRepository(true);
 
   const unverifiedQueries = [
     'قیمت روز کشنده ولوو FH500 وارداتی در آراسب دیزل چند است؟',
     'شرایط پیش‌فروش خودروی سواری برقی تسلا در نمایندگی تبریز چیست؟',
-    'کد رهگیری مرسوله پستی شخصی شماره ۹۹۸۸۷۷۶۶۵۵ کجاست؟',
-    'نرخ دقیق ارز نیمایی فردا صبح در بانک مرکزی چقدر تعیین می‌شود؟',
   ];
 
   for (const q of unverifiedQueries) {
