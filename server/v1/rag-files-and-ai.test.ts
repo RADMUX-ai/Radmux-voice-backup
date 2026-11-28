@@ -5,6 +5,7 @@ import { deflateRawSync, deflateSync } from 'node:zlib';
 import {
   buildGroundedSystemPrompt,
   executeAiOrchestrationTurn,
+  getBestBusinessEvidenceLexicalScore,
   OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE,
   isExplicitlyOffBusinessScope,
   resolveConversationalQueryWithHistory,
@@ -16,6 +17,7 @@ import {
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
   splitDocumentIntoChunks,
+  type RetrievedChunkMatch,
 } from './rag-pipeline';
 import type { V1AssistantConfigRecord, V1CallerContext } from './types';
 
@@ -972,4 +974,46 @@ test('conversation history is stitched only for a genuine elliptical follow-up, 
   const powerFollowUp = resolveConversationalQueryWithHistory('توانش چقدره؟', history, options);
   assert.equal(powerFollowUp.resolvedFromHistory, true);
   assert.match(powerFollowUp.effectiveQuery, /شاکمن X5000/);
+});
+
+
+test('business evidence lexical scoring ignores generic commerce terms and preserves specific entity matches', () => {
+  const genericOnlyMatches = [
+    {
+      document: {
+        title: 'قیمت روز خودرو',
+        code: 'GENERAL-PRICE',
+        authoritativeFor: ['قیمت خودرو'],
+      },
+      chunk: {
+        headingContext: 'قیمت روز خودرو',
+        normalizedContent: 'قیمت روز خودرو در بازار اعلام می‌شود.',
+      },
+    },
+  ] as unknown as RetrievedChunkMatch[];
+
+  assert.equal(
+    getBestBusinessEvidenceLexicalScore('قیمت دلار امروز چنده؟', genericOnlyMatches),
+    0,
+    'generic price/date words must not make an unrelated currency question business-relevant',
+  );
+
+  const relevantMatches = [
+    {
+      document: {
+        title: 'کاتالوگ کشنده شاکمن X5000',
+        code: 'TRUCK-X5000',
+        authoritativeFor: ['مشخصات موتور کشنده شاکمن'],
+      },
+      chunk: {
+        headingContext: 'موتور و توان کشنده شاکمن X5000',
+        normalizedContent: 'کشنده شاکمن X5000 دارای موتور کامینز با توان ۵۲۰ اسب بخار است.',
+      },
+    },
+  ] as unknown as RetrievedChunkMatch[];
+
+  assert.ok(
+    getBestBusinessEvidenceLexicalScore('مشخصات کشنده شاکمن X5000 چیست؟', relevantMatches) >= 0.18,
+    'specific product/entity terms must still match approved business evidence',
+  );
 });
