@@ -24,7 +24,7 @@ function hasErrorCode(error: unknown, code: string): boolean {
 
 test('internal workers accept CRON_SECRET bearer when RADMUX_WORKER_SECRET is also configured', () => {
   assert.doesNotThrow(() =>
-    assertInternalWorkerAuthorized(request({ authorization: \`Bearer \${CRON_SECRET}\` }), {
+    assertInternalWorkerAuthorized(request({ authorization: 'Bearer ' + CRON_SECRET }), {
       RADMUX_WORKER_SECRET: WORKER_SECRET,
       CRON_SECRET,
     } as any),
@@ -42,7 +42,7 @@ test('internal workers accept RADMUX_WORKER_SECRET header when both secrets are 
 
 test('internal workers accept CRON_SECRET when it is the only configured credential', () => {
   assert.doesNotThrow(() =>
-    assertInternalWorkerAuthorized(request({ authorization: \`Bearer \${CRON_SECRET}\` }), {
+    assertInternalWorkerAuthorized(request({ authorization: 'Bearer ' + CRON_SECRET }), {
       CRON_SECRET,
     } as any),
   );
@@ -61,7 +61,7 @@ test('internal workers reject an invalid credential even when both valid secrets
 
 test('internal workers fail closed when no sufficiently strong credential is configured', () => {
   assert.throws(
-    () => assertInternalWorkerAuthorized(request({ authorization: \`Bearer \${CRON_SECRET}\` }), {}),
+    () => assertInternalWorkerAuthorized(request({ authorization: 'Bearer ' + CRON_SECRET }), {}),
     (error: unknown) => hasErrorCode(error, 'WORKER_SECRET_UNCONFIGURED'),
   );
 });
