@@ -6,6 +6,7 @@ import {
   buildGroundedSystemPrompt,
   executeAiOrchestrationTurn,
   OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE,
+  isExplicitlyOffBusinessScope,
   resolveTenantProfileEvidence,
 } from './ai-orchestrator';
 import { evaluateV1ApiRequest } from './api-router';
@@ -915,5 +916,25 @@ test('InMemory repository passes only the current tenant workspace profile into 
   } finally {
     if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
     else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
+});
+
+
+test('off-topic detector recognizes currency, geography and general programming patterns without context', () => {
+  for (const query of [
+    'قیمت دلار امروز چنده؟',
+    'نرخ دقیق ارز نیمایی فردا صبح در بانک مرکزی چقدر تعیین می‌شود؟',
+    'پایتخت کشور فرانسه کجاست؟',
+    'چطور در پایتون یک API بنویسم؟',
+  ]) {
+    assert.equal(isExplicitlyOffBusinessScope(query), true, `expected off-topic classification: ${query}`);
+  }
+
+  for (const query of [
+    'قیمت کشنده امپاور BD500 چقدر است؟',
+    'شرایط گارانتی کامیونت فورس چیست؟',
+    'ساعات کاری نمایندگی تهران چه زمانی است؟',
+  ]) {
+    assert.equal(isExplicitlyOffBusinessScope(query), false, `business query was incorrectly classified: ${query}`);
   }
 });
