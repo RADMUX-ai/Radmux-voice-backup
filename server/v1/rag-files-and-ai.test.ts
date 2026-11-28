@@ -309,8 +309,8 @@ test('RAG chunking keeps Markdown table rows atomic and repeats table headers ac
   assert.match(torqueChunk.content, /\| مشخصه \| BD500 \| BD560 \|/);
   assert.match(powerChunk.content, /۴۹۰ اسب بخار/);
   assert.match(torqueChunk.content, /۲۳۰۰ نیوتن‌متر/);
-  assert.equal(powerChunk.headingContext, 'موتور و توان');
-  assert.equal(torqueChunk.headingContext, 'موتور و توان');
+  assert.equal(powerChunk.headingContext, 'مشخصات کشنده > موتور و توان');
+  assert.equal(torqueChunk.headingContext, 'مشخصات کشنده > موتور و توان');
 });
 
 test('RAG citations preserve the originating source heading with the retrieved evidence', async () => {
