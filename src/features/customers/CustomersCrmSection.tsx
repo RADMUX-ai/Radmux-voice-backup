@@ -227,6 +227,7 @@ export function CustomersCrmSection(props: {
   const [newMemoryText, setNewMemoryText] = useState<string>('');
   const [newMemoryType, setNewMemoryType] = useState<V1CustomerMemoryType>('fact');
   const [customerMemories, setCustomerMemories] = useState<readonly V1CustomerMemoryReviewDto[]>([]);
+  const [canReviewCustomerMemories, setCanReviewCustomerMemories] = useState<boolean>(false);
   const [memoryLoading, setMemoryLoading] = useState<boolean>(false);
   const [memoryLoadError, setMemoryLoadError] = useState<string | null>(null);
   const [memoryReloadVersion, setMemoryReloadVersion] = useState<number>(0);
@@ -308,6 +309,7 @@ export function CustomersCrmSection(props: {
     if (profileTab !== 'memory') return;
     if (!activeCustomerId || !activeCustomerIsLive) {
       setCustomerMemories([]);
+      setCanReviewCustomerMemories(false);
       setMemoryLoadError(null);
       setMemoryLoading(false);
       return;
@@ -317,12 +319,16 @@ export function CustomersCrmSection(props: {
     setMemoryLoading(true);
     setMemoryLoadError(null);
     fetchV1CustomerMemoriesApi(activeCustomerId, idToken)
-      .then((rows) => {
-        if (!cancelled) setCustomerMemories(rows);
+      .then((queue) => {
+        if (!cancelled) {
+          setCustomerMemories(queue.memories);
+          setCanReviewCustomerMemories(queue.canReview);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
           setCustomerMemories([]);
+          setCanReviewCustomerMemories(false);
           setMemoryLoadError(
             err instanceof Error ? err.message : 'خطا در دریافت صف بازبینی حافظه مشتری',
           );
@@ -339,6 +345,7 @@ export function CustomersCrmSection(props: {
 
   useEffect(() => {
     setVerifiedMemoryIds([]);
+    setCanReviewCustomerMemories(false);
   }, [activeCustomerId]);
 
   const handleCreateCustomer = async (e: FormEvent) => {
@@ -414,7 +421,7 @@ export function CustomersCrmSection(props: {
     memoryId: string,
     reviewState: 'approved' | 'rejected' | 'revoked',
   ) => {
-    if (!activeCustomer || !activeCustomerIsLive || memoryReviewBusyId) return;
+    if (!activeCustomer || !activeCustomerIsLive || !canReviewCustomerMemories || memoryReviewBusyId) return;
     if (reviewState === 'approved' && !verifiedMemoryIds.includes(memoryId)) {
       setFeedback({
         tone: 'warning',
@@ -1302,6 +1309,7 @@ export function CustomersCrmSection(props: {
                                   </div>
 
                                   {memory.approvalState === 'pending_review' ? (
+                                    canReviewCustomerMemories ? (
                                     <div className="space-y-2 border-t border-slate-100 pt-3">
                                       <label className="flex items-start gap-2 leading-5 text-slate-700">
                                         <input
@@ -1337,17 +1345,24 @@ export function CustomersCrmSection(props: {
                                         </button>
                                       </div>
                                     </div>
+                                    ) : (
+                                      <p className="border-t border-slate-100 pt-3 text-[10px] leading-5 text-slate-500">
+                                        این حافظه در انتظار بازبینی مسئول مجاز است؛ تا آن زمان به دستیار هوشمند ارائه نمی‌شود.
+                                      </p>
+                                    )
                                   ) : memory.approvalState === 'approved' && memory.isActive ? (
                                     <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
                                       <span className="text-[10px] text-emerald-700">این حافظه در حال حاضر مجاز به استفاده در Context دستیار است.</span>
-                                      <button
-                                        type="button"
-                                        disabled={reviewBusy}
-                                        onClick={() => void handleReviewCustomerMemory(memory.id, 'revoked')}
-                                        className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
-                                      >
-                                        لغو تأیید
-                                      </button>
+                                      {canReviewCustomerMemories ? (
+                                        <button
+                                          type="button"
+                                          disabled={reviewBusy}
+                                          onClick={() => void handleReviewCustomerMemory(memory.id, 'revoked')}
+                                          className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
+                                        >
+                                          لغو تأیید
+                                        </button>
+                                      ) : null}
                                     </div>
                                   ) : null}
                                 </li>
