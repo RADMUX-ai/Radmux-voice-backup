@@ -483,16 +483,32 @@ async function resolveRequestedPortalTenantId(
 ): Promise<string> {
   const requestedTenantHeader = readHeader(req.headers, 'x-radmux-tenant-id')?.trim();
   const requestedSlugHeader = readHeader(req.headers, 'x-radmux-tenant-slug')?.trim();
-  const slugQuery =
-    parsedUrl.searchParams.get('slug')?.trim() ||
-    parsedUrl.searchParams.get('tenantSlug')?.trim() ||
-    undefined;
   const tenantIdQuery = parsedUrl.searchParams.get('tenantId')?.trim() || undefined;
+  const slugQuery = parsedUrl.searchParams.get('slug')?.trim() || undefined;
+  const tenantSlugQuery = parsedUrl.searchParams.get('tenantSlug')?.trim() || undefined;
 
-  if (requestedTenantHeader || requestedSlugHeader || slugQuery || tenantIdQuery) {
+  const tenantIdentifiers = [requestedTenantHeader, tenantIdQuery].filter(
+    (value): value is string => Boolean(value),
+  );
+  const slugIdentifiers = [requestedSlugHeader, slugQuery, tenantSlugQuery].filter(
+    (value): value is string => Boolean(value),
+  );
+  const distinctTenantIds = new Set(tenantIdentifiers);
+  const distinctSlugs = new Set(slugIdentifiers.map((value) => value.toLowerCase()));
+  if (distinctTenantIds.size > 1 || distinctSlugs.size > 1) {
+    throw new V1AuthError(
+      403,
+      'TENANT_CONTEXT_MISMATCH',
+      'شناسه‌های تکراری ارسال‌شده برای فضای کاری با یکدیگر تطابق ندارند.',
+    );
+  }
+
+  const requestedTenantId = tenantIdentifiers[0];
+  const requestedSlug = slugIdentifiers[0];
+  if (requestedTenantId || requestedSlug) {
     const branding = await repo.resolvePublicTenantBranding({
-      tenantId: requestedTenantHeader || tenantIdQuery,
-      slug: requestedSlugHeader || slugQuery,
+      tenantId: requestedTenantId,
+      slug: requestedSlug,
     });
     return branding.tenantId;
   }
