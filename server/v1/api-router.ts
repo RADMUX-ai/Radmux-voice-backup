@@ -138,18 +138,22 @@ function assertFirstOwnerProvisioningAuthorized(
   }
 }
 
-function assertInternalWorkerAuthorized(
+export function assertInternalWorkerAuthorized(
   req: V1ApiHttpRequest,
   env: ServerEnvironmentMap,
 ): void {
-  const configured = (env.RADMUX_WORKER_SECRET ?? env.CRON_SECRET ?? '').trim();
-  if (!configured || configured.length < 16) {
+  const configuredSecrets = [env.RADMUX_WORKER_SECRET, env.CRON_SECRET]
+    .map((value) => (value ?? '').trim())
+    .filter((value) => value.length >= 16);
+
+  if (configuredSecrets.length === 0) {
     throw new V1AuthError(
       503,
       'WORKER_SECRET_UNCONFIGURED',
-      'کلید امنیتی اجرای کارگر پس‌زمینه (RADMUX_WORKER_SECRET) در سرور تنظیم نشده است.',
+      'کلید امنیتی اجرای کارگر پس‌زمینه در سرور تنظیم نشده است.',
     );
   }
+
   const auth = readHeader(req.headers, 'authorization') ?? '';
   const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   const headerSecret = readHeader(req.headers, 'x-radmux-worker-secret')?.trim() ?? '';
@@ -157,9 +161,18 @@ function assertInternalWorkerAuthorized(
   if (!candidate) {
     throw new V1AuthError(401, 'WORKER_UNAUTHORIZED', 'توکن احراز هویت کارگر پس‌زمینه ارسال نشده است.');
   }
-  const a = Buffer.from(configured, 'utf8');
-  const b = Buffer.from(candidate, 'utf8');
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+
+  const candidateBytes = Buffer.from(candidate, 'utf8');
+  let matched = false;
+  for (const configured of configuredSecrets) {
+    const expectedBytes = Buffer.from(configured, 'utf8');
+    const equal =
+      expectedBytes.length === candidateBytes.length &&
+      timingSafeEqual(expectedBytes, candidateBytes);
+    matched = matched || equal;
+  }
+
+  if (!matched) {
     throw new V1AuthError(401, 'WORKER_UNAUTHORIZED', 'توکن احراز هویت کارگر پس‌زمینه نامعتبر است.');
   }
 }
