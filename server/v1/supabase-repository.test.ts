@@ -1268,4 +1268,9 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
   assert.equal(documentPatch.body.semantic_embedding_model, 'gemini-embedding-2');
   assert.equal(documentPatch.body.semantic_embedding_dimension, 1536);
   assert.equal(documentPatch.body.semantic_embedding_count, 2);
+  const usageCall = calls.find((call) => call.method === 'POST' && call.url.endsWith('/rest/v1/usage_records'));
+  assert.ok(usageCall);
+  assert.equal(usageCall.body.usage_type, 'knowledge_embedding');
+  assert.equal(usageCall.body.model_name, 'gemini-embedding-2');
+  assert.equal(usageCall.body.units_consumed, 2);
 });
