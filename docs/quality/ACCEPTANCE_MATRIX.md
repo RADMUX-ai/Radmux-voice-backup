@@ -1,6 +1,8 @@
-# RADMUX AI — Engineering Acceptance Matrix (Workflows A–J, Security Hardening & Staging Gates)
+# RADMUX AI — Engineering Acceptance Matrix (Workflows A–L, Security Hardening & Staging Gates)
 
-**Last Verified:** 2026-11-21 (Final Security Hardening, Live Test Validity & Staging Gate Pass)  
+> Current release status and live Production evidence: [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). Local CI success does not imply Production migration, Gemini provider, Storage, or live Voice acceptance.
+
+**Last Verified:** 2026-11-28 (Local CI Runs #720 and #722; Production gates remain explicitly blocked)  
 **Classification Discipline:** Every result is strictly classified as `LOCAL_VERIFIED`, `STAGING_VERIFIED`, `PRODUCTION_VERIFIED`, `BLOCKED`, or `NOT_TESTED`. Local passes NEVER prove live Supabase RLS, live Firebase Auth, or live Staging/Production execution.  
 **Browser QA & Retention:** Reproducible runner `scripts/verify-ui-acceptance.mjs` captures 9 screens + SHA-256 `ui-acceptance-manifest.json` (retained 90 days via GitHub Actions `actions/upload-artifact` in `.github/workflows/u0-2-remediation.yml`).  
 **Executable Staging Sequence:** Steps **A–S** in `docs/releases/V1_RELEASE_READINESS.md` + protected workflow `.github/workflows/staging-live-verification.yml`.
@@ -20,3 +22,18 @@
 | **First Owner Bootstrap & Controlled Provisioning** | **Real RS256 Auth + Server-Only Initial Owner Workflow (Zero `seedMembership`)** — Wrong `aud` `401`, claim retry `503`->`409`, spoofing `403`, `ACCESS_PENDING`, controlled `provisionInitialTenantOwner` concurrency lock, interrupted audit recovery, anti-elevation, idempotency & SQL runbook parity. | `server/identity/first-owner-provisioning.ts`, `server/v1/first-owner-bootstrap-lifecycle.test.ts`, `docs/FIRST_TENANT_OWNER_PROVISIONING_FA.md` | `server/v1/first-owner-bootstrap-lifecycle.test.ts` (**3/3 PASS**) | **`LOCAL_VERIFIED`** | **`BLOCKED`** (Live Firebase + Staging DB SQL Runbook) |
 | **Live Staging RLS, Storage & RPCs** | **Positive + Negative Controls & Fail-Hard Staging Gate** — Prohibits `elsnfkftiyxutdcsswee` & Production; requires approved Staging ref & hostname match; runs positive Tenant/Customer/Storage/RPC controls BEFORE negative isolation; fails loudly on cleanup error or skipped Staging gate. | `server/v1/live-supabase-staging-rls.test.ts`, `.github/workflows/staging-live-verification.yml` | Safety guards **3/3 PASS** locally; live suite skipped locally, fails hard if `RADMUX_REQUIRE_LIVE_STAGING_RLS=true` | **`LOCAL_VERIFIED`** *(Safety Guards only)* | **`BLOCKED`** (Dedicated Approved Staging Project Required) |
 
+
+
+## Workflow K — Customer Memory Governance & Review
+
+- **Scope:** Read-only CRM users with `conversations.read` can inspect the tenant/customer-scoped review queue; creating a memory requires `conversations.write` plus `conversations.read`; approve/reject/revoke requires `tenant.settings.manage`.
+- **Safety:** Admin approval requires `staff_verified`; customer confirmation is not accepted through the admin endpoint and must use the authenticated Customer Portal flow. Pending, unverified, expired, inactive, or sensitive memories are excluded from AI context.
+- **Local evidence:** PR #33; GitHub Actions Run #720 — Verify, UI Acceptance, and WebKit all passed.
+- **Live Production:** `BLOCKED` until migration `20261128090000_customer_memory_verification_and_approval.sql` is applied after approved backup/restore. Current Production customer-memory rows: 0.
+
+## Workflow L — Gemini Embedding 2 Semantic Reindex
+
+- **Scope:** Generate and persist 1536-dimensional semantic vectors in a separate column; preserve legacy deterministic 64-dimensional vectors; reindex in tenant/document-scoped bounded batches; retrieval compares only vectors from the same embedding space.
+- **Migration safety:** PR #34 moves the first DDL under the migration's single `BEGIN`/`COMMIT` boundary and adds a contract test that rejects DDL before `BEGIN`.
+- **Local evidence:** GitHub Actions Run #722 — clean PostgreSQL 17 migration replay, SQL security regression, migration contract, RAG tests, UI Acceptance, and WebKit all passed.
+- **Live Production:** `BLOCKED` until migration `20261128140000_gemini_embedding_2_semantic_vectors.sql` is applied and Gemini Embedding 2 credentials are validated. Production currently contains 482 legacy 64-dimensional chunks and no semantic embedding column.
