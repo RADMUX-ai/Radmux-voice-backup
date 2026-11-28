@@ -52,7 +52,7 @@ export const GEMINI_LIVE_TENANT_KNOWLEDGE_TOOL = {
     {
       name: 'search_tenant_knowledge',
       description:
-        'Call this tool before answering any tenant-specific business question about products, brands, models, specifications, services, warranty, policies or procedures. Search only the authenticated tenant\\'s approved, published static knowledge documents. Use returned evidence only and cite its source title/code in spoken answers. This tool does NOT query live prices, inventory, orders, payment status, current campaign validity or delivery status; never infer those from historical/static documents, and explain that a human must verify the live operational system. Do not call it for ordinary greetings or unrelated small talk.',
+        'Call this tool before answering any tenant-specific business question about products, brands, models, specifications, services, warranty, policies or procedures. Search only the authenticated tenant\'s approved, published static knowledge documents. Use returned evidence only and cite its source title/code in spoken answers. This tool does NOT query live prices, inventory, orders, payment status, current campaign validity or delivery status; never infer those from historical/static documents, and explain that a human must verify the live operational system. Do not call it for ordinary greetings or unrelated small talk.',
       parameters: {
         type: 'OBJECT',
         properties: {
