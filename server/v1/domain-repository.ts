@@ -9679,8 +9679,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const tickets = ticketRows
       .filter((row) => row && typeof row.ticket_code === 'string' && typeof row.status === 'string')
       .map((row) => ({
-        ticketCode: String(row.ticket_code).replace(/[<>\\u0000-\\u001F]/g, ' ').trim().slice(0, 40),
-        title: String(row.title ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 120),
+        ticketCode: String(row.ticket_code).replace(/[<>\u0000-\u001F]/g, ' ').trim().slice(0, 40),
+        title: String(row.title ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120),
         category: row.category ? String(row.category).slice(0, 60) : undefined,
         status: String(row.status).slice(0, 40),
         createdAt: String(row.created_at ?? ''),
@@ -9702,7 +9702,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       )
       .map((row) => ({
         memoryType: row.memory_type as 'fact' | 'preference' | 'intent',
-        content: String(row.content ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 280),
+        content: String(row.content ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280),
         sourceType: String(row.source_type),
         verificationStatus: row.verification_status as 'customer_confirmed' | 'staff_verified',
         approvalState: row.approval_state as 'approved',
