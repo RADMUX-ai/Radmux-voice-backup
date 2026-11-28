@@ -65,6 +65,7 @@ jobs:
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0018_private_operational_tables_rls_hardening.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0019_pilot_registration_atomicity_and_rate_limits.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0020_first_owner_json_jwt_role_guard.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0021_customer_memory_policy_index_advisor_cleanup.sql
       - name: Lint the reconstructed local database
         run: supabase db lint --fail-on error
       - name: Stop local Supabase database
