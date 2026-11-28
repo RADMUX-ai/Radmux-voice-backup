@@ -101,8 +101,10 @@ const BUSINESS_SCOPE_INTENT_PATTERN =
 
 function isSimpleConversationalTurn(queryText: string): boolean {
   const normalized = normalizePersianKnowledgeText(queryText)
-    .replace(/[،.!؟?\\s]+/g, ' ')
-    .trim();
+    .replace(/[،.!؟?]/g, ' ')
+    .split(' ')
+    .filter(Boolean)
+    .join(' ');
   return /^(سلام|درود|وقت بخیر|خسته نباشید|ممنون|مرسی|سپاس|متشکرم|خداحافظ|خدانگهدار|روز بخیر|شب بخیر)$/.test(normalized);
 }
 
@@ -801,11 +803,23 @@ export async function executeAiOrchestrationTurn(
   const evidenceLexicalScore = getBestBusinessEvidenceLexicalScore(normalizedQuery, matches);
   const hasRelevantBusinessEvidence = matches.length > 0 && evidenceLexicalScore >= 0.12;
   const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedQuery);
+  const simpleConversationalTurn = isSimpleConversationalTurn(normalizedQuery);
 
   // Decline unrelated prompts even if vector search returns an accidental neighbouring chunk.
   // Business questions with missing approved evidence continue to the normal abstention + handoff path.
   if (!hasRelevantBusinessEvidence && !hasBusinessIntent) {
-    const responseText = OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE;
+    const normalizedSimpleTurn = normalizePersianKnowledgeText(normalizedQuery);
+    const customerName = (input.customerContext?.name ?? input.customerName ?? '').trim();
+    const firstAiReply = !input.conversationHistory?.some((message) => message.senderType === 'ai_assistant');
+    const isGreeting = /^(سلام|درود|وقت بخیر|خسته نباشید)/.test(normalizedSimpleTurn);
+    const isThanks = /(ممنون|مرسی|سپاس|متشکرم)/.test(normalizedSimpleTurn);
+    const responseText = simpleConversationalTurn
+      ? isGreeting
+        ? `سلام${firstAiReply && customerName ? ` ${customerName} عزیز` : ''}، خوش آمدید. درباره محصولات یا خدمات مجموعه چه اطلاعاتی نیاز دارید؟`
+        : isThanks
+          ? `خواهش می‌کنم${customerName ? `، ${customerName} عزیز` : ''}. هر زمان درباره مجموعه پرسشی داشتید، در خدمتتان هستم.`
+          : 'روز خوش. هر زمان درباره محصولات، خدمات یا پشتیبانی مجموعه پرسشی داشتید، در خدمتتان هستم.'
+      : OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE;
     const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
     const reason = 'پرسش خارج از محدوده محصولات، خدمات و پشتیبانی کسب‌وکار';
@@ -823,7 +837,7 @@ export async function executeAiOrchestrationTurn(
       executedTools: ['search_knowledge'],
       abstained: true,
       handoffTriggered: false,
-      handoffReason: reason,
+      handoffReason: simpleConversationalTurn ? null : reason,
       promptInjectionDetected: false,
       responseText,
       citations: [],
@@ -837,18 +851,20 @@ export async function executeAiOrchestrationTurn(
     trace.push({
       step: 7,
       name: 'business_scope_guardrail',
-      outcome: `REFUSED: no business-intent signal or lexical evidence (overlap=${evidenceLexicalScore.toFixed(3)})`,
+      outcome: simpleConversationalTurn
+        ? 'RESPONDED: allowed simple greeting or courtesy turn without business-data disclosure'
+        : `REFUSED: no business-intent signal or lexical evidence (overlap=${evidenceLexicalScore.toFixed(3)})`,
     });
     return {
       aiRun,
       responseText,
       confidence: null,
       retrievalSimilarityScore: topSimilarity,
-      groundingStatus: 'abstained',
-      executedTools: ['search_knowledge'],
-      abstained: true,
+      groundingStatus: simpleConversationalTurn ? 'grounded' : 'abstained',
+      executedTools: [],
+      abstained: !simpleConversationalTurn,
       handoffTriggered: false,
-      handoffReason: reason,
+      handoffReason: simpleConversationalTurn ? null : reason,
       promptInjectionDetected: false,
       citations: [],
       providerMode: 'policy_guardrail',
