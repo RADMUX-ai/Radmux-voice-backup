@@ -3212,20 +3212,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     const crmCustomer = trustedConversation?.customerId
       ? this.customers.get(trustedConversation.customerId)
       : undefined;
-    const customerContext = trustedConversation
+    const customerContext = crmCustomer?.tenantId === caller.tenantId
       ? {
-          name:
-            crmCustomer?.tenantId === caller.tenantId
-              ? crmCustomer.fullName
-              : trustedConversation.customerName,
-          companyName:
-            crmCustomer?.tenantId === caller.tenantId
-              ? crmCustomer.companyName
-              : trustedConversation.customerCompany,
-          interestedProduct:
-            crmCustomer?.tenantId === caller.tenantId
-              ? crmCustomer.interestedProduct
-              : undefined,
+          name: crmCustomer.fullName,
+          companyName: crmCustomer.companyName,
+          interestedProduct: crmCustomer.interestedProduct,
         }
       : undefined;
     const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
@@ -9655,11 +9646,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const crmCustomer = crmCustomerRows[0]?.tenant_id === caller.tenantId
       ? crmCustomerRows[0]
       : null;
-    const customerContext = conversationContext
+    const customerContext = crmCustomer
       ? {
-          name: String(crmCustomer?.full_name ?? conversationContext.customerName),
-          companyName: String(crmCustomer?.company_name ?? conversationContext.customerCompany ?? ''),
-          interestedProduct: crmCustomer?.interested_product
+          name: String(crmCustomer.full_name ?? ''),
+          companyName: String(crmCustomer.company_name ?? ''),
+          interestedProduct: crmCustomer.interested_product
             ? String(crmCustomer.interested_product)
             : undefined,
         }
