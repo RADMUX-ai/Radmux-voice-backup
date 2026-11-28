@@ -3219,6 +3219,18 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           name: crmCustomer.fullName,
           companyName: crmCustomer.companyName,
           interestedProduct: crmCustomer.interestedProduct,
+          tickets: Array.from(this.tickets.values())
+            .filter((ticket) => ticket.tenantId === caller.tenantId && ticket.customerId === crmCustomer.id)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 8)
+            .map((ticket) => ({
+              ticketCode: ticket.ticketCode,
+              title: ticket.title,
+              category: ticket.category,
+              status: ticket.status,
+              createdAt: ticket.createdAt,
+              updatedAt: ticket.updatedAt,
+            })),
         }
       : undefined;
     const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
@@ -3814,11 +3826,25 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const assistantConfig = await this.getAssistantConfig(caller);
     const crmCustomer = session.customerId ? this.customers.get(session.customerId) : undefined;
-    const customerContext = {
-      name: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.fullName : '',
-      companyName: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.companyName : undefined,
-      interestedProduct: crmCustomer?.tenantId === caller.tenantId ? crmCustomer.interestedProduct : undefined,
-    };
+    const customerContext = crmCustomer?.tenantId === caller.tenantId
+      ? {
+          name: crmCustomer.fullName,
+          companyName: crmCustomer.companyName,
+          interestedProduct: crmCustomer.interestedProduct,
+          tickets: Array.from(this.tickets.values())
+            .filter((ticket) => ticket.tenantId === caller.tenantId && ticket.customerId === crmCustomer.id)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 8)
+            .map((ticket) => ({
+              ticketCode: ticket.ticketCode,
+              title: ticket.title,
+              category: ticket.category,
+              status: ticket.status,
+              createdAt: ticket.createdAt,
+              updatedAt: ticket.updatedAt,
+            })),
+        }
+      : undefined;
     const workspaceSettings = this.workspaceSettings.get(caller.tenantId);
     const businessContext = workspaceSettings
       ? {
@@ -10561,13 +10587,16 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       : null;
     const tenantRow = tenantRows[0];
     const tenantSettings = tenantSettingsRows[0]?.settings_json ?? {};
-    const customerContext = {
-      name: String(crmCustomer?.full_name ?? ''),
-      companyName: String(crmCustomer?.company_name ?? ''),
-      interestedProduct: crmCustomer?.interested_product
-        ? String(crmCustomer.interested_product)
-        : undefined,
-    };
+    const customerContext = crmCustomer
+      ? {
+          name: String(crmCustomer.full_name ?? ''),
+          companyName: String(crmCustomer.company_name ?? ''),
+          interestedProduct: crmCustomer.interested_product
+            ? String(crmCustomer.interested_product)
+            : undefined,
+          ...(await this.loadTrustedCustomerOperationalContext(caller, String(crmCustomer.id), true)),
+        }
+      : undefined;
     const businessContext = tenantRow
       ? {
           displayNameFa: String(tenantSettings.displayNameFa ?? tenantRow.name ?? ''),
@@ -10616,7 +10645,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       mode: 'gemini_live_ephemeral',
       model: token.model,
       sessionId,
-      wsEndpointHint: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+      wsEndpointHint: GEMINI_LIVE_EPHEMERAL_TOKEN_WEBSOCKET_URL,
       ephemeralToken: token.name,
       audioWorkletSampleRateHz: 16000,
       outputSampleRateHz: 24000,
@@ -10889,7 +10918,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     readonly autoCreateTicketOnHandoff: boolean;
   }> {
     assertCallerPermission(caller, 'conversations.read', caller.tenantId);
-    const preferServiceRole = caller.appUserId === 'widget-public-gateway';
+    const preferServiceRole =
+      caller.appUserId === 'widget-public-gateway' ||
+      caller.appUserId === 'portal-public-gateway';
 
     const [config, docRows, chunkRows, conversationContext] = await Promise.all([
       this.getAssistantConfig(caller),
@@ -10909,7 +10940,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(404, 'CONVERSATION_NOT_FOUND', 'گفتگوی مرتبط با نشست صوتی یافت نشد.');
     }
     const conversationHistory = (conversationContext?.messages ?? [])
-      .filter((message) => !message.isInternalNote)
+      .filter((message) => !message.isInternalNote && message.senderType !== 'system_note')
       .slice(-12)
       .map((message) => ({ senderType: message.senderType, body: message.body }));
     const crmCustomerRows = conversationContext?.customerId
@@ -10923,19 +10954,26 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       : null;
     // Operator voice personalization requires a same-tenant CRM record.
     // Session and conversation display names can originate from browser input and are not identity evidence.
-    const customerContext = {
-      name: String(crmCustomer?.full_name ?? ''),
-      companyName: String(crmCustomer?.company_name ?? ''),
-      interestedProduct: crmCustomer?.interested_product
-        ? String(crmCustomer.interested_product)
-        : undefined,
-    };
+    const customerContext = crmCustomer
+      ? {
+          name: String(crmCustomer.full_name ?? ''),
+          companyName: String(crmCustomer.company_name ?? ''),
+          interestedProduct: crmCustomer.interested_product
+            ? String(crmCustomer.interested_product)
+            : undefined,
+          ...(await this.loadTrustedCustomerOperationalContext(
+            caller,
+            String(crmCustomer.id),
+            preferServiceRole,
+          )),
+        }
+      : undefined;
     const orchestrateFn = this.voiceAiOrchestrator ?? executeAiOrchestrationTurn;
     const rawResult = await orchestrateFn({
       tenantId: caller.tenantId,
       conversationId: input.conversationId,
       queryText: input.queryText,
-      customerName: customerContext.name,
+      customerName: customerContext?.name,
       customerContext,
       assistantConfig: config,
       documents: docRows.map((d) => this.mapDocumentRow(d)),
