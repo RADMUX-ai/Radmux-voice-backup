@@ -182,7 +182,7 @@ export function resolveTenantProfileEvidence(
   });
 }
 
-function getBestBusinessEvidenceLexicalScore(
+export function getBestBusinessEvidenceLexicalScore(
   normalizedQuery: string,
   matches: readonly RetrievedChunkMatch[],
 ): number {
@@ -190,7 +190,7 @@ function getBestBusinessEvidenceLexicalScore(
     'قیمت', 'بها', 'نرخ', 'چند', 'چنده', 'چقدر', 'امروز', 'الان',
   ]);
   const queryTokens = normalizePersianKnowledgeText(normalizedQuery)
-    .split(/[\\s،,؛.!؟?()«»"']+/)
+    .split(/[\s،,؛.!؟?()«»"']+/)
     .filter((token) => token.length > 1 && !genericCommerceTerms.has(token));
   const specificQuery = queryTokens.join(' ').trim();
   if (!specificQuery) return 0;
