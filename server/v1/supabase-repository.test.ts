@@ -1065,3 +1065,122 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
   assert.match(memoryQuery.url, /sensitivity/);
   assert.match(memoryQuery.url, /expires_at/);
 });
+
+
+test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and approval-gated', async () => {
+  const calls: Array<{ url: string; method: string; body: any; authorization: string; apikey: string }> = [];
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const customerId = '00000000-0000-4000-8000-000000000301';
+  const memoryId = '00000000-0000-4000-8000-000000000901';
+  let reviewState = 'pending_review';
+  let verificationStatus = 'unverified';
+  let approvedAt: string | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    let body: any = null;
+    if (typeof init?.body === 'string') {
+      try { body = JSON.parse(init.body); } catch { body = init.body; }
+    }
+    calls.push({
+      url,
+      method,
+      body,
+      authorization: headers.Authorization ?? headers.authorization ?? '',
+      apikey: headers.apikey ?? '',
+    });
+
+    if (url.includes('/rest/v1/customers?id=eq.')) {
+      return new Response(JSON.stringify([{ id: customerId, tenant_id: tenantId }]), { status: 200 });
+    }
+    if (url.endsWith('/rest/v1/customer_memories') && method === 'POST') {
+      return new Response(JSON.stringify([{
+        id: memoryId,
+        tenant_id: tenantId,
+        customer_id: customerId,
+        memory_type: body.memory_type,
+        content: body.content,
+        confidence: body.confidence,
+        source_type: body.source_type,
+        sensitivity: body.sensitivity,
+        created_by_user_id: body.created_by_user_id,
+        created_at: '2026-11-28T10:00:00.000Z',
+      }]), { status: 201 });
+    }
+    if (url.includes('/rest/v1/rpc/radmux_review_customer_memory') && method === 'POST') {
+      reviewState = body.p_review_state;
+      verificationStatus = body.p_verification_status;
+      approvedAt = reviewState === 'approved' ? '2026-11-28T11:00:00.000Z' : null;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (url.includes('/rest/v1/customer_memory_review_queue?')) {
+      return new Response(JSON.stringify([{
+        id: memoryId,
+        tenant_id: tenantId,
+        customer_id: customerId,
+        memory_type: 'preference',
+        content: 'مشتری ترجیح می‌دهد تماس پیگیری عصر انجام شود.',
+        confidence: 0.9,
+        source_type: 'staff_entered',
+        verification_status: verificationStatus,
+        approval_state: reviewState,
+        sensitivity: 'normal',
+        approved_by_user_id: reviewState === 'approved' ? '00000000-0000-4000-8000-000000000201' : null,
+        approved_at: approvedAt,
+        expires_at: null,
+        is_active: reviewState === 'approved',
+        created_by_user_id: '00000000-0000-4000-8000-000000000201',
+        created_at: '2026-11-28T10:00:00.000Z',
+        updated_at: approvedAt ?? '2026-11-28T10:00:00.000Z',
+      }]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: mockFetch,
+  });
+  const caller = makeCaller();
+
+  const created = await repo.createCustomerMemory(caller, customerId, {
+    memoryType: 'preference',
+    content: 'مشتری ترجیح می‌دهد تماس پیگیری عصر انجام شود.',
+  });
+  assert.equal(created.approvalState, 'pending_review');
+  assert.equal(created.isActive, false);
+
+  const queue = await repo.listCustomerMemories(caller, customerId);
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0]?.approvalState, 'pending_review');
+
+  const approved = await repo.reviewCustomerMemory(caller, customerId, memoryId, {
+    reviewState: 'approved',
+    verificationStatus: 'staff_verified',
+  });
+  assert.equal(approved.approvalState, 'approved');
+  assert.equal(approved.verificationStatus, 'staff_verified');
+  assert.equal(approved.isActive, true);
+
+  const insert = calls.find((call) => call.method === 'POST' && call.url.endsWith('/rest/v1/customer_memories'));
+  const review = calls.find((call) => call.method === 'POST' && call.url.includes('/rest/v1/rpc/radmux_review_customer_memory'));
+  assert.ok(insert);
+  assert.ok(review);
+  assert.equal(insert.authorization, 'Bearer firebase.user.jwt');
+  assert.equal(insert.apikey, 'mock-publishable-key');
+  assert.equal(insert.body.source_type, 'staff_entered');
+  assert.equal(insert.body.sensitivity, 'normal');
+  assert.equal(insert.body.created_by_user_id, caller.appUserId);
+  assert.equal(review.body.p_tenant_id, tenantId);
+  assert.equal(review.body.p_customer_id, customerId);
+  assert.equal(review.body.p_memory_id, memoryId);
+  assert.equal(review.body.p_reviewer_user_id, undefined);
+  assert.equal(review.body.p_verification_status, 'staff_verified');
+  assert.ok(calls.some((call) => call.url.includes('/rest/v1/customer_memory_review_queue?tenant_id=eq.')));
+});
