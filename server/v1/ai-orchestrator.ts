@@ -200,7 +200,7 @@ export function resolveTenantProfileEvidence(
   });
 }
 
-interface CustomerOperationalEvidence {
+export interface CustomerOperationalEvidence {
   readonly citation: V1CitationItem;
   readonly labelFa: string;
   readonly value: string;
@@ -217,7 +217,7 @@ export function resolveCustomerOperationalEvidence(
     (value ?? '').replace(/[<>\\u0000-\\u001F]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, max);
 
   const ticketCode = query.match(/\\bTKT[-_ ]?1405[-_ ]?\\d{3,8}\\b/i)?.[0]?.replace(/[ _]/g, '-').toUpperCase();
-  const ticketIntent = /تیکت|درخواست پشتیبانی|وضعیت درخواست|پیگیری درخواست|شماره درخواست|کد پیگیری|شکایت ثبت|درخواست ثبت شده|درخواست ثبت‌شده/i.test(query);
+  const ticketIntent = Boolean(ticketCode) || /تیکت|درخواست پشتیبانی|وضعیت درخواست|پیگیری درخواست|شماره درخواست|کد پیگیری|شکایت ثبت|درخواست ثبت شده|درخواست ثبت‌شده/i.test(query);
   if (ticketIntent && customerContext.tickets?.length) {
     const candidates = ticketCode
       ? customerContext.tickets.filter((ticket) =>
@@ -270,7 +270,15 @@ export function resolveCustomerOperationalEvidence(
     const tokens = query.split(/[\\s،,؛.!؟?()«»"']+/).filter((token) => token.length >= 3);
     const ranked = customerContext.memories
       .filter((memory) => {
-        if (!memory.content.trim() || !memory.approvedAt || !['customer_stated', 'staff_entered'].includes(memory.sourceType)) {
+        if (
+          !memory.content.trim() ||
+          !memory.approvedAt ||
+          memory.approvalState !== 'approved' ||
+          !['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) ||
+          memory.sensitivity !== 'normal' ||
+          memory.isActive !== true ||
+          !['customer_stated', 'staff_entered'].includes(memory.sourceType)
+        ) {
           return false;
         }
         if (memory.expiresAt && Date.parse(memory.expiresAt) <= Date.now()) return false;
@@ -282,7 +290,7 @@ export function resolveCustomerOperationalEvidence(
         return { memory, overlap };
       })
       .sort((a, b) => b.overlap - a.overlap || b.memory.confidence - a.memory.confidence)
-      .filter((item) => item.overlap > 0)
+      .filter((item) => tokens.length === 0 || item.overlap > 0)
       .slice(0, 5);
     for (const { memory } of ranked) {
       const value = clean(memory.content, 280);
@@ -301,6 +309,35 @@ export function resolveCustomerOperationalEvidence(
   }
 
   return evidence;
+}
+
+export function formatCustomerOperationalEvidenceResponse(
+  evidence: readonly CustomerOperationalEvidence[],
+): string {
+  if (evidence.length === 0) {
+    return 'برای این پرسش، سابقه تأییدشده‌ای در پرونده متصل شما پیدا نکردم. برای بررسی دقیق‌تر، درخواست را به کارشناس پشتیبانی ارجاع می‌دهم.';
+  }
+
+  const ticketEvidence = evidence.filter((item) => item.citation.sourceCode.startsWith('CRM-CUSTOMER-TICKET:'));
+  const memoryEvidence = evidence.filter((item) => item.citation.sourceCode === 'CRM-CUSTOMER-MEMORY');
+  const profileEvidence = evidence.filter((item) => item.citation.sourceCode === 'CRM-CUSTOMER-PROFILE');
+
+  const parts: string[] = [];
+  if (ticketEvidence.length > 0) {
+    const ticketLines = ticketEvidence.map((item) => `${item.labelFa}: ${item.value}`);
+    parts.push(
+      ticketEvidence.length === 1
+        ? `طبق آخرین اطلاعات ثبت‌شده در پرونده پشتیبانی شما، ${ticketLines[0]}.`
+        : `آخرین وضعیت درخواست‌های پشتیبانی ثبت‌شده برای شما: ${ticketLines.join(' | ')}.`,
+    );
+  }
+  if (memoryEvidence.length > 0) {
+    parts.push(`طبق اطلاعاتی که قبلاً با تأیید شما یا کارشناس در پرونده ثبت شده است: ${memoryEvidence.map((item) => item.value).join('؛ ')}.`);
+  }
+  if (profileEvidence.length > 0) {
+    parts.push(profileEvidence.map((item) => `${item.labelFa}: ${item.value}`).join('؛ '));
+  }
+  return parts.join(' ');
 }
 
 export function getBestBusinessEvidenceLexicalScore(
