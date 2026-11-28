@@ -1184,3 +1184,72 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
   assert.equal(review.body.p_verification_status, 'staff_verified');
   assert.ok(calls.some((call) => call.url.includes('/rest/v1/customer_memory_review_queue?tenant_id=eq.')));
 });
+
+
+test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persists 1536d vectors', async () => {
+  const calls: Array<{ url: string; method: string; body: any }> = [];
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const documentId = '00000000-0000-4000-8000-000000000801';
+  const chunkIds = [
+    '00000000-0000-4000-8000-000000000901',
+    '00000000-0000-4000-8000-000000000902',
+  ];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = (init?.method ?? 'GET').toUpperCase();
+    let body: any = null;
+    if (typeof init?.body === 'string') {
+      try { body = JSON.parse(init.body); } catch { body = init.body; }
+    }
+    calls.push({ url, method, body });
+
+    if (url.includes('/rest/v1/knowledge_documents?id=eq.')) {
+      return new Response(JSON.stringify([{ id: documentId, tenant_id: tenantId }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/knowledge_chunks?') && url.includes('semantic_embedding=is.null') && !url.includes('select=id&limit=1000')) {
+      return new Response(JSON.stringify([
+        { id: chunkIds[0], normalized_content: 'مشخصات موتور شاکمن X5000', chunk_index: 1 },
+        { id: chunkIds[1], normalized_content: 'شرایط گارانتی شاکمن X5000', chunk_index: 2 },
+      ]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/knowledge_chunks?') && url.includes('select=id&limit=1000')) {
+      return new Response('[]', { status: 200 });
+    }
+    if (url.includes('/rest/v1/knowledge_chunks?id=eq.') && method === 'PATCH') {
+      return new Response(null, { status: 204 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+  const dimensions: number[] = [];
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: mockFetch,
+    embedAdapter: {
+      async embedText({ dimension }) {
+        dimensions.push(dimension);
+        return Array.from({ length: dimension }, (_, index) => (index % 13) + 1);
+      },
+    },
+  });
+
+  const progress = await repo.reindexKnowledgeDocumentEmbeddings(makeCaller(), documentId, 0, 2);
+  assert.equal(progress.processed, 2);
+  assert.equal(progress.nextOffset, 3);
+  assert.equal(progress.remaining, 0);
+  assert.equal(progress.complete, true);
+  assert.deepEqual(dimensions, [1536, 1536]);
+
+  const patches = calls.filter((call) => call.method === 'PATCH');
+  assert.equal(patches.length, 2);
+  for (const patch of patches) {
+    assert.equal(patch.body.semantic_embedding_model, 'gemini-embedding-2');
+    assert.equal(patch.body.semantic_embedding_dimension, 1536);
+    assert.match(patch.body.semantic_embedding, /^\[/);
+    assert.equal(patch.url.includes(`tenant_id=eq.${tenantId}`), true);
+    assert.equal(patch.url.includes(`document_id=eq.${documentId}`), true);
+  }
+});
