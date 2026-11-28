@@ -151,11 +151,13 @@ export function resolveTenantProfileEvidence(
     });
   };
 
-  if (/(نام|اسم).{0,18}(شرکت|مجموعه|کسب.?و.?کار)|(شرکت|مجموعه).{0,18}(چه نامی|چه اسمی|نامش|اسمش)/i.test(query)) {
+  const legalNameIntent =
+    /(?:نام|اسم).{0,18}(?:قانونی|حقوقی|ثبتی|رسمی)|(?:قانونی|حقوقی|ثبتی|رسمی).{0,18}(?:نام|اسم)/i.test(query);
+  if (legalNameIntent) {
+    // A legal/registered-name question must never fall through to the trade/display name.
+    add('نام حقوقی مجموعه', context.legalNameFa);
+  } else if (/(نام|اسم).{0,18}(شرکت|مجموعه|کسب.?و.?کار)|(شرکت|مجموعه).{0,18}(چه نامی|چه اسمی|نامش|اسمش)/i.test(query)) {
     add('نام مجموعه', context.displayNameFa);
-  }
-  if (/(نام|اسم).{0,18}(قانونی|حقوقی)|نام قانونی|نام حقوقی/i.test(query)) {
-    add('نام قانونی مجموعه', context.legalNameFa);
   }
   if (/(ساعت|ساعات|زمان|روزهای).{0,22}(کاری|پشتیبانی|پاسخگویی|فعالیت)|ساعات کاری|چه ساعتی پاسخ/i.test(query)) {
     add('ساعات کاری', context.workingHoursFa);
