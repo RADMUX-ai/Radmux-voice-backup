@@ -9972,7 +9972,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         row.approval_state === 'approved' &&
         ['customer_confirmed', 'staff_verified'].includes(String(row.verification_status)) &&
         row.sensitivity === 'normal' &&
-        row.is_active !== false &&
+        row.is_active === true &&
         ['customer_stated', 'staff_entered'].includes(String(row.source_type)) &&
         ['fact', 'preference', 'intent'].includes(String(row.memory_type)) &&
         typeof row.approved_at === 'string' &&
