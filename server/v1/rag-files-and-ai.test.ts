@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { deflateRawSync, deflateSync } from 'node:zlib';
-import { executeAiOrchestrationTurn } from './ai-orchestrator';
+import {
+  buildGroundedSystemPrompt,
+  executeAiOrchestrationTurn,
+  OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE,
+} from './ai-orchestrator';
 import { evaluateV1ApiRequest } from './api-router';
 import { InMemoryV1DomainRepository } from './domain-repository';
 import {
@@ -518,4 +522,141 @@ test('R7 Voice Honesty: startVoiceSession reports PARTIAL status and ephemeralTo
   assert.equal(turnRes.statusCode, 200);
   assert.equal((turnRes.body as any).session.turnCount, 1);
   assert.equal((turnRes.body as any).session.transcript.length, 3);
+});
+
+
+test('AI business scope guard refuses unrelated questions without handing off or calling Gemini', async () => {
+  const tenantId = 'tenant-business-scope-test';
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId,
+    code: 'SCOPE-VEHICLE-01',
+    title: 'کاتالوگ کشنده شاکمن',
+    category: 'vehicle_catalog',
+    fileType: 'MD',
+    content: [
+      '# کشنده شاکمن X5000',
+      '',
+      'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
+    ].join('\\n'),
+    publishImmediately: true,
+  });
+
+  let modelCalled = false;
+  const turn = await executeAiOrchestrationTurn({
+    tenantId,
+    conversationId: null,
+    queryText: 'پایتخت کشور فرانسه کجاست؟',
+    assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+    documents: [ingested.document],
+    chunks: ingested.chunks,
+    modelAdapter: {
+      async generateContent() {
+        modelCalled = true;
+        return { text: 'پاریس پایتخت فرانسه است.' };
+      },
+    },
+  });
+
+  assert.equal(turn.responseText, OUT_OF_BUSINESS_SCOPE_PERSIAN_MESSAGE);
+  assert.equal(turn.abstained, true);
+  assert.equal(turn.handoffTriggered, false);
+  assert.equal(turn.citations.length, 0);
+  assert.equal(turn.providerMode, 'policy_guardrail');
+  assert.equal(modelCalled, false, 'out-of-scope questions must not reach Gemini');
+  assert.equal(turn.aiRun.abstained, true);
+  assert.equal(turn.aiRun.handoffTriggered, false);
+});
+
+test('AI business scope guard preserves simple greetings and naturally addresses a known customer by CRM name', async () => {
+  const turn = await executeAiOrchestrationTurn({
+    tenantId: 'tenant-business-scope-greeting',
+    conversationId: null,
+    queryText: 'سلام',
+    customerName: 'حاج مهدی رضایی',
+    customerContext: {
+      name: 'حاج مهدی رضایی',
+      companyName: 'شرکت حمل‌ونقل ستاره ترابر',
+      interestedProduct: 'کشنده شاکمن X5000',
+    },
+    assistantConfig: {
+      ...DEFAULT_ASSISTANT_CONFIG,
+      tenantId: 'tenant-business-scope-greeting',
+    },
+    documents: [],
+    chunks: [],
+  });
+
+  assert.match(turn.responseText, /سلام حاج مهدی رضایی عزیز/);
+  assert.equal(turn.abstained, false);
+  assert.equal(turn.handoffTriggered, false);
+  assert.equal(turn.citations.length, 0);
+  assert.equal(turn.aiRun.abstained, false);
+  assert.deepEqual(turn.executedTools, []);
+  assert.deepEqual(turn.aiRun.executedTools, []);
+});
+
+test('AI system prompt receives only minimal trusted CRM context and instructs one-time natural name use', () => {
+  const prompt = buildGroundedSystemPrompt(
+    DEFAULT_ASSISTANT_CONFIG,
+    {
+      name: 'حاج مهدی رضایی',
+      companyName: 'شرکت حمل‌ونقل ستاره ترابر',
+      interestedProduct: 'کشنده شاکمن X5000',
+    },
+    true,
+  );
+
+  assert.match(prompt, /نام ثبت‌شده مشتری: حاج مهدی رضایی/);
+  assert.match(prompt, /شرکت مشتری: شرکت حمل‌ونقل ستاره ترابر/);
+  assert.match(prompt, /محصول موردعلاقه ثبت‌شده: کشنده شاکمن X5000/);
+  assert.match(prompt, /در نخستین پاسخ این گفتگوی تازه/);
+  assert.match(prompt, /محدوده پاسخ فقط محصولات، خدمات، فروش، گارانتی، پشتیبانی/);
+  assert.doesNotMatch(prompt, /0914\\d{7,}/);
+  assert.doesNotMatch(prompt, /m\\.rezaei@/);
+});
+
+test('relevant published company knowledge still produces a cited grounded answer and greets CRM customer once', async () => {
+  const tenantId = 'tenant-business-scope-grounding';
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  process.env.RADMUX_FORCE_DETERMINISTIC_AI = 'true';
+  try {
+    const ingested = await runDocumentIngestionPipeline({
+      tenantId,
+      code: 'SCOPE-VEHICLE-GROUNDED-01',
+      title: 'کاتالوگ کشنده شاکمن',
+      category: 'vehicle_catalog',
+      fileType: 'MD',
+      content: [
+        '# کشنده شاکمن X5000',
+        '',
+        'کشنده شاکمن X5000 دارای موتور کامینز ۱۳ لیتری با توان ۵۲۰ اسب بخار است.',
+      ].join('\\n'),
+      publishImmediately: true,
+    });
+
+    const turn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: 'conversation-customer-first-turn',
+      queryText: 'قدرت موتور کشنده شاکمن X5000 چند اسب بخار است؟',
+      customerName: 'حاج مهدی رضایی',
+      customerContext: {
+        name: 'حاج مهدی رضایی',
+        companyName: 'شرکت حمل‌ونقل ستاره ترابر',
+        interestedProduct: 'کشنده شاکمن X5000',
+      },
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [ingested.document],
+      chunks: ingested.chunks,
+    });
+
+    assert.equal(turn.abstained, false);
+    assert.equal(turn.handoffTriggered, false);
+    assert.ok(turn.citations.length > 0);
+    assert.match(turn.responseText, /^سلام حاج مهدی رضایی،/);
+    assert.match(turn.responseText, /۵۲۰ اسب بخار/);
+    assert.equal(turn.aiRun.citations.length > 0, true);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
 });
