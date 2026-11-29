@@ -186,6 +186,7 @@ export function CustomerLiveVoicePage(props: {
   const isMutedRef = useRef<boolean>(false);
   const callStartedAtMsRef = useRef<number | null>(null);
   const callStartInFlightRef = useRef<boolean>(false);
+  const handleEndCallRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     // Historical/completed sessions must never block a new call.
@@ -742,9 +743,11 @@ export function CustomerLiveVoicePage(props: {
     setVoiceState('ended');
   };
   
+  handleEndCallRef.current = handleEndCall;
+
   useEffect(() => {
     if (!recordingConsentAllowed && liveClientRef.current?.ready) {
-      void handleEndCall();
+      void handleEndCallRef.current?.();
     }
   }, [recordingConsentAllowed]);
 
