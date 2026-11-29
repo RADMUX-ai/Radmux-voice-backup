@@ -6280,7 +6280,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     );
     const shouldRedactByConsent =
       input.redactTranscriptByConsent === true ||
-      (!portalCaller.isSandboxMode && Boolean(account) && !hasTranscriptConsent);
+      (!portalCaller.isSandboxMode && (!account || !hasTranscriptConsent));
     return this.processVoiceTurn(sysCaller, sessionId, {
       ...input,
       redactTranscriptByConsent: shouldRedactByConsent,
@@ -13750,19 +13750,25 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
     let shouldRedactByConsent = input.redactTranscriptByConsent === true;
     if (!shouldRedactByConsent && !portalCaller.isSandboxMode) {
-      const accRows = await this.restRequest<any[]>(
-        `customer_portal_accounts?id=eq.${encodeURIComponent(portalCaller.portalAccountId)}&tenant_id=eq.${portalCaller.tenantId}&select=recording_consent,consent_preferences_json&limit=1`,
-        { preferServiceRole: true },
-      ).catch(() => []);
-      const accRow = accRows[0];
-      if (accRow) {
-        const hasConsent = Boolean(
-          accRow.recording_consent || accRow.consent_preferences_json?.voiceTranscriptStorage,
+      let accRow: any | null = null;
+      try {
+        const accRows = await this.restRequest<any[]>(
+          `customer_portal_accounts?id=eq.${encodeURIComponent(portalCaller.portalAccountId)}&tenant_id=eq.${portalCaller.tenantId}&select=recording_consent,consent_preferences_json&limit=1`,
+          { preferServiceRole: true },
         );
-        if (!hasConsent) {
-          shouldRedactByConsent = true;
-        }
+        accRow = Array.isArray(accRows) ? (accRows[0] ?? null) : null;
+      } catch (error) {
+        console.warn('[RADMUX] Voice transcript consent lookup failed; redacting by default.', {
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
       }
+      const hasTranscriptConsent = Boolean(
+        accRow &&
+          (accRow.recording_consent === true ||
+            accRow.consent_preferences_json?.voiceTranscriptStorage === true),
+      );
+      // Missing account rows and failed consent lookups are both denied by default.
+      shouldRedactByConsent = !hasTranscriptConsent;
     }
     return this.processVoiceTurn(gatewayCaller, sessionId, {
       ...input,
