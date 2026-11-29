@@ -1330,6 +1330,13 @@ test('R4 Supabase customer voice transcript consent fails closed when lookup is 
       body: JSON.stringify([{ recording_consent: true, consent_preferences_json: { voiceTranscriptStorage: false } }]),
       expected: false,
     },
+    {
+      name: 'explicit redaction request overrides stored consent',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: true, consent_preferences_json: { voiceTranscriptStorage: true } }]),
+      expected: true,
+      redact: true,
+    },
   ] as const;
 
   for (const scenario of scenarios) {
@@ -1350,6 +1357,7 @@ test('R4 Supabase customer voice transcript consent fails closed when lookup is 
 
     await repo.processCustomerPortalVoiceTurn(portalCaller, sessionId, {
       spokenText: 'customer private voice content',
+      redactTranscriptByConsent: (scenario as any).redact,
     });
     assert.equal(
       capturedInput?.redactTranscriptByConsent,
