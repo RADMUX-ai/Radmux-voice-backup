@@ -1588,7 +1588,9 @@ export function CustomerPortalView(props: {
               await refreshPortalData();
             }}
             voiceTranscriptStorageAllowed={
-              overview?.account.consentPreferences?.voiceTranscriptStorage === true
+              typeof overview?.account.consentPreferences?.voiceTranscriptStorage === 'boolean'
+                ? overview.account.consentPreferences.voiceTranscriptStorage
+                : overview?.account.recordingConsent === true
             }
             onToggleVoiceTranscriptConsent={async (enabled) => {
               await updateV1CustomerPortalProfile(
