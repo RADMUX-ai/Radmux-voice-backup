@@ -1279,3 +1279,82 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
   assert.equal(usageCall.body.model_name, 'gemini-embedding-2');
   assert.equal(usageCall.body.units_consumed, 2);
 });
+
+
+test('R4 Supabase customer voice transcript consent fails closed when lookup is missing or unavailable', async () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const customerId = '00000000-0000-4000-8000-000000000301';
+  const portalAccountId = '00000000-0000-4000-8000-000000000401';
+  const sessionId = '00000000-0000-4000-8000-000000000501';
+  const portalCaller = {
+    tenantId,
+    customerId,
+    portalAccountId,
+    firebaseUid: 'fb-customer-consent',
+    email: 'customer@example.test',
+    emailVerified: true,
+    phone: '',
+    fullName: 'Customer',
+    isSandboxMode: false,
+  } as any;
+  const session = { id: sessionId, tenantId, customerId, portalAccountId } as any;
+
+  const scenarios = [
+    {
+      name: 'service-role consent lookup failure',
+      status: 503,
+      body: 'consent store unavailable',
+      expected: true,
+    },
+    {
+      name: 'no matching portal account row',
+      status: 200,
+      body: '[]',
+      expected: true,
+    },
+    {
+      name: 'explicitly disabled transcript consent',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: false, consent_preferences_json: { voiceTranscriptStorage: false } }]),
+      expected: true,
+    },
+    {
+      name: 'explicit transcript-storage consent',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: false, consent_preferences_json: { voiceTranscriptStorage: true } }]),
+      expected: false,
+    },
+    {
+      name: 'explicit recording consent',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: true, consent_preferences_json: { voiceTranscriptStorage: false } }]),
+      expected: false,
+    },
+  ] as const;
+
+  for (const scenario of scenarios) {
+    let capturedInput: any = null;
+    const repo = new SupabaseV1DomainRepository({
+      overrideEnv: {
+        SUPABASE_URL: 'https://mock-project.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+        SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+      },
+      fetchImpl: async () => new Response(scenario.body, { status: scenario.status }),
+    });
+    (repo as any).listVoiceSessions = async () => [session];
+    (repo as any).processVoiceTurn = async (_caller: unknown, _id: string, input: any) => {
+      capturedInput = input;
+      return { session };
+    };
+
+    await repo.processCustomerPortalVoiceTurn(portalCaller, sessionId, {
+      spokenText: 'customer private voice content',
+    });
+    assert.equal(
+      capturedInput?.redactTranscriptByConsent,
+      scenario.expected,
+      scenario.name,
+    );
+  }
+});
