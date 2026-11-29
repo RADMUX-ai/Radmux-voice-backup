@@ -628,6 +628,16 @@ test('P0-02.4 SupabaseV1DomainRepository.startCustomerPortalVoiceSession uses at
     const url = typeof input === 'string' ? input : input.toString();
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
 
+    if (url.includes('/rest/v1/customer_portal_accounts?')) {
+      return new Response(
+        JSON.stringify([{
+          recording_consent: true,
+          consent_preferences_json: { voiceTranscriptStorage: true },
+        }]),
+        { status: 200 },
+      );
+    }
+
     if (url.includes('/rest/v1/rpc/radmux_start_portal_voice_session_idempotent')) {
       rpcCount += 1;
       if (customerDeletionPending) {
