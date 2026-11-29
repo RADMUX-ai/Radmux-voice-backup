@@ -750,7 +750,13 @@ export function CustomerLiveVoicePage(props: {
     setVoiceState('ended');
   };
   
-  handleEndCallRef.current = handleEndCall;
+  useEffect(() => {
+    recordingConsentAllowedRef.current = recordingConsentAllowed;
+  }, [recordingConsentAllowed]);
+
+  useEffect(() => {
+    handleEndCallRef.current = handleEndCall;
+  }, [handleEndCall]);
 
   useEffect(() => {
     if (
