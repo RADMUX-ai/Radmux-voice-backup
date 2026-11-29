@@ -126,6 +126,8 @@ export function CustomerLiveVoicePage(props: {
   readonly callerOptions: PortalCallerSessionOptions;
   readonly activeConversationId: string | null;
   readonly activeSession: V1VoiceSessionDto | null;
+  readonly recordingConsentAllowed?: boolean;
+  readonly onToggleRecordingConsent?: (enabled: boolean) => Promise<void>;
   readonly voiceTranscriptStorageAllowed?: boolean;
   readonly onToggleVoiceTranscriptConsent?: (enabled: boolean) => Promise<void>;
   readonly onSessionUpdated: (session: V1VoiceSessionDto | null) => void;
@@ -138,6 +140,8 @@ export function CustomerLiveVoicePage(props: {
     callerOptions,
     activeConversationId,
     activeSession,
+    recordingConsentAllowed = false,
+    onToggleRecordingConsent,
     voiceTranscriptStorageAllowed = false,
     onToggleVoiceTranscriptConsent,
     onSessionUpdated,
@@ -625,6 +629,10 @@ export function CustomerLiveVoicePage(props: {
   );
 
   const handleStartLiveVoiceCall = async () => {
+    if (!recordingConsentAllowed) {
+      setErrorBanner('برای شروع تماس صوتی زنده، ابتدا اجازه ضبط و پردازش جریان صوتی را فعال کنید.');
+      return;
+    }
     if (callStartInFlightRef.current || liveClientRef.current?.ready) return;
     const resumableSessionId =
       activeSession?.status === 'active'
@@ -733,6 +741,13 @@ export function CustomerLiveVoicePage(props: {
     activeVoiceSessionIdRef.current = null;
     setVoiceState('ended');
   };
+  
+  useEffect(() => {
+    if (!recordingConsentAllowed && liveClientRef.current?.ready) {
+      void handleEndCall();
+    }
+  }, [recordingConsentAllowed]);
+
 
   const formattedDuration = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(
     elapsedSeconds % 60,
@@ -952,6 +967,49 @@ export function CustomerLiveVoicePage(props: {
           ) : null}
         </div>
 
+        <div
+          data-testid="voice-recording-consent-card"
+          className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-3 text-right shadow-xs"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <ShieldCheck
+              className={`w-4 h-4 shrink-0 mt-0.5 ${recordingConsentAllowed ? 'text-teal-700' : 'text-amber-600'}`}
+            />
+            <span className="leading-relaxed">
+              {recordingConsentAllowed
+                ? 'پردازش جریان صوتی زنده با اجازه شما فعال است. ذخیره متن مکالمه همچنان تابع رضایت جداگانه بالاست.'
+                : 'پردازش صوت زنده غیرفعال است. برای فعال شدن میکروفن و تماس Gemini Live باید جداگانه اجازه پردازش صوت را بدهید.'}
+            </span>
+          </div>
+          {onToggleRecordingConsent ? (
+            <label className="inline-flex items-center gap-2 shrink-0 cursor-pointer font-medium text-slate-800">
+              <input
+                type="checkbox"
+                data-testid="voice-recording-consent-toggle"
+                disabled={consentSaving}
+                checked={recordingConsentAllowed}
+                onChange={async (e) => {
+                  setConsentSaving(true);
+                  setErrorBanner(null);
+                  try {
+                    await onToggleRecordingConsent(e.target.checked);
+                  } catch (err) {
+                    setErrorBanner(
+                      err instanceof Error
+                        ? err.message
+                        : 'بروزرسانی اجازه پردازش صوت زنده ناموفق بود.',
+                    );
+                  } finally {
+                    setConsentSaving(false);
+                  }
+                }}
+                className="w-4 h-4 rounded border-slate-300 accent-[#0F766E]"
+              />
+              <span>{consentSaving ? 'در حال ذخیره...' : 'اجازه پردازش صوت زنده'}</span>
+            </label>
+          ) : null}
+        </div>
+
         {/* Central Reactive Voice Orb */}
         <div className="relative flex items-center justify-center py-4">
           <div
@@ -1005,7 +1063,7 @@ export function CustomerLiveVoicePage(props: {
               type="button"
               data-testid="start-live-voice-call-btn"
               onClick={() => void handleStartLiveVoiceCall()}
-              disabled={isStartingCall}
+              disabled={isStartingCall || !recordingConsentAllowed}
               className="px-6 py-3 min-h-[44px] rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold text-xs transition-colors cursor-pointer flex items-center gap-2 shadow-sm disabled:opacity-55 disabled:cursor-wait"
             >
               <Mic className="w-4 h-4" />
