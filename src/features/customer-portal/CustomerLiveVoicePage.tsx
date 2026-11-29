@@ -186,6 +186,8 @@ export function CustomerLiveVoicePage(props: {
   const isMutedRef = useRef<boolean>(false);
   const callStartedAtMsRef = useRef<number | null>(null);
   const callStartInFlightRef = useRef<boolean>(false);
+  const recordingConsentAllowedRef = useRef<boolean>(recordingConsentAllowed);
+  recordingConsentAllowedRef.current = recordingConsentAllowed;
   const handleEndCallRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
@@ -630,7 +632,7 @@ export function CustomerLiveVoicePage(props: {
   );
 
   const handleStartLiveVoiceCall = async () => {
-    if (!recordingConsentAllowed) {
+    if (!recordingConsentAllowedRef.current) {
       setErrorBanner('برای شروع تماس صوتی زنده، ابتدا اجازه ضبط و پردازش جریان صوتی را فعال کنید.');
       return;
     }
@@ -658,6 +660,11 @@ export function CustomerLiveVoicePage(props: {
       // This must be the first asynchronous work initiated by the button click:
       // unlock AudioContext and acquire the microphone before creating a server session.
       if (!(await startMicrophoneStreamAndMonitor())) {
+        teardownMicrophoneAndAudio();
+        setVoiceState('disconnected');
+        return;
+      }
+      if (!recordingConsentAllowedRef.current) {
         teardownMicrophoneAndAudio();
         setVoiceState('disconnected');
         return;
@@ -746,7 +753,10 @@ export function CustomerLiveVoicePage(props: {
   handleEndCallRef.current = handleEndCall;
 
   useEffect(() => {
-    if (!recordingConsentAllowed && liveClientRef.current?.ready) {
+    if (
+      !recordingConsentAllowed &&
+      (mediaStreamRef.current || callStartInFlightRef.current || liveClientRef.current?.ready)
+    ) {
       void handleEndCallRef.current?.();
     }
   }, [recordingConsentAllowed]);
