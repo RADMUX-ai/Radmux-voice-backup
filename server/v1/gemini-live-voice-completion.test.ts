@@ -96,6 +96,13 @@ test('Customer Portal voice turn enforces voiceTranscriptStorage / recordingCons
     isSandboxMode: false,
   };
 
+  await assert.rejects(
+    () => repo.startCustomerPortalVoiceSession(portalCaller, { connectionMode: 'live_webrtc' }),
+    (error: any) => error?.errorCode === 'VOICE_RECORDING_CONSENT_REQUIRED',
+  );
+
+  // Recording/processing consent is independent from transcript-retention consent.
+  await repo.updateCustomerPortalProfile(portalCaller, { recordingConsent: true });
   const session = await repo.startCustomerPortalVoiceSession(portalCaller, {
     connectionMode: 'live_webrtc',
   });
@@ -132,20 +139,29 @@ test('Customer Portal voice turn enforces voiceTranscriptStorage / recordingCons
   assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('سلام مجدد')), true);
   assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('در خدمت شما هستم')), true);
 
-  // If the persisted portal-account record cannot be resolved, transcript storage must still fail closed.
+  // Revoking recording consent during an active Live session blocks all further audio turns.
+  await repo.updateCustomerPortalProfile(portalCaller, { recordingConsent: false });
+  await assert.rejects(
+    () => repo.processCustomerPortalVoiceTurn(portalCaller, optedInSession.id, {
+      spokenText: 'محتوای صوتی پس از لغو رضایت',
+      idempotencyKey: 'voice-revoked-003',
+    }),
+    (error: any) => error?.errorCode === 'VOICE_RECORDING_CONSENT_REQUIRED',
+  );
+  await repo.updateCustomerPortalProfile(portalCaller, { recordingConsent: true });
+
+  // A missing persisted consent record also blocks Live processing (fail closed).
   const missingAccountSession = await repo.startCustomerPortalVoiceSession(portalCaller, {
     connectionMode: 'live_webrtc',
   });
   (repo as any).portalAccounts.delete(`${biz.tenant.id}:fb-voice-customer-1`);
-  const missingAccountTurn = await repo.processCustomerPortalVoiceTurn(portalCaller, missingAccountSession.id, {
-    spokenText: 'محتوای خصوصی بدون رکورد رضایت',
-    liveResponseText: 'این پاسخ نیز نباید در Transcript ذخیره شود.',
-    idempotencyKey: 'voice-missing-account-003',
-  });
-  assert.equal(missingAccountTurn.session.transcriptRedactedByConsent, true);
-  assert.equal(
-    missingAccountTurn.session.transcript.some((t) => t.text.includes('محتوای خصوصی') || t.text.includes('نباید در Transcript')),
-    false,
+  await assert.rejects(
+    () => repo.processCustomerPortalVoiceTurn(portalCaller, missingAccountSession.id, {
+      spokenText: 'محتوای خصوصی بدون رکورد رضایت',
+      liveResponseText: 'این پاسخ نیز نباید در Transcript ذخیره شود.',
+      idempotencyKey: 'voice-missing-account-003',
+    }),
+    (error: any) => error?.errorCode === 'VOICE_RECORDING_CONSENT_REQUIRED',
   );
 
   const textRelaySession = await repo.startCustomerPortalVoiceSession(portalCaller, {
