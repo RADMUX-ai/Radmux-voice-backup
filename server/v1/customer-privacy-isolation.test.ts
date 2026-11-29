@@ -249,6 +249,21 @@ test('Scenarios 13–18: Complete Cross-Customer Isolation across Conversations,
   assert.equal(aliceTicketRes.statusCode, 201);
   const aliceTicketId = (aliceTicketRes.body as any).ticket.id;
 
+  // Explicitly grant the two separate voice consents for this test customer.
+  const aliceVoiceConsentRes = await evaluateV1ApiRequest(
+    {
+      method: 'PATCH',
+      url: '/api/v1/portal/profile',
+      headers: { authorization: 'Bearer fb_jwt_alice' },
+      body: {
+        recordingConsent: true,
+        consentPreferences: { voiceTranscriptStorage: true },
+      },
+    },
+    { repo, env: PROD_ENV, verifyToken },
+  );
+  assert.equal(aliceVoiceConsentRes.statusCode, 200);
+
   // 3. Alice starts a live voice session and sends a voice turn
   const aliceVoiceStartRes = await evaluateV1ApiRequest(
     {

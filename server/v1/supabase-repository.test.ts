@@ -1279,3 +1279,158 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
   assert.equal(usageCall.body.model_name, 'gemini-embedding-2');
   assert.equal(usageCall.body.units_consumed, 2);
 });
+
+
+test('R4 Supabase customer voice transcript consent fails closed when lookup is missing or unavailable', async () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const customerId = '00000000-0000-4000-8000-000000000301';
+  const portalAccountId = '00000000-0000-4000-8000-000000000401';
+  const sessionId = '00000000-0000-4000-8000-000000000501';
+  const portalCaller = {
+    tenantId,
+    customerId,
+    portalAccountId,
+    firebaseUid: 'fb-customer-consent',
+    email: 'customer@example.test',
+    emailVerified: true,
+    phone: '',
+    fullName: 'Customer',
+    isSandboxMode: false,
+  } as any;
+  const session = { id: sessionId, tenantId, customerId, portalAccountId, connectionMode: 'partial_text_relay' } as any;
+
+  const scenarios = [
+    {
+      name: 'service-role consent lookup failure',
+      status: 503,
+      body: 'consent store unavailable',
+      expected: true,
+    },
+    {
+      name: 'no matching portal account row',
+      status: 200,
+      body: '[]',
+      expected: true,
+    },
+    {
+      name: 'explicitly disabled transcript consent',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: false, consent_preferences_json: { voiceTranscriptStorage: false } }]),
+      expected: true,
+    },
+    {
+      name: 'explicit transcript-storage consent',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: false, consent_preferences_json: { voiceTranscriptStorage: true } }]),
+      expected: false,
+    },
+    {
+      name: 'legacy recording consent does not override explicit transcript-storage opt-out',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: true, consent_preferences_json: { voiceTranscriptStorage: false } }]),
+      expected: true,
+    },
+    {
+      name: 'explicit redaction request overrides stored consent',
+      status: 200,
+      body: JSON.stringify([{ recording_consent: true, consent_preferences_json: { voiceTranscriptStorage: true } }]),
+      expected: true,
+      redact: true,
+    },
+  ] as const;
+
+  for (const scenario of scenarios) {
+    let capturedInput: any = null;
+    const repo = new SupabaseV1DomainRepository({
+      overrideEnv: {
+        SUPABASE_URL: 'https://mock-project.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+        SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+      },
+      fetchImpl: async () => new Response(scenario.body, { status: scenario.status }),
+    });
+    (repo as any).listVoiceSessions = async () => [session];
+    (repo as any).processVoiceTurn = async (_caller: unknown, _id: string, input: any) => {
+      capturedInput = input;
+      return { session };
+    };
+
+    await repo.processCustomerPortalVoiceTurn(portalCaller, sessionId, {
+      spokenText: 'customer private voice content',
+      redactTranscriptByConsent: (scenario as any).redact,
+    });
+    assert.equal(
+      capturedInput?.redactTranscriptByConsent,
+      scenario.expected,
+      scenario.name,
+    );
+  }
+});
+
+
+test('R5 Supabase Customer Portal requires explicit recording consent before Live WebRTC session, token, or audio turn', async () => {
+  const tenantId = '00000000-0000-4000-8000-000000000011';
+  const customerId = '00000000-0000-4000-8000-000000000311';
+  const portalAccountId = '00000000-0000-4000-8000-000000000411';
+  const sessionId = '00000000-0000-4000-8000-000000000511';
+  const portalCaller = {
+    tenantId,
+    customerId,
+    portalAccountId,
+    firebaseUid: 'fb-customer-recording-consent',
+    email: 'customer@example.test',
+    emailVerified: true,
+    phone: '',
+    fullName: 'Customer',
+    isSandboxMode: false,
+  } as any;
+  const deniedConsent = JSON.stringify([{
+    recording_consent: false,
+    consent_preferences_json: { voiceTranscriptStorage: true },
+  }]);
+  const makeRepo = () => new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: async () => new Response(deniedConsent, { status: 200 }),
+  });
+
+  const startRepo = makeRepo();
+  await assert.rejects(
+    () => startRepo.startCustomerPortalVoiceSession(portalCaller, {
+      connectionMode: 'live_webrtc',
+      idempotencyKey: 'recording-consent-start-denied',
+    }),
+    (error: any) => error?.statusCode === 403 && error?.errorCode === 'VOICE_RECORDING_CONSENT_REQUIRED',
+  );
+
+  const tokenRepo = makeRepo();
+  await assert.rejects(
+    () => tokenRepo.createCustomerPortalVoiceLiveToken(portalCaller, { sessionId }),
+    (error: any) => error?.statusCode === 403 && error?.errorCode === 'VOICE_RECORDING_CONSENT_REQUIRED',
+  );
+
+  const turnRepo = makeRepo();
+  let processVoiceTurnCalled = false;
+  (turnRepo as any).listVoiceSessions = async () => [{
+    id: sessionId,
+    tenantId,
+    customerId,
+    portalAccountId,
+    connectionMode: 'live_webrtc',
+    status: 'active',
+  }];
+  (turnRepo as any).processVoiceTurn = async () => {
+    processVoiceTurnCalled = true;
+    return { session: { id: sessionId } };
+  };
+  await assert.rejects(
+    () => turnRepo.processCustomerPortalVoiceTurn(portalCaller, sessionId, {
+      spokenText: 'private voice content',
+    }),
+    (error: any) => error?.statusCode === 403 && error?.errorCode === 'VOICE_RECORDING_CONSENT_REQUIRED',
+  );
+  assert.equal(processVoiceTurnCalled, false, 'No audio turn may be processed after consent is denied');
+});

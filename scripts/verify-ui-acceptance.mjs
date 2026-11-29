@@ -791,6 +791,18 @@ try {
     await page.waitForTimeout(700);
     await page.screenshot({ path: ${JSON.stringify(path.join(OUTPUT_DIR, 'qa_p5_portal_profile.png'))}, fullPage: false });
 
+    // Live voice must remain unavailable until the customer explicitly grants recording/processing consent.
+    await page.goto(${JSON.stringify(`${BASE_URL}/portal/arasb-diesel/voice`)}, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="voice-recording-consent-card"]', { timeout: 10000 });
+    const liveVoiceStart = page.locator('[data-testid="start-live-voice-call-btn"]');
+    if (await liveVoiceStart.count()) {
+      const isDisabledWithoutRecordingConsent = await liveVoiceStart.isDisabled();
+      if (!isDisabledWithoutRecordingConsent) {
+        throw new Error('Live voice start must be disabled when recordingConsent=false');
+      }
+    }
+    await page.screenshot({ path: ${JSON.stringify(path.join(OUTPUT_DIR, 'qa_p5_portal_voice_consent.png'))}, fullPage: false });
+
     // Mobile 390x844 Chat & Fixed Bottom Navigation
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(300);
