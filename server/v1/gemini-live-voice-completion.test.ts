@@ -132,6 +132,22 @@ test('Customer Portal voice turn enforces voiceTranscriptStorage / recordingCons
   assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('سلام مجدد')), true);
   assert.equal(optedInTurn.session.transcript.some((t) => t.text.includes('در خدمت شما هستم')), true);
 
+  // If the persisted portal-account record cannot be resolved, transcript storage must still fail closed.
+  const missingAccountSession = await repo.startCustomerPortalVoiceSession(portalCaller, {
+    connectionMode: 'live_webrtc',
+  });
+  (repo as any).portalAccounts.delete(`${biz.tenant.id}:fb-voice-customer-1`);
+  const missingAccountTurn = await repo.processCustomerPortalVoiceTurn(portalCaller, missingAccountSession.id, {
+    spokenText: 'محتوای خصوصی بدون رکورد رضایت',
+    liveResponseText: 'این پاسخ نیز نباید در Transcript ذخیره شود.',
+    idempotencyKey: 'voice-missing-account-003',
+  });
+  assert.equal(missingAccountTurn.session.transcriptRedactedByConsent, true);
+  assert.equal(
+    missingAccountTurn.session.transcript.some((t) => t.text.includes('محتوای خصوصی') || t.text.includes('نباید در Transcript')),
+    false,
+  );
+
   const textRelaySession = await repo.startCustomerPortalVoiceSession(portalCaller, {
     connectionMode: 'partial_text_relay',
   });
