@@ -6041,6 +6041,18 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     );
     const normalizedConnectionMode: 'live_webrtc' | 'partial_text_relay' =
       options?.connectionMode === 'partial_text_relay' ? 'partial_text_relay' : 'live_webrtc';
+    const portalConsent = this.portalAccounts.get(`${portalCaller.tenantId}:${portalCaller.firebaseUid}`);
+    if (
+      !portalCaller.isSandboxMode &&
+      normalizedConnectionMode === 'live_webrtc' &&
+      portalConsent?.recordingConsent !== true
+    ) {
+      throw new V1AuthError(
+        403,
+        'VOICE_RECORDING_CONSENT_REQUIRED',
+        'برای شروع تماس صوتی زنده، ابتدا اجازه ضبط و پردازش جریان صوتی را در تنظیمات حریم خصوصی فعال کنید.',
+      );
+    }
     const explicitConversationId = options?.conversationId?.trim() || null;
 
     if (explicitConversationId) {
@@ -6275,9 +6287,24 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       portalCaller.email,
     );
     const account = this.portalAccounts.get(`${portalCaller.tenantId}:${portalCaller.firebaseUid}`);
-    const hasTranscriptConsent = Boolean(
-      account?.consentPreferences?.voiceTranscriptStorage || account?.recordingConsent,
-    );
+    const requiresRecordingConsent =
+      existing.connectionMode === 'live_webrtc' || Boolean(input.audioBase64?.trim());
+    if (
+      !portalCaller.isSandboxMode &&
+      requiresRecordingConsent &&
+      account?.recordingConsent !== true
+    ) {
+      throw new V1AuthError(
+        403,
+        'VOICE_RECORDING_CONSENT_REQUIRED',
+        'برای پردازش صدای این نشست، اجازه ضبط و پردازش جریان صوتی فعال نیست.',
+      );
+    }
+    const explicitTranscriptConsent = account?.consentPreferences?.voiceTranscriptStorage;
+    const hasTranscriptConsent =
+      typeof explicitTranscriptConsent === 'boolean'
+        ? explicitTranscriptConsent
+        : account?.recordingConsent === true;
     const shouldRedactByConsent =
       input.redactTranscriptByConsent === true ||
       (!portalCaller.isSandboxMode && (!account || !hasTranscriptConsent));
@@ -7514,6 +7541,14 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     options?: { readonly sessionId?: string | null },
   ): Promise<V1VoiceLiveTokenDto> {
     this.ensureTenantSeeded(portalCaller.tenantId);
+    const portalConsent = this.portalAccounts.get(`${portalCaller.tenantId}:${portalCaller.firebaseUid}`);
+    if (!portalCaller.isSandboxMode && portalConsent?.recordingConsent !== true) {
+      throw new V1AuthError(
+        403,
+        'VOICE_RECORDING_CONSENT_REQUIRED',
+        'برای برقراری تماس زنده، اجازه ضبط و پردازش جریان صوتی معتبر نیست.',
+      );
+    }
     const session = options?.sessionId
       ? this.voiceSessions.get(options.sessionId)
       : await this.startCustomerPortalVoiceSession(portalCaller, {
@@ -13575,6 +13610,40 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }));
   }
 
+  private async readCustomerPortalVoiceConsent(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<any | null> {
+    try {
+      const rows = await this.restRequest<any[]>(
+        `customer_portal_accounts?id=eq.${encodeURIComponent(portalCaller.portalAccountId)}&tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&select=recording_consent,consent_preferences_json&limit=1`,
+        { preferServiceRole: true },
+      );
+      return Array.isArray(rows) ? (rows[0] ?? null) : null;
+    } catch (error) {
+      console.warn('[RADMUX] Voice consent lookup failed; defaulting to no consent.', {
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+      return null;
+    }
+  }
+
+  private assertCustomerPortalRecordingConsent(consentRow: any | null): void {
+    if (!consentRow || consentRow.recording_consent !== true) {
+      throw new V1AuthError(
+        403,
+        'VOICE_RECORDING_CONSENT_REQUIRED',
+        'برای شروع یا ادامه تماس صوتی زنده، ابتدا اجازه ضبط و پردازش جریان صوتی را در تنظیمات حریم خصوصی فعال کنید.',
+      );
+    }
+  }
+
+  private hasCustomerPortalTranscriptConsent(consentRow: any | null): boolean {
+    const explicitPreference = consentRow?.consent_preferences_json?.voiceTranscriptStorage;
+    return typeof explicitPreference === 'boolean'
+      ? explicitPreference
+      : consentRow?.recording_consent === true;
+  }
+
   public async listCustomerPortalVoiceSessions(
     portalCaller: V1CustomerPortalCallerContext,
   ): Promise<V1VoiceSessionRecord[]> {
@@ -13611,6 +13680,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const normalizedConnectionMode: 'live_webrtc' | 'partial_text_relay' = isLiveMode
       ? 'live_webrtc'
       : 'partial_text_relay';
+    if (!portalCaller.isSandboxMode && normalizedConnectionMode === 'live_webrtc') {
+      const consentRow = await this.readCustomerPortalVoiceConsent(portalCaller);
+      this.assertCustomerPortalRecordingConsent(consentRow);
+    }
     const explicitConversationId = options?.conversationId?.trim() || null;
 
     const portalRequestHash = computePortalVoiceSessionStartRequestHash({
@@ -13748,28 +13821,20 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         'دسترسی به نشست صوتی سایر مشتریان مجاز نیست.',
       );
     }
-    let shouldRedactByConsent = input.redactTranscriptByConsent === true;
-    if (!shouldRedactByConsent && !portalCaller.isSandboxMode) {
-      let accRow: any | null = null;
-      try {
-        const accRows = await this.restRequest<any[]>(
-          `customer_portal_accounts?id=eq.${encodeURIComponent(portalCaller.portalAccountId)}&tenant_id=eq.${portalCaller.tenantId}&select=recording_consent,consent_preferences_json&limit=1`,
-          { preferServiceRole: true },
-        );
-        accRow = Array.isArray(accRows) ? (accRows[0] ?? null) : null;
-      } catch (error) {
-        console.warn('[RADMUX] Voice transcript consent lookup failed; redacting by default.', {
-          reason: error instanceof Error ? error.name : 'unknown',
-        });
-      }
-      const hasTranscriptConsent = Boolean(
-        accRow &&
-          (accRow.recording_consent === true ||
-            accRow.consent_preferences_json?.voiceTranscriptStorage === true),
-      );
-      // Missing account rows and failed consent lookups are both denied by default.
-      shouldRedactByConsent = !hasTranscriptConsent;
+    const consentRow = portalCaller.isSandboxMode
+      ? null
+      : await this.readCustomerPortalVoiceConsent(portalCaller);
+    const requiresRecordingConsent =
+      existing.connectionMode === 'live_webrtc' || Boolean(input.audioBase64?.trim());
+    if (!portalCaller.isSandboxMode && requiresRecordingConsent) {
+      this.assertCustomerPortalRecordingConsent(consentRow);
     }
+    const hasTranscriptConsent = portalCaller.isSandboxMode
+      ? true
+      : this.hasCustomerPortalTranscriptConsent(consentRow);
+    const shouldRedactByConsent =
+      input.redactTranscriptByConsent === true ||
+      (!portalCaller.isSandboxMode && !hasTranscriptConsent);
     return this.processVoiceTurn(gatewayCaller, sessionId, {
       ...input,
       redactTranscriptByConsent: shouldRedactByConsent,
@@ -15271,6 +15336,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     portalCaller: V1CustomerPortalCallerContext,
     options?: { readonly sessionId?: string | null },
   ): Promise<V1VoiceLiveTokenDto> {
+    if (!portalCaller.isSandboxMode) {
+      const consentRow = await this.readCustomerPortalVoiceConsent(portalCaller);
+      this.assertCustomerPortalRecordingConsent(consentRow);
+    }
     const session = options?.sessionId
       ? (await this.listCustomerPortalVoiceSessions(portalCaller)).find(
           (s) => s.id === options.sessionId,
