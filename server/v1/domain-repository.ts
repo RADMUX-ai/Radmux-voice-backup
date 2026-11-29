@@ -6288,7 +6288,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     );
     const account = this.portalAccounts.get(`${portalCaller.tenantId}:${portalCaller.firebaseUid}`);
     const requiresRecordingConsent =
-      existing.connectionMode === 'live_webrtc' || Boolean(input.audioBase64?.trim());
+      !input.endSession &&
+      (existing.connectionMode === 'live_webrtc' || Boolean(input.audioBase64?.trim()));
     if (
       !portalCaller.isSandboxMode &&
       requiresRecordingConsent &&
@@ -13825,7 +13826,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       ? null
       : await this.readCustomerPortalVoiceConsent(portalCaller);
     const requiresRecordingConsent =
-      existing.connectionMode === 'live_webrtc' || Boolean(input.audioBase64?.trim());
+      !input.endSession &&
+      (existing.connectionMode === 'live_webrtc' || Boolean(input.audioBase64?.trim()));
     if (!portalCaller.isSandboxMode && requiresRecordingConsent) {
       this.assertCustomerPortalRecordingConsent(consentRow);
     }
