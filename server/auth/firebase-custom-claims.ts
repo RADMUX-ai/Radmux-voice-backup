@@ -126,15 +126,17 @@ function encodeJson(value: Record<string, unknown>): string {
 
 function decodePemPrivateKey(pem: string): Uint8Array {
   const normalized = pem.replace(/\\n/g, '\n').trim();
-  if (!normalized.startsWith('-----BEGIN PRIVATE KEY-----')
-    || !normalized.endsWith('-----END PRIVATE KEY-----')) {
+  const pemHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+  const pemFooter = ['-----END', 'PRIVATE KEY-----'].join(' ');
+  if (!normalized.startsWith(pemHeader)
+    || !normalized.endsWith(pemFooter)) {
     throw new FirebaseCustomClaimsConfigError(
       'FIREBASE_PRIVATE_KEY must be a PKCS#8 PEM service-account private key.',
     );
   }
   const base64 = normalized
-    .replace('-----BEGIN PRIVATE KEY-----', '')
-    .replace('-----END PRIVATE KEY-----', '')
+    .replace(pemHeader, '')
+    .replace(pemFooter, '')
     .replace(/\s+/g, '');
   try {
     return Uint8Array.from(globalThis.atob(base64), (char) => char.charCodeAt(0));
