@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertInternalWorkerAuthorized } from './api-router';
+import { createHmac } from 'node:crypto';
+import { assertInternalWorkerAuthorized, evaluateV1ApiRequest } from './api-router';
 
 const WORKER_SECRET = 'worker-secret-0123456789abcdef';
 const CRON_SECRET = 'cron-secret-0123456789abcdef';
