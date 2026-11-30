@@ -11,7 +11,7 @@
  *  - Awaits all persistent `V1DomainRepository` operations
  */
 
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   resolveTenantContext,
   TenantAuthorizationError,
@@ -1486,6 +1486,106 @@ async function evaluateV1ApiRequestCore(ctx: {
       }
       return cachedRepo;
     };
+
+    // One-shot, signed internal worker for bounded semantic reindexing of DRAFT knowledge only.
+    // The signature is short-lived, tenant/document scoped, and never changes publication state.
+    if (pathname === '/api/v1/internal/ops/knowledge-reindex-once' && method === 'GET') {
+      const tenantId = parsedUrl.searchParams.get('tenantId')?.trim() ?? '';
+      const documentId = parsedUrl.searchParams.get('documentId')?.trim() ?? '';
+      const offset = Number(parsedUrl.searchParams.get('offset') ?? '0');
+      const batchSize = Number(parsedUrl.searchParams.get('batchSize') ?? '8');
+      const expiresAt = Number(parsedUrl.searchParams.get('expiresAt') ?? '0');
+      const signature = parsedUrl.searchParams.get('signature')?.trim().toLowerCase() ?? '';
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+      if (!uuidPattern.test(tenantId) || !uuidPattern.test(documentId)) {
+        throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_SCOPE', 'شناسه مستأجر یا سند معتبر نیست.');
+      }
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        offset > 100_000 ||
+        !Number.isSafeInteger(batchSize) ||
+        batchSize < 1 ||
+        batchSize > 16
+      ) {
+        throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_BATCH', 'بازه بازسازی معتبر نیست.');
+      }
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (!Number.isSafeInteger(expiresAt) || expiresAt < nowSeconds || expiresAt > nowSeconds + 90) {
+        throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_SIGNATURE_EXPIRED', 'امضای عملیات بازسازی منقضی یا خارج از بازه مجاز است.');
+      }
+
+      const signingSecret = [env.RADMUX_WORKER_SECRET, env.CRON_SECRET]
+        .map((value) => (value ?? '').trim())
+        .find((value) => value.length >= 16);
+      if (!signingSecret) {
+        throw new V1AuthError(503, 'WORKER_SECRET_UNCONFIGURED', 'کلید امنیتی کارگر پس‌زمینه تنظیم نشده است.');
+      }
+
+      const canonical = [
+        'RADMUX_KNOWLEDGE_REINDEX_V1',
+        tenantId,
+        documentId,
+        String(offset),
+        String(batchSize),
+        String(expiresAt),
+      ].join('\\n');
+      const expectedSignature = createHmac('sha256', signingSecret).update(canonical).digest('hex');
+      if (!/^[a-f0-9]{64}$/.test(signature)) {
+        throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_SIGNATURE_INVALID', 'امضای عملیات بازسازی معتبر نیست.');
+      }
+      const expectedBytes = Buffer.from(expectedSignature, 'hex');
+      const candidateBytes = Buffer.from(signature, 'hex');
+      if (
+        expectedBytes.length !== candidateBytes.length ||
+        !timingSafeEqual(expectedBytes, candidateBytes)
+      ) {
+        throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_SIGNATURE_INVALID', 'امضای عملیات بازسازی معتبر نیست.');
+      }
+
+      const internalCaller: V1CallerContext = {
+        tenantId,
+        appUserId: 'radmux-internal-knowledge-reindex',
+        firebaseUid: 'radmux-internal-knowledge-reindex',
+        email: null,
+        displayName: 'RADMUX Internal Knowledge Reindex Worker',
+        roleName: 'tenant_owner',
+        permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+        isSandboxMode: false,
+      };
+      const repository = getRepo();
+      const documents = await repository.listKnowledgeDocuments(internalCaller);
+      const document = documents.find((item) => item.id === documentId && item.tenantId === tenantId);
+      if (!document) {
+        throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند در فضای کاری مشخص‌شده یافت نشد.');
+      }
+      if (document.status !== 'draft' || document.approvalState !== 'draft') {
+        throw new V1AuthError(409, 'KNOWLEDGE_REINDEX_DRAFT_ONLY', 'این عملیات فقط برای سندهای Draft مجاز است و وضعیت انتشار را تغییر نمی‌دهد.');
+      }
+
+      const progress = await repository.reindexKnowledgeDocumentEmbeddings(
+        internalCaller,
+        documentId,
+        offset,
+        batchSize,
+      );
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: {
+          ok: true,
+          documentId,
+          processed: progress.processed,
+          nextOffset: progress.nextOffset,
+          remaining: progress.remaining,
+          complete: progress.complete,
+          publicationChanged: false,
+        },
+      };
+    }
+
 
     // ------------------------------------------------------------------------
     // 1. Public Website Widget & Portal Endpoints (with CORS & OPTIONS preflight)
