@@ -11,7 +11,7 @@
  *  - Awaits all persistent `V1DomainRepository` operations
  */
 
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   resolveTenantContext,
   TenantAuthorizationError,
@@ -1487,15 +1487,15 @@ async function evaluateV1ApiRequestCore(ctx: {
       return cachedRepo;
     };
 
-    // One-shot, signed internal worker for bounded semantic reindexing of DRAFT knowledge only.
-    // The signature is short-lived, tenant/document scoped, and never changes publication state.
-    if (pathname === '/api/v1/internal/ops/knowledge-reindex-once' && method === 'GET') {
-      const tenantId = parsedUrl.searchParams.get('tenantId')?.trim() ?? '';
-      const documentId = parsedUrl.searchParams.get('documentId')?.trim() ?? '';
-      const offset = Number(parsedUrl.searchParams.get('offset') ?? '0');
-      const batchSize = Number(parsedUrl.searchParams.get('batchSize') ?? '8');
-      const expiresAt = Number(parsedUrl.searchParams.get('expiresAt') ?? '0');
-      const signature = parsedUrl.searchParams.get('signature')?.trim().toLowerCase() ?? '';
+    // Bounded internal worker for semantic reindexing of DRAFT knowledge only.
+    // Uses the same authenticated worker secret as the existing privacy/webhook workers.
+    if (pathname === '/api/v1/internal/workers/knowledge-reindex' && method === 'POST') {
+      assertInternalWorkerAuthorized(req, env);
+      const body = req.body ? parseJsonBody(req.body) : {};
+      const tenantId = typeof body.tenantId === 'string' ? body.tenantId.trim() : '';
+      const documentId = typeof body.documentId === 'string' ? body.documentId.trim() : '';
+      const offset = typeof body.offset === 'number' ? body.offset : 0;
+      const batchSize = typeof body.batchSize === 'number' ? body.batchSize : 16;
       const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
       if (!uuidPattern.test(tenantId) || !uuidPattern.test(documentId)) {
@@ -1510,39 +1510,6 @@ async function evaluateV1ApiRequestCore(ctx: {
         batchSize > 16
       ) {
         throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_BATCH', 'بازه بازسازی معتبر نیست.');
-      }
-
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      if (!Number.isSafeInteger(expiresAt) || expiresAt < nowSeconds || expiresAt > nowSeconds + 90) {
-        throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_SIGNATURE_EXPIRED', 'امضای عملیات بازسازی منقضی یا خارج از بازه مجاز است.');
-      }
-
-      const signingSecret = [env.RADMUX_WORKER_SECRET, env.CRON_SECRET]
-        .map((value) => (value ?? '').trim())
-        .find((value) => value.length >= 16);
-      if (!signingSecret) {
-        throw new V1AuthError(503, 'WORKER_SECRET_UNCONFIGURED', 'کلید امنیتی کارگر پس‌زمینه تنظیم نشده است.');
-      }
-
-      const canonical = [
-        'RADMUX_KNOWLEDGE_REINDEX_V1',
-        tenantId,
-        documentId,
-        String(offset),
-        String(batchSize),
-        String(expiresAt),
-      ].join('\n');
-      const expectedSignature = createHmac('sha256', signingSecret).update(canonical).digest('hex');
-      if (!/^[a-f0-9]{64}$/.test(signature)) {
-        throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_SIGNATURE_INVALID', 'امضای عملیات بازسازی معتبر نیست.');
-      }
-      const expectedBytes = Buffer.from(expectedSignature, 'hex');
-      const candidateBytes = Buffer.from(signature, 'hex');
-      if (
-        expectedBytes.length !== candidateBytes.length ||
-        !timingSafeEqual(expectedBytes, candidateBytes)
-      ) {
-        throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_SIGNATURE_INVALID', 'امضای عملیات بازسازی معتبر نیست.');
       }
 
       const internalCaller: V1CallerContext = {
@@ -1585,7 +1552,6 @@ async function evaluateV1ApiRequestCore(ctx: {
         },
       };
     }
-
 
     // ------------------------------------------------------------------------
     // 1. Public Website Widget & Portal Endpoints (with CORS & OPTIONS preflight)
