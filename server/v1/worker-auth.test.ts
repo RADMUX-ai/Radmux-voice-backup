@@ -89,7 +89,7 @@ function signedReindexUrl(options: {
     String(offset),
     String(batchSize),
     String(expiresAt),
-  ].join('\\n');
+  ].join('\n');
   const signature = options.signatureOverride ?? createHmac(
     'sha256',
     options.secret ?? WORKER_SECRET,
