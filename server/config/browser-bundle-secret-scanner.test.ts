@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   scanBundleDirectory,
   scanBundleText,
@@ -23,11 +24,9 @@ test('1. Scanner accepts harmless client-side redaction regex identifiers while 
 test('2. Intentional negative test in isolated tmpdir: rejects synthetic fake PEM private key block', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'radmux-secret-scan-pem-'));
   try {
-    const fakePem = [
-      'const leaked = "-----BEGIN PRIVATE KEY-----',
-      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQSyntheticTestOnly',
-      '-----END PRIVATE KEY-----";',
-    ].join('\\n');
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 1024 });
+    const generatedPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const fakePem = `const leaked = ${JSON.stringify(generatedPem)};`;
     fs.writeFileSync(path.join(tmpDir, 'leaked-pem.js'), fakePem, 'utf8');
 
     const result = scanBundleDirectory(tmpDir);

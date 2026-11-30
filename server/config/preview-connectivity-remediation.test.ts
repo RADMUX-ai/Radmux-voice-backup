@@ -114,9 +114,9 @@ test('6. Shared validator unifies server/supabase/admin-client.ts and server/v1/
   assert.equal(isValidSupabaseServerUrl('https://demo-project.supabase.co'), isSharedValidSupabaseServerUrl('https://demo-project.supabase.co'));
 
   const invalidCases: Record<string, string | undefined>[] = [
-    { SUPABASE_URL: 'http://insecure.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_real_looking_value_123' },
+    { SUPABASE_URL: 'http://insecure.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'RADMUX_LOCAL_SUPABASE_SERVER_MARKER_0001' },
     { SUPABASE_URL: 'https://demo-project.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'MY_PLACEHOLDER_KEY' },
-    { SUPABASE_URL: 'YOUR_SUPABASE_URL', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_real_looking_value_123' },
+    { SUPABASE_URL: 'YOUR_SUPABASE_URL', SUPABASE_SERVICE_ROLE_KEY: 'RADMUX_LOCAL_SUPABASE_SERVER_MARKER_0001' },
     { SUPABASE_URL: 'https://demo-project.supabase.co', SUPABASE_SERVICE_ROLE_KEY: '<replace-me>' },
   ];
 
@@ -131,18 +131,18 @@ test('6. Shared validator unifies server/supabase/admin-client.ts and server/v1/
 
   const validEnv = {
     SUPABASE_URL: 'https://demo-project.supabase.co/',
-    SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_valid_key_value_123456',
+    SUPABASE_SERVICE_ROLE_KEY: 'RADMUX_LOCAL_SUPABASE_SERVER_MARKER_0001',
   };
   assert.equal(hasSupabaseServerConfig(validEnv), true);
   const resolved = resolveSupabaseAdminConfig(validEnv);
   assert.equal(resolved.supabaseUrl, 'https://demo-project.supabase.co');
-  assert.equal(resolved.serviceRoleKey, 'sb_secret_valid_key_value_123456');
+  assert.equal(resolved.serviceRoleKey, 'RADMUX_LOCAL_SUPABASE_SERVER_MARKER_0001');
 });
 
 test('7. Same-length Supabase service-role key rotation invalidates cached SupabaseV1DomainRepository using SHA-256 fingerprint', () => {
   resetSharedV1DomainRepositoryCacheForTests();
-  const keyA = 'sb_secret_rotation_test_key_AAAA_0001';
-  const keyB = 'sb_secret_rotation_test_key_BBBB_0002';
+  const keyA = 'RADMUX_LOCAL_SUPABASE_ROTATION_MARKER_ALPHA_0001';
+  const keyB = 'RADMUX_LOCAL_SUPABASE_ROTATION_MARKER_BRAVO_0002';
   assert.equal(keyA.length, keyB.length, 'Test keys must have identical length');
 
   const fpA = computeSupabaseRepoCacheFingerprint('https://demo-project.supabase.co', keyA);
@@ -317,7 +317,7 @@ test('11. Evidence-based environment diagnostics NEVER claim LIVE from key prese
     GEMINI_API_KEY: secretGeminiKey,
     GEMINI_LIVE_MODEL: 'gemini-3.1-flash-live-preview',
     RADMUX_WORKER_SECRET: secretWorker,
-    RADMUX_WEBHOOK_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    RADMUX_WEBHOOK_ENCRYPTION_KEY: 'a'.repeat(64),
   };
 
   // 2) Configured WITHOUT probe (probeLive: false) -> MUST NOT claim LIVE_VERIFIED!

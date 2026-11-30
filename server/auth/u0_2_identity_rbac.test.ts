@@ -44,6 +44,12 @@ import {
   verifyFirebaseIdToken,
 } from './verify-token.ts';
 
+const fakeRedactionJwt = [
+  Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url'),
+  Buffer.from(JSON.stringify({ sub: 'synthetic-test-user' })).toString('base64url'),
+  'synthetic-test-signature',
+].join('.');
+
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
     throw new Error(`ASSERTION_FAILED: ${message}`);
@@ -415,7 +421,7 @@ async function runAllTests(): Promise<void> {
 
     // Raw secret value inside safe key name
     assertEqual(
-      containsSensitiveKeys({ note: 'Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig' }),
+      containsSensitiveKeys({ note: `Bearer ${fakeRedactionJwt}` }),
       true,
       'raw Bearer token value detected',
     );
@@ -426,7 +432,7 @@ async function runAllTests(): Promise<void> {
       nested: {
         authorization: 'Bearer secret-jwt',
         safe_count: 3,
-        raw_token_in_safe_key: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl',
+        raw_token_in_safe_key: fakeRedactionJwt,
       },
     };
     const redacted = redactSensitiveMetadata(dirtyMetadata);
