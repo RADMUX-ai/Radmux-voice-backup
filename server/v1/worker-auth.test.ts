@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertInternalWorkerAuthorized, evaluateV1ApiRequest } from './api-router';
 
-const WORKER_SECRET = 'worker-secret-0123456789abcdef';
-const CRON_SECRET = 'cron-secret-0123456789abcdef';
+const WORKER_SECRET = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const CRON_SECRET = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
 function request(headers: Record<string, string>): any {
   return {
