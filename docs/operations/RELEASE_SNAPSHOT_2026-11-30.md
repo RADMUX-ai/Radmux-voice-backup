@@ -2,7 +2,7 @@
 
 **Assessment date:** 2026-11-30  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (Public; visibility retained by owner decision)  
-**Current main:** `282a929e9b40e49dc4ea69e5b595fa9c63343656`  
+**Current main:** `a91041facbeabc37f7c5b47e70e3408aba6ea6a9`  
 **Release decision:** **Application deployment READY; commercial Production release NO-GO.**
 
 This snapshot supersedes the 2026-11-28 snapshot for current status. Historical reports remain unchanged.
@@ -14,18 +14,18 @@ This snapshot supersedes the 2026-11-28 snapshot for current status. Historical 
 | #40 | previously merged | Worker authentication hardening |
 | #41 | previously merged; migration #31 now applied | Customer Memory SELECT policy consolidation and duplicate-index cleanup |
 | #42 | `b8bf58ddcb95e92b789556ec30801fe2f2e7f8ef` | Voice recording/processing consent and transcript-retention consent separated; fail-closed Live processing; active call stops on consent revocation |
-| #43 | `e10db27125e949c59ad539075c0ab891bcd62d55` | HMAC-signed, short-lived, tenant/document-scoped internal semantic reindex worker; Draft-only; bounded batches; no publication |
+| #43 | `e10db27125e949c59ad539075c0ab891bcd62d55` | Internal worker-secret-authenticated, tenant/document-scoped semantic reindex route; Draft-only; bounded batches; no publication |
 | #44 | `54e1d0801e91eeaaeaaca453b41f284328186c47` | One-click sequential reindex UI for all Draft knowledge documents with progress reporting and publication-state preservation |
 | #45 | `0118bc6e2ab7d71ceb90546263087b9d615e2c0e` | CI dependency/browser caching and full Git-history/archive secret scanning |
 | #46 | `282a929e9b40e49dc4ea69e5b595fa9c63343656` | Firebase App Check Web client integration in identity bootstrap, bounded claim-refresh retry, environment contract documentation |
 
-No open Pull Requests remained immediately after PR #46 merged.
+PR #47 is the current documentation-only release-snapshot refresh; its contents are being reconciled against the latest main and Production evidence.
 
 ## 2. CI and repository evidence
 
 | Workflow | Commit / PR | Result |
 |---|---|---|
-| Main Run #774 | `282a929e9b40e49dc4ea69e5b595fa9c63343656` | **SUCCESS** — verify, WebKit registration acceptance, UI acceptance and screenshot artifact retention |
+| Main Run #781 | `a91041facbeabc37f7c5b47e70e3408aba6ea6a9` | **SUCCESS** — verify, WebKit registration acceptance, UI acceptance and screenshot artifact retention |
 | PR Run #773 | PR #46 head `388e7a1ee94a8ecb1f867a828b177bf6b058878f` | **SUCCESS** — all three jobs |
 | PR Run #768 | PR #45 head `0ff113ce3d178378d97c51099756d0633a9865ab` | **SUCCESS** — full verification |
 | PR Run #759 | PR #44 head `f24fb3279cfb18e13201053281245571fec9d956` | **SUCCESS** |
@@ -36,8 +36,8 @@ The separate full Git-history/archive secret-scan workflows for PR #45 and PR #4
 ## 3. Production deployment and smoke evidence
 
 **Vercel project:** `radmux-voice-backup`  
-**Deployment:** `dpl_HatkYvmxhum8synYrkr6GpJKHGKT`  
-**Source:** `main`, SHA `282a929e9b40e49dc4ea69e5b595fa9c63343656`  
+**Deployment:** `dpl_3wVP31Hw1K69Ekx5vDggtDDmPu2B`  
+**Source:** `main`, SHA `a91041facbeabc37f7c5b47e70e3408aba6ea6a9`  
 **State:** `READY`  
 **Production alias:** https://radmux-voice-backup.vercel.app
 
@@ -49,7 +49,7 @@ Smoke checks against the new deployment:
 - Vercel runtime errors in the 15-minute post-deployment sample → none.
 - Deployed browser bundle contains the App Check header integration, the Draft bulk-reindex UI, and the explicit guard that reindex does not publish documents.
 
-Build observation: Vite emitted a main JavaScript chunk of approximately 1.40 MB (about 363 KB gzip) and a non-blocking >500 KB chunk warning. Code-splitting and initial-load performance remain an engineering optimization item.
+Post-deployment asset inspection confirms section-level code splitting: the entry JavaScript asset is 672,785 bytes, the Knowledge Base section chunk is 27,174 bytes, and the main CSS asset is 83,025 bytes (uncompressed response sizes). The UI also lazy-loads the Supabase browser SDK for the RLS diagnostics view. This is a measurable reduction in initial entry payload; real-user Core Web Vitals still require field measurement.
 
 ## 4. Production database and operational inventory
 
@@ -97,7 +97,7 @@ The four Production documents and chunk counts are:
 
 The private `knowledge-documents` Storage bucket exists with a 5 MiB limit and an allowlist of supported MIME types. Storage RLS is tenant-permission scoped. No object has been uploaded.
 
-The one-click reindex feature and signed internal reindex route are deployed. Reindexing fills semantic embeddings for Draft documents only; it does **not** upload source files, approve facts, publish documents, or enable customer retrieval. The UI requires an authenticated owner/authorized knowledge manager session. No reindex has yet been executed.
+The one-click reindex feature and authenticated internal worker-secret reindex route are deployed. Reindexing fills semantic embeddings for Draft documents only; it does **not** upload source files, approve facts, publish documents, or enable customer retrieval. The UI requires an authenticated owner/authorized knowledge manager session. No reindex has yet been executed.
 
 The owner-review pack `docs/operations/ARASB_DIESEL_OWNER_REVIEW_PACK_FA.md` remains `PENDING_OWNER_REVIEW`. It explicitly distinguishes observed website/brochure facts from owner-approved customer-facing facts. Unresolved items include legal/trading name, branches and contact details, active dealer/partner relationships, current product specifications, current prices and financing terms, stock, delivery, warranty, after-sales coverage, and validity periods. No document may be published until those facts and sources are approved by the appropriate owner/department manager.
 
@@ -107,7 +107,7 @@ Production `ai_runs` currently use Gemini Live models:
 - 18 AI runs total.
 - 9 runs have no `provider_error`.
 - 9 runs are `LIVE_KNOWLEDGE_NO_MATCH`, abstained, and triggered handoff.
-- The 18 runs do not establish a successful Gemini Text model round-trip; the Text model acceptance test remains outstanding.
+- The 18 AI runs are all recorded as `gemini_live_api`; 9 have no `provider_error` and 9 abstain with `LIVE_KNOWLEDGE_NO_MATCH`. The observed successful-model split is 6 `gemini-3.1-flash-live-preview` and 3 `gemini-3.8-live`; this is partial Live evidence, not a complete microphone/speaker acceptance. No Gemini Text API round-trip is evidenced; the Text model acceptance test remains outstanding.
 
 Voice sessions:
 - 7 sessions are marked `LIVE` implementation (1 completed, 6 handoff-queued).
@@ -124,13 +124,13 @@ PR #46 is merged and deployed. The browser client now:
 - Fails closed if a configured provider returns a malformed token or token acquisition fails.
 - Returns no App Check token when the optional site key is absent, preserving the current rollout.
 
-The following Vercel Production variables are **not configured**:
+The following Vercel Production variables are **not configured** (confirmed by key-name inventory with values kept redacted):
 - `VITE_APP_CHECK_SITE_KEY`
 - `FIREBASE_PROJECT_NUMBER`
 - `FIREBASE_APP_ID`
 - `FIREBASE_APP_CHECK_ENFORCED`
 
-Therefore App Check is **implemented but not activated/enforced**. Before enabling enforcement, register the web app with Firebase App Check, obtain the reCAPTCHA v3 site key, set the exact project number and web App ID in the appropriate Vercel environments, verify real browser token issuance and server validation, and only then set `FIREBASE_APP_CHECK_ENFORCED=true`. The current app remains operational with enforcement disabled.
+Therefore App Check is **implemented but not activated/enforced**. Before enabling enforcement, register the web app with Firebase App Check, obtain the reCAPTCHA v3 site key, set the exact project number and web App ID in the appropriate Vercel environments, verify real browser token issuance and server validation, and only then set `FIREBASE_APP_CHECK_ENFORCED=true`. The committed `firebase-applet-config.json` also has an empty `recaptchaSiteKey`; the Firebase Web App ID and project number are discoverable from the existing public Firebase app configuration, but the reCAPTCHA v3 site key must be registered/obtained from Firebase App Check. The current app remains operational with enforcement disabled.
 
 ## 8. Consent, customer portal, tenant domain and integrations
 
@@ -155,7 +155,7 @@ Post-migration advisors report:
 - 1 WARN: `public.radmux_review_customer_memory(...)` is SECURITY DEFINER. Catalog inspection confirms owner `postgres`, empty/restricted search_path, `anon EXECUTE=false`, `authenticated EXECUTE=true`, `service_role EXECUTE=false`. This is the intended authenticated-only append-only review RPC; the warning is documented, not suppressed.
 - 58 unindexed foreign keys and 19 unused indexes. No duplicate-index or multiple-permissive-policy warning remains after migration #31. Do not bulk-create/drop indexes without query plans and workload evidence.
 
-Cloudflare Worker `radmux-worker-scheduler` has schedules `* * * * *` and `*/2 * * * *`. Vercel diagnostics still report the external scheduler as `NOT_TESTED`; the schedules are configured in Cloudflare, but no webhook outbox or privacy-deletion job is currently queued. The Worker has no queued workload to process.
+Cloudflare Worker `radmux-worker-scheduler` has a `RADMUX_WORKER_SECRET` secret binding and schedules `* * * * *` (webhook dispatch) and `*/2 * * * *` (privacy deletion). Vercel diagnostics still report external scheduler verification as `NOT_TESTED`; the configured schedules are not equivalent to a verified end-to-end worker delivery. No webhook outbox or privacy-deletion job is currently queued.
 
 ## 11. Remaining release gates
 
@@ -184,4 +184,4 @@ Cloudflare Worker `radmux-worker-scheduler` has schedules `* * * * *` and `*/2 *
 - No database backup/restore was run.
 - No repository visibility change was made; the repository remains Public by explicit owner decision.
 
-**Final classification:** The current main branch is CI-green and deployed to Production. Migration #31 is applied and verified. Voice consent hardening, Draft-only semantic reindex capability, CI history scanning/caching, and optional App Check client wiring are merged and deployed. The application is technically deployed, but commercial Production readiness remains **NO-GO** until the owner-approved knowledge corpus is ingested/reindexed/published, urgent human handoffs are resolved, provider and voice acceptance is complete, App Check/domain/widget/channel operations are verified, and recovery evidence is approved.
+**Final classification:** The current main branch (`a91041facbeabc37f7c5b47e70e3408aba6ea6a9`) is CI-green (Run #781) and deployed to Production (`dpl_3wVP31Hw1K69Ekx5vDggtDDmPu2B`). Migration #31 is applied and verified. Voice consent hardening, Draft-only semantic reindex capability, CI history scanning/caching, and optional App Check client wiring are merged and deployed. The application is technically deployed, but commercial Production readiness remains **NO-GO** until the owner-approved knowledge corpus is ingested/reindexed/published, urgent human handoffs are resolved, provider and voice acceptance is complete, App Check/domain/widget/channel operations are verified, and recovery evidence is approved.
