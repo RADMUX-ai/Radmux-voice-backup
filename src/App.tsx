@@ -43,11 +43,8 @@ import {
   type FirebaseLiveProviderProbeResult,
   type FirebaseSignInAttemptResult,
 } from './lib/firebase/client.ts';
-import {
-  probeAuthenticatedSupabaseTenantRls,
-  resolvePublicSupabaseBrowserConfig,
-  type SupabaseRlsProbeResult,
-} from './lib/supabase/client.ts';
+import { resolvePublicSupabaseBrowserConfig } from './lib/supabase/public-config.ts';
+import type { SupabaseRlsProbeResult } from './lib/supabase/client.ts';
 import type { OperatorNavKey } from './types/workspace.ts';
 // Route-level code splitting: keep login/authentication eager, load operational workspaces on demand.
 const OverviewSection = lazy(() =>
@@ -591,6 +588,7 @@ export default function App() {
     setSupabaseRlsLoading(true);
     try {
       const currentUser = getFirebaseWebAuth().currentUser;
+      const { probeAuthenticatedSupabaseTenantRls } = await import('./lib/supabase/client.ts');
       const probe = await probeAuthenticatedSupabaseTenantRls(currentUser, {
         memberships: meSnapshot?.memberships,
       });
