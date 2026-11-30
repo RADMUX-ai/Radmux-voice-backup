@@ -235,7 +235,6 @@ async function run(): Promise<void> {
 
     const meResult = await fetchAuthenticatedIdentityMe(user, {
       tenantSlug: 'arasb-diesel',
-      appCheckTokenProvider: async () => 'app-check-test-token',
       fetcher: async (input, init) => {
         requests.push(new Request(new URL(String(input), 'https://radmux.test'), init));
         return response(200, meSuccessPayload());
@@ -263,6 +262,7 @@ async function run(): Promise<void> {
 
     const handshake = await completeIdentitySessionHandshake(user, {
       tenantSlug: 'arasb-diesel',
+      appCheckTokenProvider: async () => 'app-check-test-token',
       fetcher: async (input, init) => {
         const req = new Request(new URL(String(input), 'https://radmux.test'), init);
         const urlObj = new URL(req.url);
