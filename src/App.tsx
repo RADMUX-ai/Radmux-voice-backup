@@ -30,6 +30,7 @@ import {
   type IdentityMeSuccessPayload,
 } from './auth/identity-bootstrap.ts';
 import {
+  getFirebaseAppCheckToken,
   getFirebaseWebAuth,
   isLikelyWebKitPopupRestricted,
   probeFirebaseProvidersLive,
@@ -508,6 +509,7 @@ export default function App() {
         const targetSlug = (explicitTenantSlug ?? tenantSlugFilterRef.current).trim();
         const result = await completeIdentitySessionHandshake(user, {
           tenantSlug: targetSlug || undefined,
+          appCheckTokenProvider: getFirebaseAppCheckToken,
         });
         setHandshakeResult(result);
         setMeSnapshot(result.me);
