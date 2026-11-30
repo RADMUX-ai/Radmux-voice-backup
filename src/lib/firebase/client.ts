@@ -186,7 +186,7 @@ export async function getFirebaseAppCheckToken(): Promise<string | null> {
 
   const result = await getFirebaseAppCheckTokenFromSdk(cachedFirebaseAppCheck, false);
   const token = result.token.trim();
-  if (!token || token.length > 12_000 || /[\\r\\n\\u0000-\\u001f\\u007f\\s]/.test(token)) {
+  if (!token || token.length > 12_000 || /[\r\n\u0000-\u001f\u007f\s]/.test(token)) {
     throw new Error('Firebase App Check returned a malformed token.');
   }
   return token;
