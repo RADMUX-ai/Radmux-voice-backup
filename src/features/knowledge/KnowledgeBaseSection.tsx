@@ -561,7 +561,7 @@ export function KnowledgeBaseSection(props: {
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('assistant')
+              onClick={() => onNavigate('assistant')}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#0066CC]" />
