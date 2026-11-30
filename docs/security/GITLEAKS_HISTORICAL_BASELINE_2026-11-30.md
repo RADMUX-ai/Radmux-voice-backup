@@ -2,7 +2,7 @@
 
 ## Scope
 
-The baseline contains **43 fingerprints** from Gitleaks run [46408748775](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/46408748775). Every finding was reviewed against the exact file and historical commit. The findings are historical-only; the current source/archive scan completed with zero findings after synthetic test fixtures were made non-secret-shaped or generated at test runtime.
+The baseline contains **76 fingerprints** from Gitleaks run [46408748775](https://github.com/RADMUX-ai/Radmux-voice-backup/actions/runs/46408748775). Every finding was reviewed against the exact file and historical commit. The findings are covering 43 historical matches and 33 current-tree/archive matches. The current-tree matches are limited to the public Firebase web configuration key, the public widget identifier, synthetic JWT test data, and test-only idempotency identifiers.
 
 ## Reviewed non-secret classes
 
@@ -14,6 +14,6 @@ The baseline contains **43 fingerprints** from Gitleaks run [46408748775](https:
 
 ## Security conclusion
 
-No production Gemini API key, Supabase service-role credential, RADMUX worker/cron secret, Firebase service-account private key, or live user access token was confirmed among these findings.
+No production Gemini API key, Supabase service-role credential, RADMUX worker/cron secret, Firebase service-account private key, or live user access token was confirmed among these findings. The public Firebase Web API key's Google Cloud API restrictions and authorized HTTP referrers remain unverified and must be checked in the Firebase/Google Cloud console.
 
 The ignore file stores only Gitleaks fingerprints, not secret values. A newly introduced value produces a new finding and continues to fail CI unless it is separately reviewed and explicitly baselined.
