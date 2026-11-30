@@ -1,14 +1,14 @@
 # RADMUX AI Support & Sales OS — Current Project State
-**Operational snapshot:** 2026-11-28 (The authoritative current state is `docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`; Sections 1–25 are retained as historical snapshots)  
-**Repository:** `RADMUX-ai/Radmux-voice-backup` (formerly `radmehrk1380-rgb/Radmux-voice-backup`)  
-**Application-code baseline at this snapshot (after PR #34):** `b2389804d70343a606d57aa4040e3029716004b3`  
-**Documentation-only reconciliation merged by PR #35:** `c6399d3f53220be46ffddf207f7d6bca70835cf2`  
-**AI Studio synchronization policy:** Project owner explicitly selected direct updates on `main`; no Firebase feature branch is required for this workflow.  
-**Pull Request #1 (Historical Foundation):** [#1 — U0-2 schema/security remediation](https://github.com/RADMUX-ai/Radmux-voice-backup/pull/1) — MERGED into `main` (`d0dabb6894396be8bb706351d8adbcf81a9aa7b3`, 2026-11-09)  
-**Historical full GitHub Actions CI on the earlier Firebase/Supabase implementation baseline:** Run `42686741375` on `b06ba1b5d8cfa225ae77f60a190033dad5f15239` — **SUCCESS**; the preceding security/RLS correction commit also passed Run `42685827960`. Historical incomplete-export failures are documented in Section 10.  
-**Historical pre-merge U0-2 CI baseline (preserved for audit traceability):** `160a77f157b2621beda1e1766884877f5d7c3b7b` (Push run `42537178114` and PR run `42537182826`) and `2c76b503eb7d11f22b93a4ba401b069378c8d3d7` (Push run `42586893696` and PR run `42586901267`).
+**Operational snapshot:** 2026-11-30 — authoritative current state: `docs/operations/RELEASE_SNAPSHOT_2026-11-30.md`. Earlier snapshots are preserved for historical traceability.  
+**Repository:** `RADMUX-ai/Radmux-voice-backup` (Public, as explicitly accepted by the project owner)  
+**Current main SHA:** `282a929e9b40e49dc4ea69e5b595fa9c63343656`  
+**Latest Production deployment:** `dpl_HatkYvmxhum8synYrkr6GpJKHGKT` — READY — `https://radmux-voice-backup.vercel.app`  
+**Latest full main CI:** Run `46442194939` — SUCCESS on the exact current main SHA.  
+**Latest changes merged:** PRs #43 (signed Draft-only semantic reindex worker), #44 (one-click Draft reindex UI), #45 (CI caching + full-history/archive secret scanning), and #46 (Firebase App Check client bootstrap integration).  
+**Production schema:** 31/31 repository migrations applied; migration #31 customer-memory policy/index cleanup is verified.  
+**Release decision:** Application deployment READY; commercial Production release remains NO-GO pending business-owner approvals and live operational acceptance.
 
-> **Authoritative Reading Rule:** Sections 1–10 preserve the chronological implementation and recovery audit trail. `docs/operations/RELEASE_SNAPSHOT_2026-11-28.md` is the authoritative current state; Sections 1–25 are historical and must not override the latest release snapshot.
+> **Authoritative Reading Rule:** `docs/operations/RELEASE_SNAPSHOT_2026-11-30.md` is the current evidence-based snapshot. The 2026-11-28 snapshot and all earlier sections remain historical and must not override the 2026-11-30 state.
 
 ## 1. Historical gate (superseded by `docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`)
 
