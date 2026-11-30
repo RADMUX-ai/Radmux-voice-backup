@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -27,6 +31,11 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Cache npm downloads for pinned Bun runtime
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-bun-1.4.4
       - name: Set up pinned Supabase CLI
         uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
@@ -78,6 +87,13 @@ jobs:
           test -f bun.lock || { echo "::error::Tracked bun.lock is missing from repository."; exit 1; }
           printf '%s  %s\n' '509c58e1f0cad6b5dbbc5d1d25902abafd5cb60a9c5b6da9baff2d28233a47bd' 'bun.lock' | sha256sum --check -
           printf '%s  %s\n' '554032468cdaea83ab3a7d74661a9eb90deae39cbe37fce7614724f0363f9ec4' 'package.json' | sha256sum --check -
+      - name: Cache Bun package downloads
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile
       - name: TypeScript contract check
@@ -186,6 +202,11 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Cache npm downloads for pinned Bun runtime
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-bun-1.4.4
       - name: Install and verify pinned Bun runtime
         shell: bash
         run: |
@@ -195,8 +216,22 @@ jobs:
           echo "$bun_bin" >> "$GITHUB_PATH"
           export PATH="$bun_bin:$PATH"
           test "$(bun --version)" = "1.4.4"
+      - name: Cache Bun package downloads
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-chromium-
       - name: Install Chromium for headless UI acceptance
         run: playwright-cli install-browser chrome-for-testing --with-deps
       - name: Capture local UI acceptance screenshots & SHA-256 manifest
@@ -245,6 +280,11 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Cache npm downloads for pinned Bun runtime
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-bun-1.4.4
       - name: Install and verify pinned Bun and Playwright CLI runtimes
         shell: bash
         run: |
@@ -254,8 +294,22 @@ jobs:
           echo "$bun_bin" >> "$GITHUB_PATH"
           export PATH="$bun_bin:$PATH"
           test "$(bun --version)" = "1.4.4"
+      - name: Cache Bun package downloads
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile
+      - name: Cache Playwright WebKit browser
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-webkit-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-webkit-
       - name: Install WebKit for Safari-engine registration acceptance
         run: playwright-cli install-browser webkit --with-deps
       - name: Run WebKit Customer Registration Acceptance Suite
