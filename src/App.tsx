@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   LayoutDashboard,
@@ -49,21 +49,46 @@ import {
   type SupabaseRlsProbeResult,
 } from './lib/supabase/client.ts';
 import type { OperatorNavKey } from './types/workspace.ts';
-import { OverviewSection } from './features/dashboard/OverviewSection.tsx';
-import { ConversationsInboxSection } from './features/conversations/ConversationsInboxSection.tsx';
-import { CustomersCrmSection } from './features/customers/CustomersCrmSection.tsx';
-import { TicketsManagementSection } from './features/tickets/TicketsManagementSection.tsx';
-import { KnowledgeBaseSection } from './features/knowledge/KnowledgeBaseSection.tsx';
-import { AiAssistantSection } from './features/assistant/AiAssistantSection.tsx';
-import { ChannelsSection } from './features/channels/ChannelsSection.tsx';
-import {
-  TeamSection,
-  AnalyticsSection,
-  WorkspaceSettingsSection,
-} from './features/team/TeamAndSettingsSection.tsx';
-import { IdentityDiagnosticsSection } from './features/identity/IdentityDiagnosticsSection.tsx';
-import { ProductHealthCenterSection } from './features/health/ProductHealthCenterSection.tsx';
-import { CustomerPortalView } from './features/customer-portal/CustomerPortalView.tsx';
+// Route-level code splitting: keep login/authentication eager, load operational workspaces on demand.
+const OverviewSection = lazy(() =>
+  import('./features/dashboard/OverviewSection.tsx').then((module) => ({ default: module.OverviewSection })),
+);
+const ConversationsInboxSection = lazy(() =>
+  import('./features/conversations/ConversationsInboxSection.tsx').then((module) => ({ default: module.ConversationsInboxSection })),
+);
+const CustomersCrmSection = lazy(() =>
+  import('./features/customers/CustomersCrmSection.tsx').then((module) => ({ default: module.CustomersCrmSection })),
+);
+const TicketsManagementSection = lazy(() =>
+  import('./features/tickets/TicketsManagementSection.tsx').then((module) => ({ default: module.TicketsManagementSection })),
+);
+const KnowledgeBaseSection = lazy(() =>
+  import('./features/knowledge/KnowledgeBaseSection.tsx').then((module) => ({ default: module.KnowledgeBaseSection })),
+);
+const AiAssistantSection = lazy(() =>
+  import('./features/assistant/AiAssistantSection.tsx').then((module) => ({ default: module.AiAssistantSection })),
+);
+const ChannelsSection = lazy(() =>
+  import('./features/channels/ChannelsSection.tsx').then((module) => ({ default: module.ChannelsSection })),
+);
+const TeamSection = lazy(() =>
+  import('./features/team/TeamAndSettingsSection.tsx').then((module) => ({ default: module.TeamSection })),
+);
+const AnalyticsSection = lazy(() =>
+  import('./features/team/TeamAndSettingsSection.tsx').then((module) => ({ default: module.AnalyticsSection })),
+);
+const WorkspaceSettingsSection = lazy(() =>
+  import('./features/team/TeamAndSettingsSection.tsx').then((module) => ({ default: module.WorkspaceSettingsSection })),
+);
+const IdentityDiagnosticsSection = lazy(() =>
+  import('./features/identity/IdentityDiagnosticsSection.tsx').then((module) => ({ default: module.IdentityDiagnosticsSection })),
+);
+const ProductHealthCenterSection = lazy(() =>
+  import('./features/health/ProductHealthCenterSection.tsx').then((module) => ({ default: module.ProductHealthCenterSection })),
+);
+const CustomerPortalView = lazy(() =>
+  import('./features/customer-portal/CustomerPortalView.tsx').then((module) => ({ default: module.CustomerPortalView })),
+);
 import { RoleGatewayPage } from './features/auth/RoleGatewayPage.tsx';
 import {
   BusinessLoginPage,
@@ -955,6 +980,13 @@ export default function App() {
     }
 
     return (
+      <Suspense
+        fallback={
+          <div role="status" className="min-h-screen grid place-items-center bg-[#0B0D11] text-sm text-[#A2A7B2]">
+            در حال بارگذاری محیط مشتری...
+          </div>
+        }
+      >
       <CustomerPortalView
         tenantSlug={route.tenantSlug}
         subRoute={route.subRoute}
@@ -966,6 +998,7 @@ export default function App() {
         firebaseEmailVerified={firebaseUser ? firebaseUser.emailVerified : true}
         onSignOutCustomer={() => void handleSignOutAll()}
       />
+      </Suspense>
     );
   }
 
@@ -1405,6 +1438,13 @@ export default function App() {
 
         {/* Main Workspace Viewport */}
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <Suspense
+            fallback={
+              <div role="status" className="min-h-[320px] grid place-items-center text-sm text-[#A2A7B2]">
+                در حال بارگذاری بخش...
+              </div>
+            }
+          >
           <PageTransition idKey={`${activeOperatorNav}-${tenantEpoch}`}>
             {activeOperatorNav === 'overview' ? (
               <OverviewSection
@@ -1571,6 +1611,7 @@ export default function App() {
               />
             ) : null}
           </PageTransition>
+          </Suspense>
         </main>
       </div>
     </div>
