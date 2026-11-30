@@ -1,12 +1,12 @@
 # RADMUX AI Support & Sales OS — Current Project State
 **Operational snapshot:** 2026-11-30 — authoritative current state: `docs/operations/RELEASE_SNAPSHOT_2026-11-30.md`. Earlier snapshots are preserved for historical traceability.  
 **Repository:** `RADMUX-ai/Radmux-voice-backup` (Public, as explicitly accepted by the project owner)  
-**Current main SHA:** `282a929e9b40e49dc4ea69e5b595fa9c63343656`  
-**Latest Production deployment:** `dpl_HatkYvmxhum8synYrkr6GpJKHGKT` — READY — `https://radmux-voice-backup.vercel.app`  
-**Latest full main CI:** Run `46442194939` — SUCCESS on the exact current main SHA.  
-**Latest changes merged:** PRs #43 (signed Draft-only semantic reindex worker), #44 (one-click Draft reindex UI), #45 (CI caching + full-history/archive secret scanning), and #46 (Firebase App Check client bootstrap integration).  
+**Current main SHA:** `a91041facbeabc37f7c5b47e70e3408aba6ea6a9`  
+**Latest Production deployment:** `dpl_3wVP31Hw1K69Ekx5vDggtDDmPu2B` — READY — `https://radmux-voice-backup.vercel.app`  
+**Latest full main CI:** Run `46446494617` (#781) — SUCCESS on the exact current main SHA.  
+**Latest changes merged:** PRs #43 (authenticated Draft-only semantic reindex worker), #44 (one-click Draft reindex UI), #45 (CI caching + full-history/archive secret scanning), and #46 (Firebase App Check client bootstrap integration), followed by performance commits `004f1f51` (lazy-loaded workspace sections) and `a91041fa` (deferred Supabase browser SDK).  
 **Production schema:** 31/31 repository migrations applied; migration #31 customer-memory policy/index cleanup is verified.  
-**Release decision:** Application deployment READY; commercial Production release remains NO-GO pending business-owner approvals and live operational acceptance.
+**Release decision:** Application deployment READY; commercial Production release remains NO-GO pending owner-approved knowledge, RAG activation, human support queue triage, provider acceptance, App Check activation, domain/widget/channel setup and recovery evidence.
 
 > **Authoritative Reading Rule:** `docs/operations/RELEASE_SNAPSHOT_2026-11-30.md` is the current evidence-based snapshot. The 2026-11-28 snapshot and all earlier sections remain historical and must not override the 2026-11-30 state.
 
