@@ -1,6 +1,12 @@
 # RADMUX AI — V1 Commercial Release Readiness & Existing-Infrastructure Go/No-Go Matrix
 
-> **Authoritative current status:** [`docs/operations/RELEASE_SNAPSHOT_2026-11-28.md`](../operations/RELEASE_SNAPSHOT_2026-11-28.md). Current main is deployed to Vercel Production (`dpl_4pnn8JMZRd4vjjuPAC7FLpzAg3PA`, READY, SHA `fdf9be8750409ee1a5b73d98da8659d2f2b07e18`). Both Production schema migrations are applied and catalog-verified (30/30, 0 pending). Commercial launch remains NO-GO: four Knowledge Base documents are Draft with no Storage paths, semantic reindex has not run, live Gemini Text/Live acceptance is unverified, and the Arasb tenant domain is not verified. No backup/restore was performed at the owner's explicit instruction. Historical gates below are retained for audit traceability.
+> **Authoritative current status (2026-11-30):** [`docs/operations/RELEASE_SNAPSHOT_2026-11-30.md`](../operations/RELEASE_SNAPSHOT_2026-11-30.md). Main `282a929e9b40e49dc4ea69e5b595fa9c63343656` passed full GitHub Actions Run #774 and is deployed to Vercel Production as `dpl_HatkYvmxhum8synYrkr6GpJKHGKT` (READY). Supabase Production has 31/31 migrations applied. Commercial release remains **NO-GO**: all four Arasb knowledge documents are Draft, all 482 chunks lack Gemini Embedding 2 vectors, no Storage objects exist, and nine urgent tickets/nine human handoffs remain unassigned. Gemini Live has partial Production evidence but not full acceptance; Gemini Text round-trip, App Check activation, tenant-domain verification, Widget installation, and channel integrations remain incomplete. The repo remains Public by owner decision; full Git-history/archive secret-scan CI passed.
+
+**Assessment Date:** 2026-11-30  
+**GitHub Source of Truth:** `main` in `RADMUX-ai/Radmux-voice-backup`; verify the exact HEAD SHA and CI before each release action.  
+**Existing Supabase Production:** `elsnfkftiyxutdcsswee` (`radmux-platform`, PostgreSQL 17.11).  
+**Existing Vercel Production:** project `radmux-voice-backup` (`prj_m6NinzdXVVQ2Kj11B6bC0mVWPGLs`), alias `https://radmux-voice-backup.vercel.app`.  
+**Historical records:** Earlier sections and the 2026-11-28 snapshot remain preserved for audit traceability; they are not current status.
 
 **Assessment Date:** 2026-11-28 (Current release gate; see authoritative snapshot below)
 **GitHub Source of Truth:** `main` in `RADMUX-ai/Radmux-voice-backup`; current HEAD must be re-read before each release action. CI success must be verified against the final HEAD SHA.
