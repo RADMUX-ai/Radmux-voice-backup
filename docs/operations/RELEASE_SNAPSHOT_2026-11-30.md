@@ -19,7 +19,7 @@ This snapshot supersedes the 2026-11-28 snapshot for current status. Historical 
 | #45 | `0118bc6e2ab7d71ceb90546263087b9d615e2c0e` | CI dependency/browser caching and full Git-history/archive secret scanning |
 | #46 | `282a929e9b40e49dc4ea69e5b595fa9c63343656` | Firebase App Check Web client integration in identity bootstrap, bounded claim-refresh retry, environment contract documentation |
 
-PR #47 is the current documentation-only release-snapshot refresh; its contents are being reconciled against the latest main and Production evidence.
+PR #47 is the current documentation-only release-snapshot refresh; its contents have been reconciled against the latest main and Production evidence.
 
 ## 2. CI and repository evidence
 
@@ -170,8 +170,8 @@ Cloudflare Worker `radmux-worker-scheduler` has a `RADMUX_WORKER_SECRET` secret 
 9. **Customer Memory:** test candidate creation, provenance, sensitivity filtering, staff review, customer confirmation, expiry and tenant isolation with approved test data.
 10. **Privacy/Webhook operations:** enqueue controlled test jobs in an approved test environment and prove Worker delivery, retry, lease, deletion and cleanup behavior.
 11. **Backup/restore evidence:** no backup/restore was performed during this work; the previous owner instruction to avoid it was respected. Treat recovery proof as a separate production release gate.
-12. **First-owner bootstrap variables:** the first-owner provisioning audit event and active owner membership exist, but the three `RADMUX_FIRST_OWNER_*` Production variables are still present. Review whether the one-time bootstrap allowance can be removed without disrupting the owner's normal login; no secret/environment change was made.
-13. **Performance:** split the 1.40 MB initial JavaScript chunk and measure real Core Web Vitals before commercial rollout.
+12. **First-owner bootstrap variables:** the first-owner provisioning audit event and active owner membership exist. The three `RADMUX_FIRST_OWNER_*` environment records remain as revoked/disabled one-time bootstrap entries; Vercel diagnostics report `firstOwnerProvisioningSecretConfigured=false`. No environment records were deleted or changed during this pass.
+13. **Performance:** the latest main now uses section-level lazy loading and defers the Supabase browser SDK until RLS diagnostics are requested. The production entry bundle is 672,785 bytes (uncompressed); continue measuring real Core Web Vitals before commercial rollout.
 
 ## 12. Changes deliberately not performed
 
