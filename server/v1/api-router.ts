@@ -1531,7 +1531,7 @@ async function evaluateV1ApiRequestCore(ctx: {
         String(offset),
         String(batchSize),
         String(expiresAt),
-      ].join('\\n');
+      ].join('\n');
       const expectedSignature = createHmac('sha256', signingSecret).update(canonical).digest('hex');
       if (!/^[a-f0-9]{64}$/.test(signature)) {
         throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_SIGNATURE_INVALID', 'امضای عملیات بازسازی معتبر نیست.');
