@@ -8,6 +8,7 @@ import {
   consumeGoogleRedirectResult,
   ensureFirebaseWebAuthInitialized,
   probeFirebaseProvidersLive,
+  resolvePublicFirebaseAppCheckSiteKey,
   resolvePublicFirebaseWebConfig,
   signInWithEmailPassword,
   signInWithGoogleWithRedirectFallback,
@@ -17,6 +18,23 @@ import {
 } from './client.ts';
 
 async function runTests(): Promise<void> {
+  // 0. Optional Firebase App Check public site-key resolution.
+  {
+    assert.equal(resolvePublicFirebaseAppCheckSiteKey({}), null);
+    assert.equal(
+      resolvePublicFirebaseAppCheckSiteKey({ VITE_APP_CHECK_SITE_KEY: '  public-recaptcha-site-key  ' }),
+      'public-recaptcha-site-key',
+    );
+    assert.equal(
+      resolvePublicFirebaseAppCheckSiteKey({ VITE_APP_CHECK_SITE_KEY: '   ' }),
+      null,
+    );
+    assert.equal(
+      resolvePublicFirebaseAppCheckSiteKey({ VITE_APP_CHECK_SITE_KEY: 'x'.repeat(2049) }),
+      null,
+    );
+  }
+
   // 1. ADR-0002 static & runtime guard: zero Firestore imports and no firestoreDatabaseId in FirebaseOptions
   {
     assert.equal(FIREBASE_FIRESTORE_DISABLED_BY_ADR_0002, true);
