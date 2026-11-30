@@ -207,7 +207,7 @@ async function postBootstrap(
   if (appCheckToken) {
     if (
       appCheckToken.length > 12_000 ||
-      /[\\r\\n\\u0000-\\u001f\\u007f\\s]/.test(appCheckToken)
+      /[\r\n\u0000-\u001f\u007f\s]/.test(appCheckToken)
     ) {
       throw new Error('Firebase App Check token is malformed.');
     }
