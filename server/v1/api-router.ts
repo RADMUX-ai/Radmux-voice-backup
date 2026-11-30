@@ -1487,6 +1487,72 @@ async function evaluateV1ApiRequestCore(ctx: {
       return cachedRepo;
     };
 
+    // Bounded internal worker for semantic reindexing of DRAFT knowledge only.
+    // Uses the same authenticated worker secret as the existing privacy/webhook workers.
+    if (pathname === '/api/v1/internal/workers/knowledge-reindex' && method === 'POST') {
+      assertInternalWorkerAuthorized(req, env);
+      const body = req.body ? parseJsonBody(req.body) : {};
+      const tenantId = typeof body.tenantId === 'string' ? body.tenantId.trim() : '';
+      const documentId = typeof body.documentId === 'string' ? body.documentId.trim() : '';
+      const offset = typeof body.offset === 'number' ? body.offset : 0;
+      const batchSize = typeof body.batchSize === 'number' ? body.batchSize : 16;
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+      if (!uuidPattern.test(tenantId) || !uuidPattern.test(documentId)) {
+        throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_SCOPE', 'شناسه مستأجر یا سند معتبر نیست.');
+      }
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        offset > 100_000 ||
+        !Number.isSafeInteger(batchSize) ||
+        batchSize < 1 ||
+        batchSize > 16
+      ) {
+        throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_BATCH', 'بازه بازسازی معتبر نیست.');
+      }
+
+      const internalCaller: V1CallerContext = {
+        tenantId,
+        appUserId: 'radmux-internal-knowledge-reindex',
+        firebaseUid: 'radmux-internal-knowledge-reindex',
+        email: null,
+        displayName: 'RADMUX Internal Knowledge Reindex Worker',
+        roleName: 'tenant_owner',
+        permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+        isSandboxMode: false,
+      };
+      const repository = getRepo();
+      const documents = await repository.listKnowledgeDocuments(internalCaller);
+      const document = documents.find((item) => item.id === documentId && item.tenantId === tenantId);
+      if (!document) {
+        throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند در فضای کاری مشخص‌شده یافت نشد.');
+      }
+      if (document.status !== 'draft' || document.approvalState !== 'draft') {
+        throw new V1AuthError(409, 'KNOWLEDGE_REINDEX_DRAFT_ONLY', 'این عملیات فقط برای سندهای Draft مجاز است و وضعیت انتشار را تغییر نمی‌دهد.');
+      }
+
+      const progress = await repository.reindexKnowledgeDocumentEmbeddings(
+        internalCaller,
+        documentId,
+        offset,
+        batchSize,
+      );
+      return {
+        statusCode: 200,
+        headers: DEFAULT_JSON_HEADERS,
+        body: {
+          ok: true,
+          documentId,
+          processed: progress.processed,
+          nextOffset: progress.nextOffset,
+          remaining: progress.remaining,
+          complete: progress.complete,
+          publicationChanged: false,
+        },
+      };
+    }
+
     // ------------------------------------------------------------------------
     // 1. Public Website Widget & Portal Endpoints (with CORS & OPTIONS preflight)
     // ------------------------------------------------------------------------
