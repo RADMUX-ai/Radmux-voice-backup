@@ -254,7 +254,7 @@ async function run(): Promise<void> {
   // 7) completeIdentitySessionHandshake executes full 5-step sequence with 409 refresh + single retry + GET /me.
   {
     const tokenCalls: Array<boolean | undefined> = [];
-    const callLog: Array<{ method: string; path: string; auth: string }> = [];
+    const callLog: Array<{ method: string; path: string; auth: string; appCheck: string }> = [];
     const user = fakeUser(
       ['initial-token-no-claim', 'refreshed-token-with-claim', 'refreshed-token-with-claim'],
       tokenCalls,
@@ -262,6 +262,7 @@ async function run(): Promise<void> {
 
     const handshake = await completeIdentitySessionHandshake(user, {
       tenantSlug: 'arasb-diesel',
+      appCheckTokenProvider: async () => 'app-check-test-token',
       fetcher: async (input, init) => {
         const req = new Request(new URL(String(input), 'https://radmux.test'), init);
         const urlObj = new URL(req.url);
@@ -269,6 +270,7 @@ async function run(): Promise<void> {
           method: req.method,
           path: urlObj.pathname,
           auth: req.headers.get('authorization') ?? '',
+          appCheck: req.headers.get('x-firebase-appcheck') ?? '',
         });
 
         if (urlObj.pathname === '/api/v1/identity/bootstrap' && callLog.length === 1) {
@@ -284,6 +286,11 @@ async function run(): Promise<void> {
       },
     });
 
+    assert(
+      callLog.filter((entry) => entry.path === '/api/v1/identity/bootstrap')
+        .every((entry) => entry.appCheck === 'app-check-test-token'),
+      'App Check token is sent on initial bootstrap and the one bounded retry',
+    );
     assert(handshake.claimRefreshPerformed === true, 'records that 409 claim refresh occurred');
     assert(handshake.bootstrap.ok === true, 'bootstrap payload returned');
     assert(handshake.me.user.email === 'operator@arasb.ir', 'me profile returned');

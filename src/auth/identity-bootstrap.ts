@@ -77,6 +77,7 @@ export interface IdentityMeSuccessPayload {
 export interface IdentityBootstrapOptions {
   endpoint?: string;
   fetcher?: typeof fetch;
+  appCheckTokenProvider?: () => Promise<string | null>;
 }
 
 export interface IdentityMeOptions {
@@ -112,6 +113,7 @@ export interface CompleteIdentityHandshakeOptions {
   tenantId?: string;
   tenantSlug?: string;
   fetcher?: typeof fetch;
+  appCheckTokenProvider?: () => Promise<string | null>;
 }
 
 export class IdentityBootstrapHttpError extends Error {
@@ -192,16 +194,29 @@ async function postBootstrap(
   idToken: string,
   endpoint: string,
   fetcher: typeof fetch,
+  appCheckTokenProvider?: () => Promise<string | null>,
 ): Promise<{ response: Response; payload: unknown }> {
   ensureNonEmptyToken(idToken);
 
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
+  };
+  const appCheckToken = await appCheckTokenProvider?.();
+  if (appCheckToken) {
+    if (
+      appCheckToken.length > 12_000 ||
+      /[\r\n\u0000-\u001f\u007f\s]/.test(appCheckToken)
+    ) {
+      throw new Error('Firebase App Check token is malformed.');
+    }
+    headers['X-Firebase-AppCheck'] = appCheckToken;
+  }
+
   const response = await fetcher(endpoint, {
     method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
+    headers,
     body: '{}',
     cache: 'no-store',
     credentials: 'same-origin',
@@ -236,11 +251,11 @@ export async function bootstrapIdentityWithClaimRefresh<
   }
 
   const initialToken = await firebaseUser.getIdToken();
-  let result = await postBootstrap(initialToken, endpoint, fetcher);
+  let result = await postBootstrap(initialToken, endpoint, fetcher, options.appCheckTokenProvider);
 
   if (isClaimRefreshRequired(result.response.status, result.payload)) {
     const refreshedToken = await firebaseUser.getIdToken(true);
-    result = await postBootstrap(refreshedToken, endpoint, fetcher);
+    result = await postBootstrap(refreshedToken, endpoint, fetcher, options.appCheckTokenProvider);
   }
 
   if (!result.response.ok) {
@@ -362,7 +377,7 @@ export async function completeIdentitySessionHandshake(
   });
 
   // Step 2: Initial POST /api/v1/identity/bootstrap
-  let bootstrapOutcome = await postBootstrap(initialToken, bootstrapEndpoint, fetcher);
+  let bootstrapOutcome = await postBootstrap(initialToken, bootstrapEndpoint, fetcher, options.appCheckTokenProvider);
   let claimRefreshPerformed = false;
 
   if (isClaimRefreshRequired(bootstrapOutcome.response.status, bootstrapOutcome.payload)) {
@@ -387,7 +402,7 @@ export async function completeIdentitySessionHandshake(
     });
 
     // Step 4: Single bounded retry of POST /api/v1/identity/bootstrap
-    bootstrapOutcome = await postBootstrap(refreshedToken, bootstrapEndpoint, fetcher);
+    bootstrapOutcome = await postBootstrap(refreshedToken, bootstrapEndpoint, fetcher, options.appCheckTokenProvider);
     if (!bootstrapOutcome.response.ok) {
       const details = getErrorDetails(bootstrapOutcome.payload);
       throw new IdentityBootstrapHttpError(

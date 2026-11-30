@@ -22,6 +22,12 @@ import {
   type Unsubscribe,
   type User,
 } from 'firebase/auth';
+import {
+  getToken as getFirebaseAppCheckTokenFromSdk,
+  initializeAppCheck,
+  ReCaptchaV3Provider,
+  type AppCheck,
+} from 'firebase/app-check';
 import rawAppletConfig from '../../../firebase-applet-config.json';
 
 /**
@@ -145,6 +151,45 @@ export function getFirebaseWebApp(configOverride?: PublicFirebaseWebConfig): Fir
 export function getFirebaseWebAuth(appOverride?: FirebaseApp): Auth {
   const app = appOverride ?? getFirebaseWebApp();
   return getAuth(app);
+}
+
+let cachedFirebaseAppCheck: AppCheck | null = null;
+
+/** Resolve the optional public reCAPTCHA v3 site key without exposing any server secret. */
+export function resolvePublicFirebaseAppCheckSiteKey(
+  envOverride?: Record<string, string | undefined>,
+): string | null {
+  const env = envOverride ?? readRuntimeViteEnv();
+  const siteKey = env.VITE_APP_CHECK_SITE_KEY?.trim() ?? '';
+  return siteKey.length > 0 && siteKey.length <= 2048 ? siteKey : null;
+}
+
+/**
+ * Returns a short-lived Firebase App Check token for protected custom-backend calls.
+ * When no public site key is configured, returns null and preserves the existing
+ * optional-enforcement rollout. Once a site key is configured, token failures
+ * propagate so the caller cannot silently downgrade an enabled App Check flow.
+ */
+export async function getFirebaseAppCheckToken(): Promise<string | null> {
+  const siteKey = resolvePublicFirebaseAppCheckSiteKey();
+  if (!siteKey) return null;
+  if (typeof window === 'undefined') {
+    throw new Error('Firebase App Check can only be initialized in a browser runtime.');
+  }
+
+  if (!cachedFirebaseAppCheck) {
+    cachedFirebaseAppCheck = initializeAppCheck(getFirebaseWebApp(), {
+      provider: new ReCaptchaV3Provider(siteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  }
+
+  const result = await getFirebaseAppCheckTokenFromSdk(cachedFirebaseAppCheck, false);
+  const token = result.token.trim();
+  if (!token || token.length > 12_000 || /[\r\n\u0000-\u001f\u007f\s]/.test(token)) {
+    throw new Error('Firebase App Check returned a malformed token.');
+  }
+  return token;
 }
 
 /**
