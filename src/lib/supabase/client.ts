@@ -1,4 +1,8 @@
 import {createClient, type SupabaseClient} from '@supabase/supabase-js';
+import type {
+  FirebaseTokenProviderUser,
+  IdentityTenantMembership,
+} from '../../auth/identity-bootstrap.ts';
 import {
   resolvePublicSupabaseBrowserConfig,
   validateBrowserPublishableKey,
