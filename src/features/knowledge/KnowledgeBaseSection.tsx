@@ -156,6 +156,7 @@ export function KnowledgeBaseSection(props: {
   const [ingesting, setIngesting] = useState<boolean>(false);
   const [stateUpdating, setStateUpdating] = useState<boolean>(false);
   const [reindexingDocId, setReindexingDocId] = useState<string | null>(null);
+  const [reindexingAll, setReindexingAll] = useState<boolean>(false);
   const [reindexProgress, setReindexProgress] = useState<{ documentId: string; processed: number; remaining: number } | null>(null);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
   const [ragQuery, setRagQuery] = useState<string>('');
@@ -347,6 +348,78 @@ export function KnowledgeBaseSection(props: {
     }
   };
 
+  const handleSemanticReindexAllDrafts = async () => {
+    if (!idToken) {
+      setFeedback({
+        tone: 'danger',
+        message: 'برای بازسازی Embedding اسناد، نشست معتبر مدیر لازم است.',
+      });
+      return;
+    }
+    if (reindexableDraftDocs.length === 0 || reindexingAll || reindexingDocId !== null) return;
+
+    setReindexingAll(true);
+    setFeedback(null);
+    let totalProcessed = 0;
+    let completedDocuments = 0;
+    try {
+      for (const doc of reindexableDraftDocs) {
+        setReindexingDocId(doc.id);
+        setReindexProgress({
+          documentId: doc.id,
+          processed: 0,
+          remaining: doc.chunksCount,
+        });
+        let offset = 0;
+        let processedForDocument = 0;
+        let complete = false;
+        let iterations = 0;
+
+        while (!complete && iterations < 100) {
+          const progress = await reindexV1KnowledgeDocumentEmbeddingsApi(
+            doc.id,
+            offset,
+            16,
+            idToken,
+          );
+          processedForDocument += progress.processed;
+          totalProcessed += progress.processed;
+          complete = progress.complete;
+          setReindexProgress({
+            documentId: doc.id,
+            processed: processedForDocument,
+            remaining: progress.remaining,
+          });
+          if (complete) break;
+          if (progress.processed === 0 || progress.nextOffset <= offset) {
+            throw new Error(`بازسازی سند «${doc.titleFa}» متوقف شد؛ ${progress.remaining} قطعه باقی مانده است.`);
+          }
+          offset = progress.nextOffset;
+          iterations += 1;
+        }
+
+        if (!complete) {
+          throw new Error(`بازسازی سند «${doc.titleFa}» به سقف دسته‌ها رسید؛ عملیات را دوباره اجرا کنید تا ادامه یابد.`);
+        }
+        completedDocuments += 1;
+      }
+
+      await refreshLiveDocuments();
+      setFeedback({
+        tone: 'success',
+        message: `بازسازی ${completedDocuments} سند پیش‌نویس کامل شد؛ ${totalProcessed} قطعه Embedding معنایی تولید شد. هیچ سندی منتشر یا برای پاسخ مشتری فعال نشد.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'بازسازی دسته‌ای Embedding اسناد پیش‌نویس ناموفق بود.',
+      });
+    } finally {
+      setReindexingDocId(null);
+      setReindexingAll(false);
+    }
+  };
+
   const handleSoftDeleteDocument = async (docId: string) => {
     setStateUpdating(true);
     setFeedback(null);
@@ -420,6 +493,18 @@ export function KnowledgeBaseSection(props: {
     [filteredDocs, selectedDocId],
   );
 
+  const reindexableDraftDocs = useMemo(
+    () =>
+      liveServerDocs.filter(
+        (doc) =>
+          doc.status === 'needs_review' &&
+          doc.approvalState === 'pending_human_review' &&
+          !doc.customerEligible &&
+          doc.chunksCount > 0,
+      ),
+    [liveServerDocs],
+  );
+
   if (!demoFixturesEnabled && liveServerDocs.length === 0) {
     return (
       <div className="space-y-6" data-testid="knowledge-base-section">
@@ -456,6 +541,26 @@ export function KnowledgeBaseSection(props: {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              data-testid="kb-semantic-reindex-all-btn"
+              disabled={
+                reindexableDraftDocs.length === 0 ||
+                reindexingAll ||
+                reindexingDocId !== null ||
+                stateUpdating
+              }
+              onClick={() => void handleSemanticReindexAllDrafts()}
+              title="فقط اسناد پیش‌نویس را بازسازی می‌کند؛ هیچ سندی منتشر نمی‌شود."
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-medium cursor-pointer disabled:opacity-45"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${reindexingAll ? 'animate-spin' : ''}`} />
+              <span>
+                {reindexingAll
+                  ? 'در حال بازسازی اسناد پیش‌نویس...'
+                  : `بازسازی همه اسناد Draft (${reindexableDraftDocs.length})`}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate('assistant')}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
             >
@@ -474,6 +579,24 @@ export function KnowledgeBaseSection(props: {
           </div>
         }
       />
+
+      {reindexingAll && reindexProgress ? (
+        <div
+          data-testid="kb-semantic-reindex-all-progress"
+          role="status"
+          className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-800"
+        >
+          <div className="font-medium">
+            {reindexableDraftDocs.find((doc) => doc.id === reindexProgress.documentId)?.titleFa ?? 'سند پیش‌نویس'}
+          </div>
+          <div className="mt-1 tabular-nums">
+            {reindexProgress.processed} قطعه پردازش شده · {reindexProgress.remaining} قطعه باقی‌مانده
+          </div>
+          <div className="mt-1 text-[11px] text-blue-700">
+            اسناد در وضعیت Draft باقی می‌مانند و تا تأیید مدیر وارد پاسخ‌های مشتری نمی‌شوند.
+          </div>
+        </div>
+      ) : null}
 
       {feedback ? (
         <InlineFeedbackBanner
