@@ -42,7 +42,7 @@ function decodeJwtPayload(value: string): Record<string, unknown> | null {
 }
 
 /** Accept only publishable keys or legacy anon JWTs in browser code. */
-function validateBrowserPublishableKey(key: string): void {
+export function validateBrowserPublishableKey(key: string): void {
   if (key.startsWith('sb_secret_') || key.includes('service_role')) {
     throw new Error('SECURITY_VIOLATION: Supabase secret/service_role keys must never be used by the browser client.');
   }
