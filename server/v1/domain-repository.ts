@@ -9050,10 +9050,16 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!portalCaller.emailVerified || !portalCaller.firebaseUid || !portalCaller.portalAccountId) {
       throw new V1AuthError(403, 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED', 'حساب مشتری برای مشاهده حافظه تأیید نشده است.');
     }
-    const rows = await this.restRequest<any[]>(
-      `customer_memory_review_queue?tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&sensitivity=eq.normal&source_type=in.%28customer_stated%2Cstaff_entered%29&memory_type=in.%28fact%2Cpreference%2Cintent%29&approval_state=in.%28pending_review%2Capproved%2Crevoked%29&select=*&order=updated_at.desc`,
-      { preferServiceRole: true },
-    );
+    const rows = await this.restRequest<any[]>('rpc/radmux_list_customer_portal_memories', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        p_tenant_id: portalCaller.tenantId,
+        p_customer_id: portalCaller.customerId,
+        p_portal_account_id: portalCaller.portalAccountId,
+        p_firebase_uid: portalCaller.firebaseUid,
+      }),
+    });
     return rows.map((row) => this.mapCustomerMemoryRow(row));
   }
 
