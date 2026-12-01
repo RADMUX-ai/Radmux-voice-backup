@@ -381,7 +381,7 @@ test('[Local Sandbox API] Security Test 7: Disallowed widget origin is rejected 
       url: '/api/v1/public/widget/session',
       headers: { origin: 'https://malicious-phishing-domain.invalid' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         visitorName: 'مهاجم',
         initialMessage: 'سلام',
       },
@@ -397,7 +397,7 @@ test('[Local Sandbox API] Security Test 7: Disallowed widget origin is rejected 
       url: '/api/v1/public/widget/session',
       headers: { origin: 'https://arasbdiesel.com' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         visitorName: 'مشتری وب‌سایت',
         initialMessage: 'سلام شرایط گارانتی کامیونت کاما ۶ تن چیست؟',
       },
