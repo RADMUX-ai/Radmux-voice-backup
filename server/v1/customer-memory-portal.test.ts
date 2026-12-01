@@ -97,6 +97,7 @@ test('customer portal memory flow is scoped to the verified portal account and i
   await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
     reviewState: 'approved',
     verificationStatus: 'staff_verified',
+    decisionReason: 'منبع پیام مشتری با درخواست تماس تلفنی تطبیق داده شد.',
   });
   const visible = await repository.listCustomerPortalMemories(firstCustomer);
   assert.equal(visible.length, 1);
@@ -124,6 +125,7 @@ test('customer confirmation is independent, idempotent and revocable', async () 
   await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
     reviewState: 'approved',
     verificationStatus: 'staff_verified',
+    decisionReason: 'منبع پیام مشتری با درخواست تماس تلفنی تطبیق داده شد.',
   });
   const hiddenBeforeCustomerConsent = await repository.listCustomerPortalMemories(firstCustomer);
   assert.equal(hiddenBeforeCustomerConsent.length, 1);
@@ -272,6 +274,7 @@ test('customer portal memory endpoints derive ownership from verified portal con
   await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
     reviewState: 'approved',
     verificationStatus: 'staff_verified',
+    decisionReason: 'منبع پیام مشتری با درخواست تماس تلفنی تطبیق داده شد.',
   });
 
   const list = await callPortal(
