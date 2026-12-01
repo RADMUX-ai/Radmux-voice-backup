@@ -2788,7 +2788,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           memory.sensitivity === 'normal' &&
           ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
           ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
-          ['pending_review', 'approved'].includes(memory.approvalState),
+          ['pending_review', 'approved', 'revoked'].includes(memory.approvalState),
       )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -9051,7 +9051,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       throw new V1AuthError(403, 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED', 'حساب مشتری برای مشاهده حافظه تأیید نشده است.');
     }
     const rows = await this.restRequest<any[]>(
-      `customer_memory_review_queue?tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&sensitivity=eq.normal&source_type=in.%28customer_stated%2Cstaff_entered%29&memory_type=in.%28fact%2Cpreference%2Cintent%29&approval_state=in.%28pending_review%2Capproved%29&select=*&order=updated_at.desc`,
+      `customer_memory_review_queue?tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&sensitivity=eq.normal&source_type=in.%28customer_stated%2Cstaff_entered%29&memory_type=in.%28fact%2Cpreference%2Cintent%29&approval_state=in.%28pending_review%2Capproved%2Crevoked%29&select=*&order=updated_at.desc`,
       { preferServiceRole: true },
     );
     return rows.map((row) => this.mapCustomerMemoryRow(row));
