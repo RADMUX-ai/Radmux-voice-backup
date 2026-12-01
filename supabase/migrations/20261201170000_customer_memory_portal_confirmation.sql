@@ -42,6 +42,7 @@ DECLARE
   v_role text := current_setting('request.jwt.claim.role', true);
   v_account public.customer_portal_accounts%ROWTYPE;
   v_memory public.customer_memories%ROWTYPE;
+  v_source_sender_type text;
   v_latest public.customer_memory_reviews%ROWTYPE;
   v_review public.customer_memory_reviews%ROWTYPE;
 BEGIN
@@ -95,6 +96,28 @@ BEGIN
      OR v_memory.source_type NOT IN ('customer_stated', 'staff_entered')
      OR v_memory.memory_type NOT IN ('fact', 'preference', 'intent') THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_NOT_CUSTOMER_CONFIRMABLE';
+  END IF;
+
+  IF p_action = 'confirm' THEN
+    SELECT source_message.sender_type
+      INTO v_source_sender_type
+      FROM public.conversations source_conversation
+      JOIN public.messages source_message
+        ON source_message.conversation_id = source_conversation.id
+       AND source_message.tenant_id = source_conversation.tenant_id
+     WHERE source_conversation.id = v_memory.source_conversation_id
+       AND source_conversation.tenant_id = p_tenant_id
+       AND source_conversation.customer_id = p_customer_id
+       AND source_message.id = v_memory.source_message_id
+       AND source_message.is_internal_note = false
+       AND source_message.sender_type IN ('customer', 'human_agent')
+       AND pg_catalog.btrim(source_message.body) <> '';
+
+    IF NOT FOUND
+       OR (v_source_sender_type = 'customer' AND v_memory.source_type <> 'customer_stated')
+       OR (v_source_sender_type = 'human_agent' AND v_memory.source_type <> 'staff_entered') THEN
+      RAISE EXCEPTION 'CUSTOMER_MEMORY_SOURCE_PROVENANCE_INVALID';
+    END IF;
   END IF;
 
   IF p_expires_at IS NOT NULL AND p_expires_at <= pg_catalog.now() THEN
@@ -291,7 +314,25 @@ BEGIN
      AND q.source_type IN ('customer_stated', 'staff_entered')
      AND q.memory_type IN ('fact', 'preference', 'intent')
      AND q.approval_state IN ('approved', 'revoked')
-      AND q.verification_status IN ('staff_verified', 'customer_confirmed')
+     AND q.verification_status IN ('staff_verified', 'customer_confirmed')
+     AND EXISTS (
+       SELECT 1
+         FROM public.conversations source_conversation
+         JOIN public.messages source_message
+           ON source_message.conversation_id = source_conversation.id
+          AND source_message.tenant_id = source_conversation.tenant_id
+        WHERE source_conversation.id = q.source_conversation_id
+          AND source_conversation.tenant_id = q.tenant_id
+          AND source_conversation.customer_id = q.customer_id
+          AND source_message.id = q.source_message_id
+          AND source_message.is_internal_note = false
+          AND source_message.sender_type IN ('customer', 'human_agent')
+          AND pg_catalog.btrim(source_message.body) <> ''
+          AND q.source_type = CASE source_message.sender_type
+            WHEN 'customer' THEN 'customer_stated'
+            WHEN 'human_agent' THEN 'staff_entered'
+          END
+     )
    ORDER BY q.updated_at DESC;
 END;
 $$;
@@ -318,16 +359,34 @@ SELECT
   is_active,
   created_at,
   updated_at
-FROM public.customer_memory_review_queue
-WHERE approval_state = 'approved'
-  AND sensitivity = 'normal'
-  AND source_type IN ('customer_stated', 'staff_entered')
-  AND memory_type IN ('fact', 'preference', 'intent')
-  AND is_active = true
-  AND (expires_at IS NULL OR expires_at > now())
+FROM public.customer_memory_review_queue q
+WHERE q.approval_state = 'approved'
+  AND q.sensitivity = 'normal'
+  AND q.source_type IN ('customer_stated', 'staff_entered')
+  AND q.memory_type IN ('fact', 'preference', 'intent')
+  AND q.is_active = true
+  AND (q.expires_at IS NULL OR q.expires_at > now())
   AND (
-    verification_status = 'customer_confirmed'
-    OR (verification_status = 'staff_verified' AND source_type = 'customer_stated')
+    q.verification_status = 'customer_confirmed'
+    OR (q.verification_status = 'staff_verified' AND q.source_type = 'customer_stated')
+  )
+  AND EXISTS (
+    SELECT 1
+      FROM public.conversations source_conversation
+      JOIN public.messages source_message
+        ON source_message.conversation_id = source_conversation.id
+       AND source_message.tenant_id = source_conversation.tenant_id
+     WHERE source_conversation.id = q.source_conversation_id
+       AND source_conversation.tenant_id = q.tenant_id
+       AND source_conversation.customer_id = q.customer_id
+       AND source_message.id = q.source_message_id
+       AND source_message.is_internal_note = false
+       AND source_message.sender_type IN ('customer', 'human_agent')
+       AND pg_catalog.btrim(source_message.body) <> ''
+       AND q.source_type = CASE source_message.sender_type
+         WHEN 'customer' THEN 'customer_stated'
+         WHEN 'human_agent' THEN 'staff_entered'
+       END
   );
 
 REVOKE ALL ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid, uuid, text)
