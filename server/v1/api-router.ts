@@ -904,6 +904,9 @@ const KNOWN_PORTAL_V1_PATHS = new Set<string>([
   '/api/v1/portal/voice/knowledge-search',
   '/api/v1/portal/voice/turns',
   '/api/v1/portal/notifications',
+  '/api/v1/portal/customer-memories',
+  '/api/v1/portal/customer-memories/confirm',
+  '/api/v1/portal/customer-memories/revoke',
   '/api/v1/portal/account/export',
   '/api/v1/portal/account/deletion-request',
   '/api/v1/portal/voice/live-token',
@@ -1941,6 +1944,39 @@ async function evaluateV1ApiRequestCore(ctx: {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
           body: { ok: true, overview, account: overview.account, customer: overview.customer },
+        };
+      }
+
+      if (pathname === '/api/v1/portal/customer-memories' && method === 'GET') {
+        const memories = await repo.listCustomerPortalMemories(portalCaller);
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memories },
+        };
+      }
+
+      if (
+        (pathname === '/api/v1/portal/customer-memories/confirm' ||
+          pathname === '/api/v1/portal/customer-memories/revoke') &&
+        method === 'POST'
+      ) {
+        const body = parseJsonBody(req.body);
+        const memoryId = typeof body.memoryId === 'string' ? body.memoryId.trim() : '';
+        if (!memoryId || memoryId.length > 128) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_REQUIRED', 'شناسه حافظه معتبر نیست.');
+        }
+        const action = pathname.endsWith('/confirm') ? 'confirm' : 'revoke';
+        const expiresAt =
+          action === 'confirm' && typeof body.expiresAt === 'string' ? body.expiresAt : null;
+        const memory = await repo.reviewCustomerPortalMemory(portalCaller, memoryId, {
+          action,
+          expiresAt,
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memory },
         };
       }
 
