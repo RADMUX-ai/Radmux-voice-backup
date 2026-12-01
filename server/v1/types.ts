@@ -101,6 +101,7 @@ export interface V1CustomerMemoryRecord {
   readonly approvedByUserId?: string | null;
   /** Portal account actor on a customer-authenticated confirmation/revocation event. */
   readonly reviewedByPortalAccountId?: string | null;
+  readonly decisionReason?: string | null;
   readonly approvedAt?: string | null;
   readonly expiresAt?: string | null;
   readonly isActive: boolean;
