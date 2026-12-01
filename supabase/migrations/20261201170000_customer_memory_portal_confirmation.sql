@@ -128,8 +128,7 @@ BEGIN
 
     IF NOT FOUND
        OR v_latest.review_state NOT IN ('approved', 'revoked')
-       OR (v_latest.review_state = 'approved'
-           AND v_latest.verification_status NOT IN ('staff_verified', 'customer_confirmed')) THEN
+       OR v_latest.verification_status NOT IN ('staff_verified', 'customer_confirmed') THEN
       RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE';
     END IF;
 
