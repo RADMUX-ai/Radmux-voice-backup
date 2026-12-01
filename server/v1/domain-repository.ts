@@ -2822,8 +2822,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     if (input.action === 'confirm') {
       if (
         !['approved', 'revoked'].includes(memory.approvalState) ||
-        (memory.approvalState === 'approved' &&
-          !['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus))
+        !['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus)
       ) {
         throw new V1AuthError(409, 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE', 'ابتدا باید کارشناس مجاز این حافظه را بازبینی و تأیید کند.');
       }
