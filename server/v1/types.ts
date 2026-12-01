@@ -99,6 +99,8 @@ export interface V1CustomerMemoryRecord {
   readonly approvalState: V1CustomerMemoryApprovalState;
   readonly sensitivity: V1CustomerMemorySensitivity;
   readonly approvedByUserId?: string | null;
+  /** Portal account actor on a customer-authenticated confirmation/revocation event. */
+  readonly reviewedByPortalAccountId?: string | null;
   readonly approvedAt?: string | null;
   readonly expiresAt?: string | null;
   readonly isActive: boolean;
