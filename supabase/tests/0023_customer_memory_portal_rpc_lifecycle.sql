@@ -125,11 +125,11 @@ $$;
 
 -- Staff review is represented by a distinct immutable app-user actor.
 INSERT INTO public.customer_memory_reviews (
-  tenant_id, customer_id, memory_id, review_state, verification_status, reviewer_user_id
+  tenant_id, customer_id, memory_id, review_state, verification_status, reviewer_user_id, decision_reason
 )
 VALUES
-  ('33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', '33333333-3333-4333-8333-333333333311', 'approved', 'staff_verified', '33333333-3333-4333-8333-333333333306'),
-  ('33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', '33333333-3333-4333-8333-333333333313', 'approved', 'staff_verified', '33333333-3333-4333-8333-333333333306');
+  ('33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', '33333333-3333-4333-8333-333333333311', 'approved', 'staff_verified', '33333333-3333-4333-8333-333333333306', 'The source message confirms the phone follow-up preference.'),
+  ('33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', '33333333-3333-4333-8333-333333333313', 'approved', 'staff_verified', '33333333-3333-4333-8333-333333333306', 'Sensitive memory is seeded to verify portal exclusion.');
 
 SET LOCAL ROLE service_role;
 SELECT set_config('request.jwt.claim.role', 'service_role', true);
