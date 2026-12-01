@@ -53,7 +53,7 @@ INSERT INTO public.messages (
 VALUES
   ('33333333-3333-4333-8333-333333333315', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333314', 'human_agent', 'Sales Agent', 'The customer requested phone follow-up.', false),
   ('33333333-3333-4333-8333-333333333316', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333314', 'customer', 'Customer One', 'Please call me for order follow-up.', false),
-  ('33333333-3333-4333-8333-333333333317', '33333333-3333-4333-8333-333333333314', '33333333-3333-4333-8333-333333333314', 'ai_assistant', 'AI Assistant', 'AI-generated content is not provenance.', false),
+  ('33333333-3333-4333-8333-333333333317', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333314', 'ai_assistant', 'AI Assistant', 'AI-generated content is not provenance.', false),
   ('33333333-3333-4333-8333-333333333318', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333314', 'human_agent', 'Sales Agent', 'Internal note must not be used as evidence.', true);
 
 INSERT INTO public.customer_memories (
