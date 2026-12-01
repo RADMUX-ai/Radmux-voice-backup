@@ -126,7 +126,10 @@ BEGIN
       );
     END IF;
 
-    IF FOUND AND v_latest.review_state NOT IN ('pending_review', 'revoked', 'approved') THEN
+    IF NOT FOUND
+       OR v_latest.review_state NOT IN ('approved', 'revoked')
+       OR (v_latest.review_state = 'approved'
+           AND v_latest.verification_status NOT IN ('staff_verified', 'customer_confirmed')) THEN
       RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE';
     END IF;
 
@@ -160,6 +163,7 @@ BEGIN
 
     -- Customers may withdraw an active approval, including an approval previously made by staff.
     IF NOT FOUND OR v_latest.review_state <> 'approved'
+       OR v_latest.verification_status NOT IN ('staff_verified', 'customer_confirmed')
        OR (v_latest.expires_at IS NOT NULL AND v_latest.expires_at <= pg_catalog.now()) THEN
       RAISE EXCEPTION 'CUSTOMER_MEMORY_NOT_ACTIVE_FOR_REVOCATION';
     END IF;
@@ -282,10 +286,45 @@ BEGIN
      AND q.sensitivity = 'normal'
      AND q.source_type IN ('customer_stated', 'staff_entered')
      AND q.memory_type IN ('fact', 'preference', 'intent')
-     AND q.approval_state IN ('pending_review', 'approved', 'revoked')
+     AND q.approval_state IN ('approved', 'revoked')
+      AND q.verification_status IN ('staff_verified', 'customer_confirmed')
    ORDER BY q.updated_at DESC;
 END;
 $$;
+
+CREATE OR REPLACE VIEW public.customer_memory_ai_context
+WITH (security_invoker = true)
+AS
+SELECT
+  id,
+  tenant_id,
+  customer_id,
+  memory_type,
+  content,
+  confidence,
+  source_conversation_id,
+  source_message_id,
+  source_type,
+  verification_status,
+  approval_state,
+  sensitivity,
+  approved_by_user_id,
+  approved_at,
+  expires_at,
+  is_active,
+  created_at,
+  updated_at
+FROM public.customer_memory_review_queue
+WHERE approval_state = 'approved'
+  AND sensitivity = 'normal'
+  AND source_type IN ('customer_stated', 'staff_entered')
+  AND memory_type IN ('fact', 'preference', 'intent')
+  AND is_active = true
+  AND (expires_at IS NULL OR expires_at > now())
+  AND (
+    verification_status = 'customer_confirmed'
+    OR (verification_status = 'staff_verified' AND source_type = 'customer_stated')
+  );
 
 REVOKE ALL ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid, uuid, text)
   FROM PUBLIC, anon, authenticated;
