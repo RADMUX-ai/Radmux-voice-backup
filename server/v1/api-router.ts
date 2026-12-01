@@ -2781,6 +2781,24 @@ async function evaluateV1ApiRequestCore(ctx: {
       if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 16) {
         throw new V1AuthError(400, 'INVALID_KNOWLEDGE_REINDEX_BATCH', 'بازه بازسازی باید offset غیرمنفی و batchSize بین ۱ تا ۱۶ داشته باشد.');
       }
+
+      // Enforce the Draft-only reindex policy at the API boundary, not just in the UI.
+      // Direct callers must never reindex a published or partially approved document.
+      const reindexDocuments = await repo.listKnowledgeDocuments(caller);
+      const reindexDocument = reindexDocuments.find(
+        (document) => document.id === documentId && document.tenantId === caller.tenantId,
+      );
+      if (!reindexDocument) {
+        throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند در فضای کاری شما یافت نشد.');
+      }
+      if (reindexDocument.status !== 'draft' || reindexDocument.approvalState !== 'draft') {
+        throw new V1AuthError(
+          409,
+          'KNOWLEDGE_REINDEX_DRAFT_ONLY',
+          'بازسازی معنایی فقط برای سندهای Draft مجاز است و وضعیت انتشار را تغییر نمی‌دهد.',
+        );
+      }
+
       const progress = await repo.reindexKnowledgeDocumentEmbeddings(caller, documentId, offset, batchSize);
       return {
         statusCode: 200,

@@ -177,3 +177,95 @@ test('internal worker reindex refuses published documents', async () => {
   assert.equal(response.statusCode, 409);
   assert.equal(calls.length, 0);
 });
+
+
+const API_REINDEX_TOKEN = `test_token_${REINDEX_TENANT_ID}__tenant_owner__api-reindex-owner`;
+
+function apiReindexRequest(): any {
+  return {
+    method: 'POST',
+    url: '/api/v1/knowledge/reindex',
+    headers: { authorization: `Bearer ${API_REINDEX_TOKEN}` },
+    body: {
+      documentId: REINDEX_DOCUMENT_ID,
+      offset: 0,
+      batchSize: 8,
+    },
+  };
+}
+
+function apiReindexRepository(
+  status: 'draft' | 'published',
+  approvalState: 'draft' | 'published' = status,
+  tenantId = REINDEX_TENANT_ID,
+) {
+  const calls: string[] = [];
+  const repo = {
+    listKnowledgeDocuments: async (_caller: any) => [{
+      id: REINDEX_DOCUMENT_ID,
+      tenantId,
+      status,
+      approvalState,
+    }],
+    reindexKnowledgeDocumentEmbeddings: async () => {
+      calls.push(REINDEX_DOCUMENT_ID);
+      return {
+        documentId: REINDEX_DOCUMENT_ID,
+        processed: 8,
+        nextOffset: 8,
+        remaining: 0,
+        complete: true,
+      };
+    },
+  };
+  return { repo, calls };
+}
+
+const API_REINDEX_SANDBOX_ENV = {
+  NODE_ENV: 'test',
+  RADMUX_ENABLE_V1_SANDBOX: 'true',
+} as any;
+
+test('authenticated knowledge reindex API permits a tenant-scoped Draft document', async () => {
+  const { repo, calls } = apiReindexRepository('draft');
+  const response = await evaluateV1ApiRequest(apiReindexRequest(), {
+    repo: repo as any,
+    env: API_REINDEX_SANDBOX_ENV,
+  } as any);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal((response.body as any).ok, true);
+  assert.equal(calls.length, 1);
+});
+
+test('authenticated knowledge reindex API rejects published or non-Draft approval state before embedding', async () => {
+  const scenarios: Array<{
+    readonly status: 'draft' | 'published';
+    readonly approvalState: 'draft' | 'published';
+  }> = [
+    { status: 'published', approvalState: 'published' },
+    { status: 'draft', approvalState: 'published' },
+  ];
+
+  for (const scenario of scenarios) {
+    const { repo, calls } = apiReindexRepository(scenario.status, scenario.approvalState);
+    const response = await evaluateV1ApiRequest(apiReindexRequest(), {
+      repo: repo as any,
+      env: API_REINDEX_SANDBOX_ENV,
+    } as any);
+
+    assert.equal(response.statusCode, 409);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('authenticated knowledge reindex API rejects a document outside the caller tenant', async () => {
+  const { repo, calls } = apiReindexRepository('draft', 'draft', '33333333-3333-4333-8333-333333333303');
+  const response = await evaluateV1ApiRequest(apiReindexRequest(), {
+    repo: repo as any,
+    env: API_REINDEX_SANDBOX_ENV,
+  } as any);
+
+  assert.equal(response.statusCode, 404);
+  assert.equal(calls.length, 0);
+});
