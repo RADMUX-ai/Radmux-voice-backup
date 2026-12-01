@@ -248,9 +248,9 @@ BEGIN
   IF has_function_privilege('anon', 'public.match_tenant_knowledge_chunks(uuid, extensions.vector, text, integer)', 'EXECUTE') THEN
     RAISE EXCEPTION 'TEST_FAILURE: anon must not execute match_tenant_knowledge_chunks';
   END IF;
-  IF has_function_privilege('anon', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
-     OR has_function_privilege('service_role', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
+  IF has_function_privilege('anon', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone, text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone, text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone, text)', 'EXECUTE')
   THEN
     RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must be executable only by authenticated users';
   END IF;
