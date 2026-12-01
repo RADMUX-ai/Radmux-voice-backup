@@ -1241,8 +1241,8 @@ export async function createV1CustomerMemoryApi(
     readonly memoryType: V1CustomerMemoryType;
     readonly content: string;
     readonly confidence?: number;
-    readonly sourceConversationId?: string | null;
-    readonly sourceMessageId?: string | null;
+    readonly sourceConversationId: string;
+    readonly sourceMessageId: string;
   },
   idToken?: string | null,
 ): Promise<V1CustomerMemoryReviewDto> {
