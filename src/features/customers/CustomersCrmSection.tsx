@@ -1518,7 +1518,7 @@ export function CustomersCrmSection(props: {
                                       {canReviewCustomerMemories ? (
                                         <button
                                           type="button"
-                                          disabled={reviewBusy}
+                                          disabled={reviewBusy || (memoryReviewReasons[memory.id] ?? '').trim().length < 8}
                                           onClick={() => void handleReviewCustomerMemory(memory.id, 'revoked')}
                                           className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
                                         >
