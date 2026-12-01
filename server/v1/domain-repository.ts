@@ -2788,7 +2788,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           memory.sensitivity === 'normal' &&
           ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
           ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
-          ['pending_review', 'approved', 'revoked'].includes(memory.approvalState),
+          ['approved', 'revoked'].includes(memory.approvalState) &&
+          ['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus),
       )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -2819,8 +2820,12 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
 
     const now = new Date().toISOString();
     if (input.action === 'confirm') {
-      if (!['pending_review', 'approved', 'revoked'].includes(memory.approvalState)) {
-        throw new V1AuthError(409, 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE', 'وضعیت فعلی حافظه اجازه تأیید مشتری را نمی‌دهد.');
+      if (
+        !['approved', 'revoked'].includes(memory.approvalState) ||
+        (memory.approvalState === 'approved' &&
+          !['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus))
+      ) {
+        throw new V1AuthError(409, 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE', 'ابتدا باید کارشناس مجاز این حافظه را بازبینی و تأیید کند.');
       }
       if (
         memory.approvalState === 'approved' &&
@@ -2853,6 +2858,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     }
     if (
       memory.approvalState !== 'approved' ||
+      !['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus) ||
       (memory.expiresAt && Date.parse(memory.expiresAt) <= Date.now())
     ) {
       throw new V1AuthError(409, 'CUSTOMER_MEMORY_NOT_ACTIVE_FOR_REVOCATION', 'حافظه فعال و تأییدشده‌ای برای لغو وجود ندارد.');
