@@ -66,9 +66,9 @@ BEGIN
      AND p.proname = 'radmux_customer_confirm_memory'
      AND p.pronargs = 7;
 
-  IF v_function_security_definer IS DISTINCT FROM TRUE
+  IF v_function_security_definer IS DISTINCT FROM FALSE
      OR position('search_path=""' IN COALESCE(v_function_search_path, '')) = 0 THEN
-    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_RPC_MUST_BE_SECURITY_DEFINER_WITH_EMPTY_SEARCH_PATH: %, %',
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_RPC_MUST_BE_SECURITY_INVOKER_WITH_EMPTY_SEARCH_PATH: %, %',
       v_function_security_definer, v_function_search_path;
   END IF;
 
