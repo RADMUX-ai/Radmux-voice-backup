@@ -1984,8 +1984,8 @@ async function evaluateV1ApiRequestCore(ctx: {
       ) {
         const body = parseJsonBody(req.body);
         const memoryId = typeof body.memoryId === 'string' ? body.memoryId.trim() : '';
-        if (!memoryId || memoryId.length > 128) {
-          throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_REQUIRED', 'شناسه حافظه معتبر نیست.');
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(memoryId)) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_INVALID', 'شناسه حافظه معتبر نیست.');
         }
         const action = pathname.endsWith('/confirm') ? 'confirm' : 'revoke';
         const expiresAt =
