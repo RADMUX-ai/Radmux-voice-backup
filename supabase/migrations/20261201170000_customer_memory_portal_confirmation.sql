@@ -51,6 +51,7 @@ BEGIN
      OR p_memory_id IS NULL
      OR p_portal_account_id IS NULL
      OR pg_catalog.length(pg_catalog.btrim(COALESCE(p_firebase_uid, ''))) = 0
+     OR p_action IS NULL
      OR p_action NOT IN ('confirm', 'revoke') THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_ARGUMENT_INVALID';
   END IF;
@@ -139,14 +140,9 @@ BEGIN
     )
     RETURNING * INTO v_review;
   ELSE
-    -- Customers may withdraw an active approval, including an approval previously made by staff.
-    IF NOT FOUND OR v_latest.review_state <> 'approved'
-       OR (v_latest.expires_at IS NOT NULL AND v_latest.expires_at <= pg_catalog.now()) THEN
-      RAISE EXCEPTION 'CUSTOMER_MEMORY_NOT_ACTIVE_FOR_REVOCATION';
-    END IF;
-
     -- Idempotency for repeat revocation requests.
-    IF v_latest.review_state = 'revoked'
+    IF FOUND
+       AND v_latest.review_state = 'revoked'
        AND v_latest.reviewer_portal_account_id = p_portal_account_id THEN
       RETURN pg_catalog.jsonb_build_object(
         'id', v_latest.id,
@@ -160,6 +156,12 @@ BEGIN
         'expires_at', v_latest.expires_at,
         'created_at', v_latest.created_at
       );
+    END IF;
+
+    -- Customers may withdraw an active approval, including an approval previously made by staff.
+    IF NOT FOUND OR v_latest.review_state <> 'approved'
+       OR (v_latest.expires_at IS NOT NULL AND v_latest.expires_at <= pg_catalog.now()) THEN
+      RAISE EXCEPTION 'CUSTOMER_MEMORY_NOT_ACTIVE_FOR_REVOCATION';
     END IF;
 
     INSERT INTO public.customer_memory_reviews (
