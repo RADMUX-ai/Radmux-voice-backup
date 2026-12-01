@@ -1079,6 +1079,8 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
   const tenantId = '00000000-0000-4000-8000-000000000001';
   const customerId = '00000000-0000-4000-8000-000000000301';
   const memoryId = '00000000-0000-4000-8000-000000000901';
+  const sourceConversationId = '00000000-0000-4000-8000-000000000801';
+  const sourceMessageId = '00000000-0000-4000-8000-000000000802';
   let reviewState = 'pending_review';
   let verificationStatus = 'unverified';
   let approvedAt: string | null = null;
@@ -1102,6 +1104,12 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
     if (url.includes('/rest/v1/customers?id=eq.')) {
       return new Response(JSON.stringify([{ id: customerId, tenant_id: tenantId }]), { status: 200 });
     }
+    if (url.includes('/rest/v1/conversations?id=eq.')) {
+      return new Response(JSON.stringify([{ id: sourceConversationId, tenant_id: tenantId, customer_id: customerId }]), { status: 200 });
+    }
+    if (url.includes('/rest/v1/messages?id=eq.')) {
+      return new Response(JSON.stringify([{ id: sourceMessageId, conversation_id: sourceConversationId, sender_type: 'human_agent', body: 'کارشناس فروش پیگیری سفارش را تأیید کرده است.' }]), { status: 200 });
+    }
     if (url.endsWith('/rest/v1/customer_memories') && method === 'POST') {
       return new Response(JSON.stringify([{
         id: memoryId,
@@ -1110,6 +1118,8 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
         memory_type: body.memory_type,
         content: body.content,
         confidence: body.confidence,
+        source_conversation_id: body.source_conversation_id,
+        source_message_id: body.source_message_id,
         source_type: body.source_type,
         sensitivity: body.sensitivity,
         created_by_user_id: body.created_by_user_id,
@@ -1130,6 +1140,8 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
         memory_type: 'preference',
         content: 'مشتری ترجیح می‌دهد تماس پیگیری عصر انجام شود.',
         confidence: 0.9,
+        source_conversation_id: sourceConversationId,
+        source_message_id: sourceMessageId,
         source_type: 'staff_entered',
         verification_status: verificationStatus,
         approval_state: reviewState,
@@ -1159,6 +1171,8 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
   const created = await repo.createCustomerMemory(caller, customerId, {
     memoryType: 'preference',
     content: 'مشتری ترجیح می‌دهد تماس پیگیری عصر انجام شود.',
+    sourceConversationId,
+    sourceMessageId,
   });
   assert.equal(created.approvalState, 'pending_review');
   assert.equal(created.isActive, false);
@@ -1187,6 +1201,9 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
   assert.equal(insert.authorization, 'Bearer firebase.user.jwt');
   assert.equal(insert.apikey, 'mock-publishable-key');
   assert.equal(insert.body.source_type, 'staff_entered');
+  assert.equal(insert.body.source_conversation_id, sourceConversationId);
+  assert.equal(insert.body.source_message_id, sourceMessageId);
+  assert.ok(calls.some((call) => call.url.includes(`/rest/v1/messages?id=eq.${sourceMessageId}`) && call.url.includes('sender_type=in.(customer,human_agent)')));
   assert.equal(insert.body.sensitivity, 'normal');
   assert.equal(insert.body.created_by_user_id, caller.appUserId);
   assert.equal(review.body.p_tenant_id, tenantId);
