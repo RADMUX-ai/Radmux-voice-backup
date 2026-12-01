@@ -8,6 +8,7 @@ export type PortalSubRoute =
   | 'conversations'
   | 'tickets'
   | 'notifications'
+  | 'memories'
   | 'profile';
 
 export type ParsedAppRoute =
@@ -55,6 +56,7 @@ const PORTAL_SLUG_TO_SUBROUTE: Record<string, PortalSubRoute> = {
   conversations: 'conversations',
   tickets: 'tickets',
   notifications: 'notifications',
+  memories: 'memories',
   profile: 'profile',
 };
 
