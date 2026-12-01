@@ -6,7 +6,10 @@ BEGIN;
 
 ALTER TABLE public.customer_memory_reviews
   ALTER COLUMN reviewer_user_id DROP NOT NULL,
-  ADD COLUMN reviewer_portal_account_id uuid;
+  ADD COLUMN reviewer_portal_account_id uuid,
+  ADD COLUMN decision_reason text,
+  ADD CONSTRAINT customer_memory_reviews_decision_reason_length_check
+    CHECK (decision_reason IS NULL OR pg_catalog.char_length(pg_catalog.btrim(decision_reason)) BETWEEN 8 AND 500);
 
 -- Review events are append-only and latest-state resolution depends on event ordering.
 -- clock_timestamp() avoids transaction-stable now() giving several events the same timestamp.
@@ -149,6 +152,7 @@ BEGIN
         'verification_status', v_latest.verification_status,
         'reviewer_user_id', v_latest.reviewer_user_id,
         'reviewer_portal_account_id', v_latest.reviewer_portal_account_id,
+        'decision_reason', v_latest.decision_reason,
         'expires_at', v_latest.expires_at,
         'created_at', v_latest.created_at
       );
@@ -162,11 +166,11 @@ BEGIN
 
     INSERT INTO public.customer_memory_reviews (
       tenant_id, customer_id, memory_id, review_state, verification_status,
-      reviewer_user_id, reviewer_portal_account_id, expires_at
+      reviewer_user_id, reviewer_portal_account_id, expires_at, decision_reason
     )
     VALUES (
       p_tenant_id, p_customer_id, p_memory_id, 'approved', 'customer_confirmed',
-      NULL, p_portal_account_id, p_expires_at
+      NULL, p_portal_account_id, p_expires_at, 'customer_confirmed_by_portal_account'
     )
     RETURNING * INTO v_review;
   ELSE
@@ -197,11 +201,11 @@ BEGIN
 
     INSERT INTO public.customer_memory_reviews (
       tenant_id, customer_id, memory_id, review_state, verification_status,
-      reviewer_user_id, reviewer_portal_account_id, expires_at
+      reviewer_user_id, reviewer_portal_account_id, expires_at, decision_reason
     )
     VALUES (
       p_tenant_id, p_customer_id, p_memory_id, 'revoked', 'customer_confirmed',
-      NULL, p_portal_account_id, NULL
+      NULL, p_portal_account_id, NULL, 'customer_revoked_by_portal_account'
     )
     RETURNING * INTO v_review;
   END IF;
@@ -215,6 +219,7 @@ BEGIN
     'verification_status', v_review.verification_status,
     'reviewer_user_id', v_review.reviewer_user_id,
     'reviewer_portal_account_id', v_review.reviewer_portal_account_id,
+    'decision_reason', v_review.decision_reason,
     'expires_at', v_review.expires_at,
     'created_at', v_review.created_at
   );
@@ -253,11 +258,12 @@ SELECT
   COALESCE(r.created_at, m.created_at) AS updated_at,
   r.reviewer_portal_account_id,
   CASE WHEN r.review_state = 'approved' THEN r.reviewer_portal_account_id ELSE NULL END
-    AS approved_by_portal_account_id
+    AS approved_by_portal_account_id,
+  r.decision_reason
 FROM public.customer_memories m
 LEFT JOIN LATERAL (
   SELECT review_state, verification_status, reviewer_user_id,
-         reviewer_portal_account_id, expires_at, created_at
+         reviewer_portal_account_id, expires_at, created_at, decision_reason
     FROM public.customer_memory_reviews review
    WHERE review.memory_id = m.id
      AND review.tenant_id = m.tenant_id
