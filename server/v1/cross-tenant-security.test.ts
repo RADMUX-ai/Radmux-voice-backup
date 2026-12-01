@@ -110,7 +110,7 @@ test('Cross-Tenant Security Suite: Public Website Widget session tokens cannot a
       url: '/api/v1/public/widget/session',
       headers: { origin: 'http://localhost:3000' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         visitorName: 'مهمان تست',
         visitorPhone: '09120001122',
       },
