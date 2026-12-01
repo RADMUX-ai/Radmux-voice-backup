@@ -30,7 +30,7 @@ CREATE OR REPLACE FUNCTION public.radmux_customer_confirm_memory(
 )
 RETURNS jsonb
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = ''
 AS $$
 DECLARE
@@ -243,7 +243,7 @@ CREATE OR REPLACE FUNCTION public.radmux_list_customer_portal_memories(
 )
 RETURNS SETOF public.customer_memory_review_queue
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = ''
 AS $$
 DECLARE
