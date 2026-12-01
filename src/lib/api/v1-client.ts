@@ -2326,6 +2326,74 @@ export async function sendV1CustomerPortalVoiceTurn(
   };
 }
 
+export interface V1CustomerPortalMemoryDto {
+  readonly id: string;
+  readonly memoryType: 'fact' | 'preference' | 'intent';
+  readonly content: string;
+  readonly confidence: number;
+  readonly sourceType: 'customer_stated' | 'staff_entered';
+  readonly verificationStatus: 'unverified' | 'customer_confirmed' | 'staff_verified';
+  readonly approvalState: 'pending_review' | 'approved' | 'rejected' | 'revoked';
+  readonly expiresAt?: string | null;
+  readonly isActive: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export async function fetchV1CustomerPortalMemories(
+  options?: PortalCallerSessionOptions,
+): Promise<readonly V1CustomerPortalMemoryDto[]> {
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly memories: V1CustomerPortalMemoryDto[];
+  }>({
+    url: '/api/v1/portal/customer-memories',
+    method: 'GET',
+    options,
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: 'GET /api/v1/portal/customer-memories',
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa: 'خطا در دریافت حافظه‌های ثبت‌شده برای حساب شما.',
+  });
+  return data.memories;
+}
+
+export async function reviewV1CustomerPortalMemory(
+  input: {
+    readonly memoryId: string;
+    readonly action: 'confirm' | 'revoke';
+    readonly expiresAt?: string | null;
+  },
+  options?: PortalCallerSessionOptions,
+): Promise<V1CustomerPortalMemoryDto> {
+  const url =
+    input.action === 'confirm'
+      ? '/api/v1/portal/customer-memories/confirm'
+      : '/api/v1/portal/customer-memories/revoke';
+  const data = await fetchCustomerPortalJson<{
+    readonly ok: true;
+    readonly memory: V1CustomerPortalMemoryDto;
+  }>({
+    url,
+    method: 'POST',
+    options,
+    body: {
+      memoryId: input.memoryId,
+      ...(input.action === 'confirm' && input.expiresAt !== undefined
+        ? { expiresAt: input.expiresAt }
+        : {}),
+    },
+    stage: 'CUSTOMER_SESSION_ESTABLISH',
+    operation: `${input.action.toUpperCase()} /api/v1/portal/customer-memories`,
+    defaultFailureCategory: 'unknown_internal_failure',
+    defaultFailureMessageFa:
+      input.action === 'confirm'
+        ? 'تأیید حافظه مشتری ثبت نشد.'
+        : 'لغو تأیید حافظه مشتری ثبت نشد.',
+  });
+  return data.memory;
+}
+
 export async function fetchV1CustomerPortalNotifications(
   options?: PortalCallerSessionOptions,
 ): Promise<readonly V1NotificationDto[]> {
