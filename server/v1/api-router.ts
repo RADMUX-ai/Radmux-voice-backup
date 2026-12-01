@@ -2487,6 +2487,10 @@ async function evaluateV1ApiRequestCore(ctx: {
         const verificationStatus = body.verificationStatus
           ? String(body.verificationStatus)
           : undefined;
+        const decisionReason = typeof body.decisionReason === 'string' ? body.decisionReason.trim() : '';
+        if (decisionReason.length < 8 || decisionReason.length > 500) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_REVIEW_REASON_REQUIRED', 'دلیل تصمیم باید بین ۸ تا ۵۰۰ نویسه باشد.');
+        }
         if (!customerId || !memoryId) {
           throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_REQUIRED', 'شناسه مشتری و حافظه برای بررسی الزامی است.');
         }
@@ -2500,6 +2504,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           reviewState: reviewState as 'approved' | 'rejected' | 'revoked',
           verificationStatus: verificationStatus as 'staff_verified' | undefined,
           expiresAt: body.expiresAt ? String(body.expiresAt) : null,
+          decisionReason,
         });
         return {
           statusCode: 200,
