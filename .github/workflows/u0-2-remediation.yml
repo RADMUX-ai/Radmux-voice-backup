@@ -165,6 +165,8 @@ jobs:
         run: bun test server/v1/widget-security.test.ts
       - name: Internal worker and CRON_SECRET authentication tests
         run: bun test server/v1/worker-auth.test.ts
+      - name: Cloudflare Worker scheduler privacy and dispatch contract tests
+        run: bun test workers/radmux-worker-scheduler/index.test.js
       - name: V1 RAG binary parsing, Gemini model selection, Live token provisioning & browser WebSocket tests
         run: bun test server/v1/rag-and-ai-engine.test.ts server/v1/rag-files-and-ai.test.ts server/v1/gemini-live.test.ts src/lib/gemini-live-browser.test.ts
       - name: V1 sandbox E2E contract tests
