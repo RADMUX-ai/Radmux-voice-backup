@@ -45,11 +45,43 @@ async function seededRepository() {
   return repository;
 }
 
+
+test('memory creation rejects missing, cross-customer, AI, and internal message provenance', async () => {
+  const repository = await seededRepository();
+  const base = {
+    memoryType: 'fact' as const,
+    content: 'مشتری ترجیح می‌دهد پیگیری سفارش تلفنی انجام شود.',
+  };
+
+  await assert.rejects(
+    repository.createCustomerMemory(staffCaller, firstCustomer.customerId, base as any),
+    (error: any) => error?.errorCode === 'CUSTOMER_MEMORY_SOURCE_REQUIRED',
+  );
+  await assert.rejects(
+    repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
+      ...base,
+      sourceConversationId: 'conv-arasb-201',
+      sourceMessageId: 'msg-201-2',
+    }),
+    (error: any) => error?.errorCode === 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID',
+  );
+  await assert.rejects(
+    repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
+      ...base,
+      sourceConversationId: 'conv-arasb-202',
+      sourceMessageId: 'msg-202-1',
+    }),
+    (error: any) => error?.errorCode === 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH',
+  );
+});
+
 test('customer portal memory flow is scoped to the verified portal account and its customer', async () => {
   const repository = await seededRepository();
   const memory = await repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
     memoryType: 'fact',
     content: 'مشتری ترجیح می‌دهد پیگیری سفارش از طریق تماس تلفنی انجام شود.',
+    sourceConversationId: 'conv-arasb-201',
+    sourceMessageId: 'msg-201-1',
     confidence: 0.9,
   });
 
@@ -85,6 +117,8 @@ test('customer confirmation is independent, idempotent and revocable', async () 
   const memory = await repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
     memoryType: 'preference',
     content: 'مشتری ترجیح می‌دهد پیش از ارسال پیش‌فاکتور با او هماهنگ شود.',
+    sourceConversationId: 'conv-arasb-201',
+    sourceMessageId: 'msg-201-1',
   });
 
   await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
@@ -159,6 +193,8 @@ test('customer portal memory confirmation rejects invalid expiration timestamps'
   const memory = await repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
     memoryType: 'intent',
     content: 'مشتری می‌خواهد وضعیت ارسال سفارش را پیگیری کند.',
+    sourceConversationId: 'conv-arasb-201',
+    sourceMessageId: 'msg-201-1',
   });
   await assert.rejects(
     repository.reviewCustomerPortalMemory(firstCustomer, memory.id, {
@@ -176,6 +212,8 @@ test('customer cannot confirm a memory belonging to another tenant or an ineligi
   const memory = await repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
     memoryType: 'fact',
     content: 'مورد آزمایشی برای بررسی مرز دسترسی.',
+    sourceConversationId: 'conv-arasb-201',
+    sourceMessageId: 'msg-201-1',
   });
   const unrelatedTenantCaller = { ...firstCustomer, tenantId: '33333333-3333-4333-8333-333333333303' };
   await assert.rejects(
@@ -227,6 +265,8 @@ test('customer portal memory endpoints derive ownership from verified portal con
   const memory = await repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
     memoryType: 'fact',
     content: 'مشتری خواسته است نتیجه بررسی سفارش از طریق تماس اطلاع داده شود.',
+    sourceConversationId: 'conv-arasb-201',
+    sourceMessageId: 'msg-201-1',
   });
 
   await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
