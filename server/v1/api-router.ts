@@ -2460,12 +2460,17 @@ async function evaluateV1ApiRequestCore(ctx: {
         if (!['fact', 'preference', 'intent', 'summary'].includes(memoryType)) {
           throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
         }
+        const sourceConversationId = typeof body.sourceConversationId === 'string' ? body.sourceConversationId.trim() : '';
+        const sourceMessageId = typeof body.sourceMessageId === 'string' ? body.sourceMessageId.trim() : '';
+        if (!sourceConversationId || !sourceMessageId) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_REQUIRED', 'برای ثبت حافظه، گفتگوی منبع و پیام معتبر همان مشتری الزامی است.');
+        }
         const memory = await repo.createCustomerMemory(caller, customerId, {
           memoryType: memoryType as 'fact' | 'preference' | 'intent' | 'summary',
           content: String(body.content ?? ''),
           confidence: body.confidence === undefined ? undefined : Number(body.confidence),
-          sourceConversationId: body.sourceConversationId ? String(body.sourceConversationId) : null,
-          sourceMessageId: body.sourceMessageId ? String(body.sourceMessageId) : null,
+          sourceConversationId,
+          sourceMessageId,
         });
         return {
           statusCode: 201,
