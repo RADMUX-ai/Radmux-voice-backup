@@ -1,4 +1,4 @@
--- Enforce source-backed customer memory writes and least-privilege review decisions.
+-- Enforce source-backed customer memory writes, RPC-only review and decision reasons.
 -- The review ledger remains append-only; authenticated staff receive only INSERT
 -- permission protected by RLS, so the public review RPC no longer needs SECURITY DEFINER.
 BEGIN;
@@ -60,13 +60,21 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
   FROM authenticated, anon;
 GRANT SELECT ON TABLE public.customer_memory_reviews TO authenticated;
 
-CREATE OR REPLACE FUNCTION public.radmux_review_customer_memory(
+ALTER TABLE public.customer_memory_reviews
+  ADD COLUMN decision_reason text,
+  ADD CONSTRAINT customer_memory_reviews_decision_reason_length_check
+    CHECK (decision_reason IS NULL OR pg_catalog.char_length(pg_catalog.btrim(decision_reason)) BETWEEN 8 AND 500);
+
+DROP FUNCTION public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamptz);
+
+CREATE FUNCTION public.radmux_review_customer_memory(
   p_tenant_id uuid,
   p_customer_id uuid,
   p_memory_id uuid,
   p_review_state text,
   p_verification_status text,
-  p_expires_at timestamptz DEFAULT NULL
+  p_expires_at timestamptz,
+  p_decision_reason text
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -86,7 +94,9 @@ BEGIN
 
   IF p_tenant_id IS NULL OR p_customer_id IS NULL OR p_memory_id IS NULL
      OR p_review_state IS NULL
-     OR p_verification_status IS NULL THEN
+     OR p_verification_status IS NULL
+     OR p_decision_reason IS NULL
+     OR pg_catalog.char_length(pg_catalog.btrim(p_decision_reason)) NOT BETWEEN 8 AND 500 THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_ARGUMENT_REQUIRED';
   END IF;
 
@@ -159,7 +169,8 @@ BEGIN
     verification_status,
     reviewer_user_id,
     reviewer_portal_account_id,
-    expires_at
+    expires_at,
+    decision_reason
   )
   VALUES (
     p_tenant_id,
@@ -169,7 +180,8 @@ BEGIN
     p_verification_status,
     v_reviewer_user_id,
     NULL,
-    CASE WHEN p_review_state = 'approved' THEN p_expires_at ELSE NULL END
+    CASE WHEN p_review_state = 'approved' THEN p_expires_at ELSE NULL END,
+    pg_catalog.btrim(p_decision_reason)
   )
   RETURNING * INTO v_review;
 
@@ -182,6 +194,7 @@ BEGIN
     'verification_status', v_review.verification_status,
     'reviewer_user_id', v_review.reviewer_user_id,
     'reviewer_portal_account_id', v_review.reviewer_portal_account_id,
+    'decision_reason', v_review.decision_reason,
     'expires_at', v_review.expires_at,
     'created_at', v_review.created_at
   );
@@ -189,16 +202,16 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.radmux_review_customer_memory(
-  uuid, uuid, uuid, text, text, timestamptz
+  uuid, uuid, uuid, text, text, timestamptz, text
 ) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.radmux_review_customer_memory(
-  uuid, uuid, uuid, text, text, timestamptz
+  uuid, uuid, uuid, text, text, timestamptz, text
 ) TO authenticated;
 
 COMMENT ON FUNCTION public.radmux_review_customer_memory(
-  uuid, uuid, uuid, text, text, timestamptz
+  uuid, uuid, uuid, text, text, timestamptz, text
 ) IS
-  'Hardened SECURITY DEFINER authenticated-only RPC is the sole staff review write path. It checks actor, tenant permission, tenant/customer ownership, source message provenance, sensitivity, verification and expiry. Direct table DML remains revoked.';
+  'Hardened SECURITY DEFINER authenticated-only RPC is the sole staff review write path. It checks actor, tenant permission, tenant/customer ownership, source message provenance, sensitivity, verification, expiry and a required immutable decision reason. Direct table DML remains revoked.';
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;
