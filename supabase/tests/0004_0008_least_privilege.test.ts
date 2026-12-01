@@ -43,6 +43,7 @@ const EXPECTED_MIGRATIONS = [
   '20261128090000_customer_memory_verification_and_approval.sql',
   '20261128140000_gemini_embedding_2_semantic_vectors.sql',
   '20261128183000_customer_memory_policy_index_advisor_cleanup.sql',
+  '20261201170000_customer_memory_portal_confirmation.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
