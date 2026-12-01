@@ -67,7 +67,7 @@ VALUES
 
 
 -- AI-generated messages and internal notes can never establish customer-memory provenance.
-DO $
+DO $$
 DECLARE
   v_message text;
 BEGIN
@@ -121,7 +121,7 @@ BEGIN
     END IF;
   END;
 END;
-$;
+$$;
 
 -- Staff review is represented by a distinct immutable app-user actor.
 INSERT INTO public.customer_memory_reviews (
