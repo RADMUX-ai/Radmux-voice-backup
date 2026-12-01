@@ -33,14 +33,95 @@ VALUES
   ('33333333-3333-4333-8333-333333333309', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333304', 'firebase-memory-customer-three', 'customer-three@example.invalid', 'suspended', true, NULL),
   ('33333333-3333-4333-8333-333333333310', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333305', 'firebase-memory-customer-four', 'customer-four@example.invalid', 'active', true, now());
 
-INSERT INTO public.customer_memories (
-  id, tenant_id, customer_id, memory_type, content, confidence,
-  source_type, sensitivity, created_by_user_id
+INSERT INTO public.conversations (
+  id, tenant_id, customer_id, customer_name, subject, channel, status, priority
+)
+VALUES (
+  '33333333-3333-4333-8333-333333333314',
+  '33333333-3333-4333-8333-333333333301',
+  '33333333-3333-4333-8333-333333333302',
+  'Customer One',
+  'Source provenance test conversation',
+  'web_chat',
+  'resolved',
+  'medium'
+);
+
+INSERT INTO public.messages (
+  id, tenant_id, conversation_id, sender_type, sender_name, body, is_internal_note
 )
 VALUES
-  ('33333333-3333-4333-8333-333333333311', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', 'fact', 'Customer prefers phone follow-up.', 0.95, 'staff_entered', 'normal', '33333333-3333-4333-8333-333333333306'),
-  ('33333333-3333-4333-8333-333333333312', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', 'preference', 'Customer prefers afternoon calls.', 0.90, 'staff_entered', 'normal', '33333333-3333-4333-8333-333333333306'),
-  ('33333333-3333-4333-8333-333333333313', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', 'fact', 'Sensitive test record must never be exposed.', 0.99, 'staff_entered', 'sensitive', '33333333-3333-4333-8333-333333333306');
+  ('33333333-3333-4333-8333-333333333315', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333314', 'human_agent', 'Sales Agent', 'The customer requested phone follow-up.', false),
+  ('33333333-3333-4333-8333-333333333316', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333314', 'customer', 'Customer One', 'Please call me for order follow-up.', false),
+  ('33333333-3333-4333-8333-333333333317', '33333333-3333-4333-8333-333333333314', '33333333-3333-4333-8333-333333333314', 'ai_assistant', 'AI Assistant', 'AI-generated content is not provenance.', false),
+  ('33333333-3333-4333-8333-333333333318', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333314', 'human_agent', 'Sales Agent', 'Internal note must not be used as evidence.', true);
+
+INSERT INTO public.customer_memories (
+  id, tenant_id, customer_id, memory_type, content, confidence,
+  source_conversation_id, source_message_id, source_type, sensitivity, created_by_user_id
+)
+VALUES
+  ('33333333-3333-4333-8333-333333333311', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', 'fact', 'Customer prefers phone follow-up.', 0.95, '33333333-3333-4333-8333-333333333314', '33333333-3333-4333-8333-333333333315', 'agent_inferred', 'normal', '33333333-3333-4333-8333-333333333306'),
+  ('33333333-3333-4333-8333-333333333312', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', 'preference', 'Customer prefers afternoon calls.', 0.90, '33333333-3333-4333-8333-333333333314', '33333333-3333-4333-8333-333333333316', 'agent_inferred', 'normal', '33333333-3333-4333-8333-333333333306'),
+  ('33333333-3333-4333-8333-333333333313', '33333333-3333-4333-8333-333333333301', '33333333-3333-4333-8333-333333333302', 'fact', 'Sensitive test record must never be exposed.', 0.99, '33333333-3333-4333-8333-333333333314', '33333333-3333-4333-8333-333333333315', 'agent_inferred', 'sensitive', '33333333-3333-4333-8333-333333333306');
+
+
+-- AI-generated messages and internal notes can never establish customer-memory provenance.
+DO $
+DECLARE
+  v_message text;
+BEGIN
+  BEGIN
+    INSERT INTO public.customer_memories (
+      tenant_id, customer_id, memory_type, content, confidence,
+      source_conversation_id, source_message_id, source_type, sensitivity, created_by_user_id
+    )
+    VALUES (
+      '33333333-3333-4333-8333-333333333301',
+      '33333333-3333-4333-8333-333333333302',
+      'fact',
+      'AI content is not a trusted source.',
+      0.9,
+      '33333333-3333-4333-8333-333333333314',
+      '33333333-3333-4333-8333-333333333317',
+      'customer_stated',
+      'normal',
+      '33333333-3333-4333-8333-333333333306'
+    );
+    RAISE EXCEPTION 'EXPECTED_AI_MESSAGE_PROVENANCE_TO_FAIL';
+  EXCEPTION WHEN raise_exception THEN
+    GET STACKED DIAGNOSTICS v_message = MESSAGE_TEXT;
+    IF v_message <> 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID' THEN
+      RAISE;
+    END IF;
+  END;
+
+  BEGIN
+    INSERT INTO public.customer_memories (
+      tenant_id, customer_id, memory_type, content, confidence,
+      source_conversation_id, source_message_id, source_type, sensitivity, created_by_user_id
+    )
+    VALUES (
+      '33333333-3333-4333-8333-333333333301',
+      '33333333-3333-4333-8333-333333333302',
+      'fact',
+      'Internal notes are not a trusted source.',
+      0.9,
+      '33333333-3333-4333-8333-333333333314',
+      '33333333-3333-4333-8333-333333333318',
+      'staff_entered',
+      'normal',
+      '33333333-3333-4333-8333-333333333306'
+    );
+    RAISE EXCEPTION 'EXPECTED_INTERNAL_MESSAGE_PROVENANCE_TO_FAIL';
+  EXCEPTION WHEN raise_exception THEN
+    GET STACKED DIAGNOSTICS v_message = MESSAGE_TEXT;
+    IF v_message <> 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID' THEN
+      RAISE;
+    END IF;
+  END;
+END;
+$;
 
 -- Staff review is represented by a distinct immutable app-user actor.
 INSERT INTO public.customer_memory_reviews (
