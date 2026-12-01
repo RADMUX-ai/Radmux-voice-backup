@@ -11,6 +11,11 @@ DECLARE
   v_service_role_execute boolean;
   v_authenticated_execute boolean;
   v_anon_execute boolean;
+  v_list_rpc_security_definer boolean;
+  v_list_rpc_search_path text;
+  v_list_service_role_execute boolean;
+  v_list_authenticated_execute boolean;
+  v_list_anon_execute boolean;
   v_review_queue_portal_actor boolean;
   v_review_queue_approved_actor boolean;
   v_rls_enabled boolean;
@@ -88,6 +93,43 @@ BEGIN
      OR v_anon_execute IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_RPC_GRANTS_INVALID: service_role=%, authenticated=%, anon=%',
       v_service_role_execute, v_authenticated_execute, v_anon_execute;
+  END IF;
+
+  SELECT p.prosecdef, array_to_string(p.proconfig, ',')
+    INTO v_list_rpc_security_definer, v_list_rpc_search_path
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'public'
+     AND p.proname = 'radmux_list_customer_portal_memories'
+     AND p.pronargs = 4;
+
+  IF v_list_rpc_security_definer IS DISTINCT FROM TRUE
+     OR position('search_path=""' IN COALESCE(v_list_rpc_search_path, '')) = 0 THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_LIST_RPC_MUST_BE_SECURITY_DEFINER_WITH_EMPTY_SEARCH_PATH: %, %',
+      v_list_rpc_security_definer, v_list_rpc_search_path;
+  END IF;
+
+  v_list_service_role_execute := has_function_privilege(
+    'service_role',
+    'public.radmux_list_customer_portal_memories(uuid,uuid,uuid,text)',
+    'EXECUTE'
+  );
+  v_list_authenticated_execute := has_function_privilege(
+    'authenticated',
+    'public.radmux_list_customer_portal_memories(uuid,uuid,uuid,text)',
+    'EXECUTE'
+  );
+  v_list_anon_execute := has_function_privilege(
+    'anon',
+    'public.radmux_list_customer_portal_memories(uuid,uuid,uuid,text)',
+    'EXECUTE'
+  );
+
+  IF v_list_service_role_execute IS DISTINCT FROM TRUE
+     OR v_list_authenticated_execute IS DISTINCT FROM FALSE
+     OR v_list_anon_execute IS DISTINCT FROM FALSE THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_LIST_RPC_GRANTS_INVALID: service_role=%, authenticated=%, anon=%',
+      v_list_service_role_execute, v_list_authenticated_execute, v_list_anon_execute;
   END IF;
 
   SELECT EXISTS (
