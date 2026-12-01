@@ -2668,8 +2668,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
     }
-    const sourceConversationId = input.sourceConversationId.trim();
-    const sourceMessageId = input.sourceMessageId.trim();
+    const sourceConversationId = typeof input.sourceConversationId === 'string' ? input.sourceConversationId.trim() : '';
+    const sourceMessageId = typeof input.sourceMessageId === 'string' ? input.sourceMessageId.trim() : '';
     if (!sourceConversationId || !sourceMessageId) {
       throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_REQUIRED', 'برای ثبت حافظه، گفتگوی منبع و پیام معتبر همان مشتری الزامی است.');
     }
@@ -8976,8 +8976,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
     }
-    const sourceConversationId = input.sourceConversationId.trim();
-    const sourceMessageId = input.sourceMessageId.trim();
+    const sourceConversationId = typeof input.sourceConversationId === 'string' ? input.sourceConversationId.trim() : '';
+    const sourceMessageId = typeof input.sourceMessageId === 'string' ? input.sourceMessageId.trim() : '';
     if (!sourceConversationId || !sourceMessageId) {
       throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_REQUIRED', 'برای ثبت حافظه، گفتگوی منبع و پیام معتبر همان مشتری الزامی است.');
     }
