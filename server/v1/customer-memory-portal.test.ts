@@ -53,6 +53,13 @@ test('customer portal memory flow is scoped to the verified portal account and i
     confidence: 0.9,
   });
 
+  const hiddenBeforeStaffReview = await repository.listCustomerPortalMemories(firstCustomer);
+  assert.equal(hiddenBeforeStaffReview.length, 0);
+
+  await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
+    reviewState: 'approved',
+    verificationStatus: 'staff_verified',
+  });
   const visible = await repository.listCustomerPortalMemories(firstCustomer);
   assert.equal(visible.length, 1);
   assert.equal(visible[0].id, memory.id);
@@ -73,6 +80,15 @@ test('customer confirmation is independent, idempotent and revocable', async () 
     memoryType: 'preference',
     content: 'مشتری ترجیح می‌دهد پیش از ارسال پیش‌فاکتور با او هماهنگ شود.',
   });
+
+  await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
+    reviewState: 'approved',
+    verificationStatus: 'staff_verified',
+  });
+  const hiddenBeforeCustomerConsent = await repository.listCustomerPortalMemories(firstCustomer);
+  assert.equal(hiddenBeforeCustomerConsent.length, 1);
+  assert.equal(hiddenBeforeCustomerConsent[0].verificationStatus, 'staff_verified');
+  assert.equal(hiddenBeforeCustomerConsent[0].isActive, true);
 
   const confirmed = await repository.reviewCustomerPortalMemory(firstCustomer, memory.id, {
     action: 'confirm',
@@ -101,7 +117,16 @@ test('customer confirmation is independent, idempotent and revocable', async () 
   assert.equal(repeatedRevocation.updatedAt, revoked.updatedAt);
 
   const visibleAfterRevocation = await repository.listCustomerPortalMemories(firstCustomer);
-  assert.equal(visibleAfterRevocation.some((item) => item.id === memory.id), false);
+  assert.equal(
+    visibleAfterRevocation.some((item) => item.id === memory.id && item.approvalState === 'revoked'),
+    true,
+  );
+
+  const reconfirmed = await repository.reviewCustomerPortalMemory(firstCustomer, memory.id, {
+    action: 'confirm',
+  });
+  assert.equal(reconfirmed.approvalState, 'approved');
+  assert.equal(reconfirmed.verificationStatus, 'customer_confirmed');
 });
 
 test('customer portal memory confirmation rejects an unverified or mismatched portal identity', async () => {
@@ -196,6 +221,11 @@ test('customer portal memory endpoints derive ownership from verified portal con
   const memory = await repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
     memoryType: 'fact',
     content: 'مشتری خواسته است نتیجه بررسی سفارش از طریق تماس اطلاع داده شود.',
+  });
+
+  await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
+    reviewState: 'approved',
+    verificationStatus: 'staff_verified',
   });
 
   const list = await callPortal(
