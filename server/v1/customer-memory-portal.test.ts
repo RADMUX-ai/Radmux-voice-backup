@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ARASB_DIESEL_TENANT_ID } from '../supabase/admin-client';
+import { DEFAULT_SANDBOX_TENANT_ID } from './domain-repository';
 import type { V1CallerContext, V1CustomerPortalCallerContext } from './types';
 import { InMemoryV1DomainRepository } from './domain-repository';
 import { evaluateV1ApiRequest } from './api-router';
 
 const staffCaller: V1CallerContext = {
-  tenantId: ARASB_DIESEL_TENANT_ID,
+  tenantId: DEFAULT_SANDBOX_TENANT_ID,
   appUserId: 'staff-memory-test-user',
   firebaseUid: 'staff-memory-test-firebase-uid',
   email: 'owner@arasbdiesel.test',
@@ -17,7 +17,7 @@ const staffCaller: V1CallerContext = {
 };
 
 const firstCustomer: V1CustomerPortalCallerContext = {
-  tenantId: ARASB_DIESEL_TENANT_ID,
+  tenantId: DEFAULT_SANDBOX_TENANT_ID,
   customerId: 'cust-arasb-101',
   portalAccountId: 'cpa-arasb-101',
   firebaseUid: 'portal-customer-arasb-101',
@@ -29,7 +29,7 @@ const firstCustomer: V1CustomerPortalCallerContext = {
 };
 
 const secondCustomer: V1CustomerPortalCallerContext = {
-  tenantId: ARASB_DIESEL_TENANT_ID,
+  tenantId: DEFAULT_SANDBOX_TENANT_ID,
   customerId: 'cust-arasb-102',
   portalAccountId: 'cpa-arasb-102',
   firebaseUid: 'portal-customer-arasb-202',
@@ -64,7 +64,7 @@ test('customer portal memory flow is scoped to the verified portal account and i
 
   await assert.rejects(
     repository.reviewCustomerPortalMemory(secondCustomer, memory.id, { action: 'confirm' }),
-    (error: any) => error?.statusCode === 404 && error?.code === 'CUSTOMER_MEMORY_NOT_FOUND',
+    (error: any) => error?.statusCode === 404 && error?.errorCode === 'CUSTOMER_MEMORY_NOT_FOUND',
   );
 });
 
@@ -112,7 +112,7 @@ test('customer portal memory confirmation rejects an unverified or mismatched po
     repository.listCustomerPortalMemories(unverified),
     (error: any) =>
       error?.statusCode === 403 &&
-      error?.code === 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
+      error?.errorCode === 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
   );
 
   const mismatchedUid = { ...firstCustomer, firebaseUid: 'different-firebase-uid' };
@@ -120,7 +120,7 @@ test('customer portal memory confirmation rejects an unverified or mismatched po
     repository.listCustomerPortalMemories(mismatchedUid),
     (error: any) =>
       error?.statusCode === 403 &&
-      error?.code === 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
+      error?.errorCode === 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
   );
 });
 
@@ -137,7 +137,7 @@ test('customer portal memory confirmation rejects invalid expiration timestamps'
     }),
     (error: any) =>
       error?.statusCode === 400 &&
-      error?.code === 'CUSTOMER_MEMORY_EXPIRY_INVALID',
+      error?.errorCode === 'CUSTOMER_MEMORY_EXPIRY_INVALID',
   );
 });
 
@@ -152,7 +152,7 @@ test('customer cannot confirm a memory belonging to another tenant or an ineligi
     repository.reviewCustomerPortalMemory(unrelatedTenantCaller, memory.id, { action: 'confirm' }),
     (error: any) =>
       error?.statusCode === 403 &&
-      error?.code === 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
+      error?.errorCode === 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
   );
 });
 
@@ -167,7 +167,7 @@ function portalTestToken(
   firebaseUid: string,
   email: string,
 ): string {
-  return `test_portal_token_${ARASB_DIESEL_TENANT_ID}__${firebaseUid}__${customerId}__${email}__مشتری آزمون`;
+  return `test_portal_token_${DEFAULT_SANDBOX_TENANT_ID}__${firebaseUid}__${customerId}__${email}__مشتری آزمون`;
 }
 
 async function callPortal(
@@ -182,7 +182,7 @@ async function callPortal(
   return evaluateV1ApiRequest(
     {
       method,
-      url: `${path}?tenantId=${encodeURIComponent(ARASB_DIESEL_TENANT_ID)}`,
+      url: `${path}?tenantId=${encodeURIComponent(DEFAULT_SANDBOX_TENANT_ID)}`,
       headers: {
         authorization: `Bearer ${portalTestToken(customerId, firebaseUid, email)}`,
       },
@@ -243,7 +243,7 @@ test('customer portal memory confirmation routes reject widget tokens and invali
   const widgetToken = await evaluateV1ApiRequest(
     {
       method: 'GET',
-      url: `/api/v1/portal/customer-memories?tenantId=${encodeURIComponent(ARASB_DIESEL_TENANT_ID)}`,
+      url: `/api/v1/portal/customer-memories?tenantId=${encodeURIComponent(DEFAULT_SANDBOX_TENANT_ID)}`,
       headers: { authorization: 'Bearer wsession_not-a-portal-token' },
     },
     { repo: repository, env: PORTAL_SANDBOX_ENV },
@@ -254,7 +254,7 @@ test('customer portal memory confirmation routes reject widget tokens and invali
   const noToken = await evaluateV1ApiRequest(
     {
       method: 'GET',
-      url: `/api/v1/portal/customer-memories?tenantId=${encodeURIComponent(ARASB_DIESEL_TENANT_ID)}`,
+      url: `/api/v1/portal/customer-memories?tenantId=${encodeURIComponent(DEFAULT_SANDBOX_TENANT_ID)}`,
       headers: {},
     },
     { repo: repository, env: { NODE_ENV: 'production', RADMUX_ENABLE_V1_SANDBOX: 'false' } },
