@@ -60,11 +60,6 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
   FROM authenticated, anon;
 GRANT SELECT ON TABLE public.customer_memory_reviews TO authenticated;
 
-ALTER TABLE public.customer_memory_reviews
-  ADD COLUMN decision_reason text,
-  ADD CONSTRAINT customer_memory_reviews_decision_reason_length_check
-    CHECK (decision_reason IS NULL OR pg_catalog.char_length(pg_catalog.btrim(decision_reason)) BETWEEN 8 AND 500);
-
 DROP FUNCTION public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamptz);
 
 CREATE FUNCTION public.radmux_review_customer_memory(
