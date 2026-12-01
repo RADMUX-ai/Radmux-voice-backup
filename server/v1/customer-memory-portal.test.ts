@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_SANDBOX_TENANT_ID } from './domain-repository';
+import { DEFAULT_SANDBOX_TENANT_ID, InMemoryV1DomainRepository } from './domain-repository';
 import type { V1CallerContext, V1CustomerPortalCallerContext } from './types';
-import { InMemoryV1DomainRepository } from './domain-repository';
 import { evaluateV1ApiRequest } from './api-router';
 
 const staffCaller: V1CallerContext = {
