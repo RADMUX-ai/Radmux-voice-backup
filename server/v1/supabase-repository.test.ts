@@ -1189,6 +1189,7 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
   const approved = await repo.reviewCustomerMemory(caller, customerId, memoryId, {
     reviewState: 'approved',
     verificationStatus: 'staff_verified',
+    decisionReason: 'پیام منبع با ترجیح اعلام‌شده مشتری سازگار است.',
   });
   assert.equal(approved.approvalState, 'approved');
   assert.equal(approved.verificationStatus, 'staff_verified');
@@ -1211,6 +1212,7 @@ test('R4 Supabase customer memory workflow is tenant-scoped, append-only, and ap
   assert.equal(review.body.p_memory_id, memoryId);
   assert.equal(review.body.p_reviewer_user_id, undefined);
   assert.equal(review.body.p_verification_status, 'staff_verified');
+  assert.equal(review.body.p_decision_reason, 'پیام منبع با ترجیح اعلام‌شده مشتری سازگار است.');
   assert.ok(calls.some((call) => call.url.includes('/rest/v1/customer_memory_review_queue?tenant_id=eq.')));
 });
 
