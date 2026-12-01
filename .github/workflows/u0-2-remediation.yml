@@ -157,6 +157,8 @@ jobs:
         run: bun test server/v1/auth-and-membership.test.ts
       - name: V1 customer portal memory confirmation lifecycle tests
         run: bun test server/v1/customer-memory-portal.test.ts
+      - name: AI customer memory consent and retrieval gating tests
+        run: bun test server/v1/ai-customer-memory-consent.test.ts
       - name: V1 cross-tenant security and RBAC tests
         run: bun test server/v1/cross-tenant-security.test.ts
       - name: V1 evidence-gated product readiness tests
