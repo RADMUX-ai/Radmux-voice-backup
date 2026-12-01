@@ -300,7 +300,8 @@ export function resolveCustomerOperationalEvidence(
           !memory.content.trim() ||
           !memory.approvedAt ||
           memory.approvalState !== 'approved' ||
-          !['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) ||
+          !(memory.verificationStatus === 'customer_confirmed' ||
+            (memory.verificationStatus === 'staff_verified' && memory.sourceType === 'customer_stated')) ||
           memory.sensitivity !== 'normal' ||
           memory.isActive !== true ||
           !['customer_stated', 'staff_entered'].includes(memory.sourceType)
