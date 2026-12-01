@@ -261,3 +261,19 @@ test('customer portal memory confirmation routes reject widget tokens and invali
   );
   assert.equal(noToken.statusCode, 401);
 });
+
+
+test('customer portal memory mutation rejects malformed UUIDs before repository access', async () => {
+  const repository = await seededRepository();
+  const invalid = await callPortal(
+    repository,
+    firstCustomer.customerId,
+    firstCustomer.firebaseUid,
+    firstCustomer.email,
+    '/api/v1/portal/customer-memories/confirm',
+    'POST',
+    { memoryId: 'not-a-uuid' },
+  );
+  assert.equal(invalid.statusCode, 400);
+  assert.equal((invalid.body as any).error.code, 'CUSTOMER_MEMORY_ID_INVALID');
+});
