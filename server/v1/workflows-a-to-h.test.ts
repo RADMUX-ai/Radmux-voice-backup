@@ -408,13 +408,13 @@ test('Workflow E: Public Website Widget CORS Preflight, Public Config, Session, 
   const configRes = await evaluateV1ApiRequest(
     {
       method: 'GET',
-      url: '/api/v1/public/widget/config?publicWidgetKey=wdg_arasb_live_v1',
+      url: '/api/v1/public/widget/config?publicWidgetKey=fixture-public-widget-key',
       headers: { origin: 'https://arasbdiesel.com' },
     },
     { repo, env: SANDBOX_ENV },
   );
   assert.equal(configRes.statusCode, 200);
-  assert.equal((configRes.body as any).widget.publicWidgetKey, 'wdg_arasb_live_v1');
+  assert.equal((configRes.body as any).widget.publicWidgetKey, 'fixture-public-widget-key');
 
   // 3. Unauthorized origin rejected (403)
   const badOriginRes = await evaluateV1ApiRequest(
@@ -423,7 +423,7 @@ test('Workflow E: Public Website Widget CORS Preflight, Public Config, Session, 
       url: '/api/v1/public/widget/session',
       headers: { origin: 'https://malicious-attacker.example.com' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         visitorName: 'مهاجم',
       },
     },
@@ -438,7 +438,7 @@ test('Workflow E: Public Website Widget CORS Preflight, Public Config, Session, 
       url: '/api/v1/public/widget/session',
       headers: { origin: 'https://arasbdiesel.com' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         visitorName: 'حسین رضایی',
         visitorPhone: '09120009988',
       },
