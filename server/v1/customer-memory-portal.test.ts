@@ -55,6 +55,12 @@ test('customer portal memory flow is scoped to the verified portal account and i
 
   const hiddenBeforeStaffReview = await repository.listCustomerPortalMemories(firstCustomer);
   assert.equal(hiddenBeforeStaffReview.length, 0);
+  await assert.rejects(
+    repository.reviewCustomerPortalMemory(firstCustomer, memory.id, { action: 'confirm' }),
+    (error: any) =>
+      error?.statusCode === 409 &&
+      error?.errorCode === 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE',
+  );
 
   await repository.reviewCustomerMemory(staffCaller, firstCustomer.customerId, memory.id, {
     reviewState: 'approved',
@@ -238,6 +244,18 @@ test('customer portal memory endpoints derive ownership from verified portal con
   );
   assert.equal(list.statusCode, 200);
   assert.equal((list.body as any).memories.some((item: any) => item.id === memory.id), true);
+
+  const malformedExpiry = await callPortal(
+    repository,
+    firstCustomer.customerId,
+    firstCustomer.firebaseUid,
+    firstCustomer.email,
+    '/api/v1/portal/customer-memories/confirm',
+    'POST',
+    { memoryId: memory.id, expiresAt: 123 },
+  );
+  assert.equal(malformedExpiry.statusCode, 400);
+  assert.equal((malformedExpiry.body as any).error.code, 'CUSTOMER_MEMORY_EXPIRY_INVALID');
 
   const otherAccountAttempt = await callPortal(
     repository,
