@@ -233,7 +233,7 @@ test('customer portal memory endpoints derive ownership from verified portal con
   );
   assert.equal(ownAccountConfirmation.statusCode, 200);
   assert.equal((ownAccountConfirmation.body as any).memory.verificationStatus, 'customer_confirmed');
-  assert.equal((ownAccountConfirmation.body as any).memory.customerId, undefined);
+  assert.equal((ownAccountConfirmation.body as any).memory.customerId, firstCustomer.customerId);
 });
 
 test('customer portal memory confirmation routes reject widget tokens and invalid portal credentials', async () => {
