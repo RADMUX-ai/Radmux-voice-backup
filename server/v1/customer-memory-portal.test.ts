@@ -154,3 +154,109 @@ test('customer cannot confirm a memory belonging to another tenant or an ineligi
       error?.code === 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
   );
 });
+
+
+const PORTAL_SANDBOX_ENV = {
+  NODE_ENV: 'development',
+  RADMUX_ENABLE_V1_SANDBOX: 'true',
+};
+
+function portalTestToken(
+  customerId: string,
+  firebaseUid: string,
+  email: string,
+): string {
+  return `test_portal_token_${ARASB_DIESEL_TENANT_ID}__${firebaseUid}__${customerId}__${email}__مشتری آزمون`;
+}
+
+async function callPortal(
+  repository: InMemoryV1DomainRepository,
+  customerId: string,
+  firebaseUid: string,
+  email: string,
+  path: string,
+  method: 'GET' | 'POST',
+  body?: Record<string, unknown>,
+) {
+  const { evaluateV1ApiRequest } = await import('./api-router');
+  return evaluateV1ApiRequest(
+    {
+      method,
+      url: `${path}?tenantId=${encodeURIComponent(ARASB_DIESEL_TENANT_ID)}`,
+      headers: {
+        authorization: `Bearer ${portalTestToken(customerId, firebaseUid, email)}`,
+      },
+      body,
+    },
+    { repo: repository, env: PORTAL_SANDBOX_ENV },
+  );
+}
+
+test('customer portal memory endpoints derive ownership from verified portal context, not request body', async () => {
+  const repository = await seededRepository();
+  const memory = await repository.createCustomerMemory(staffCaller, firstCustomer.customerId, {
+    memoryType: 'fact',
+    content: 'مشتری خواسته است نتیجه بررسی سفارش از طریق تماس اطلاع داده شود.',
+  });
+
+  const list = await callPortal(
+    repository,
+    firstCustomer.customerId,
+    firstCustomer.firebaseUid,
+    firstCustomer.email,
+    '/api/v1/portal/customer-memories',
+    'GET',
+  );
+  assert.equal(list.statusCode, 200);
+  assert.equal((list.body as any).memories.some((item: any) => item.id === memory.id), true);
+
+  const otherAccountAttempt = await callPortal(
+    repository,
+    secondCustomer.customerId,
+    secondCustomer.firebaseUid,
+    secondCustomer.email,
+    '/api/v1/portal/customer-memories/confirm',
+    'POST',
+    { memoryId: memory.id, customerId: firstCustomer.customerId },
+  );
+  assert.equal(otherAccountAttempt.statusCode, 404);
+  assert.equal((otherAccountAttempt.body as any).error.code, 'CUSTOMER_MEMORY_NOT_FOUND');
+
+  const ownAccountConfirmation = await callPortal(
+    repository,
+    firstCustomer.customerId,
+    firstCustomer.firebaseUid,
+    firstCustomer.email,
+    '/api/v1/portal/customer-memories/confirm',
+    'POST',
+    { memoryId: memory.id, customerId: secondCustomer.customerId },
+  );
+  assert.equal(ownAccountConfirmation.statusCode, 200);
+  assert.equal((ownAccountConfirmation.body as any).memory.verificationStatus, 'customer_confirmed');
+  assert.equal((ownAccountConfirmation.body as any).memory.customerId, undefined);
+});
+
+test('customer portal memory confirmation routes reject widget tokens and invalid portal credentials', async () => {
+  const repository = await seededRepository();
+  const { evaluateV1ApiRequest } = await import('./api-router');
+  const widgetToken = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: `/api/v1/portal/customer-memories?tenantId=${encodeURIComponent(ARASB_DIESEL_TENANT_ID)}`,
+      headers: { authorization: 'Bearer wsession_not-a-portal-token' },
+    },
+    { repo: repository, env: PORTAL_SANDBOX_ENV },
+  );
+  assert.equal(widgetToken.statusCode, 403);
+  assert.equal((widgetToken.body as any).error.code, 'WIDGET_TOKEN_FORBIDDEN_ON_PORTAL_API');
+
+  const noToken = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: `/api/v1/portal/customer-memories?tenantId=${encodeURIComponent(ARASB_DIESEL_TENANT_ID)}`,
+      headers: {},
+    },
+    { repo: repository, env: { NODE_ENV: 'production', RADMUX_ENABLE_V1_SANDBOX: 'false' } },
+  );
+  assert.equal(noToken.statusCode, 401);
+});
