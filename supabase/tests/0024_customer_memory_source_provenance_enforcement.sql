@@ -19,9 +19,9 @@ BEGIN
      AND p.proname = 'radmux_review_customer_memory'
      AND p.pronargs = 6;
 
-  IF v_review_rpc_security_definer IS DISTINCT FROM FALSE
+  IF v_review_rpc_security_definer IS DISTINCT FROM TRUE
      OR position('search_path=""' IN v_review_rpc_config) = 0 THEN
-    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_RPC_MUST_BE_SECURITY_INVOKER_WITH_EMPTY_SEARCH_PATH: %, %',
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_RPC_MUST_BE_SECURITY_DEFINER_WITH_EMPTY_SEARCH_PATH: %, %',
       v_review_rpc_security_definer, v_review_rpc_config;
   END IF;
 
@@ -31,7 +31,7 @@ BEGIN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_RPC_GRANTS_INVALID';
   END IF;
 
-  IF NOT has_table_privilege('authenticated', 'public.customer_memory_reviews', 'INSERT')
+  IF has_table_privilege('authenticated', 'public.customer_memory_reviews', 'INSERT')
      OR has_table_privilege('authenticated', 'public.customer_memory_reviews', 'UPDATE')
      OR has_table_privilege('authenticated', 'public.customer_memory_reviews', 'DELETE')
      OR has_table_privilege('authenticated', 'public.customer_memory_reviews', 'TRUNCATE')
@@ -39,20 +39,12 @@ BEGIN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_APPEND_ONLY_GRANTS_INVALID';
   END IF;
 
-  SELECT pg_get_expr(polwithcheck, polrelid)
-    INTO v_policy_check
-    FROM pg_policy
-   WHERE polrelid = 'public.customer_memory_reviews'::regclass
-     AND polname = 'customer_memory_reviews_insert_policy'
-     AND polcmd = 'a';
-
-  IF v_policy_check IS NULL
-     OR position('reviewer_user_id' IN v_policy_check) = 0
-     OR position('reviewer_portal_account_id' IN v_policy_check) = 0
-     OR position('source_message_id' IN v_policy_check) = 0
-     OR position('tenant.settings.manage' IN v_policy_check) = 0 THEN
-    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_INSERT_POLICY_MUST_BIND_ACTOR_PERMISSION_AND_SOURCE: %',
-      v_policy_check;
+  IF EXISTS (
+    SELECT 1 FROM pg_policy
+     WHERE polrelid = 'public.customer_memory_reviews'::regclass
+       AND polcmd = 'a'
+  ) THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_MUST_NOT_HAVE_DIRECT_INSERT_POLICY';
   END IF;
 
   SELECT relrowsecurity, relforcerowsecurity
