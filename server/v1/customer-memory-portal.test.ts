@@ -3,6 +3,7 @@ import test from 'node:test';
 import { ARASB_DIESEL_TENANT_ID } from '../supabase/admin-client';
 import type { V1CallerContext, V1CustomerPortalCallerContext } from './types';
 import { InMemoryV1DomainRepository } from './domain-repository';
+import { evaluateV1ApiRequest } from './api-router';
 
 const staffCaller: V1CallerContext = {
   tenantId: ARASB_DIESEL_TENANT_ID,
@@ -178,7 +179,6 @@ async function callPortal(
   method: 'GET' | 'POST',
   body?: Record<string, unknown>,
 ) {
-  const { evaluateV1ApiRequest } = await import('./api-router');
   return evaluateV1ApiRequest(
     {
       method,
@@ -238,7 +238,6 @@ test('customer portal memory endpoints derive ownership from verified portal con
 
 test('customer portal memory confirmation routes reject widget tokens and invalid portal credentials', async () => {
   const repository = await seededRepository();
-  const { evaluateV1ApiRequest } = await import('./api-router');
   const widgetToken = await evaluateV1ApiRequest(
     {
       method: 'GET',
