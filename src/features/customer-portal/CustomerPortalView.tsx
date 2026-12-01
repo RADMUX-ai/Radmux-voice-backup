@@ -26,6 +26,7 @@ import {
   Trash2,
   MailCheck,
   ShieldAlert,
+  ShieldCheck,
   Home,
 } from 'lucide-react';
 import type { PortalSubRoute } from '../../app/routing/useAppRouter.ts';
@@ -37,6 +38,8 @@ import {
   exportV1CustomerPortalData,
   fetchV1CustomerPortalConversations,
   fetchV1CustomerPortalNotifications,
+  fetchV1CustomerPortalMemories,
+  reviewV1CustomerPortalMemory,
   fetchV1CustomerPortalOverview,
   fetchV1CustomerPortalTickets,
   fetchV1CustomerPortalVoiceSessions,
@@ -51,6 +54,7 @@ import {
   type V1ConversationServerDto,
   type V1CustomerPortalOverviewDto,
   type V1NotificationDto,
+  type V1CustomerPortalMemoryDto,
   type V1TicketServerDto,
   type V1VoiceSessionDto,
 } from '../../lib/api/v1-client.ts';
@@ -61,6 +65,7 @@ import {
 import { CustomerLiveVoicePage } from './CustomerLiveVoicePage.tsx';
 import { CustomerHomePanel } from './CustomerHomePanel.tsx';
 import { CustomerNotificationsPanel } from './CustomerNotificationsPanel.tsx';
+import { CustomerMemoriesPanel } from './CustomerMemoriesPanel.tsx';
 
 const ARASB_KNOWLEDGE_SUGGESTIONS: readonly {
   readonly id: string;
@@ -207,6 +212,7 @@ export function CustomerPortalView(props: {
   const [tickets, setTickets] = useState<readonly V1TicketServerDto[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string>('');
   const [notifications, setNotifications] = useState<readonly V1NotificationDto[]>([]);
+  const [memories, setMemories] = useState<readonly V1CustomerPortalMemoryDto[]>([]);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
 
   // Voice Interaction State (dedicated /voice route)
@@ -297,16 +303,18 @@ export function CustomerPortalView(props: {
     setLoading(true);
     try {
       const opts = callerOptions();
-      const [ov, convs, tcks, notifs] = await Promise.all([
+      const [ov, convs, tcks, notifs, customerMemories] = await Promise.all([
         fetchV1CustomerPortalOverview(opts),
         fetchV1CustomerPortalConversations(opts),
         fetchV1CustomerPortalTickets(opts),
         fetchV1CustomerPortalNotifications(opts),
+        fetchV1CustomerPortalMemories(opts),
       ]);
       setOverview(ov);
       setConversations(convs);
       setTickets(tcks);
       setNotifications(notifs);
+      setMemories(customerMemories);
 
       // Restore the latest active voice session on page reload so the voice page
       // can reconnect to the same server session instead of losing its session id.
@@ -849,6 +857,12 @@ export function CustomerPortalView(props: {
             path: `/portal/${effectiveSlug}/notifications`,
             badge: unreadCount > 0 ? unreadCount : undefined,
           },
+          {
+            id: 'memories' as const,
+            labelFa: 'حافظه من',
+            icon: ShieldCheck,
+            path: `/portal/${effectiveSlug}/memories`,
+          },
         ].map((navItem) => {
           const Icon = navItem.icon;
           const isActive = subRoute === navItem.id;
@@ -1062,7 +1076,9 @@ export function CustomerPortalView(props: {
                           ? 'مرکز درخواست‌های پشتیبانی'
                           : subRoute === 'notifications'
                             ? 'اعلان‌ها و بروزرسانی‌ها'
-                            : 'پروفایل و تنظیمات حساب'}
+                            : subRoute === 'memories'
+                              ? 'حافظه و اطلاعات مورد تأیید شما'
+                              : 'پروفایل و تنظیمات حساب'}
               </span>
               {subRoute === 'chat' && handoffStatusLabel ? (
                 <span className="hidden sm:inline-flex shrink-0 whitespace-nowrap">
@@ -1921,6 +1937,22 @@ export function CustomerPortalView(props: {
               </div>
             </div>
           </div>
+        ) : null}
+
+        {/* ROUTE 3C: CUSTOMER MEMORY CONSENT (/portal/:tenantSlug/memories) */}
+        {subRoute === 'memories' ? (
+          <CustomerMemoriesPanel
+            memories={memories}
+            loading={loading}
+            onConfirm={async (memoryId) => {
+              await reviewV1CustomerPortalMemory({ memoryId, action: 'confirm' }, callerOptions());
+              await refreshPortalData();
+            }}
+            onRevoke={async (memoryId) => {
+              await reviewV1CustomerPortalMemory({ memoryId, action: 'revoke' }, callerOptions());
+              await refreshPortalData();
+            }}
+          />
         ) : null}
 
         {/* ROUTE 3B: NOTIFICATIONS CENTER (/portal/:tenantSlug/notifications) */}
