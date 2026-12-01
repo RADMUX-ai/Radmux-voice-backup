@@ -331,7 +331,10 @@ GRANT EXECUTE ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid
   TO service_role;
 
 COMMENT ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid, uuid, text) IS
-  'Service-role-only read RPC for customer portal memory. Requires a Firebase-verified portal context and revalidates active account, tenant, customer, Firebase UID, email verification and deletion state before returning only confirmable memory records.';
+  'Service-role-only read RPC for customer portal memory. Requires a Firebase-verified portal context and revalidates active account, tenant, customer, Firebase UID, email verification and deletion state before returning only staff-reviewed approved/revoked normal-sensitivity customer-confirmable memories.';
+
+COMMENT ON VIEW public.customer_memory_ai_context IS
+  'Customer-facing AI memory gate: only approved, active, non-expired, normal-sensitivity fact/preference/intent records with valid provenance. Staff-entered memories require independent customer confirmation; customer-stated memories may be used after staff verification.';
 
 COMMENT ON FUNCTION public.radmux_customer_confirm_memory(
   uuid, uuid, uuid, uuid, text, text, timestamptz
