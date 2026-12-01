@@ -10,6 +10,8 @@ const memory = (
   memoryType: 'preference' as const,
   content: 'مشتری ترجیح تماس تلفنی برای پیگیری سفارش را اعلام کرده است.',
   sourceType,
+  sourceConversationId: '00000000-0000-4000-8000-000000000801',
+  sourceMessageId: '00000000-0000-4000-8000-000000000802',
   verificationStatus,
   approvalState: 'approved' as const,
   sensitivity: 'normal' as const,
@@ -32,6 +34,8 @@ test('AI context requires customer consent for staff-entered memories', () => {
         memory('staff_entered', 'customer_confirmed', { sensitivity: 'sensitive' }),
         memory('staff_entered', 'customer_confirmed', { expiresAt: '2020-01-01T00:00:00.000Z' }),
         memory('staff_entered', 'customer_confirmed', { isActive: false }),
+        memory('staff_entered', 'customer_confirmed', { sourceConversationId: null }),
+        memory('staff_entered', 'customer_confirmed', { sourceMessageId: '' }),
       ] as any,
     },
   );
