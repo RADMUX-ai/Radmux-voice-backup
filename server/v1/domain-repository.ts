@@ -737,6 +737,7 @@ export interface V1DomainRepository {
       readonly reviewState: 'approved' | 'rejected' | 'revoked';
       readonly verificationStatus?: 'staff_verified';
       readonly expiresAt?: string | null;
+      readonly decisionReason: string;
     },
   ): Promise<V1CustomerMemoryRecord>;
   listCustomerPortalMemories(
@@ -2724,6 +2725,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
   ): Promise<V1CustomerMemoryRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const decisionReason = typeof input.decisionReason === 'string' ? input.decisionReason.trim() : '';
+    if (decisionReason.length < 8 || decisionReason.length > 500) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_REVIEW_REASON_REQUIRED', 'دلیل تصمیم باید بین ۸ تا ۵۰۰ نویسه باشد.');
+    }
     const memory = this.customerMemories.get(memoryId);
     if (!memory || memory.tenantId !== caller.tenantId || memory.customerId !== customerId) {
       throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
@@ -2758,6 +2763,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       verificationStatus: input.reviewState === 'approved' ? input.verificationStatus! : memory.verificationStatus,
       approvedByUserId: input.reviewState === 'approved' ? caller.appUserId : null,
       reviewedByPortalAccountId: null,
+      decisionReason,
       approvedAt: input.reviewState === 'approved' ? now : null,
       expiresAt: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
       isActive: input.reviewState === 'approved',
@@ -2855,6 +2861,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         verificationStatus: 'customer_confirmed',
         approvedByUserId: null,
         reviewedByPortalAccountId: account.id,
+        decisionReason: 'customer_confirmed_by_portal_account',
         approvedAt: now,
         expiresAt: input.expiresAt ?? null,
         isActive: true,
@@ -2883,6 +2890,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       verificationStatus: 'customer_confirmed',
       approvedByUserId: null,
       reviewedByPortalAccountId: account.id,
+      decisionReason: 'customer_revoked_by_portal_account',
       approvedAt: null,
       expiresAt: null,
       isActive: false,
@@ -8485,6 +8493,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       sensitivity: row.sensitivity,
       approvedByUserId: row.approved_by_user_id ?? null,
       reviewedByPortalAccountId: row.reviewer_portal_account_id ?? null,
+      decisionReason: row.decision_reason ?? null,
       approvedAt: row.approved_at ?? null,
       expiresAt: row.expires_at ?? null,
       isActive: Boolean(row.is_active),
@@ -9035,6 +9044,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
   ): Promise<V1CustomerMemoryRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const decisionReason = typeof input.decisionReason === 'string' ? input.decisionReason.trim() : '';
+    if (decisionReason.length < 8 || decisionReason.length > 500) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_REVIEW_REASON_REQUIRED', 'دلیل تصمیم باید بین ۸ تا ۵۰۰ نویسه باشد.');
+    }
     if (input.reviewState === 'approved' && input.verificationStatus !== 'staff_verified') {
       throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
     }
@@ -9051,6 +9064,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         p_review_state: input.reviewState,
         p_verification_status: input.verificationStatus ?? 'unverified',
         p_expires_at: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
+        p_decision_reason: decisionReason,
       }),
     });
     const rows = await this.restRequest<any[]>(
