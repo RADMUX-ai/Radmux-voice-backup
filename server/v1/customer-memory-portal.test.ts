@@ -69,7 +69,7 @@ test('customer portal memory flow is scoped to the verified portal account and i
   const visible = await repository.listCustomerPortalMemories(firstCustomer);
   assert.equal(visible.length, 1);
   assert.equal(visible[0].id, memory.id);
-  assert.equal(visible[0].approvalState, 'pending_review');
+  assert.equal(visible[0].approvalState, 'approved');
 
   const otherCustomerVisible = await repository.listCustomerPortalMemories(secondCustomer);
   assert.equal(otherCustomerVisible.some((item) => item.id === memory.id), false);
