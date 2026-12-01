@@ -1,6 +1,7 @@
 -- Enforce source-backed customer memory writes, RPC-only review and decision reasons.
--- The review ledger remains append-only; authenticated staff receive only INSERT
--- permission protected by RLS, so the public review RPC no longer needs SECURITY DEFINER.
+-- The review ledger remains append-only and RPC-only. Direct table DML stays
+-- revoked for authenticated/anon; a hardened SECURITY DEFINER RPC enforces actor,
+-- tenant permission, source provenance and immutable decision reason.
 BEGIN;
 
 CREATE OR REPLACE FUNCTION private.enforce_customer_memory_source_provenance()
