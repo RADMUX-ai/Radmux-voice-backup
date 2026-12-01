@@ -17,7 +17,7 @@ BEGIN
     JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname = 'public'
      AND p.proname = 'radmux_review_customer_memory'
-     AND p.pronargs = 6;
+     AND p.pronargs = 7;
 
   IF v_review_rpc_security_definer IS DISTINCT FROM TRUE
      OR position('search_path=""' IN v_review_rpc_config) = 0 THEN
@@ -25,9 +25,9 @@ BEGIN
       v_review_rpc_security_definer, v_review_rpc_config;
   END IF;
 
-  IF has_function_privilege('anon', 'public.radmux_review_customer_memory(uuid,uuid,uuid,text,text,timestamp with time zone)', 'EXECUTE')
-     OR has_function_privilege('service_role', 'public.radmux_review_customer_memory(uuid,uuid,uuid,text,text,timestamp with time zone)', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.radmux_review_customer_memory(uuid,uuid,uuid,text,text,timestamp with time zone)', 'EXECUTE') THEN
+  IF has_function_privilege('anon', 'public.radmux_review_customer_memory(uuid,uuid,uuid,text,text,timestamp with time zone,text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.radmux_review_customer_memory(uuid,uuid,uuid,text,text,timestamp with time zone,text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.radmux_review_customer_memory(uuid,uuid,uuid,text,text,timestamp with time zone,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_RPC_GRANTS_INVALID';
   END IF;
 
@@ -37,6 +37,15 @@ BEGIN
      OR has_table_privilege('authenticated', 'public.customer_memory_reviews', 'TRUNCATE')
      OR has_table_privilege('anon', 'public.customer_memory_reviews', 'INSERT') THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_APPEND_ONLY_GRANTS_INVALID';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'customer_memory_reviews'
+       AND column_name = 'decision_reason'
+  ) THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_DECISION_REASON_COLUMN_MISSING';
   END IF;
 
   IF EXISTS (
