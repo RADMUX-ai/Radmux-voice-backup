@@ -278,6 +278,7 @@ export interface V1CustomerMemoryReviewDto {
   readonly approvalState: V1CustomerMemoryApprovalState;
   readonly sensitivity: string;
   readonly approvedByUserId: string | null;
+  readonly decisionReason: string | null;
   readonly approvedAt: string | null;
   readonly expiresAt: string | null;
   readonly isActive: boolean;
@@ -1265,6 +1266,7 @@ export async function reviewV1CustomerMemoryApi(
     readonly reviewState: 'approved' | 'rejected' | 'revoked';
     readonly verificationStatus?: 'staff_verified';
     readonly expiresAt?: string | null;
+    readonly decisionReason: string;
   },
   idToken?: string | null,
 ): Promise<V1CustomerMemoryReviewDto> {
