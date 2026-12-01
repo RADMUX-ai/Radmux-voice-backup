@@ -235,6 +235,66 @@ LEFT JOIN LATERAL (
    LIMIT 1
 ) r ON true;
 
+CREATE OR REPLACE FUNCTION public.radmux_list_customer_portal_memories(
+  p_tenant_id uuid,
+  p_customer_id uuid,
+  p_portal_account_id uuid,
+  p_firebase_uid text
+)
+RETURNS SETOF public.customer_memory_review_queue
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $
+DECLARE
+  v_role text := current_setting('request.jwt.claim.role', true);
+BEGIN
+  IF v_role IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_AUTHENTICATION_REQUIRED';
+  END IF;
+
+  IF p_tenant_id IS NULL
+     OR p_customer_id IS NULL
+     OR p_portal_account_id IS NULL
+     OR pg_catalog.length(pg_catalog.btrim(COALESCE(p_firebase_uid, ''))) = 0 THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_ARGUMENT_INVALID';
+  END IF;
+
+  PERFORM 1
+    FROM public.customer_portal_accounts
+   WHERE id = p_portal_account_id
+     AND tenant_id = p_tenant_id
+     AND customer_id = p_customer_id
+     AND firebase_uid = p_firebase_uid
+     AND email_verified = true
+     AND status = 'active'
+     AND deletion_requested_at IS NULL;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED';
+  END IF;
+
+  RETURN QUERY
+  SELECT q.*
+    FROM public.customer_memory_review_queue q
+   WHERE q.tenant_id = p_tenant_id
+     AND q.customer_id = p_customer_id
+     AND q.sensitivity = 'normal'
+     AND q.source_type IN ('customer_stated', 'staff_entered')
+     AND q.memory_type IN ('fact', 'preference', 'intent')
+     AND q.approval_state IN ('pending_review', 'approved', 'revoked')
+   ORDER BY q.updated_at DESC;
+END;
+$;
+
+REVOKE ALL ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid, uuid, text)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid, uuid, text)
+  TO service_role;
+
+COMMENT ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid, uuid, text) IS
+  'Service-role-only read RPC for customer portal memory. Requires a Firebase-verified portal context and revalidates active account, tenant, customer, Firebase UID, email verification and deletion state before returning only confirmable memory records.';
+
 COMMENT ON FUNCTION public.radmux_customer_confirm_memory(
   uuid, uuid, uuid, uuid, text, text, timestamptz
 ) IS
