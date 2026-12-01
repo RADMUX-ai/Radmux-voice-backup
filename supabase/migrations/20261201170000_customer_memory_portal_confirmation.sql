@@ -245,7 +245,7 @@ RETURNS SETOF public.customer_memory_review_queue
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
   v_role text := current_setting('request.jwt.claim.role', true);
 BEGIN
