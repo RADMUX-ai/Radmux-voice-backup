@@ -16,6 +16,8 @@ DECLARE
   v_list_service_role_execute boolean;
   v_list_authenticated_execute boolean;
   v_list_anon_execute boolean;
+  v_list_rpc_definition text;
+  v_ai_context_definition text;
   v_review_queue_portal_actor boolean;
   v_review_queue_approved_actor boolean;
   v_rls_enabled boolean;
@@ -130,6 +132,22 @@ BEGIN
      OR v_list_anon_execute IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_LIST_RPC_GRANTS_INVALID: service_role=%, authenticated=%, anon=%',
       v_list_service_role_execute, v_list_authenticated_execute, v_list_anon_execute;
+  END IF;
+
+  SELECT pg_get_functiondef(
+    'public.radmux_list_customer_portal_memories(uuid,uuid,uuid,text)'::regprocedure
+  ) INTO v_list_rpc_definition;
+  IF position('q.approval_state IN (''approved'', ''revoked'')' IN v_list_rpc_definition) = 0
+     OR position('q.verification_status IN (''staff_verified'', ''customer_confirmed'')' IN v_list_rpc_definition) = 0 THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_LIST_RPC_MUST_HIDE_UNREVIEWED_MEMORIES';
+  END IF;
+
+  SELECT pg_get_viewdef('public.customer_memory_ai_context'::regclass, true)
+    INTO v_ai_context_definition;
+  IF position('customer_confirmed' IN v_ai_context_definition) = 0
+     OR position('staff_verified' IN v_ai_context_definition) = 0
+     OR position('source_type = ''customer_stated''' IN v_ai_context_definition) = 0 THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_AI_CONTEXT_MUST_REQUIRE_CUSTOMER_CONSENT_FOR_STAFF_ENTERED_MEMORIES';
   END IF;
 
   SELECT EXISTS (
