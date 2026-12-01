@@ -598,8 +598,10 @@ test('30. Customer-memory provenance migration uses source-verified RLS and invo
     'utf8',
   );
   assert.match(migration.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
-  assert.match(migration, /SECURITY INVOKER[\\s\\S]*SET search_path = ''/i);
-  assert.match(migration, /customer_memory_reviews_insert_policy[\\s\\S]*reviewer_user_id[\\s\\S]*reviewer_portal_account_id IS NULL/i);
+  assert.match(migration, /SECURITY DEFINER[\\s\\S]*SET search_path = ''/i);
+  assert.match(migration, /DROP POLICY IF EXISTS customer_memory_reviews_insert_policy/i);
+  assert.match(migration, /REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER[\\s\\S]*FROM authenticated, anon/i);
+  assert.doesNotMatch(migration, /GRANT SELECT, INSERT ON TABLE public\\.customer_memory_reviews TO authenticated/i);
   assert.match(migration, /source_message_id[\\s\\S]*is_internal_note = false[\\s\\S]*customer_stated[\\s\\S]*staff_entered/i);
   assert.match(migration, /GRANT SELECT, INSERT ON TABLE public\\.customer_memory_reviews TO authenticated/i);
   assert.match(migration.trim(), /COMMIT;\\s*$/i);
