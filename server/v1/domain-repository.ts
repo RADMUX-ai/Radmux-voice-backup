@@ -739,6 +739,17 @@ export interface V1DomainRepository {
       readonly expiresAt?: string | null;
     },
   ): Promise<V1CustomerMemoryRecord>;
+  listCustomerPortalMemories(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerMemoryRecord[]>;
+  reviewCustomerPortalMemory(
+    portalCaller: V1CustomerPortalCallerContext,
+    memoryId: string,
+    input: {
+      readonly action: 'confirm' | 'revoke';
+      readonly expiresAt?: string | null;
+    },
+  ): Promise<V1CustomerMemoryRecord>;
   createCustomer(
     caller: V1CallerContext,
     input: {
@@ -2732,6 +2743,126 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       approvedAt: input.reviewState === 'approved' ? now : null,
       expiresAt: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
       isActive: input.reviewState === 'approved',
+      updatedAt: now,
+    };
+    this.customerMemories.set(memoryId, updated);
+    return updated;
+  }
+
+  private assertCustomerPortalMemoryActor(portalCaller: V1CustomerPortalCallerContext): V1CustomerPortalAccountRecord {
+    const account = Array.from(this.portalAccounts.values()).find(
+      (candidate) =>
+        candidate.id === portalCaller.portalAccountId &&
+        candidate.tenantId === portalCaller.tenantId &&
+        candidate.customerId === portalCaller.customerId &&
+        candidate.firebaseUid === portalCaller.firebaseUid,
+    );
+    if (
+      !portalCaller.emailVerified ||
+      !account ||
+      !account.emailVerified ||
+      account.status !== 'active' ||
+      Boolean(account.deletionRequestedAt)
+    ) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
+        'برای تأیید حافظه، ورود تأییدشده به حساب فعال مشتری الزامی است.',
+      );
+    }
+    return account;
+  }
+
+  public async listCustomerPortalMemories(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    this.assertCustomerPortalMemoryActor(portalCaller);
+    return Array.from(this.customerMemories.values())
+      .filter(
+        (memory) =>
+          memory.tenantId === portalCaller.tenantId &&
+          memory.customerId === portalCaller.customerId &&
+          memory.sensitivity === 'normal' &&
+          ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
+          ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
+          ['pending_review', 'approved'].includes(memory.approvalState),
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  public async reviewCustomerPortalMemory(
+    portalCaller: V1CustomerPortalCallerContext,
+    memoryId: string,
+    input: { readonly action: 'confirm' | 'revoke'; readonly expiresAt?: string | null },
+  ): Promise<V1CustomerMemoryRecord> {
+    const account = this.assertCustomerPortalMemoryActor(portalCaller);
+    const memory = this.customerMemories.get(memoryId);
+    if (!memory || memory.tenantId !== portalCaller.tenantId || memory.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده شما یافت نشد.');
+    }
+    if (
+      memory.sensitivity !== 'normal' ||
+      !['customer_stated', 'staff_entered'].includes(memory.sourceType) ||
+      !['fact', 'preference', 'intent'].includes(memory.memoryType)
+    ) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده شما یافت نشد.');
+    }
+    if (input.expiresAt !== undefined && input.expiresAt !== null) {
+      const expiresAtMs = Date.parse(input.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+      }
+    }
+
+    const now = new Date().toISOString();
+    if (input.action === 'confirm') {
+      if (!['pending_review', 'approved', 'revoked'].includes(memory.approvalState)) {
+        throw new V1AuthError(409, 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE', 'وضعیت فعلی حافظه اجازه تأیید مشتری را نمی‌دهد.');
+      }
+      if (
+        memory.approvalState === 'approved' &&
+        memory.verificationStatus === 'customer_confirmed' &&
+        memory.reviewedByPortalAccountId === account.id &&
+        (!memory.expiresAt || Date.parse(memory.expiresAt) > Date.now())
+      ) {
+        return memory;
+      }
+      const updated: V1CustomerMemoryRecord = {
+        ...memory,
+        approvalState: 'approved',
+        verificationStatus: 'customer_confirmed',
+        approvedByUserId: null,
+        reviewedByPortalAccountId: account.id,
+        approvedAt: now,
+        expiresAt: input.expiresAt ?? null,
+        isActive: true,
+        updatedAt: now,
+      };
+      this.customerMemories.set(memoryId, updated);
+      return updated;
+    }
+
+    if (
+      memory.approvalState === 'revoked' &&
+      memory.reviewedByPortalAccountId === account.id
+    ) {
+      return memory;
+    }
+    if (
+      memory.approvalState !== 'approved' ||
+      (memory.expiresAt && Date.parse(memory.expiresAt) <= Date.now())
+    ) {
+      throw new V1AuthError(409, 'CUSTOMER_MEMORY_NOT_ACTIVE_FOR_REVOCATION', 'حافظه فعال و تأییدشده‌ای برای لغو وجود ندارد.');
+    }
+    const updated: V1CustomerMemoryRecord = {
+      ...memory,
+      approvalState: 'revoked',
+      verificationStatus: 'customer_confirmed',
+      approvedByUserId: null,
+      reviewedByPortalAccountId: account.id,
+      approvedAt: null,
+      expiresAt: null,
+      isActive: false,
       updatedAt: now,
     };
     this.customerMemories.set(memoryId, updated);
@@ -8330,6 +8461,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       approvalState: row.approval_state,
       sensitivity: row.sensitivity,
       approvedByUserId: row.approved_by_user_id ?? null,
+      reviewedByPortalAccountId: row.reviewer_portal_account_id ?? null,
       approvedAt: row.approved_at ?? null,
       expiresAt: row.expires_at ?? null,
       isActive: Boolean(row.is_active),
@@ -8905,6 +9037,56 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     );
     if (!rows[0]) {
       throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
+    }
+    return this.mapCustomerMemoryRow(rows[0]);
+  }
+
+  public async listCustomerPortalMemories(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    if (!portalCaller.emailVerified || !portalCaller.firebaseUid || !portalCaller.portalAccountId) {
+      throw new V1AuthError(403, 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED', 'حساب مشتری برای مشاهده حافظه تأیید نشده است.');
+    }
+    const rows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&sensitivity=eq.normal&source_type=in.%28customer_stated%2Cstaff_entered%29&memory_type=in.%28fact%2Cpreference%2Cintent%29&approval_state=in.%28pending_review%2Capproved%29&select=*&order=updated_at.desc`,
+      { preferServiceRole: true },
+    );
+    return rows.map((row) => this.mapCustomerMemoryRow(row));
+  }
+
+  public async reviewCustomerPortalMemory(
+    portalCaller: V1CustomerPortalCallerContext,
+    memoryId: string,
+    input: { readonly action: 'confirm' | 'revoke'; readonly expiresAt?: string | null },
+  ): Promise<V1CustomerMemoryRecord> {
+    if (!portalCaller.emailVerified || !portalCaller.firebaseUid || !portalCaller.portalAccountId) {
+      throw new V1AuthError(403, 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED', 'برای تغییر تأیید حافظه، ورود تأییدشده به حساب مشتری الزامی است.');
+    }
+    if (input.expiresAt !== undefined && input.expiresAt !== null) {
+      const expiresAtMs = Date.parse(input.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+      }
+    }
+    await this.restRequest<any>('rpc/radmux_customer_confirm_memory', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        p_tenant_id: portalCaller.tenantId,
+        p_customer_id: portalCaller.customerId,
+        p_memory_id: memoryId,
+        p_portal_account_id: portalCaller.portalAccountId,
+        p_firebase_uid: portalCaller.firebaseUid,
+        p_action: input.action,
+        p_expires_at: input.action === 'confirm' ? input.expiresAt ?? null : null,
+      }),
+    });
+    const rows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?id=eq.${encodeURIComponent(memoryId)}&tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&select=*&limit=1`,
+      { preferServiceRole: true },
+    );
+    if (!rows[0]) {
+      throw new V1AuthError(502, 'CUSTOMER_MEMORY_READBACK_FAILED', 'ثبت تأیید حافظه انجام شد اما بازخوانی امن آن تأیید نشد.');
     }
     return this.mapCustomerMemoryRow(rows[0]);
   }
