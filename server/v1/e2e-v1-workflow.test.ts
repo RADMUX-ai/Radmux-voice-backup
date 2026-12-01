@@ -81,7 +81,7 @@ test('[In-Memory Sandbox Contract E2E] CRM -> Knowledge Ingestion -> AI Grounded
       url: '/api/v1/public/widget/session',
       headers: { origin: 'http://localhost:3000' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         visitorName: 'مهندس بهرام کیانی',
         visitorPhone: '09128887766',
       },
