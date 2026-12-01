@@ -1,5 +1,64 @@
 # RADMUX AI — Production Worker Scheduling & Operations Runbook
 
+## 0.1 Live Reconciliation — 2026-12-01 (supersedes stale 2026-11-25 status below)
+
+This dated reconciliation supersedes the older "not yet operational / no external scheduler verified" statements in Sections 0 and 1. The 2026-11-25 details remain historical and must not be used as today's Production state.
+
+### Live application and database
+
+- The current audited Supabase Production project is `elsnfkftiyxutdcsswee`, PostgreSQL 17.11.
+- The latest Production migration inventory observed on 2026-12-01 had 31 applied migrations and 0 pending migrations. Reconcile again before any future migration change.
+- The Vercel Production alias is `https://radmux-voice-backup.vercel.app`; the inspected deployment was READY on application code SHA `a91041facbeabc37f7c5b47e70e3408aba6ea6a9`.
+- The Cloudflare Worker `radmux-worker-scheduler` is deployed. The observed deployed version ID was `dc449180-c222-4f97-a51c-255c5664bda6`.
+
+### Scheduler and HTTP execution evidence
+
+The Cloudflare Cron configuration was read directly and contains:
+
+- `* * * * *` → `POST /api/v1/internal/workers/webhooks`, bounded to 25 deliveries per invocation.
+- `*/2 * * * *` → `POST /api/v1/internal/workers/privacy-deletions`, bounded to 10 jobs per invocation.
+
+Cloudflare Workers Observability query for the 24-hour window ending 2026-12-01 returned 208 actual scheduled invocation events:
+
+- 138 `webhook_worker_invocation` events, all HTTP 200.
+- 70 `privacy_worker_invocation` events, all HTTP 200.
+- All observed events had `failed=0`.
+- All returned batches had `processed=0`; `delivered=0` and `completed=0` respectively.
+
+**Operational classification:** Cron scheduling, Worker execution, Worker-secret authentication and HTTP transport to Vercel are VERIFIED. Actual outbox delivery, privacy deletion, lease progression, retry/backoff, dead-letter behavior, Firebase deletion, Storage cleanup and PostgreSQL redaction are NOT YET VERIFIED because the queues were empty throughout the observed window. No synthetic deletion job was enqueued in Production.
+
+### Worker observability privacy control
+
+On 2026-12-01, Cloudflare Worker script settings were changed and read back:
+
+- `observability.enabled=true`
+- `logs.enabled=true`
+- `logs.invocation_logs=true`
+- `redact_query_string=true`
+- `traces.enabled=false` (unchanged)
+
+The currently deployed Worker source was also inspected. It logs `responsePreview: body.slice(0, 500)`, which can expose upstream payload content. Query-string redaction does not sanitize response bodies. The version-controlled source introduced under `workers/radmux-worker-scheduler/` removes response previews and only emits allow-listed event name, HTTP status, duration and bounded counters. It must not be treated as deployed until its PR is reviewed, merged and the Cloudflare Worker version is updated and read back.
+
+### Current Worker readiness
+
+- The application endpoints are deployed and the external Cron calls are succeeding.
+- The outbox and privacy queues were empty during the evidence window, so the end-to-end job state machines still require synthetic tests in an isolated environment.
+- Do not create privacy deletion jobs or trigger destructive cleanup against Production merely to obtain a non-zero metric.
+- The Cloudflare secret must remain in the Cloudflare secret store and Vercel server-only environment. Never write it into Git, Wrangler config, logs, tickets or Notion.
+- Do not mark the Worker fully operational for business processing until a controlled outbox dispatch and a controlled privacy deletion lifecycle have each passed, including retries, lease recovery, audit trail and zero-residual verification.
+
+### Follow-up items
+
+- [ ] Merge the version-controlled scheduler source and CI tests after all checks pass.
+- [ ] Deploy the reviewed source to Cloudflare without changing existing secret bindings or schedules.
+- [ ] Confirm the new Worker version is active and verify new logs contain no response body/PII.
+- [ ] In an isolated environment, verify a signed webhook delivery, retry/backoff and terminal failure/dead-letter behavior.
+- [ ] In an isolated environment, verify privacy deletion stages using a synthetic customer, including Firebase/Auth rules, Storage residual check, database redaction and idempotent retry.
+- [ ] Reconcile the Vercel diagnostics snapshot so its scheduler status reflects actual 2026-12-01 evidence without overstating empty-queue processing.
+
+---
+
+
 ## 0. Latest Production Reconciliation — 2026-11-25
 
 This section supersedes earlier migration-count statements in this runbook.
