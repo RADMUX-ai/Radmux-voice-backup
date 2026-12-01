@@ -20,6 +20,7 @@ DECLARE
   v_ai_context_definition text;
   v_review_queue_portal_actor boolean;
   v_review_queue_approved_actor boolean;
+  v_review_queue_decision_reason boolean;
   v_rls_enabled boolean;
   v_force_rls boolean;
 BEGIN
@@ -162,9 +163,15 @@ BEGIN
        AND table_name = 'customer_memory_review_queue'
        AND column_name = 'approved_by_portal_account_id'
   ) INTO v_review_queue_approved_actor;
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'customer_memory_review_queue'
+       AND column_name = 'decision_reason'
+  ) INTO v_review_queue_decision_reason;
 
-  IF NOT v_review_queue_portal_actor OR NOT v_review_queue_approved_actor THEN
-    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_QUEUE_MUST_EXPOSE_PORTAL_ACTOR_AUDIT_FIELDS';
+  IF NOT v_review_queue_portal_actor OR NOT v_review_queue_approved_actor OR NOT v_review_queue_decision_reason THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_QUEUE_MUST_EXPOSE_PORTAL_ACTOR_AND_DECISION_REASON_AUDIT_FIELDS';
   END IF;
 
   SELECT relrowsecurity, relforcerowsecurity
