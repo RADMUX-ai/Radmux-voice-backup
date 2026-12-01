@@ -1988,6 +1988,14 @@ async function evaluateV1ApiRequestCore(ctx: {
           throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_INVALID', 'شناسه حافظه معتبر نیست.');
         }
         const action = pathname.endsWith('/confirm') ? 'confirm' : 'revoke';
+        if (
+          action === 'confirm' &&
+          body.expiresAt !== undefined &&
+          body.expiresAt !== null &&
+          (typeof body.expiresAt !== 'string' || body.expiresAt.length > 64)
+        ) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه معتبر نیست.');
+        }
         const expiresAt =
           action === 'confirm' && typeof body.expiresAt === 'string' ? body.expiresAt : null;
         const memory = await repo.reviewCustomerPortalMemory(portalCaller, memoryId, {
