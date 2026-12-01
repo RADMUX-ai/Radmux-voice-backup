@@ -285,7 +285,7 @@ BEGIN
      AND q.approval_state IN ('pending_review', 'approved', 'revoked')
    ORDER BY q.updated_at DESC;
 END;
-$;
+$$;
 
 REVOKE ALL ON FUNCTION public.radmux_list_customer_portal_memories(uuid, uuid, uuid, text)
   FROM PUBLIC, anon, authenticated;
