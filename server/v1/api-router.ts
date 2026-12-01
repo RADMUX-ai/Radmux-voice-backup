@@ -70,6 +70,25 @@ export { V1AuthError };
  * the canonical value "medium"; legacy "normal" is normalized here, while
  * unknown values fail closed before reaching PostgREST.
  */
+type CustomerPortalMemoryRecord =
+  Awaited<ReturnType<V1DomainRepository['listCustomerPortalMemories']>>[number];
+
+function toCustomerPortalMemoryDto(memory: CustomerPortalMemoryRecord) {
+  return {
+    id: memory.id,
+    memoryType: memory.memoryType,
+    content: memory.content,
+    confidence: memory.confidence,
+    sourceType: memory.sourceType,
+    verificationStatus: memory.verificationStatus,
+    approvalState: memory.approvalState,
+    expiresAt: memory.expiresAt ?? null,
+    isActive: memory.isActive,
+    createdAt: memory.createdAt,
+    updatedAt: memory.updatedAt,
+  };
+}
+
 function readV1Priority(value: unknown): V1Priority | undefined {
   if (value === undefined || value === null) return undefined;
   if (value === 'normal') return 'medium';
@@ -1894,6 +1913,8 @@ async function evaluateV1ApiRequestCore(ctx: {
         repo,
         parsedUrl,
       );
+      const portalMemoryDto = (memory: CustomerPortalMemoryRecord) =>
+        toCustomerPortalMemoryDto(memory);
 
       if (
         (pathname === '/api/v1/portal/me' && method === 'GET') ||
@@ -1952,7 +1973,7 @@ async function evaluateV1ApiRequestCore(ctx: {
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
-          body: { ok: true, memories },
+          body: { ok: true, memories: memories.map(portalMemoryDto) },
         };
       }
 
@@ -1976,7 +1997,7 @@ async function evaluateV1ApiRequestCore(ctx: {
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
-          body: { ok: true, memory },
+          body: { ok: true, memory: portalMemoryDto(memory) },
         };
       }
 
