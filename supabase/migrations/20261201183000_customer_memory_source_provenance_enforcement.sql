@@ -53,62 +53,12 @@ CREATE TRIGGER customer_memories_source_provenance_before_insert
   FOR EACH ROW
   EXECUTE FUNCTION private.enforce_customer_memory_source_provenance();
 
--- Authenticated staff can append review events directly only when the exact
--- staff actor, tenant permission, source conversation, source message and
--- verification state all pass the row-level policy.
 DROP POLICY IF EXISTS customer_memory_reviews_insert_policy
   ON public.customer_memory_reviews;
-CREATE POLICY customer_memory_reviews_insert_policy
-  ON public.customer_memory_reviews
-  FOR INSERT
-  TO authenticated
-  WITH CHECK (
-    reviewer_user_id IS NOT NULL
-    AND reviewer_user_id = private.current_app_user_id()
-    AND reviewer_portal_account_id IS NULL
-    AND private.has_tenant_permission(
-      customer_memory_reviews.tenant_id,
-      'tenant.settings.manage'::text
-    )
-    AND (
-      customer_memory_reviews.review_state <> 'approved'
-      OR (
-        customer_memory_reviews.verification_status = 'staff_verified'
-        AND (
-          customer_memory_reviews.expires_at IS NULL
-          OR customer_memory_reviews.expires_at > pg_catalog.clock_timestamp()
-        )
-        AND EXISTS (
-          SELECT 1
-            FROM public.customer_memories memory
-            JOIN public.conversations source_conversation
-              ON source_conversation.id = memory.source_conversation_id
-             AND source_conversation.tenant_id = memory.tenant_id
-             AND source_conversation.customer_id = memory.customer_id
-            JOIN public.messages source_message
-              ON source_message.id = memory.source_message_id
-             AND source_message.tenant_id = memory.tenant_id
-             AND source_message.conversation_id = source_conversation.id
-           WHERE memory.id = customer_memory_reviews.memory_id
-             AND memory.tenant_id = customer_memory_reviews.tenant_id
-             AND memory.customer_id = customer_memory_reviews.customer_id
-             AND memory.sensitivity = 'normal'
-             AND source_message.is_internal_note = false
-             AND source_message.sender_type IN ('customer', 'human_agent')
-             AND pg_catalog.btrim(source_message.body) <> ''
-             AND memory.source_type = CASE source_message.sender_type
-               WHEN 'customer' THEN 'customer_stated'
-               WHEN 'human_agent' THEN 'staff_entered'
-             END
-        )
-      )
-    )
-  );
-
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
   ON TABLE public.customer_memory_reviews
   FROM authenticated, anon;
-GRANT SELECT, INSERT ON TABLE public.customer_memory_reviews TO authenticated;
+GRANT SELECT ON TABLE public.customer_memory_reviews TO authenticated;
 
 CREATE OR REPLACE FUNCTION public.radmux_review_customer_memory(
   p_tenant_id uuid,
@@ -120,9 +70,9 @@ CREATE OR REPLACE FUNCTION public.radmux_review_customer_memory(
 )
 RETURNS jsonb
 LANGUAGE plpgsql
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path = ''
-AS $$
+AS $
 DECLARE
   v_memory public.customer_memories%ROWTYPE;
   v_review public.customer_memory_reviews%ROWTYPE;
@@ -248,7 +198,7 @@ GRANT EXECUTE ON FUNCTION public.radmux_review_customer_memory(
 COMMENT ON FUNCTION public.radmux_review_customer_memory(
   uuid, uuid, uuid, text, text, timestamptz
 ) IS
-  'Security-invoker, authenticated staff review RPC. RLS enforces the exact staff actor, manager permission and immutable insert-only review semantics; approvals require a tenant/customer-owned non-internal customer or human-agent source message.';
+  'Hardened SECURITY DEFINER authenticated-only RPC is the sole staff review write path. It checks actor, tenant permission, tenant/customer ownership, source message provenance, sensitivity, verification and expiry. Direct table DML remains revoked.';
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;
