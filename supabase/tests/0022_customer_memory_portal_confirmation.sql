@@ -103,9 +103,9 @@ BEGIN
      AND p.proname = 'radmux_list_customer_portal_memories'
      AND p.pronargs = 4;
 
-  IF v_list_rpc_security_definer IS DISTINCT FROM TRUE
+  IF v_list_rpc_security_definer IS DISTINCT FROM FALSE
      OR position('search_path=""' IN COALESCE(v_list_rpc_search_path, '')) = 0 THEN
-    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_LIST_RPC_MUST_BE_SECURITY_DEFINER_WITH_EMPTY_SEARCH_PATH: %, %',
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_PORTAL_LIST_RPC_MUST_BE_SECURITY_INVOKER_WITH_EMPTY_SEARCH_PATH: %, %',
       v_list_rpc_security_definer, v_list_rpc_search_path;
   END IF;
 
