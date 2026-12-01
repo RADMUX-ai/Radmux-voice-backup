@@ -8,6 +8,11 @@ ALTER TABLE public.customer_memory_reviews
   ALTER COLUMN reviewer_user_id DROP NOT NULL,
   ADD COLUMN reviewer_portal_account_id uuid;
 
+-- Review events are append-only and latest-state resolution depends on event ordering.
+-- clock_timestamp() avoids transaction-stable now() giving several events the same timestamp.
+ALTER TABLE public.customer_memory_reviews
+  ALTER COLUMN created_at SET DEFAULT pg_catalog.clock_timestamp();
+
 ALTER TABLE public.customer_memory_reviews
   ADD CONSTRAINT customer_memory_reviews_exactly_one_actor_check
   CHECK (num_nonnulls(reviewer_user_id, reviewer_portal_account_id) = 1);
