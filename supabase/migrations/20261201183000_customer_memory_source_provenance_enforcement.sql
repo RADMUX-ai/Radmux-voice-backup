@@ -75,7 +75,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
   v_memory public.customer_memories%ROWTYPE;
   v_review public.customer_memory_reviews%ROWTYPE;
