@@ -106,7 +106,11 @@ export function CustomerMemoriesPanel(props: {
                   </div>
                   <div className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600">
                     {approved ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" /> : <Clock3 className="w-3.5 h-3.5" />}
-                    {approved ? 'تأییدشده توسط شما یا کارشناس' : expired ? 'اعتبار این تأیید پایان یافته' : 'در انتظار تأیید شما'}
+                    {approved
+              ? memory.verificationStatus === 'customer_confirmed' ? 'تأییدشده توسط شما' : 'تأییدشده توسط کارشناس'
+              : memory.approvalState === 'revoked'
+                ? 'تأیید قبلی لغو شده'
+                : expired ? 'اعتبار این تأیید پایان یافته' : 'در انتظار تأیید شما'}
                   </div>
                 </div>
 
