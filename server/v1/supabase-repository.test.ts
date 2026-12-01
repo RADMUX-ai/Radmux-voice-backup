@@ -5,6 +5,17 @@ import { SupabaseV1DomainRepository } from './domain-repository';
 import { ROLE_PERMISSION_MATRIX } from './domain-repository';
 import type { V1CallerContext } from './types';
 
+function currentActiveBillingPeriod(): {
+  readonly current_period_start: string;
+  readonly current_period_end: string;
+} {
+  const now = Date.now();
+  return {
+    current_period_start: new Date(now - 24 * 60 * 60 * 1000).toISOString(),
+    current_period_end: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
 function makeCaller(overrides: Partial<V1CallerContext> = {}): V1CallerContext {
   return {
     tenantId: '00000000-0000-4000-8000-000000000001',
@@ -66,8 +77,7 @@ test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable
         voice_minutes_limit: 120,
         knowledge_docs_limit: 25,
         seats_limit: 5,
-        current_period_start: '2026-11-01T00:00:00.000Z',
-        current_period_end: '2026-12-01T00:00:00.000Z',
+        ...currentActiveBillingPeriod(),
       }]), { status: 200 });
     }
     if (url.includes('/rest/v1/rpc/radmux_get_tenant_usage')) {
@@ -439,8 +449,7 @@ test('R3 SupabaseV1DomainRepository: Phase 1 provisioning, invitations, privacy 
             voice_minutes_limit: 120,
             knowledge_docs_limit: 25,
             seats_limit: 5,
-            current_period_start: '2026-11-01T00:00:00.000Z',
-            current_period_end: '2026-12-01T00:00:00.000Z',
+            ...currentActiveBillingPeriod(),
             updated_at: nowIso,
           },
         ]),
@@ -626,8 +635,7 @@ test('R4 SupabaseV1DomainRepository: enforces RBAC role-escalation ceiling, owne
           voice_minutes_limit: 60,
           knowledge_docs_limit: 20,
           seats_limit: 10,
-          current_period_start: '2026-11-01T00:00:00.000Z',
-          current_period_end: '2026-12-01T00:00:00.000Z',
+          ...currentActiveBillingPeriod(),
         }]),
         { status: 200 },
       );
@@ -800,8 +808,7 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
         voice_minutes_limit: 100,
         knowledge_docs_limit: 50,
         seats_limit: 10,
-        current_period_start: '2026-11-01T00:00:00.000Z',
-        current_period_end: '2026-12-01T00:00:00.000Z',
+        ...currentActiveBillingPeriod(),
       }]), { status: 200 });
     }
     if (url.includes('/rest/v1/assistant_configurations?tenant_id=')) {
