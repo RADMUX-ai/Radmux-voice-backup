@@ -2002,7 +2002,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     this.widgetInstallations.set(tenantId, {
       id: 'wdg-inst-arasb-001',
       tenantId,
-      publicWidgetKey: 'wdg_arasb_live_v1',
+      publicWidgetKey: 'fixture-public-widget-key',
       widgetTitle: 'مشاوره آنلاین فروش و خدمات ارس خودرو دیزل',
       welcomeMessage:
         'سلام! من دستیار هوشمند ارس خودرو دیزل هستم. درباره مشخصات کشنده شاکمن X5000، شرایط لیزینگ یا خدمات گارانتی بپرسید.',
