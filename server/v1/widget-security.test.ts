@@ -18,7 +18,7 @@ test('R5 Website Widget Security: rejects spoofed body.originDomain when HTTP Or
       url: '/api/v1/public/widget/session',
       headers: { origin: 'https://evil-phishing.example.com' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         originDomain: 'localhost',
         visitorName: 'مهاجم',
         visitorPhone: '09120000000',
@@ -36,7 +36,7 @@ test('R5 Website Widget Security: rejects spoofed body.originDomain when HTTP Or
       url: '/api/v1/public/widget/session',
       headers: {},
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         originDomain: 'localhost',
       },
     },
@@ -84,7 +84,7 @@ test('R5 Website Widget Security: hashes session token, sanitizes public DTO, en
       url: '/api/v1/public/widget/session',
       headers: { origin: 'https://arasbdiesel.com' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         visitorName: 'بازدیدکننده رسمی',
         visitorPhone: '09121234567',
       },
@@ -178,7 +178,7 @@ test('R5 Website Widget Security: hashes session token, sanitizes public DTO, en
       method: 'POST',
       url: '/api/v1/public/widget/session',
       headers: { origin: 'https://arasbdiesel.com' },
-      body: { publicWidgetKey: 'wdg_arasb_live_v1', visitorName: 'تست انقضا' },
+      body: { publicWidgetKey: 'fixture-public-widget-key', visitorName: 'تست انقضا' },
     },
     { repo, env: SANDBOX_ENV },
   );
@@ -222,7 +222,7 @@ test('R5 Public Portal Tickets: rejects unauthenticated calls lacking valid widg
       url: '/api/v1/public/portal/tickets',
       headers: { origin: 'http://localhost:3000' },
       body: {
-        publicWidgetKey: 'wdg_arasb_live_v1',
+        publicWidgetKey: 'fixture-public-widget-key',
         title: 'درخواست استعلام قطعه',
         customerName: 'شرکت حمل و نقل البرز',
       },
