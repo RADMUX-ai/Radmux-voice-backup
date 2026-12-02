@@ -1374,7 +1374,7 @@ test('Gemini Embedding 2 uses asymmetric retrieval prefixes for documents and se
     dimension: GEMINI_EMBEDDING_DIMENSION,
   });
 
-  assert.equal(capturedInputs[0], 'title: دانش‌نامه محصولات آراسب > محصولات > کشنده امپاور BD500 | text: مشخصات موتور و گشتاور کشنده امپاور BD500');
+  assert.equal(capturedInputs[0], 'title: دانش‌نامه محصولات آراسب | text: محصولات > کشنده امپاور BD500\\nمشخصات موتور و گشتاور کشنده امپاور BD500');
   assert.equal(capturedInputs[1], 'task: search result | query: قدرت موتور و گشتاور BD500 چقدر است؟');
   assert.equal(documentEmbedding.vector?.length, GEMINI_EMBEDDING_DIMENSION);
   assert.equal(queryEmbedding.vector?.length, GEMINI_EMBEDDING_DIMENSION);
