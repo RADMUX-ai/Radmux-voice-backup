@@ -524,6 +524,7 @@ export default function App() {
     async (user: User, explicitTenantSlug?: string): Promise<string | null> => {
       setHandshakeLoading(true);
       setHandshakeError(null);
+      setActiveIdToken(null);
       let verifiedFirebaseIdToken: string | null = null;
 
       try {
@@ -538,6 +539,7 @@ export default function App() {
         if (!verifiedFirebaseIdToken) {
           throw new Error('Identity handshake completed without a verified Firebase ID token.');
         }
+        setActiveIdToken(verifiedFirebaseIdToken);
         setHandshakeResult(result);
         setMeSnapshot(result.me);
         setHandshakeError(null);
@@ -697,7 +699,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (route.kind !== 'admin_workspace' || (!activeIdToken && !businessSession)) {
+    if (route.kind !== 'admin_workspace' || !handshakeResult || !activeIdToken) {
       return;
     }
     return subscribeV1RealtimeStream({
@@ -722,7 +724,7 @@ export default function App() {
   }, [
     route.kind,
     activeIdToken,
-    businessSession,
+    handshakeResult,
     tenantSlugFilter,
     loadOperatorNotifications,
     loadLiveSearchIndex,
@@ -1447,6 +1449,34 @@ export default function App() {
 
         {/* Main Workspace Viewport */}
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {!handshakeResult || !activeIdToken ? (
+            <section
+              role={handshakeError ? 'alert' : 'status'}
+              aria-live="polite"
+              className="min-h-[320px] rounded-2xl border border-white/[0.09] bg-[#171A20] p-6 flex flex-col items-center justify-center gap-4 text-center"
+            >
+              <ShieldCheck className="w-8 h-8 text-[#60A5FA]" />
+              <h2 className="text-sm font-semibold text-[#F5F6F8]">
+                {handshakeError ? 'احراز هویت محیط کاری کامل نشد' : 'در حال آماده‌سازی نشست امن'}
+              </h2>
+              <p className="max-w-xl text-xs leading-6 text-[#A2A7B2]">
+                {handshakeError?.message ??
+                  (handshakeLoading
+                    ? 'در حال تأیید نشست Firebase و دسترسی امن به داده‌های سازمان هستیم.'
+                    : 'تا پیش از تأیید کامل هویت و دسترسی، داده‌های گفتگوها، تیکت‌ها و تنظیمات بارگذاری نمی‌شوند.')}
+              </p>
+              {handshakeError && firebaseUser ? (
+                <button
+                  type="button"
+                  onClick={() => void runServerHandshakeForUser(firebaseUser)}
+                  disabled={handshakeLoading}
+                  className="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  تلاش مجدد برای اتصال امن
+                </button>
+              ) : null}
+            </section>
+          ) : (
           <Suspense
             fallback={
               <div role="status" className="min-h-[320px] grid place-items-center text-sm text-[#A2A7B2]">
@@ -1621,6 +1651,7 @@ export default function App() {
             ) : null}
           </PageTransition>
           </Suspense>
+          )}
         </main>
       </div>
     </div>
