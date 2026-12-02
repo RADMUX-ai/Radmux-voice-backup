@@ -991,6 +991,9 @@ export async function generateConsistentEmbedding(options: {
   readonly timeoutMs?: number;
   readonly embedAdapter?: EmbeddingProviderAdapter;
   readonly dimension?: number;
+  readonly embeddingPurpose?: 'document' | 'query';
+  readonly documentTitle?: string;
+  readonly headingContext?: string;
 }): Promise<{
   readonly vector: readonly number[] | null;
   readonly provider: V1EmbeddingProviderId;
@@ -1010,6 +1013,13 @@ export async function generateConsistentEmbedding(options: {
     };
   }
 
+  // Gemini Embedding 2 uses asymmetric task formatting for retrieval.
+  // Keep the query and document sides in the same retrieval vector space.
+  const embeddingPurpose = options.embeddingPurpose ?? 'document';
+  const geminiInputText = embeddingPurpose === 'query'
+    ? `task: search result | query: ${options.normalizedText}`
+    : `title: ${[options.documentTitle?.trim(), options.headingContext?.trim()].filter(Boolean).join(' > ') || 'none'} | text: ${options.normalizedText}`;
+
   const apiKey = hasValidGeminiApiKey();
   if (options.embedAdapter || apiKey) {
     const controller = new AbortController();
@@ -1018,7 +1028,7 @@ export async function generateConsistentEmbedding(options: {
       let rawValues: readonly number[] | undefined;
       if (options.embedAdapter) {
         rawValues = await options.embedAdapter.embedText({
-          text: options.normalizedText,
+          text: geminiInputText,
           dimension: outputDimension,
           signal: controller.signal,
         });
@@ -1033,7 +1043,7 @@ export async function generateConsistentEmbedding(options: {
         });
         const res = await ai.models.embedContent({
           model: 'gemini-embedding-2',
-          contents: options.normalizedText,
+          contents: geminiInputText,
           config: {
             outputDimensionality: outputDimension,
             abortSignal: controller.signal,
@@ -1237,6 +1247,9 @@ export async function runDocumentIngestionPipeline(
         group.map((chunk) =>
           generateConsistentEmbedding({
             normalizedText: chunk.normalizedContent,
+            embeddingPurpose: 'document',
+            documentTitle: input.title.trim(),
+            headingContext: chunk.headingContext,
             preferredProvider: 'gemini_embedding_2',
             strictProvider: true,
             embedAdapter: input.embedAdapter,
@@ -1418,6 +1431,7 @@ export async function retrieveTenantGroundedChunks(
   for (const provider of distinctProviders) {
     const queryEmb = await generateConsistentEmbedding({
       normalizedText: expandedQuery || normalizedQuery,
+      embeddingPurpose: 'query',
       preferredProvider: provider,
       strictProvider: true,
       embedAdapter: input.embedAdapter,
