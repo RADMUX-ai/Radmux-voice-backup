@@ -215,7 +215,7 @@ export interface KnowledgeDocumentRecord {
   categoryLabelFa: string;
   version: string;
   status: KnowledgeDocumentStatus;
-  approvalState: 'published' | 'pending_human_review' | 'blocked_conflict' | 'archived';
+  approvalState: 'published' | 'pending_human_review' | 'blocked_conflict' | 'rejected' | 'archived';
   customerEligible: boolean;
   fileType: 'PDF' | 'DOCX' | 'MD' | 'JSON' | 'CSV';
   fileSizeLabel: string;
