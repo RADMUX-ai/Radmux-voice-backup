@@ -44,11 +44,10 @@ DECLARE
     'webhook_endpoints',
     'tenant_subscriptions'
   ];
-  v_v1_rpc_write_tables TEXT[] := ARRAY[
-    'customer_memory_reviews'
-  ];
+  v_v1_rpc_write_tables TEXT[] := ARRAY[]::TEXT[];
   v_v1_append_only_tables TEXT[] := ARRAY[
     'customer_memories',
+    'customer_memory_reviews',
     'messages',
     'conversation_notes',
     'conversation_assignments',
@@ -261,10 +260,10 @@ BEGIN
     JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public'
       AND p.proname = 'radmux_review_customer_memory'
-      AND p.prosecdef = true
+      AND p.prosecdef = false
       AND position('search_path=""' IN COALESCE(array_to_string(p.proconfig, ','), '')) > 0
   ) THEN
-    RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must be SECURITY DEFINER with an empty search_path';
+    RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must be SECURITY INVOKER with an empty search_path';
   END IF;
 
 
