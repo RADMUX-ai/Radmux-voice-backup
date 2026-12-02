@@ -1408,7 +1408,6 @@ test('assistant runtime model config is settings-admin-only and persists verifie
       body: {
         textModel: 'gemini-3.5-flash-lite',
         embeddingModel: 'gemini-embedding-2',
-        voiceModel: 'gemini-3.1-flash-live-preview',
         changeNote: 'همسان‌سازی مدل‌های Runtime تأییدشده',
       },
     },
