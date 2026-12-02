@@ -220,6 +220,8 @@ export interface KnowledgeDocumentRecord {
   fileType: 'PDF' | 'DOCX' | 'MD' | 'JSON' | 'CSV';
   fileSizeLabel: string;
   chunksCount: number;
+  semanticEmbeddingModel?: string | null;
+  semanticEmbeddingCount?: number;
   embeddingStatusFa: string;
   updatedAtFa: string;
   sha256Preview: string;

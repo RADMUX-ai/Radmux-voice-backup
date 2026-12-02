@@ -102,6 +102,8 @@ function mapServerDocToUiRecord(srv: V1KnowledgeDocumentServerDto): KnowledgeDoc
     fileType: srv.fileType === 'TXT' ? 'MD' : srv.fileType,
     fileSizeLabel: `${Math.max(1, Math.round(srv.fileSizeBytes / 1024))} KB`,
     chunksCount: srv.chunkCount,
+    semanticEmbeddingModel: srv.semanticEmbeddingModel ?? null,
+    semanticEmbeddingCount: srv.semanticEmbeddingCount ?? 0,
     embeddingStatusFa: srv.semanticEmbeddingModel
       ? `${srv.semanticEmbeddingModel} · ${srv.semanticEmbeddingDimension ?? 1536}d (${srv.semanticEmbeddingCount ?? 0}/${srv.chunkCount} قطعه)`
       : `${srv.embeddingProvider} · ${srv.embeddingDimension}d (بردار معنایی هنوز کامل نشده)`,
@@ -348,7 +350,7 @@ export function KnowledgeBaseSection(props: {
     }
   };
 
-  const handleSemanticReindexAllDrafts = async () => {
+  const handleSemanticReindexAllDocuments = async () => {
     if (!idToken) {
       setFeedback({
         tone: 'danger',
@@ -356,14 +358,14 @@ export function KnowledgeBaseSection(props: {
       });
       return;
     }
-    if (reindexableDraftDocs.length === 0 || reindexingAll || reindexingDocId !== null) return;
+    if (reindexableDocuments.length === 0 || reindexingAll || reindexingDocId !== null) return;
 
     setReindexingAll(true);
     setFeedback(null);
     let totalProcessed = 0;
     let completedDocuments = 0;
     try {
-      for (const doc of reindexableDraftDocs) {
+      for (const doc of reindexableDocuments) {
         setReindexingDocId(doc.id);
         setReindexProgress({
           documentId: doc.id,
@@ -407,7 +409,7 @@ export function KnowledgeBaseSection(props: {
       await refreshLiveDocuments();
       setFeedback({
         tone: 'success',
-        message: `بازسازی ${completedDocuments} سند پیش‌نویس کامل شد؛ ${totalProcessed} قطعه Embedding معنایی تولید شد. هیچ سندی منتشر یا برای پاسخ مشتری فعال نشد.`,
+        message: `بازسازی ${completedDocuments} سند کامل شد؛ ${totalProcessed} قطعه Embedding معنایی تولید شد. وضعیت انتشار اسناد تغییر نکرد.`,
       });
     } catch (err) {
       setFeedback({
@@ -493,14 +495,15 @@ export function KnowledgeBaseSection(props: {
     [filteredDocs, selectedDocId],
   );
 
-  const reindexableDraftDocs = useMemo(
+  const reindexableDocuments = useMemo(
     () =>
       liveServerDocs.filter(
         (doc) =>
-          doc.status === 'needs_review' &&
-          doc.approvalState === 'pending_human_review' &&
-          !doc.customerEligible &&
-          doc.chunksCount > 0,
+          doc.status !== 'archived' &&
+          doc.approvalState !== 'archived' &&
+          doc.chunksCount > 0 &&
+          (!doc.semanticEmbeddingModel ||
+            (doc.semanticEmbeddingCount ?? 0) < doc.chunksCount),
       ),
     [liveServerDocs],
   );
@@ -543,20 +546,20 @@ export function KnowledgeBaseSection(props: {
               type="button"
               data-testid="kb-semantic-reindex-all-btn"
               disabled={
-                reindexableDraftDocs.length === 0 ||
+                reindexableDocuments.length === 0 ||
                 reindexingAll ||
                 reindexingDocId !== null ||
                 stateUpdating
               }
-              onClick={() => void handleSemanticReindexAllDrafts()}
-              title="فقط اسناد پیش‌نویس را بازسازی می‌کند؛ هیچ سندی منتشر نمی‌شود."
+              onClick={() => void handleSemanticReindexAllDocuments()}
+              title="Embedding اسناد منتشرشده و پیش‌نویس را به‌روزرسانی می‌کند؛ وضعیت انتشار تغییر نمی‌کند."
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-medium cursor-pointer disabled:opacity-45"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${reindexingAll ? 'animate-spin' : ''}`} />
               <span>
                 {reindexingAll
-                  ? 'در حال بازسازی اسناد پیش‌نویس...'
-                  : `بازسازی همه اسناد Draft (${reindexableDraftDocs.length})`}
+                  ? 'در حال بازسازی Embedding...'
+                  : `بازسازی همه اسناد منتشرشده (${reindexableDocuments.length})`}
               </span>
             </button>
             <button
@@ -587,13 +590,13 @@ export function KnowledgeBaseSection(props: {
           className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-800"
         >
           <div className="font-medium">
-            {reindexableDraftDocs.find((doc) => doc.id === reindexProgress.documentId)?.titleFa ?? 'سند پیش‌نویس'}
+            {reindexableDocuments.find((doc) => doc.id === reindexProgress.documentId)?.titleFa ?? 'سند پیش‌نویس'}
           </div>
           <div className="mt-1 tabular-nums">
             {reindexProgress.processed} قطعه پردازش شده · {reindexProgress.remaining} قطعه باقی‌مانده
           </div>
           <div className="mt-1 text-[11px] text-blue-700">
-            اسناد در وضعیت Draft باقی می‌مانند و تا تأیید مدیر وارد پاسخ‌های مشتری نمی‌شوند.
+            وضعیت انتشار تغییر نمی‌کند؛ اسناد Published در طول پردازش همچنان برای Retrieval در دسترس‌اند.
           </div>
         </div>
       ) : null}

@@ -1509,6 +1509,73 @@ async function evaluateV1ApiRequestCore(ctx: {
       return cachedRepo;
     };
 
+    // Temporary, tightly scoped one-off trigger for the owner-authorized Arasb corpus.
+    // Remove this endpoint and its Vercel token after the one-off reindex is complete.
+    if (pathname === '/api/v1/internal/workers/knowledge-reindex-once' && method === 'GET') {
+      const configuredToken = (env.RADMUX_KB_REINDEX_ONE_TIME_TOKEN ?? '').trim();
+      const requestUrl = new URL(req.url ?? '/api/v1/internal/workers/knowledge-reindex-once', 'https://radmux.invalid');
+      const suppliedToken = requestUrl.searchParams.get('token') ?? '';
+      const tokenExpiresAt = Date.parse('2026-12-02T19:00:00.000Z');
+      if (!configuredToken || configuredToken.length < 32 || Date.now() > tokenExpiresAt) {
+        throw new V1AuthError(410, 'KNOWLEDGE_REINDEX_TRIGGER_EXPIRED', 'مجوز اجرای یک‌باره بازسازی منقضی یا پیکربندی‌نشده است.');
+      }
+      const expectedBytes = Buffer.from(configuredToken, 'utf8');
+      const suppliedBytes = Buffer.from(suppliedToken, 'utf8');
+      if (expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) {
+        throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_TRIGGER_UNAUTHORIZED', 'مجوز اجرای یک‌باره بازسازی معتبر نیست.');
+      }
+
+      const tenantId = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+      const documentCode = requestUrl.searchParams.get('documentCode') ?? '';
+      const allowedDocumentCodes = new Set([
+        'ARASB-COMPLETE-WEBSITE-KB',
+        'ARASB-INITIAL-COMMERCIAL-FACTS',
+        'ARASB-UPLOADED-DOCS-REGISTER',
+        'ARASB-WEBSITE-SOURCE-2026-11-01',
+      ]);
+      if (!allowedDocumentCodes.has(documentCode)) {
+        throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_SCOPE', 'کد سند برای این اجرای محدود معتبر نیست.');
+      }
+      const offset = Number(requestUrl.searchParams.get('offset') ?? '0');
+      const batchSize = Number(requestUrl.searchParams.get('batchSize') ?? '16');
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000 ||
+          !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 16) {
+        throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_BATCH', 'بازه بازسازی معتبر نیست.');
+      }
+
+      const internalCaller: V1CallerContext = {
+        tenantId,
+        appUserId: 'radmux-owner-authorized-knowledge-reindex',
+        firebaseUid: 'radmux-owner-authorized-knowledge-reindex',
+        email: null,
+        displayName: 'RADMUX Owner-Authorized Knowledge Reindex',
+        roleName: 'tenant_owner',
+        permissions: ROLE_PERMISSION_MATRIX.tenant_owner,
+        isSandboxMode: false,
+      };
+      const repository = getRepo();
+      const documents = await repository.listKnowledgeDocuments(internalCaller);
+      const document = documents.find((item) => item.code === documentCode && item.tenantId === tenantId);
+      if (!document || document.status !== 'published' || document.approvalState !== 'published') {
+        throw new V1AuthError(404, 'PUBLISHED_DOCUMENT_NOT_FOUND', 'سند منتشرشده در این فضای کاری یافت نشد.');
+      }
+      const progress = await repository.reindexKnowledgeDocumentEmbeddings(
+        internalCaller,
+        document.id,
+        offset,
+        batchSize,
+      );
+      return {
+        statusCode: 200,
+        headers: {
+          ...DEFAULT_JSON_HEADERS,
+          'Cache-Control': 'no-store, max-age=0',
+          'Referrer-Policy': 'no-referrer',
+        },
+        body: { ok: true, documentCode, status: document.status, approvalState: document.approvalState, progress },
+      };
+    }
+
     // Bounded internal worker for semantic reindexing of DRAFT knowledge only.
     // Uses the same authenticated worker secret as the existing privacy/webhook workers.
     if (pathname === '/api/v1/internal/workers/knowledge-reindex' && method === 'POST') {
@@ -1550,8 +1617,8 @@ async function evaluateV1ApiRequestCore(ctx: {
       if (!document) {
         throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند در فضای کاری مشخص‌شده یافت نشد.');
       }
-      if (document.status !== 'draft' || document.approvalState !== 'draft') {
-        throw new V1AuthError(409, 'KNOWLEDGE_REINDEX_DRAFT_ONLY', 'این عملیات فقط برای سندهای Draft مجاز است و وضعیت انتشار را تغییر نمی‌دهد.');
+      if (document.status === 'archived' || document.approvalState === 'archived' || document.approvalState === 'rejected') {
+        throw new V1AuthError(409, 'KNOWLEDGE_REINDEX_DOCUMENT_NOT_REINDEXABLE', 'سند بایگانی‌شده یا ردشده قابل بازسازی نیست.');
       }
 
       const progress = await repository.reindexKnowledgeDocumentEmbeddings(
@@ -2857,8 +2924,9 @@ async function evaluateV1ApiRequestCore(ctx: {
         throw new V1AuthError(400, 'INVALID_KNOWLEDGE_REINDEX_BATCH', 'بازه بازسازی باید offset غیرمنفی و batchSize بین ۱ تا ۱۶ داشته باشد.');
       }
 
-      // Enforce the Draft-only reindex policy at the API boundary, not just in the UI.
-      // Direct callers must never reindex a published or partially approved document.
+      // Semantic reindex is a non-destructive maintenance operation. It may
+      // refresh published documents too; publication and customer eligibility
+      // are never changed by this endpoint.
       const reindexDocuments = await repo.listKnowledgeDocuments(caller);
       const reindexDocument = reindexDocuments.find(
         (document) => document.id === documentId && document.tenantId === caller.tenantId,
@@ -2866,11 +2934,15 @@ async function evaluateV1ApiRequestCore(ctx: {
       if (!reindexDocument) {
         throw new V1AuthError(404, 'DOCUMENT_NOT_FOUND', 'سند در فضای کاری شما یافت نشد.');
       }
-      if (reindexDocument.status !== 'draft' || reindexDocument.approvalState !== 'draft') {
+      if (
+        reindexDocument.status === 'archived' ||
+        reindexDocument.approvalState === 'archived' ||
+        reindexDocument.approvalState === 'rejected'
+      ) {
         throw new V1AuthError(
           409,
-          'KNOWLEDGE_REINDEX_DRAFT_ONLY',
-          'بازسازی معنایی فقط برای سندهای Draft مجاز است و وضعیت انتشار را تغییر نمی‌دهد.',
+          'KNOWLEDGE_REINDEX_DOCUMENT_NOT_REINDEXABLE',
+          'سند بایگانی‌شده یا ردشده قابل بازسازی نیست.',
         );
       }
 
