@@ -149,6 +149,8 @@ test('Gemini Live prompt includes only same-customer ticket status and approved 
         {
           memoryType: 'preference',
           content: 'مشتری ترجیح می‌دهد تماس پیگیری عصر انجام شود.',
+          sourceConversationId: '00000000-0000-4000-8000-000000000401',
+          sourceMessageId: '00000000-0000-4000-8000-000000000501',
           sourceType: 'customer_stated',
           verificationStatus: 'customer_confirmed',
           approvalState: 'approved',
