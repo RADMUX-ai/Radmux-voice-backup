@@ -10436,7 +10436,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         { caller, preferServiceRole },
       ).catch(() => []),
       this.restRequest<any[]>(
-        `customer_memory_ai_context?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&is_active=eq.true&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=tenant_id,customer_id,memory_type,content,confidence,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at,is_active&order=updated_at.desc&limit=12`,
+        `customer_memory_ai_context?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&is_active=eq.true&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=tenant_id,customer_id,memory_type,content,confidence,source_conversation_id,source_message_id,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at,is_active&order=updated_at.desc&limit=12`,
         { caller, preferServiceRole },
       ).catch((error) => {
         console.warn('[RADMUX] Approved customer memory context unavailable; failing closed.', {
@@ -10482,6 +10482,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       .map((row) => ({
         memoryType: row.memory_type as 'fact' | 'preference' | 'intent',
         content: String(row.content ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280),
+        sourceConversationId: typeof row.source_conversation_id === 'string' ? row.source_conversation_id : null,
+        sourceMessageId: typeof row.source_message_id === 'string' ? row.source_message_id : null,
         sourceType: String(row.source_type),
         verificationStatus: row.verification_status as 'customer_confirmed' | 'staff_verified',
         approvalState: row.approval_state as 'approved',
