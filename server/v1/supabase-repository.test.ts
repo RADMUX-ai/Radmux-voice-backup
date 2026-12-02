@@ -943,6 +943,8 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
           customer_id: customerId,
           memory_type: 'preference',
           content: 'مشتری ترجیح می‌دهد تماس‌های پیگیری عصر انجام شوند.',
+          source_conversation_id: conversationId,
+          source_message_id: 'message-visible-1',
           source_type: 'customer_stated',
           verification_status: 'customer_confirmed',
           approval_state: 'approved',
@@ -1068,6 +1070,8 @@ test('Supabase AI context loader scopes tickets and approved customer memories t
   assert.match(memoryQuery.url, /is_active=eq.true/);
   assert.match(memoryQuery.url, /memory_type/);
   assert.match(memoryQuery.url, /verification_status/);
+  assert.match(memoryQuery.url, /source_conversation_id/);
+  assert.match(memoryQuery.url, /source_message_id/);
   assert.match(memoryQuery.url, /source_type/);
   assert.match(memoryQuery.url, /sensitivity/);
   assert.match(memoryQuery.url, /expires_at/);
