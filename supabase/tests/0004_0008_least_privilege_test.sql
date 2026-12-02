@@ -248,9 +248,9 @@ BEGIN
   IF has_function_privilege('anon', 'public.match_tenant_knowledge_chunks(uuid, extensions.vector, text, integer)', 'EXECUTE') THEN
     RAISE EXCEPTION 'TEST_FAILURE: anon must not execute match_tenant_knowledge_chunks';
   END IF;
-  IF has_function_privilege('anon', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
-     OR has_function_privilege('service_role', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
-     OR NOT has_function_privilege('authenticated', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone)', 'EXECUTE')
+  IF has_function_privilege('anon', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone, text)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone, text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.radmux_review_customer_memory(uuid, uuid, uuid, text, text, timestamp with time zone, text)', 'EXECUTE')
   THEN
     RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must be executable only by authenticated users';
   END IF;
@@ -262,9 +262,9 @@ BEGIN
     WHERE n.nspname = 'public'
       AND p.proname = 'radmux_review_customer_memory'
       AND p.prosecdef = true
-      AND COALESCE(array_to_string(p.proconfig, ','), '') LIKE '%search_path=%'
+      AND position('search_path=""' IN COALESCE(array_to_string(p.proconfig, ','), '')) > 0
   ) THEN
-    RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must use a pinned search_path and controlled SECURITY DEFINER';
+    RAISE EXCEPTION 'TEST_FAILURE: customer memory review RPC must be SECURITY DEFINER with an empty search_path';
   END IF;
 
 

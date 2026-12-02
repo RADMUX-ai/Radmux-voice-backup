@@ -75,6 +75,9 @@ jobs:
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0019_pilot_registration_atomicity_and_rate_limits.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0020_first_owner_json_jwt_role_guard.sql
           docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0021_customer_memory_policy_index_advisor_cleanup.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0022_customer_memory_portal_confirmation.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0023_customer_memory_portal_rpc_lifecycle.sql
+          docker exec -i "$db_container" psql --username postgres --dbname postgres --set ON_ERROR_STOP=1 --file - < supabase/tests/0024_customer_memory_source_provenance_enforcement.sql
       - name: Lint the reconstructed local database
         run: supabase db lint --fail-on error
       - name: Stop local Supabase database
@@ -153,6 +156,10 @@ jobs:
         run: bun run server/auth/verify-app-check.test.ts
       - name: V1 authentication, membership resolution, and sandbox gate tests
         run: bun test server/v1/auth-and-membership.test.ts
+      - name: V1 customer portal memory confirmation lifecycle tests
+        run: bun test server/v1/customer-memory-portal.test.ts
+      - name: AI customer memory consent and retrieval gating tests
+        run: bun test server/v1/ai-customer-memory-consent.test.ts
       - name: V1 cross-tenant security and RBAC tests
         run: bun test server/v1/cross-tenant-security.test.ts
       - name: V1 evidence-gated product readiness tests

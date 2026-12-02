@@ -31,6 +31,7 @@ import {
   createV1CustomerMemoryApi,
   fetchV1CustomerMemoriesApi,
   fetchV1Customers,
+  fetchV1Conversations,
   scanV1CrmDuplicates,
   reviewV1CustomerMemoryApi,
   updateV1CustomerApi,
@@ -38,6 +39,7 @@ import {
   type V1CustomerMemoryType,
   type V1CustomerClaimInvitationDto,
   type V1CustomerServerDto,
+  type V1ConversationServerDto,
   type V1DuplicateCustomerGroupDto,
 } from '../../lib/api/v1-client.ts';
 import {
@@ -226,6 +228,9 @@ export function CustomersCrmSection(props: {
   // Customer memory is loaded and reviewed through the governed server API.
   const [newMemoryText, setNewMemoryText] = useState<string>('');
   const [newMemoryType, setNewMemoryType] = useState<V1CustomerMemoryType>('fact');
+  const [newMemorySourceConversationId, setNewMemorySourceConversationId] = useState<string>('');
+  const [newMemorySourceMessageId, setNewMemorySourceMessageId] = useState<string>('');
+  const [memorySourceConversations, setMemorySourceConversations] = useState<readonly V1ConversationServerDto[]>([]);
   const [customerMemories, setCustomerMemories] = useState<readonly V1CustomerMemoryReviewDto[]>([]);
   const [canReviewCustomerMemories, setCanReviewCustomerMemories] = useState<boolean>(false);
   const [memoryLoading, setMemoryLoading] = useState<boolean>(false);
@@ -233,6 +238,7 @@ export function CustomersCrmSection(props: {
   const [memoryReloadVersion, setMemoryReloadVersion] = useState<number>(0);
   const [verifiedMemoryIds, setVerifiedMemoryIds] = useState<readonly string[]>([]);
   const [memoryExpiryDates, setMemoryExpiryDates] = useState<Record<string, string>>({});
+  const [memoryReviewReasons, setMemoryReviewReasons] = useState<Record<string, string>>({});
   const [memoryReviewBusyId, setMemoryReviewBusyId] = useState<string | null>(null);
   const [duplicateGroups, setDuplicateGroups] = useState<readonly V1DuplicateCustomerGroupDto[] | null>(
     null,
@@ -305,11 +311,37 @@ export function CustomersCrmSection(props: {
 
   const activeCustomerId = activeCustomer?.id ?? '';
   const activeCustomerIsLive = Boolean(activeCustomerId && rawCustomerById[activeCustomerId]);
+  const selectedMemorySourceConversation = useMemo(
+    () => memorySourceConversations.find((conversation) => conversation.id === newMemorySourceConversationId && conversation.customerId === activeCustomerId) ?? null,
+    [memorySourceConversations, newMemorySourceConversationId, activeCustomerId],
+  );
+  const eligibleMemorySourceMessages = useMemo(
+    () => (selectedMemorySourceConversation?.messages ?? []).filter((message) =>
+      !message.isInternalNote &&
+      (message.senderType === 'customer' || message.senderType === 'human_agent') &&
+      Boolean(message.body.trim()),
+    ),
+    [selectedMemorySourceConversation],
+  );
+  const resolveMemorySource = useCallback((memory: V1CustomerMemoryReviewDto) => {
+    const conversation = memorySourceConversations.find(
+      (candidate) => candidate.id === memory.sourceConversationId && candidate.customerId === activeCustomerId,
+    );
+    const message = conversation?.messages.find(
+      (candidate) =>
+        candidate.id === memory.sourceMessageId &&
+        !candidate.isInternalNote &&
+        (candidate.senderType === 'customer' || candidate.senderType === 'human_agent') &&
+        Boolean(candidate.body.trim()),
+    );
+    return conversation && message ? { conversation, message } : null;
+  }, [memorySourceConversations, activeCustomerId]);
 
   useEffect(() => {
     if (profileTab !== 'memory') return;
     if (!activeCustomerId || !activeCustomerIsLive) {
       setCustomerMemories([]);
+      setMemorySourceConversations([]);
       setCanReviewCustomerMemories(false);
       setMemoryLoadError(null);
       setMemoryLoading(false);
@@ -319,16 +351,21 @@ export function CustomersCrmSection(props: {
     let cancelled = false;
     setMemoryLoading(true);
     setMemoryLoadError(null);
-    fetchV1CustomerMemoriesApi(activeCustomerId, idToken)
-      .then((queue) => {
+    Promise.all([
+      fetchV1CustomerMemoriesApi(activeCustomerId, idToken),
+      fetchV1Conversations(idToken),
+    ])
+      .then(([queue, conversations]) => {
         if (!cancelled) {
           setCustomerMemories(queue.memories);
           setCanReviewCustomerMemories(queue.canReview);
+          setMemorySourceConversations(conversations.filter((conversation) => conversation.customerId === activeCustomerId));
         }
       })
       .catch((err) => {
         if (!cancelled) {
           setCustomerMemories([]);
+          setMemorySourceConversations([]);
           setCanReviewCustomerMemories(false);
           setMemoryLoadError(
             err instanceof Error ? err.message : 'خطا در دریافت صف بازبینی حافظه مشتری',
@@ -347,6 +384,9 @@ export function CustomersCrmSection(props: {
   useEffect(() => {
     setVerifiedMemoryIds([]);
     setMemoryExpiryDates({});
+    setMemorySourceConversations([]);
+    setNewMemorySourceConversationId('');
+    setNewMemorySourceMessageId('');
     setCanReviewCustomerMemories(false);
   }, [activeCustomerId]);
 
@@ -392,6 +432,10 @@ export function CustomersCrmSection(props: {
 
   const handleAddCustomerMemory = async () => {
     if (!activeCustomer || !activeCustomerIsLive || !newMemoryText.trim() || busy) return;
+    if (!newMemorySourceConversationId || !newMemorySourceMessageId || !eligibleMemorySourceMessages.some((message) => message.id === newMemorySourceMessageId)) {
+      setFeedback({ tone: 'warning', message: 'برای ثبت حافظه، یک پیام واقعی از همان مشتری یا پاسخ کارشناس را به‌عنوان منبع انتخاب کنید.' });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -400,11 +444,14 @@ export function CustomersCrmSection(props: {
           customerId: activeCustomer.id,
           memoryType: newMemoryType,
           content: newMemoryText.trim(),
+          sourceConversationId: newMemorySourceConversationId,
+          sourceMessageId: newMemorySourceMessageId,
         },
         idToken,
       );
       setCustomerMemories((previous) => [created, ...previous.filter((row) => row.id !== created.id)]);
       setNewMemoryText('');
+      setNewMemorySourceMessageId('');
       setFeedback({
         tone: 'success',
         message: 'حافظه در پرونده مشتری ذخیره شد و تا تأیید کارشناس در صف بازبینی باقی می‌ماند؛ هنوز به AI ارسال نمی‌شود.',
@@ -424,6 +471,16 @@ export function CustomersCrmSection(props: {
     reviewState: 'approved' | 'rejected' | 'revoked',
   ) => {
     if (!activeCustomer || !activeCustomerIsLive || !canReviewCustomerMemories || memoryReviewBusyId) return;
+    const decisionReason = (memoryReviewReasons[memoryId] ?? '').trim();
+    if (decisionReason.length < 8 || decisionReason.length > 500) {
+      setFeedback({ tone: 'warning', message: 'دلیل تصمیم باید بین ۸ تا ۵۰۰ نویسه باشد.' });
+      return;
+    }
+    const memoryToReview = customerMemories.find((memory) => memory.id === memoryId);
+    if (reviewState === 'approved' && (!memoryToReview || !resolveMemorySource(memoryToReview))) {
+      setFeedback({ tone: 'warning', message: 'این حافظه منبع پیام معتبر و قابل بازخوانی ندارد؛ تأیید آن مجاز نیست.' });
+      return;
+    }
     if (reviewState === 'approved' && !verifiedMemoryIds.includes(memoryId)) {
       setFeedback({
         tone: 'warning',
@@ -452,6 +509,7 @@ export function CustomersCrmSection(props: {
           reviewState,
           verificationStatus: reviewState === 'approved' ? 'staff_verified' : undefined,
           expiresAt,
+          decisionReason,
         },
         idToken,
       );
@@ -460,6 +518,11 @@ export function CustomersCrmSection(props: {
       );
       setVerifiedMemoryIds((previous) => previous.filter((id) => id !== memoryId));
       setMemoryExpiryDates((previous) => {
+        const next = { ...previous };
+        delete next[memoryId];
+        return next;
+      });
+      setMemoryReviewReasons((previous) => {
         const next = { ...previous };
         delete next[memoryId];
         return next;
@@ -1273,6 +1336,43 @@ export function CustomersCrmSection(props: {
                               <span>ثبت در صف</span>
                             </button>
                           </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <label className="flex flex-col gap-1 text-[10px] text-slate-600">
+                              <span>گفتگوی منبع (ویژه همین مشتری)</span>
+                              <select
+                                aria-label="گفتگوی منبع حافظه"
+                                value={newMemorySourceConversationId}
+                                onChange={(event) => {
+                                  setNewMemorySourceConversationId(event.target.value);
+                                  setNewMemorySourceMessageId('');
+                                }}
+                                className="min-w-0 rounded-lg border border-slate-200 px-2.5 py-2 text-xs text-slate-800"
+                              >
+                                <option value="">انتخاب گفتگو…</option>
+                                {memorySourceConversations.map((conversation) => (
+                                  <option key={conversation.id} value={conversation.id}>{conversation.subject}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="flex flex-col gap-1 text-[10px] text-slate-600">
+                              <span>پیام منبع (فقط مشتری/کارشناس؛ بدون یادداشت داخلی و AI)</span>
+                              <select
+                                aria-label="پیام منبع حافظه"
+                                value={newMemorySourceMessageId}
+                                onChange={(event) => setNewMemorySourceMessageId(event.target.value)}
+                                disabled={!selectedMemorySourceConversation || eligibleMemorySourceMessages.length === 0}
+                                className="min-w-0 rounded-lg border border-slate-200 px-2.5 py-2 text-xs text-slate-800 disabled:bg-slate-50"
+                              >
+                                <option value="">انتخاب پیام…</option>
+                                {eligibleMemorySourceMessages.map((message) => (
+                                  <option key={message.id} value={message.id}>{`${message.senderName}: ${message.body.slice(0, 100)}`}</option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                          {eligibleMemorySourceMessages.find((message) => message.id === newMemorySourceMessageId) ? (
+                            <p className="rounded-lg bg-slate-50 px-3 py-2 text-[10px] leading-5 text-slate-700">منبع انتخاب‌شده: {eligibleMemorySourceMessages.find((message) => message.id === newMemorySourceMessageId)?.body}</p>
+                          ) : null}
                           <p className="text-[10px] leading-5 text-slate-500">
                             متن ثبت‌شده به‌صورت پیش‌فرض تأیید نشده است. اطلاعات شخصی حساس، یادداشت داخلی و حدس AI را در این بخش ثبت نکنید.
                           </p>
@@ -1296,6 +1396,7 @@ export function CustomersCrmSection(props: {
                               const state = getCustomerMemoryApprovalMeta(memory.approvalState, memory.isActive);
                               const staffConfirmed = verifiedMemoryIds.includes(memory.id);
                               const reviewBusy = memoryReviewBusyId === memory.id;
+                              const memorySource = resolveMemorySource(memory);
                               return (
                                 <li key={memory.id} className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
                                   <div className="flex items-start justify-between gap-3">
@@ -1316,14 +1417,45 @@ export function CustomersCrmSection(props: {
                                     <StatusDotText label={state.labelFa} tone={state.tone} />
                                   </div>
 
-                                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-500">
+                                  {memorySource ? (
+                                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-[10px] leading-5 text-slate-700">
+                                    <span className="font-semibold">شاهد منبع: </span>
+                                    <span>{memorySource.conversation.subject}</span>
+                                    <p className="mt-1">{memorySource.message.senderName}: {memorySource.message.body}</p>
+                                  </div>
+                                ) : (
+                                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px] leading-5 text-amber-900">
+                                    منبع پیام معتبر و قابل بازخوانی برای این حافظه ثبت نشده است؛ تأیید کارشناسی تا اصلاح منشأ مسدود می‌ماند.
+                                  </div>
+                                )}
+
+                                {memory.decisionReason ? (
+  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-[10px] leading-5 text-slate-700">
+    <span className="font-semibold">دلیل آخرین تصمیم: </span>{memory.decisionReason}
+  </div>
+) : null}
+<div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-500">
                                     <span>تأیید: {memory.verificationStatus === 'staff_verified' ? 'کارشناس' : memory.verificationStatus === 'customer_confirmed' ? 'مشتری' : 'ندارد'}</span>
                                     <span>حساسیت: {memory.sensitivity === 'normal' ? 'عادی' : 'نیازمند بررسی امنیتی'}</span>
                                     <span>ثبت: {formatCustomerMemoryDate(memory.createdAt)}</span>
                                     <span>انقضا: {formatCustomerMemoryDate(memory.expiresAt)}</span>
                                   </div>
 
-                                  {memory.approvalState === 'pending_review' ? (
+                                  {canReviewCustomerMemories ? (
+  <label className="flex flex-col gap-1 border-t border-slate-100 pt-3 text-[10px] leading-5 text-slate-600">
+    <span>دلیل تصمیم کارشناس (اجباری؛ ۸ تا ۵۰۰ نویسه)</span>
+    <textarea
+      rows={2}
+      maxLength={500}
+      value={memoryReviewReasons[memory.id] ?? ''}
+      onChange={(event) => setMemoryReviewReasons((previous) => ({ ...previous, [memory.id]: event.target.value }))}
+      placeholder="مثلاً: منبع گفت‌وگو با پیام مشتری تطبیق داده شد و اطلاعات با پرونده سفارش سازگار است."
+      className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-sky-400"
+    />
+  </label>
+) : null}
+
+{memory.approvalState === 'pending_review' ? (
                                     canReviewCustomerMemories ? (
                                     <div className="space-y-2 border-t border-slate-100 pt-3">
                                       <label className="flex flex-col gap-1 text-[10px] leading-5 text-slate-600">
@@ -1359,7 +1491,7 @@ export function CustomersCrmSection(props: {
                                       <div className="flex flex-wrap gap-2">
                                         <button
                                           type="button"
-                                          disabled={reviewBusy || !staffConfirmed || memory.sensitivity !== 'normal'}
+                                          disabled={reviewBusy || !staffConfirmed || !memorySource || memory.sensitivity !== 'normal' || (memoryReviewReasons[memory.id] ?? '').trim().length < 8}
                                           onClick={() => void handleReviewCustomerMemory(memory.id, 'approved')}
                                           className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
                                         >
@@ -1367,7 +1499,7 @@ export function CustomersCrmSection(props: {
                                         </button>
                                         <button
                                           type="button"
-                                          disabled={reviewBusy}
+                                          disabled={reviewBusy || (memoryReviewReasons[memory.id] ?? '').trim().length < 8}
                                           onClick={() => void handleReviewCustomerMemory(memory.id, 'rejected')}
                                           className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
                                         >
@@ -1386,7 +1518,7 @@ export function CustomersCrmSection(props: {
                                       {canReviewCustomerMemories ? (
                                         <button
                                           type="button"
-                                          disabled={reviewBusy}
+                                          disabled={reviewBusy || (memoryReviewReasons[memory.id] ?? '').trim().length < 8}
                                           onClick={() => void handleReviewCustomerMemory(memory.id, 'revoked')}
                                           className="rounded-lg border border-rose-200 px-3 py-1.5 text-[11px] font-medium text-rose-700 disabled:opacity-40"
                                         >

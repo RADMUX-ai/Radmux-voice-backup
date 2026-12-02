@@ -47,6 +47,8 @@ export interface LiveVoiceTrustedContext {
     readonly memories?: readonly {
       readonly memoryType: 'fact' | 'preference' | 'intent';
       readonly content: string;
+      readonly sourceConversationId?: string | null;
+      readonly sourceMessageId?: string | null;
       readonly sourceType: string;
       readonly verificationStatus: 'customer_confirmed' | 'staff_verified';
       readonly approvalState: 'approved';
@@ -116,6 +118,8 @@ export function buildProfessionalPersianLiveVoicePrompt(
         memory.approvalState === 'approved' &&
         ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
         memory.sensitivity === 'normal' &&
+        Boolean(memory.sourceConversationId) &&
+        Boolean(memory.sourceMessageId) &&
         memory.isActive === true &&
         ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
         Boolean(memory.approvedAt) &&

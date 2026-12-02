@@ -43,6 +43,8 @@ const EXPECTED_MIGRATIONS = [
   '20261128090000_customer_memory_verification_and_approval.sql',
   '20261128140000_gemini_embedding_2_semantic_vectors.sql',
   '20261128183000_customer_memory_policy_index_advisor_cleanup.sql',
+  '20261201170000_customer_memory_portal_confirmation.sql',
+  '20261201183000_customer_memory_source_provenance_enforcement.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
@@ -588,3 +590,29 @@ test('29. Customer-memory advisor cleanup preserves SELECT authorization and RLS
   assert.match(testSql, /CUSTOMER_MEMORY_INDEX_DEDUPLICATION_FAILED/);
   assert.match(testSql, /relforcerowsecurity/i);
 });
+
+
+test('30. Customer-memory provenance migration keeps RPC-only reviews and source-verified audit', () => {
+  const migration = fs.readFileSync(
+    path.join(MIGRATION_DIR, '20261201183000_customer_memory_source_provenance_enforcement.sql'),
+    'utf8',
+  );
+  assert.match(migration.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(migration, /SECURITY DEFINER[\s\S]*SET search_path = ''/i);
+  assert.match(migration, /DROP POLICY IF EXISTS customer_memory_reviews_insert_policy/i);
+  assert.match(migration, /REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER[\s\S]*FROM authenticated, anon/i);
+  assert.doesNotMatch(migration, /GRANT SELECT, INSERT ON TABLE public\.customer_memory_reviews TO authenticated/i);
+  assert.match(migration, /source_message_id[\s\S]*is_internal_note = false[\s\S]*customer_stated[\s\S]*staff_entered/i);
+  assert.match(migration, /decision_reason[\s\S]*p_decision_reason[\s\S]*BETWEEN 8 AND 500/i);
+  assert.match(migration.trim(), /COMMIT;\s*$/i);
+
+  const testSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/tests/0024_customer_memory_source_provenance_enforcement.sql'),
+    'utf8',
+  );
+  assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
+  assert.match(testSql, /CUSTOMER_MEMORY_REVIEW_RPC_MUST_BE_SECURITY_DEFINER/);
+  assert.match(testSql, /CUSTOMER_MEMORY_SOURCE_TRIGGER_MISSING/);
+});
+

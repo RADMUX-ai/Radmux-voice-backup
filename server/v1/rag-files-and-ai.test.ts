@@ -1236,6 +1236,8 @@ test('customer memory retrieval requires approval, independent verification, nor
   const baseMemory = {
     memoryType: 'preference' as const,
     content: 'ترجیح می‌دهم تماس‌های پیگیری عصر انجام شوند.',
+    sourceConversationId: '00000000-0000-4000-8000-000000000401',
+    sourceMessageId: '00000000-0000-4000-8000-000000000501',
     sourceType: 'customer_stated',
     verificationStatus: 'customer_confirmed' as const,
     approvalState: 'approved' as const,
@@ -1262,6 +1264,11 @@ test('customer memory retrieval requires approval, independent verification, nor
         ...baseMemory,
         content: 'این حافظه منقضی شده است.',
         expiresAt: '2020-01-01T00:00:00.000Z',
+      },
+      {
+        ...baseMemory,
+        content: 'حافظه فاقد منبع نباید وارد پاسخ شود.',
+        sourceMessageId: null,
       },
     ],
   } as unknown as NonNullable<Parameters<typeof resolveCustomerOperationalEvidence>[1]>;

@@ -15,6 +15,7 @@ DECLARE
   v_portal_other UUID := '55555555-5555-4555-8555-555555555597';
   v_request UUID := '55555555-5555-4555-8555-555555555504';
   v_conv UUID := '55555555-5555-4555-8555-555555555505';
+  v_memory_source_msg UUID := '55555555-5555-4555-8555-555555555513';
   v_ticket UUID := '55555555-5555-4555-8555-555555555506';
   v_widget_inst UUID := '55555555-5555-4555-8555-555555555507';
   v_widget_sess UUID := '55555555-5555-4555-8555-555555555508';
@@ -57,9 +58,6 @@ BEGIN
       'Other Tenant Intact Customer', 'Other Co', 'other@example.test', '+989129999999', 'active'
     );
 
-  INSERT INTO public.customer_memories (tenant_id, customer_id, memory_type, content)
-  VALUES (v_tenant, v_customer, 'fact', 'Customer phone +989120000001 prefers morning calls');
-
   INSERT INTO public.conversations (
     id, tenant_id, customer_id, customer_name, customer_company, customer_phone, customer_email, subject, last_message_preview
   )
@@ -68,10 +66,18 @@ BEGIN
     '+989120000001', 'pii@example.test', 'Private inquiry from Real Customer PII', 'My phone is +989120000001'
   );
 
-  INSERT INTO public.messages (tenant_id, conversation_id, sender_type, sender_name, body)
+  INSERT INTO public.messages (id, tenant_id, conversation_id, sender_type, sender_name, body)
   VALUES
-    (v_tenant, v_conv, 'customer', 'Real Customer PII', 'My phone is +989120000001'),
-    (v_tenant, v_conv, 'ai_assistant', 'RADMUX AI', 'Hello Real Customer PII, we recorded pii@example.test');
+    (v_memory_source_msg, v_tenant, v_conv, 'customer', 'Real Customer PII', 'My phone is +989120000001'),
+    (gen_random_uuid(), v_tenant, v_conv, 'ai_assistant', 'RADMUX AI', 'Hello Real Customer PII, we recorded pii@example.test');
+
+  INSERT INTO public.customer_memories (
+    tenant_id, customer_id, memory_type, content,
+    source_conversation_id, source_message_id, source_type
+  ) VALUES (
+    v_tenant, v_customer, 'fact', 'Customer phone +989120000001 prefers morning calls',
+    v_conv, v_memory_source_msg, 'agent_inferred'
+  );
 
   INSERT INTO public.conversation_notes (id, tenant_id, conversation_id, author_name, body)
   VALUES (v_note_id, v_tenant, v_conv, 'Agent Sara', 'Internal note: Real Customer PII phone +989120000001');

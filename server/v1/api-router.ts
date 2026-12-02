@@ -70,6 +70,25 @@ export { V1AuthError };
  * the canonical value "medium"; legacy "normal" is normalized here, while
  * unknown values fail closed before reaching PostgREST.
  */
+type CustomerPortalMemoryRecord =
+  Awaited<ReturnType<V1DomainRepository['listCustomerPortalMemories']>>[number];
+
+function toCustomerPortalMemoryDto(memory: CustomerPortalMemoryRecord) {
+  return {
+    id: memory.id,
+    memoryType: memory.memoryType,
+    content: memory.content,
+    confidence: memory.confidence,
+    sourceType: memory.sourceType,
+    verificationStatus: memory.verificationStatus,
+    approvalState: memory.approvalState,
+    expiresAt: memory.expiresAt ?? null,
+    isActive: memory.isActive,
+    createdAt: memory.createdAt,
+    updatedAt: memory.updatedAt,
+  };
+}
+
 function readV1Priority(value: unknown): V1Priority | undefined {
   if (value === undefined || value === null) return undefined;
   if (value === 'normal') return 'medium';
@@ -904,6 +923,9 @@ const KNOWN_PORTAL_V1_PATHS = new Set<string>([
   '/api/v1/portal/voice/knowledge-search',
   '/api/v1/portal/voice/turns',
   '/api/v1/portal/notifications',
+  '/api/v1/portal/customer-memories',
+  '/api/v1/portal/customer-memories/confirm',
+  '/api/v1/portal/customer-memories/revoke',
   '/api/v1/portal/account/export',
   '/api/v1/portal/account/deletion-request',
   '/api/v1/portal/voice/live-token',
@@ -1891,6 +1913,8 @@ async function evaluateV1ApiRequestCore(ctx: {
         repo,
         parsedUrl,
       );
+      const portalMemoryDto = (memory: CustomerPortalMemoryRecord) =>
+        toCustomerPortalMemoryDto(memory);
 
       if (
         (pathname === '/api/v1/portal/me' && method === 'GET') ||
@@ -1941,6 +1965,47 @@ async function evaluateV1ApiRequestCore(ctx: {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
           body: { ok: true, overview, account: overview.account, customer: overview.customer },
+        };
+      }
+
+      if (pathname === '/api/v1/portal/customer-memories' && method === 'GET') {
+        const memories = await repo.listCustomerPortalMemories(portalCaller);
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memories: memories.map(portalMemoryDto) },
+        };
+      }
+
+      if (
+        (pathname === '/api/v1/portal/customer-memories/confirm' ||
+          pathname === '/api/v1/portal/customer-memories/revoke') &&
+        method === 'POST'
+      ) {
+        const body = parseJsonBody(req.body);
+        const memoryId = typeof body.memoryId === 'string' ? body.memoryId.trim() : '';
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(memoryId)) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_INVALID', 'شناسه حافظه معتبر نیست.');
+        }
+        const action = pathname.endsWith('/confirm') ? 'confirm' : 'revoke';
+        if (
+          action === 'confirm' &&
+          body.expiresAt !== undefined &&
+          body.expiresAt !== null &&
+          (typeof body.expiresAt !== 'string' || body.expiresAt.length > 64)
+        ) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه معتبر نیست.');
+        }
+        const expiresAt =
+          action === 'confirm' && typeof body.expiresAt === 'string' ? body.expiresAt : null;
+        const memory = await repo.reviewCustomerPortalMemory(portalCaller, memoryId, {
+          action,
+          expiresAt,
+        });
+        return {
+          statusCode: 200,
+          headers: DEFAULT_JSON_HEADERS,
+          body: { ok: true, memory: portalMemoryDto(memory) },
         };
       }
 
@@ -2395,12 +2460,17 @@ async function evaluateV1ApiRequestCore(ctx: {
         if (!['fact', 'preference', 'intent', 'summary'].includes(memoryType)) {
           throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY_TYPE', 'نوع حافظه مشتری معتبر نیست.');
         }
+        const sourceConversationId = typeof body.sourceConversationId === 'string' ? body.sourceConversationId.trim() : '';
+        const sourceMessageId = typeof body.sourceMessageId === 'string' ? body.sourceMessageId.trim() : '';
+        if (!sourceConversationId || !sourceMessageId) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_REQUIRED', 'برای ثبت حافظه، گفتگوی منبع و پیام معتبر همان مشتری الزامی است.');
+        }
         const memory = await repo.createCustomerMemory(caller, customerId, {
           memoryType: memoryType as 'fact' | 'preference' | 'intent' | 'summary',
           content: String(body.content ?? ''),
           confidence: body.confidence === undefined ? undefined : Number(body.confidence),
-          sourceConversationId: body.sourceConversationId ? String(body.sourceConversationId) : null,
-          sourceMessageId: body.sourceMessageId ? String(body.sourceMessageId) : null,
+          sourceConversationId,
+          sourceMessageId,
         });
         return {
           statusCode: 201,
@@ -2417,6 +2487,10 @@ async function evaluateV1ApiRequestCore(ctx: {
         const verificationStatus = body.verificationStatus
           ? String(body.verificationStatus)
           : undefined;
+        const decisionReason = typeof body.decisionReason === 'string' ? body.decisionReason.trim() : '';
+        if (decisionReason.length < 8 || decisionReason.length > 500) {
+          throw new V1AuthError(400, 'CUSTOMER_MEMORY_REVIEW_REASON_REQUIRED', 'دلیل تصمیم باید بین ۸ تا ۵۰۰ نویسه باشد.');
+        }
         if (!customerId || !memoryId) {
           throw new V1AuthError(400, 'CUSTOMER_MEMORY_ID_REQUIRED', 'شناسه مشتری و حافظه برای بررسی الزامی است.');
         }
@@ -2430,6 +2504,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           reviewState: reviewState as 'approved' | 'rejected' | 'revoked',
           verificationStatus: verificationStatus as 'staff_verified' | undefined,
           expiresAt: body.expiresAt ? String(body.expiresAt) : null,
+          decisionReason,
         });
         return {
           statusCode: 200,

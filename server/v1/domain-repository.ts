@@ -725,8 +725,8 @@ export interface V1DomainRepository {
       readonly memoryType: 'fact' | 'preference' | 'intent' | 'summary';
       readonly content: string;
       readonly confidence?: number;
-      readonly sourceConversationId?: string | null;
-      readonly sourceMessageId?: string | null;
+      readonly sourceConversationId: string;
+      readonly sourceMessageId: string;
     },
   ): Promise<V1CustomerMemoryRecord>;
   reviewCustomerMemory(
@@ -736,6 +736,18 @@ export interface V1DomainRepository {
     input: {
       readonly reviewState: 'approved' | 'rejected' | 'revoked';
       readonly verificationStatus?: 'staff_verified';
+      readonly expiresAt?: string | null;
+      readonly decisionReason: string;
+    },
+  ): Promise<V1CustomerMemoryRecord>;
+  listCustomerPortalMemories(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerMemoryRecord[]>;
+  reviewCustomerPortalMemory(
+    portalCaller: V1CustomerPortalCallerContext,
+    memoryId: string,
+    input: {
+      readonly action: 'confirm' | 'revoke';
       readonly expiresAt?: string | null;
     },
   ): Promise<V1CustomerMemoryRecord>;
@@ -1991,7 +2003,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     this.widgetInstallations.set(tenantId, {
       id: 'wdg-inst-arasb-001',
       tenantId,
-      publicWidgetKey: 'wdg_arasb_live_v1',
+      publicWidgetKey: 'fixture-public-widget-key',
       widgetTitle: 'مشاوره آنلاین فروش و خدمات ارس خودرو دیزل',
       welcomeMessage:
         'سلام! من دستیار هوشمند ارس خودرو دیزل هستم. درباره مشخصات کشنده شاکمن X5000، شرایط لیزینگ یا خدمات گارانتی بپرسید.',
@@ -2212,6 +2224,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       fullName: 'حاج محمود رضایی',
       companyName: 'شرکت حمل‌ونقل بین‌المللی ستاره ترابر تبریز',
       status: 'active',
+      emailVerified: true,
       locale: 'fa-IR',
       preferredLanguage: 'fa-IR',
       timezone: 'Asia/Tehran',
@@ -2250,6 +2263,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       fullName: 'مهندس سهراب کاظمی',
       companyName: 'شرکت پخش سراسری البرز',
       status: 'active',
+      emailVerified: true,
       locale: 'fa-IR',
       preferredLanguage: 'fa-IR',
       timezone: 'Asia/Tehran',
@@ -2655,26 +2669,29 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
     }
-    const sourceConversationId = input.sourceConversationId ?? null;
-    if (input.sourceMessageId && !sourceConversationId) {
-      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_CONVERSATION_REQUIRED', 'برای اتصال پیام منبع، شناسه گفتگوی همان مشتری نیز الزامی است.');
+    const sourceConversationId = typeof input.sourceConversationId === 'string' ? input.sourceConversationId.trim() : '';
+    const sourceMessageId = typeof input.sourceMessageId === 'string' ? input.sourceMessageId.trim() : '';
+    if (!sourceConversationId || !sourceMessageId) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_REQUIRED', 'برای ثبت حافظه، گفتگوی منبع و پیام معتبر همان مشتری الزامی است.');
     }
-    if (sourceConversationId) {
-      const sourceConversation = this.conversations.get(sourceConversationId);
-      if (
-        !sourceConversation ||
-        sourceConversation.tenantId !== caller.tenantId ||
-        sourceConversation.customerId !== customerId
-      ) {
-        throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
-      }
-      if (input.sourceMessageId) {
-        const sourceMessage = sourceConversation.messages.find((message) => message.id === input.sourceMessageId);
-        if (!sourceMessage || sourceMessage.isInternalNote || sourceMessage.senderType === 'system_note') {
-          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع معتبر یا قابل استفاده برای حافظه مشتری نیست.');
-        }
-      }
+    const sourceConversation = this.conversations.get(sourceConversationId);
+    if (
+      !sourceConversation ||
+      sourceConversation.tenantId !== caller.tenantId ||
+      sourceConversation.customerId !== customerId
+    ) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
     }
+    const sourceMessage = sourceConversation.messages.find((message) => message.id === sourceMessageId);
+    if (
+      !sourceMessage ||
+      sourceMessage.isInternalNote ||
+      !['customer', 'human_agent'].includes(sourceMessage.senderType) ||
+      !sourceMessage.body.trim()
+    ) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع باید پیام واقعی مشتری یا پاسخ غیر داخلی کارشناس باشد.');
+    }
+    const sourceType = sourceMessage.senderType === 'customer' ? 'customer_stated' : 'staff_entered';
     const now = new Date().toISOString();
     const memory: V1CustomerMemoryRecord = {
       id: randomUUID(),
@@ -2683,9 +2700,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       memoryType: input.memoryType,
       content,
       confidence,
-      sourceConversationId: input.sourceConversationId ?? null,
-      sourceMessageId: input.sourceMessageId ?? null,
-      sourceType: 'staff_entered',
+      sourceConversationId,
+      sourceMessageId,
+      sourceType,
       verificationStatus: 'unverified',
       approvalState: 'pending_review',
       sensitivity: 'normal',
@@ -2708,6 +2725,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
   ): Promise<V1CustomerMemoryRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const decisionReason = typeof input.decisionReason === 'string' ? input.decisionReason.trim() : '';
+    if (decisionReason.length < 8 || decisionReason.length > 500) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_REVIEW_REASON_REQUIRED', 'دلیل تصمیم باید بین ۸ تا ۵۰۰ نویسه باشد.');
+    }
     const memory = this.customerMemories.get(memoryId);
     if (!memory || memory.tenantId !== caller.tenantId || memory.customerId !== customerId) {
       throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
@@ -2716,8 +2737,20 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       if (input.verificationStatus !== 'staff_verified') {
         throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
       }
-      if (memory.sensitivity !== 'normal' || !['customer_stated', 'staff_entered'].includes(memory.sourceType)) {
-        throw new V1AuthError(409, 'CUSTOMER_MEMORY_NOT_APPROVABLE', 'منشأ یا سطح حساسیت این حافظه اجازه استفاده در پاسخ مشتری را نمی‌دهد.');
+      const sourceConversation = memory.sourceConversationId ? this.conversations.get(memory.sourceConversationId) : undefined;
+      const sourceMessage = sourceConversation?.messages.find((message) => message.id === memory.sourceMessageId);
+      const sourceMatches = Boolean(
+        sourceConversation &&
+        sourceConversation.tenantId === caller.tenantId &&
+        sourceConversation.customerId === customerId &&
+        sourceMessage &&
+        !sourceMessage.isInternalNote &&
+        sourceMessage.body.trim() &&
+        ((sourceMessage.senderType === 'customer' && memory.sourceType === 'customer_stated') ||
+          (sourceMessage.senderType === 'human_agent' && memory.sourceType === 'staff_entered')),
+      );
+      if (memory.sensitivity !== 'normal' || !sourceMatches) {
+        throw new V1AuthError(409, 'CUSTOMER_MEMORY_NOT_APPROVABLE', 'منشأ واقعی و هم‌مالک پیام منبع یا سطح حساسیت حافظه تأیید نشده است.');
       }
       if (input.expiresAt && Date.parse(input.expiresAt) <= Date.now()) {
         throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
@@ -2729,9 +2762,138 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       approvalState: input.reviewState,
       verificationStatus: input.reviewState === 'approved' ? input.verificationStatus! : memory.verificationStatus,
       approvedByUserId: input.reviewState === 'approved' ? caller.appUserId : null,
+      reviewedByPortalAccountId: null,
+      decisionReason,
       approvedAt: input.reviewState === 'approved' ? now : null,
       expiresAt: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
       isActive: input.reviewState === 'approved',
+      updatedAt: now,
+    };
+    this.customerMemories.set(memoryId, updated);
+    return updated;
+  }
+
+  private assertCustomerPortalMemoryActor(portalCaller: V1CustomerPortalCallerContext): V1CustomerPortalAccountRecord {
+    const account = Array.from(this.portalAccounts.values()).find(
+      (candidate) =>
+        candidate.id === portalCaller.portalAccountId &&
+        candidate.tenantId === portalCaller.tenantId &&
+        candidate.customerId === portalCaller.customerId &&
+        candidate.firebaseUid === portalCaller.firebaseUid,
+    );
+    if (
+      !portalCaller.emailVerified ||
+      !account ||
+      !account.emailVerified ||
+      account.status !== 'active' ||
+      Boolean(account.deletionRequestedAt)
+    ) {
+      throw new V1AuthError(
+        403,
+        'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED',
+        'برای تأیید حافظه، ورود تأییدشده به حساب فعال مشتری الزامی است.',
+      );
+    }
+    return account;
+  }
+
+  public async listCustomerPortalMemories(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    this.assertCustomerPortalMemoryActor(portalCaller);
+    return Array.from(this.customerMemories.values())
+      .filter(
+        (memory) =>
+          memory.tenantId === portalCaller.tenantId &&
+          memory.customerId === portalCaller.customerId &&
+          memory.sensitivity === 'normal' &&
+          ['customer_stated', 'staff_entered'].includes(memory.sourceType) &&
+          ['fact', 'preference', 'intent'].includes(memory.memoryType) &&
+          ['approved', 'revoked'].includes(memory.approvalState) &&
+          ['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus),
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  public async reviewCustomerPortalMemory(
+    portalCaller: V1CustomerPortalCallerContext,
+    memoryId: string,
+    input: { readonly action: 'confirm' | 'revoke'; readonly expiresAt?: string | null },
+  ): Promise<V1CustomerMemoryRecord> {
+    const account = this.assertCustomerPortalMemoryActor(portalCaller);
+    const memory = this.customerMemories.get(memoryId);
+    if (!memory || memory.tenantId !== portalCaller.tenantId || memory.customerId !== portalCaller.customerId) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده شما یافت نشد.');
+    }
+    if (
+      memory.sensitivity !== 'normal' ||
+      !['customer_stated', 'staff_entered'].includes(memory.sourceType) ||
+      !['fact', 'preference', 'intent'].includes(memory.memoryType)
+    ) {
+      throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده شما یافت نشد.');
+    }
+    if (input.expiresAt !== undefined && input.expiresAt !== null) {
+      const expiresAtMs = Date.parse(input.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+      }
+    }
+
+    const now = new Date().toISOString();
+    if (input.action === 'confirm') {
+      if (
+        !['approved', 'revoked'].includes(memory.approvalState) ||
+        !['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus)
+      ) {
+        throw new V1AuthError(409, 'CUSTOMER_MEMORY_REVIEW_STATE_NOT_CONFIRMABLE', 'ابتدا باید کارشناس مجاز این حافظه را بازبینی و تأیید کند.');
+      }
+      if (
+        memory.approvalState === 'approved' &&
+        memory.verificationStatus === 'customer_confirmed' &&
+        memory.reviewedByPortalAccountId === account.id &&
+        (!memory.expiresAt || Date.parse(memory.expiresAt) > Date.now())
+      ) {
+        return memory;
+      }
+      const updated: V1CustomerMemoryRecord = {
+        ...memory,
+        approvalState: 'approved',
+        verificationStatus: 'customer_confirmed',
+        approvedByUserId: null,
+        reviewedByPortalAccountId: account.id,
+        decisionReason: 'customer_confirmed_by_portal_account',
+        approvedAt: now,
+        expiresAt: input.expiresAt ?? null,
+        isActive: true,
+        updatedAt: now,
+      };
+      this.customerMemories.set(memoryId, updated);
+      return updated;
+    }
+
+    if (
+      memory.approvalState === 'revoked' &&
+      memory.reviewedByPortalAccountId === account.id
+    ) {
+      return memory;
+    }
+    if (
+      memory.approvalState !== 'approved' ||
+      !['staff_verified', 'customer_confirmed'].includes(memory.verificationStatus) ||
+      (memory.expiresAt && Date.parse(memory.expiresAt) <= Date.now())
+    ) {
+      throw new V1AuthError(409, 'CUSTOMER_MEMORY_NOT_ACTIVE_FOR_REVOCATION', 'حافظه فعال و تأییدشده‌ای برای لغو وجود ندارد.');
+    }
+    const updated: V1CustomerMemoryRecord = {
+      ...memory,
+      approvalState: 'revoked',
+      verificationStatus: 'customer_confirmed',
+      approvedByUserId: null,
+      reviewedByPortalAccountId: account.id,
+      decisionReason: 'customer_revoked_by_portal_account',
+      approvedAt: null,
+      expiresAt: null,
+      isActive: false,
       updatedAt: now,
     };
     this.customerMemories.set(memoryId, updated);
@@ -3434,6 +3596,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             .filter((memory) =>
               memory.tenantId === caller.tenantId &&
               memory.customerId === crmCustomer.id &&
+              Boolean(memory.sourceConversationId) &&
+              Boolean(memory.sourceMessageId) &&
               memory.isActive &&
               memory.approvalState === 'approved' &&
               ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
@@ -3447,6 +3611,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             .map((memory) => ({
               memoryType: memory.memoryType as 'fact' | 'preference' | 'intent',
               content: memory.content,
+              sourceConversationId: memory.sourceConversationId!,
+              sourceMessageId: memory.sourceMessageId!,
               sourceType: memory.sourceType,
               verificationStatus: memory.verificationStatus as 'customer_confirmed' | 'staff_verified',
               approvalState: 'approved' as const,
@@ -4072,6 +4238,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             .filter((memory) =>
               memory.tenantId === caller.tenantId &&
               memory.customerId === crmCustomer.id &&
+              Boolean(memory.sourceConversationId) &&
+              Boolean(memory.sourceMessageId) &&
               memory.isActive &&
               memory.approvalState === 'approved' &&
               ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
@@ -4085,6 +4253,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             .map((memory) => ({
               memoryType: memory.memoryType as 'fact' | 'preference' | 'intent',
               content: memory.content,
+              sourceConversationId: memory.sourceConversationId!,
+              sourceMessageId: memory.sourceMessageId!,
               sourceType: memory.sourceType,
               verificationStatus: memory.verificationStatus as 'customer_confirmed' | 'staff_verified',
               approvalState: 'approved' as const,
@@ -8330,6 +8500,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       approvalState: row.approval_state,
       sensitivity: row.sensitivity,
       approvedByUserId: row.approved_by_user_id ?? null,
+      reviewedByPortalAccountId: row.reviewer_portal_account_id ?? null,
+      decisionReason: row.decision_reason ?? null,
       approvedAt: row.approved_at ?? null,
       expiresAt: row.expires_at ?? null,
       isActive: Boolean(row.is_active),
@@ -8821,28 +8993,27 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     if (!content || content.length > 2_000) {
       throw new V1AuthError(400, 'INVALID_CUSTOMER_MEMORY', 'متن حافظه باید بین ۱ تا ۲۰۰۰ نویسه باشد.');
     }
-    const sourceConversationId = input.sourceConversationId ?? null;
-    if (input.sourceMessageId && !sourceConversationId) {
-      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_CONVERSATION_REQUIRED', 'برای اتصال پیام منبع، شناسه گفتگوی همان مشتری نیز الزامی است.');
+    const sourceConversationId = typeof input.sourceConversationId === 'string' ? input.sourceConversationId.trim() : '';
+    const sourceMessageId = typeof input.sourceMessageId === 'string' ? input.sourceMessageId.trim() : '';
+    if (!sourceConversationId || !sourceMessageId) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_REQUIRED', 'برای ثبت حافظه، گفتگوی منبع و پیام معتبر همان مشتری الزامی است.');
     }
-    if (sourceConversationId) {
-      const conversationRows = await this.restRequest<any[]>(
-        `conversations?id=eq.${encodeURIComponent(sourceConversationId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&deleted_at=is.null&select=id,tenant_id,customer_id&limit=1`,
-        { caller },
-      );
-      if (!conversationRows[0]) {
-        throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
-      }
-      if (input.sourceMessageId) {
-        const messageRows = await this.restRequest<any[]>(
-          `messages?id=eq.${encodeURIComponent(input.sourceMessageId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&conversation_id=eq.${encodeURIComponent(sourceConversationId)}&is_internal_note=eq.false&sender_type=in.(customer,human_agent,ai_assistant)&select=id,conversation_id&limit=1`,
-          { caller },
-        );
-        if (!messageRows[0]) {
-          throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع معتبر یا قابل استفاده برای حافظه مشتری نیست.');
-        }
-      }
+    const conversationRows = await this.restRequest<any[]>(
+      `conversations?id=eq.${encodeURIComponent(sourceConversationId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&customer_id=eq.${encodeURIComponent(customerId)}&deleted_at=is.null&select=id,tenant_id,customer_id&limit=1`,
+      { caller },
+    );
+    if (!conversationRows[0]) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_OWNERSHIP_MISMATCH', 'گفتگوی منبع متعلق به همین مشتری و فضای کاری نیست.');
     }
+    const messageRows = await this.restRequest<any[]>(
+      `messages?id=eq.${encodeURIComponent(sourceMessageId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&conversation_id=eq.${encodeURIComponent(sourceConversationId)}&is_internal_note=eq.false&sender_type=in.(customer,human_agent)&select=id,conversation_id,sender_type,body&limit=1`,
+      { caller },
+    );
+    const sourceMessage = messageRows[0];
+    if (!sourceMessage || typeof sourceMessage.body !== 'string' || !sourceMessage.body.trim()) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_SOURCE_MESSAGE_INVALID', 'پیام منبع باید پیام واقعی مشتری یا پاسخ غیر داخلی کارشناس باشد.');
+    }
+    const sourceType = sourceMessage.sender_type === 'customer' ? 'customer_stated' : 'staff_entered';
     const rows = await this.restRequest<any[]>('customer_memories', {
       method: 'POST',
       caller,
@@ -8854,8 +9025,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         content,
         confidence: Math.max(0, Math.min(1, Number(input.confidence ?? 0.7))),
         source_conversation_id: sourceConversationId,
-        source_message_id: input.sourceMessageId ?? null,
-        source_type: 'staff_entered',
+        source_message_id: sourceMessageId,
+        source_type: sourceType,
         sensitivity: 'normal',
         created_by_user_id: caller.appUserId,
       }),
@@ -8881,6 +9052,10 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     input: Parameters<V1DomainRepository['reviewCustomerMemory']>[3],
   ): Promise<V1CustomerMemoryRecord> {
     assertCallerPermission(caller, 'tenant.settings.manage', caller.tenantId);
+    const decisionReason = typeof input.decisionReason === 'string' ? input.decisionReason.trim() : '';
+    if (decisionReason.length < 8 || decisionReason.length > 500) {
+      throw new V1AuthError(400, 'CUSTOMER_MEMORY_REVIEW_REASON_REQUIRED', 'دلیل تصمیم باید بین ۸ تا ۵۰۰ نویسه باشد.');
+    }
     if (input.reviewState === 'approved' && input.verificationStatus !== 'staff_verified') {
       throw new V1AuthError(400, 'CUSTOMER_MEMORY_REQUIRES_VERIFICATION', 'برای تأیید حافظه، تأیید مستقل مشتری یا کارشناس لازم است.');
     }
@@ -8897,6 +9072,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         p_review_state: input.reviewState,
         p_verification_status: input.verificationStatus ?? 'unverified',
         p_expires_at: input.reviewState === 'approved' ? input.expiresAt ?? null : null,
+        p_decision_reason: decisionReason,
       }),
     });
     const rows = await this.restRequest<any[]>(
@@ -8905,6 +9081,62 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     );
     if (!rows[0]) {
       throw new V1AuthError(404, 'CUSTOMER_MEMORY_NOT_FOUND', 'حافظه مورد نظر در پرونده این مشتری یافت نشد.');
+    }
+    return this.mapCustomerMemoryRow(rows[0]);
+  }
+
+  public async listCustomerPortalMemories(
+    portalCaller: V1CustomerPortalCallerContext,
+  ): Promise<V1CustomerMemoryRecord[]> {
+    if (!portalCaller.emailVerified || !portalCaller.firebaseUid || !portalCaller.portalAccountId) {
+      throw new V1AuthError(403, 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED', 'حساب مشتری برای مشاهده حافظه تأیید نشده است.');
+    }
+    const rows = await this.restRequest<any[]>('rpc/radmux_list_customer_portal_memories', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        p_tenant_id: portalCaller.tenantId,
+        p_customer_id: portalCaller.customerId,
+        p_portal_account_id: portalCaller.portalAccountId,
+        p_firebase_uid: portalCaller.firebaseUid,
+      }),
+    });
+    return rows.map((row) => this.mapCustomerMemoryRow(row));
+  }
+
+  public async reviewCustomerPortalMemory(
+    portalCaller: V1CustomerPortalCallerContext,
+    memoryId: string,
+    input: { readonly action: 'confirm' | 'revoke'; readonly expiresAt?: string | null },
+  ): Promise<V1CustomerMemoryRecord> {
+    if (!portalCaller.emailVerified || !portalCaller.firebaseUid || !portalCaller.portalAccountId) {
+      throw new V1AuthError(403, 'CUSTOMER_MEMORY_PORTAL_ACCOUNT_NOT_AUTHORIZED', 'برای تغییر تأیید حافظه، ورود تأییدشده به حساب مشتری الزامی است.');
+    }
+    if (input.expiresAt !== undefined && input.expiresAt !== null) {
+      const expiresAtMs = Date.parse(input.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+        throw new V1AuthError(400, 'CUSTOMER_MEMORY_EXPIRY_INVALID', 'زمان انقضای حافظه باید در آینده باشد.');
+      }
+    }
+    await this.restRequest<any>('rpc/radmux_customer_confirm_memory', {
+      method: 'POST',
+      preferServiceRole: true,
+      body: JSON.stringify({
+        p_tenant_id: portalCaller.tenantId,
+        p_customer_id: portalCaller.customerId,
+        p_memory_id: memoryId,
+        p_portal_account_id: portalCaller.portalAccountId,
+        p_firebase_uid: portalCaller.firebaseUid,
+        p_action: input.action,
+        p_expires_at: input.action === 'confirm' ? input.expiresAt ?? null : null,
+      }),
+    });
+    const rows = await this.restRequest<any[]>(
+      `customer_memory_review_queue?id=eq.${encodeURIComponent(memoryId)}&tenant_id=eq.${encodeURIComponent(portalCaller.tenantId)}&customer_id=eq.${encodeURIComponent(portalCaller.customerId)}&select=*&limit=1`,
+      { preferServiceRole: true },
+    );
+    if (!rows[0]) {
+      throw new V1AuthError(502, 'CUSTOMER_MEMORY_READBACK_FAILED', 'ثبت تأیید حافظه انجام شد اما بازخوانی امن آن تأیید نشد.');
     }
     return this.mapCustomerMemoryRow(rows[0]);
   }
@@ -10212,7 +10444,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         { caller, preferServiceRole },
       ).catch(() => []),
       this.restRequest<any[]>(
-        `customer_memory_ai_context?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&is_active=eq.true&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=tenant_id,customer_id,memory_type,content,confidence,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at,is_active&order=updated_at.desc&limit=12`,
+        `customer_memory_ai_context?tenant_id=eq.${scopedTenantId}&customer_id=eq.${scopedCustomerId}&is_active=eq.true&or=(expires_at.is.null,expires_at.gt.${encodeURIComponent(nowIso)})&select=tenant_id,customer_id,memory_type,content,confidence,source_conversation_id,source_message_id,source_type,verification_status,approval_state,sensitivity,approved_at,expires_at,is_active&order=updated_at.desc&limit=12`,
         { caller, preferServiceRole },
       ).catch((error) => {
         console.warn('[RADMUX] Approved customer memory context unavailable; failing closed.', {
@@ -10258,6 +10490,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       .map((row) => ({
         memoryType: row.memory_type as 'fact' | 'preference' | 'intent',
         content: String(row.content ?? '').replace(/[<>\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280),
+        sourceConversationId: typeof row.source_conversation_id === 'string' ? row.source_conversation_id : null,
+        sourceMessageId: typeof row.source_message_id === 'string' ? row.source_message_id : null,
         sourceType: String(row.source_type),
         verificationStatus: row.verification_status as 'customer_confirmed' | 'staff_verified',
         approvalState: row.approval_state as 'approved',

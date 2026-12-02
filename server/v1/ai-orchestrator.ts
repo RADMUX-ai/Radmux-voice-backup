@@ -68,6 +68,8 @@ export interface OrchestrateAiTurnInput {
       readonly memoryType: 'fact' | 'preference' | 'intent';
       readonly content: string;
       readonly sourceType: string;
+      readonly sourceConversationId?: string | null;
+      readonly sourceMessageId?: string | null;
       readonly verificationStatus: 'customer_confirmed' | 'staff_verified';
       readonly approvalState: 'approved';
       readonly sensitivity: 'normal';
@@ -298,9 +300,12 @@ export function resolveCustomerOperationalEvidence(
       .filter((memory) => {
         if (
           !memory.content.trim() ||
+          !memory.sourceConversationId ||
+          !memory.sourceMessageId ||
           !memory.approvedAt ||
           memory.approvalState !== 'approved' ||
-          !['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) ||
+          !(memory.verificationStatus === 'customer_confirmed' ||
+            (memory.verificationStatus === 'staff_verified' && memory.sourceType === 'customer_stated')) ||
           memory.sensitivity !== 'normal' ||
           memory.isActive !== true ||
           !['customer_stated', 'staff_entered'].includes(memory.sourceType)
