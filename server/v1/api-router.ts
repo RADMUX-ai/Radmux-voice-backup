@@ -1510,23 +1510,37 @@ async function evaluateV1ApiRequestCore(ctx: {
     };
 
     // Temporary, tightly scoped one-off trigger for the owner-authorized Arasb corpus.
-    // Remove this endpoint and its Vercel token after the one-off reindex is complete.
-    if (pathname === '/api/v1/internal/workers/knowledge-reindex-once' && method === 'GET') {
+    // Uses POST + Authorization header so the one-time token never appears in URLs,
+    // query strings, browser history, or ordinary access-log request targets.
+    // Remove this route and both Vercel secrets as soon as the reindex is verified.
+    if (pathname === '/api/v1/internal/workers/knowledge-reindex-once' && method === 'POST') {
       const configuredToken = (env.RADMUX_KB_REINDEX_ONE_TIME_TOKEN ?? '').trim();
-      const requestUrl = new URL(req.url ?? '/api/v1/internal/workers/knowledge-reindex-once', 'https://radmux.invalid');
-      const suppliedToken = requestUrl.searchParams.get('token') ?? '';
-      const tokenExpiresAt = Date.parse('2026-12-02T19:00:00.000Z');
-      if (!configuredToken || configuredToken.length < 32 || Date.now() > tokenExpiresAt) {
+      const expiresAtRaw = (env.RADMUX_KB_REINDEX_ONE_TIME_EXPIRES_AT ?? '').trim();
+      const tokenExpiresAt = Date.parse(expiresAtRaw);
+      if (
+        !configuredToken ||
+        configuredToken.length < 32 ||
+        !Number.isFinite(tokenExpiresAt) ||
+        Date.now() > tokenExpiresAt
+      ) {
         throw new V1AuthError(410, 'KNOWLEDGE_REINDEX_TRIGGER_EXPIRED', 'مجوز اجرای یک‌باره بازسازی منقضی یا پیکربندی‌نشده است.');
       }
+
+      const auth = readHeader(req.headers, 'authorization') ?? '';
+      const suppliedToken = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
       const expectedBytes = Buffer.from(configuredToken, 'utf8');
       const suppliedBytes = Buffer.from(suppliedToken, 'utf8');
-      if (expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) {
+      if (
+        expectedBytes.length === 0 ||
+        expectedBytes.length !== suppliedBytes.length ||
+        !timingSafeEqual(expectedBytes, suppliedBytes)
+      ) {
         throw new V1AuthError(401, 'KNOWLEDGE_REINDEX_TRIGGER_UNAUTHORIZED', 'مجوز اجرای یک‌باره بازسازی معتبر نیست.');
       }
 
+      const body = req.body ? parseJsonBody(req.body) : {};
       const tenantId = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
-      const documentCode = requestUrl.searchParams.get('documentCode') ?? '';
+      const documentCode = typeof body.documentCode === 'string' ? body.documentCode.trim() : '';
       const allowedDocumentCodes = new Set([
         'ARASB-COMPLETE-WEBSITE-KB',
         'ARASB-INITIAL-COMMERCIAL-FACTS',
@@ -1536,10 +1550,16 @@ async function evaluateV1ApiRequestCore(ctx: {
       if (!allowedDocumentCodes.has(documentCode)) {
         throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_SCOPE', 'کد سند برای این اجرای محدود معتبر نیست.');
       }
-      const offset = Number(requestUrl.searchParams.get('offset') ?? '0');
-      const batchSize = Number(requestUrl.searchParams.get('batchSize') ?? '16');
-      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000 ||
-          !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 16) {
+      const offset = typeof body.offset === 'number' ? body.offset : 0;
+      const batchSize = typeof body.batchSize === 'number' ? body.batchSize : 16;
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        offset > 100_000 ||
+        !Number.isSafeInteger(batchSize) ||
+        batchSize < 1 ||
+        batchSize > 16
+      ) {
         throw new V1AuthError(400, 'KNOWLEDGE_REINDEX_INVALID_BATCH', 'بازه بازسازی معتبر نیست.');
       }
 
@@ -1566,11 +1586,12 @@ async function evaluateV1ApiRequestCore(ctx: {
         batchSize,
       );
 
-      // Only run a real Gemini-grounded answer probe after every owner-authorized
-      // Arasb document has a complete 1536d semantic index. This writes one
-      // auditable ai_runs record and does not create or modify a conversation.
+      // A real, auditable Gemini/RAG probe is optional and only permitted after
+      // the complete four-document corpus has all 1536d semantic vectors.
+      // It writes one ai_runs record, but does not create or modify any conversation,
+      // ticket, customer, or publication state.
       let aiProbe: Record<string, unknown> | null = null;
-      if (requestUrl.searchParams.get('aiProbe') === '1' && progress.complete) {
+      if (body.aiProbe === true && progress.complete) {
         const refreshedDocuments = await repository.listKnowledgeDocuments(internalCaller);
         const corpusComplete = [...allowedDocumentCodes].every((code) => {
           const item = refreshedDocuments.find((entry) => entry.code === code && entry.tenantId === tenantId);
