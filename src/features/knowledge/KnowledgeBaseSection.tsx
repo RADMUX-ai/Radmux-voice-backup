@@ -97,8 +97,10 @@ function mapServerDocToUiRecord(srv: V1KnowledgeDocumentServerDto): KnowledgeDoc
         ? 'published'
         : srv.approvalState === 'archived'
           ? 'archived'
-          : 'pending_human_review',
-    customerEligible: srv.status === 'published',
+          : srv.approvalState === 'rejected'
+            ? 'rejected'
+            : 'pending_human_review',
+    customerEligible: srv.status === 'published' && srv.approvalState === 'published',
     fileType: srv.fileType === 'TXT' ? 'MD' : srv.fileType,
     fileSizeLabel: `${Math.max(1, Math.round(srv.fileSizeBytes / 1024))} KB`,
     chunksCount: srv.chunkCount,
@@ -113,8 +115,8 @@ function mapServerDocToUiRecord(srv: V1KnowledgeDocumentServerDto): KnowledgeDoc
       ? `ذخیره در فضای ابری (${srv.storagePath})`
       : 'ثبت‌شده در پایگاه دانش سرور',
     limitationsFa:
-      srv.status !== 'published'
-        ? ['این سند در وضعیت پیش‌نویس است و هنوز در پاسخ‌های مشتری استفاده نمی‌شود.']
+      srv.status !== 'published' || srv.approvalState !== 'published'
+        ? ['این سند منتشرشده و تأییدشده نیست و در پاسخ‌های مشتری استفاده نمی‌شود.']
         : [],
     sampleChunksFa: [
       {
