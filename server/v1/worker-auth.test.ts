@@ -165,6 +165,132 @@ test('internal worker reindex rejects invalid scope and batch bounds', async () 
   assert.equal(calls.length, 0);
 });
 
+const OWNER_REINDEX_TENANT = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+const OWNER_REINDEX_TOKEN = 'owner_authorized_reindex_test_token_12345678901234567890';
+const OWNER_REINDEX_EXPIRES = '2030-01-01T00:00:00.000Z';
+const OWNER_REINDEX_CODES = [
+  'ARASB-COMPLETE-WEBSITE-KB',
+  'ARASB-INITIAL-COMMERCIAL-FACTS',
+  'ARASB-UPLOADED-DOCS-REGISTER',
+  'ARASB-WEBSITE-SOURCE-2026-11-01',
+] as const;
+
+function ownerReindexRequest(options: {
+  readonly code?: string;
+  readonly token?: string;
+  readonly method?: string;
+  readonly url?: string;
+  readonly offset?: number;
+  readonly batchSize?: number;
+  readonly aiProbe?: boolean;
+} = {}): any {
+  return {
+    method: options.method ?? 'POST',
+    url: options.url ?? '/api/v1/internal/workers/knowledge-reindex-once',
+    headers: options.token === undefined ? { authorization: `Bearer ${OWNER_REINDEX_TOKEN}` } : { authorization: `Bearer ${options.token}` },
+    body: {
+      documentCode: options.code ?? OWNER_REINDEX_CODES[0],
+      offset: options.offset ?? 0,
+      batchSize: options.batchSize ?? 16,
+      aiProbe: options.aiProbe ?? false,
+    },
+  };
+}
+
+function ownerReindexRepository() {
+  const calls: { caller?: any; documentId?: string; offset?: number; batchSize?: number }[] = [];
+  const repo = {
+    listKnowledgeDocuments: async (caller: any) => OWNER_REINDEX_CODES.map((code, index) => ({
+      id: `published-doc-${index + 1}`,
+      tenantId: OWNER_REINDEX_TENANT,
+      code,
+      title: code,
+      status: 'published',
+      approvalState: 'published',
+      chunkCount: index + 1,
+      semanticEmbeddingModel: null,
+      semanticEmbeddingDimension: null,
+      semanticEmbeddingCount: 0,
+    })),
+    reindexKnowledgeDocumentEmbeddings: async (caller: any, documentId: string, offset: number, batchSize: number) => {
+      calls.push({ caller, documentId, offset, batchSize });
+      return { documentId, processed: batchSize, nextOffset: offset + batchSize, remaining: 1, complete: false };
+    },
+    runAiAssistantQuery: async () => { throw new Error('AI_PROBE_MUST_NOT_RUN_BEFORE_CORPUS_COMPLETION'); },
+  };
+  return { repo, calls };
+}
+
+function ownerReindexEnv(overrides: Record<string, string> = {}): any {
+  return {
+    NODE_ENV: 'production',
+    RADMUX_KB_REINDEX_ONE_TIME_TOKEN: OWNER_REINDEX_TOKEN,
+    RADMUX_KB_REINDEX_ONE_TIME_EXPIRES_AT: OWNER_REINDEX_EXPIRES,
+    ...overrides,
+  };
+}
+
+test('one-time published-corpus reindex requires a POST bearer token, never a URL token', async () => {
+  const { repo, calls } = ownerReindexRepository();
+  const missingHeader = await evaluateV1ApiRequest(ownerReindexRequest({ token: '' }), {
+    repo: repo as any, env: ownerReindexEnv(),
+  } as any);
+  assert.equal(missingHeader.statusCode, 401);
+  assert.equal(calls.length, 0);
+
+  const queryToken = await evaluateV1ApiRequest({
+    ...ownerReindexRequest({ method: 'GET', url: `/api/v1/internal/workers/knowledge-reindex-once?token=${OWNER_REINDEX_TOKEN}` }),
+    headers: {},
+    body: undefined,
+  }, { repo: repo as any, env: ownerReindexEnv() } as any);
+  assert.equal(queryToken.statusCode, 404);
+  assert.equal(calls.length, 0);
+});
+
+test('one-time published-corpus reindex accepts only the four approved Arasb documents and bounded batches', async () => {
+  const { repo, calls } = ownerReindexRepository();
+  const valid = await evaluateV1ApiRequest(ownerReindexRequest({ code: OWNER_REINDEX_CODES[1], offset: 16, batchSize: 8 }), {
+    repo: repo as any, env: ownerReindexEnv(),
+  } as any);
+  assert.equal(valid.statusCode, 200);
+  assert.equal((valid.body as any).documentCode, OWNER_REINDEX_CODES[1]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.caller?.tenantId, OWNER_REINDEX_TENANT);
+  assert.equal(calls[0]?.caller?.firebaseUid, 'radmux-owner-authorized-knowledge-reindex');
+  assert.equal(calls[0]?.documentId, 'published-doc-2');
+  assert.equal(calls[0]?.offset, 16);
+  assert.equal(calls[0]?.batchSize, 8);
+
+  const invalidCode = await evaluateV1ApiRequest(ownerReindexRequest({ code: 'OTHER-TENANT-DOCUMENT' }), {
+    repo: repo as any, env: ownerReindexEnv(),
+  } as any);
+  assert.equal(invalidCode.statusCode, 400);
+  assert.equal(calls.length, 1);
+
+  const oversized = await evaluateV1ApiRequest(ownerReindexRequest({ batchSize: 17 }), {
+    repo: repo as any, env: ownerReindexEnv(),
+  } as any);
+  assert.equal(oversized.statusCode, 400);
+  assert.equal(calls.length, 1);
+});
+
+test('one-time published-corpus reindex fails closed for expired or unconfigured trigger credentials', async () => {
+  const { repo, calls } = ownerReindexRepository();
+  const expired = await evaluateV1ApiRequest(ownerReindexRequest(), {
+    repo: repo as any,
+    env: ownerReindexEnv({ RADMUX_KB_REINDEX_ONE_TIME_EXPIRES_AT: '2020-01-01T00:00:00.000Z' }),
+  } as any);
+  assert.equal(expired.statusCode, 410);
+  assert.equal(calls.length, 0);
+
+  const missing = await evaluateV1ApiRequest(ownerReindexRequest(), {
+    repo: repo as any,
+    env: { NODE_ENV: 'production' } as any,
+  } as any);
+  assert.equal(missing.statusCode, 410);
+  assert.equal(calls.length, 0);
+});
+
 test('internal worker reindex permits published documents without changing their publication state', async () => {
   const { repo, calls } = draftKnowledgeRepository('published');
   const response = await evaluateV1ApiRequest(
