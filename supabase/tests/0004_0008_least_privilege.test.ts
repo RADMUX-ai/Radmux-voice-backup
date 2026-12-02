@@ -599,30 +599,30 @@ test('30. Customer-memory provenance migration enforces SECURITY INVOKER and ten
     path.join(MIGRATION_DIR, '20261201183000_customer_memory_source_provenance_enforcement.sql'),
     'utf8',
   );
-  assert.match(migration.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
-  assert.match(migration, /source_message_id[\\s\\S]*is_internal_note = false[\\s\\S]*customer_stated[\\s\\S]*staff_entered/i);
-  assert.match(migration, /decision_reason[\\s\\S]*p_decision_reason[\\s\\S]*BETWEEN 8 AND 500/i);
-  assert.match(migration.trim(), /COMMIT;\\s*$/i);
+  assert.match(migration.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(migration, /source_message_id[\s\S]*is_internal_note = false[\s\S]*customer_stated[\s\S]*staff_entered/i);
+  assert.match(migration, /decision_reason[\s\S]*p_decision_reason[\s\S]*BETWEEN 8 AND 500/i);
+  assert.match(migration.trim(), /COMMIT;\s*$/i);
 
   const reviewMigration = fs.readFileSync(
     path.join(MIGRATION_DIR, '20261202140000_customer_memory_review_invoker_rls.sql'),
     'utf8',
   );
-  assert.match(reviewMigration, /SECURITY INVOKER[\\s\\S]*SET search_path = ''/i);
-  assert.match(reviewMigration, /REVOKE ALL ON FUNCTION public\\.radmux_review_customer_memory[\\s\\S]*FROM PUBLIC, anon, service_role/i);
-  assert.match(reviewMigration, /GRANT EXECUTE ON FUNCTION public\\.radmux_review_customer_memory[\\s\\S]*TO authenticated/i);
-  assert.match(reviewMigration, /GRANT SELECT, INSERT ON TABLE public\\.customer_memory_reviews TO authenticated/i);
-  assert.match(reviewMigration, /CREATE POLICY customer_memory_reviews_insert_policy[\\s\\S]*FOR INSERT[\\s\\S]*TO authenticated[\\s\\S]*WITH CHECK/i);
-  assert.match(reviewMigration, /private\\.has_tenant_permission[\\s\\S]*private\\.current_app_user_id[\\s\\S]*reviewer_portal_account_id[\\s\\S]*source_message/i);
-  assert.doesNotMatch(reviewMigration, /GRANT\\s+UPDATE\\s+ON\\s+TABLE\\s+public\\.customer_memory_reviews\\s+TO\\s+authenticated/i);
-  assert.match(reviewMigration.trim(), /COMMIT;\\s*$/i);
+  assert.match(reviewMigration, /SECURITY INVOKER[\s\S]*SET search_path = ''/i);
+  assert.match(reviewMigration, /REVOKE ALL ON FUNCTION public\.radmux_review_customer_memory[\s\S]*FROM PUBLIC, anon, service_role/i);
+  assert.match(reviewMigration, /GRANT EXECUTE ON FUNCTION public\.radmux_review_customer_memory[\s\S]*TO authenticated/i);
+  assert.match(reviewMigration, /GRANT SELECT, INSERT ON TABLE public\.customer_memory_reviews TO authenticated/i);
+  assert.match(reviewMigration, /CREATE POLICY customer_memory_reviews_insert_policy[\s\S]*FOR INSERT[\s\S]*TO authenticated[\s\S]*WITH CHECK/i);
+  assert.match(reviewMigration, /private\.has_tenant_permission[\s\S]*private\.current_app_user_id[\s\S]*reviewer_portal_account_id[\s\S]*source_message/i);
+  assert.doesNotMatch(reviewMigration, /GRANT\s+UPDATE\s+ON\s+TABLE\s+public\.customer_memory_reviews\s+TO\s+authenticated/i);
+  assert.match(reviewMigration.trim(), /COMMIT;\s*$/i);
 
   const testSql = fs.readFileSync(
     path.resolve(process.cwd(), 'supabase/tests/0024_customer_memory_source_provenance_enforcement.sql'),
     'utf8',
   );
-  assert.match(testSql.trim(), /^--[\\s\\S]*?\\bBEGIN;/i);
-  assert.match(testSql.trim(), /ROLLBACK;\\s*$/i);
+  assert.match(testSql.trim(), /^--[\s\S]*?\bBEGIN;/i);
+  assert.match(testSql.trim(), /ROLLBACK;\s*$/i);
   assert.match(testSql, /CUSTOMER_MEMORY_REVIEW_RPC_MUST_BE_SECURITY_INVOKER_WITH_EMPTY_SEARCH_PATH/);
   assert.match(testSql, /CUSTOMER_MEMORY_SOURCE_TRIGGER_MISSING/);
 });
