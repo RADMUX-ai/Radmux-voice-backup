@@ -61,7 +61,8 @@ test('1. Local Supabase migration inventory matches the complete ordered schema 
 test('2. Local Supabase configuration pins the production PostgreSQL major version', () => {
   const config = fs.readFileSync(CONFIG_PATH, 'utf8');
   assert.match(config, /^project_id\s*=\s*"radmux_platform"\s*$/m);
-  assert.match(config, /^\[db\]\s*\nmajor_version\s*=\s*17\s*$/m);
+  const dbSection = config.split(/^\[db\]\s*$/m)[1]?.split(/^\[/m)[0] ?? '';
+  assert.match(dbSection, /^major_version\s*=\s*17\s*$/m);
   assert.doesNotMatch(config, /^\[remotes\./m);
 });
 

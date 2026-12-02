@@ -3,6 +3,7 @@ import {
   completeIdentitySessionHandshake,
   fetchAuthenticatedIdentityMe,
   IdentityBootstrapHttpError,
+  IdentityHandshakeEpoch,
   type FirebaseIdTokenUserPort,
 } from './identity-bootstrap.ts';
 
@@ -259,10 +260,14 @@ async function run(): Promise<void> {
       ['initial-token-no-claim', 'refreshed-token-with-claim', 'refreshed-token-with-claim'],
       tokenCalls,
     );
+    let propagatedIdToken: string | null = null;
 
     const handshake = await completeIdentitySessionHandshake(user, {
       tenantSlug: 'arasb-diesel',
       appCheckTokenProvider: async () => 'app-check-test-token',
+      onFirebaseIdToken: (token) => {
+        propagatedIdToken = token;
+      },
       fetcher: async (input, init) => {
         const req = new Request(new URL(String(input), 'https://radmux.test'), init);
         const urlObj = new URL(req.url);
@@ -294,6 +299,10 @@ async function run(): Promise<void> {
     assert(handshake.claimRefreshPerformed === true, 'records that 409 claim refresh occurred');
     assert(handshake.bootstrap.ok === true, 'bootstrap payload returned');
     assert(handshake.me.user.email === 'operator@arasb.ir', 'me profile returned');
+    assert(
+      propagatedIdToken === 'refreshed-token-with-claim',
+      'only the refreshed token that completed the successful bootstrap and /me handshake is handed to the workspace',
+    );
     assert(handshake.steps.length === 5, 'all 5 handshake steps recorded');
     assert(handshake.steps.every((s) => s.status === 'PASS'), 'all 5 steps passed on first-login 409 path');
     assert(
@@ -305,7 +314,26 @@ async function run(): Promise<void> {
     );
   }
 
-  console.log('PASS: client Firebase → identity bootstrap & /me handshake (success, exact 409 refresh, bounded retry, /me resolution, and fail-closed handling).');
+  // 8) Delayed handshakes are invalidated across logout, account, and tenant changes.
+  {
+    const guard = new IdentityHandshakeEpoch();
+    const accountA = guard.begin('firebase-user-a', 'arasb-diesel');
+    assert(guard.isCurrent(accountA, 'firebase-user-a', 'arasb-diesel'), 'new attempt is current');
+
+    guard.invalidate();
+    assert(!guard.isCurrent(accountA, null, 'arasb-diesel'), 'logout invalidates in-flight work');
+
+    const accountB = guard.begin('firebase-user-b', 'arasb-diesel');
+    assert(!guard.isCurrent(accountA, 'firebase-user-b', 'arasb-diesel'), 'previous account cannot commit into next account');
+    assert(guard.isCurrent(accountB, 'firebase-user-b', 'arasb-diesel'), 'new account attempt is current');
+    assert(!guard.isCurrent(accountB, 'firebase-user-b', 'another-tenant'), 'previous tenant scope is rejected');
+
+    const newerAttempt = guard.begin('firebase-user-b', 'another-tenant');
+    assert(!guard.isCurrent(accountB, 'firebase-user-b', 'another-tenant'), 'new attempt supersedes pending work');
+    assert(guard.isCurrent(newerAttempt, 'firebase-user-b', 'another-tenant'), 'new tenant attempt is current');
+  }
+
+  console.log('PASS: client Firebase → identity bootstrap & /me handshake (success, exact 409 refresh, bounded retry, /me resolution, fail-closed handling, and stale-attempt fencing).');
 }
 
 void run();

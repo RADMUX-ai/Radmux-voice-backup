@@ -25,6 +25,7 @@ import {
   completeIdentitySessionHandshake,
   fetchAuthenticatedIdentityMe,
   IdentityBootstrapHttpError,
+  IdentityHandshakeEpoch,
   type CompleteIdentityHandshakeResult,
   type IdentityHandshakeStepRecord,
   type IdentityMeSuccessPayload,
@@ -320,6 +321,8 @@ export default function App() {
   const supabasePublicResolution = useMemo(() => resolvePublicSupabaseBrowserConfig(), []);
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const firebaseAuthUidRef = useRef<string | null>(null);
+  const identityHandshakeEpochRef = useRef(new IdentityHandshakeEpoch());
   const [activeIdToken, setActiveIdToken] = useState<string | null>(null);
   const [authInitialized, setAuthInitialized] = useState<boolean>(false);
   const [authActionBusy, setAuthActionBusy] = useState<boolean>(false);
@@ -378,11 +381,9 @@ export default function App() {
         if (!result) return;
         setLastSignInAttempt(result);
         if (result.status === 'AUTHENTICATED' && result.user) {
+          // Keep the active identity ref synchronized before the workspace effect runs.
+          firebaseAuthUidRef.current = result.user.uid;
           setFirebaseUser(result.user);
-          void result.user
-            .getIdToken(false)
-            .then(setActiveIdToken)
-            .catch(() => setActiveIdToken(null));
         }
       })
       .catch(() => {
@@ -429,6 +430,14 @@ export default function App() {
 
   const handleWorkspaceTenantChanged = useCallback(
     (nextTenant: { id: string; slug: string; name: string }) => {
+      identityHandshakeEpochRef.current.invalidate();
+      tenantSlugFilterRef.current = nextTenant.slug;
+      setHandshakeLoading(false);
+      setActiveIdToken(null);
+      setHandshakeResult(null);
+      setMeSnapshot(null);
+      setHandshakeError(null);
+      setSupabaseRlsResult(null);
       setTenantSlugFilter(nextTenant.slug);
       setActiveV1TenantContext({
         tenantId: nextTenant.id,
@@ -523,21 +532,46 @@ export default function App() {
   }, [route.kind, runLiveProviderProbe]);
 
   const runServerHandshakeForUser = useCallback(
-    async (user: User, explicitTenantSlug?: string) => {
+    async (user: User, explicitTenantSlug?: string): Promise<string | null> => {
+      const targetSlug = (explicitTenantSlug ?? tenantSlugFilterRef.current).trim();
+      const attempt = identityHandshakeEpochRef.current.begin(user.uid, targetSlug);
+      const isCurrentAttempt = () =>
+        identityHandshakeEpochRef.current.isCurrent(
+          attempt,
+          firebaseAuthUidRef.current,
+          tenantSlugFilterRef.current,
+        );
+
       setHandshakeLoading(true);
       setHandshakeError(null);
+      setActiveIdToken(null);
+      let verifiedFirebaseIdToken: string | null = null;
 
       try {
-        const targetSlug = (explicitTenantSlug ?? tenantSlugFilterRef.current).trim();
         const result = await completeIdentitySessionHandshake(user, {
           tenantSlug: targetSlug || undefined,
           appCheckTokenProvider: getFirebaseAppCheckToken,
+          onFirebaseIdToken: (idToken) => {
+            verifiedFirebaseIdToken = idToken;
+          },
         });
+
+        // Never install a result produced for a previous Firebase account or tenant.
+        if (!isCurrentAttempt()) return null;
+        if (!verifiedFirebaseIdToken) {
+          throw new Error('Identity handshake completed without a verified Firebase ID token.');
+        }
+
+        setActiveIdToken(verifiedFirebaseIdToken);
         setHandshakeResult(result);
         setMeSnapshot(result.me);
         setHandshakeError(null);
+        return verifiedFirebaseIdToken;
       } catch (err) {
+        if (!isCurrentAttempt()) return null;
+
         setHandshakeResult(null);
+        setActiveIdToken(null);
         if (err instanceof IdentityBootstrapHttpError) {
           setHandshakeError({
             httpStatus: err.httpStatus,
@@ -551,8 +585,10 @@ export default function App() {
             message: err instanceof Error ? err.message : 'خطا در نشست احراز هویت',
           });
         }
+        return null;
       } finally {
-        setHandshakeLoading(false);
+        // A stale attempt must not clear the loading state of a newer attempt.
+        if (isCurrentAttempt()) setHandshakeLoading(false);
       }
     },
     [],
@@ -663,11 +699,11 @@ export default function App() {
   useEffect(() => {
     if (route.kind === 'admin_workspace') {
       void checkHealthEndpoint();
-      if (activeIdToken || businessSession) {
+      if (handshakeResult && activeIdToken) {
         void loadOperatorNotifications(activeIdToken);
         void loadLiveSearchIndex(activeIdToken);
       }
-      if (firebaseUser && !handshakeResult && !handshakeLoading) {
+      if (firebaseUser && !handshakeResult && !handshakeLoading && !handshakeError) {
         void runServerHandshakeForUser(firebaseUser);
       }
     }
@@ -679,6 +715,7 @@ export default function App() {
     firebaseUser,
     handshakeResult,
     handshakeLoading,
+    handshakeError,
     checkHealthEndpoint,
     loadOperatorNotifications,
     loadLiveSearchIndex,
@@ -686,7 +723,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (route.kind !== 'admin_workspace' || (!activeIdToken && !businessSession)) {
+    if (route.kind !== 'admin_workspace' || !handshakeResult || !activeIdToken) {
       return;
     }
     return subscribeV1RealtimeStream({
@@ -711,7 +748,7 @@ export default function App() {
   }, [
     route.kind,
     activeIdToken,
-    businessSession,
+    handshakeResult,
     tenantSlugFilter,
     loadOperatorNotifications,
     loadLiveSearchIndex,
@@ -719,18 +756,34 @@ export default function App() {
 
   useEffect(() => {
     const unsubscribe = subscribeToFirebaseAuthState((nextUser) => {
+      const nextFirebaseUid = nextUser?.uid ?? null;
+      if (firebaseAuthUidRef.current !== nextFirebaseUid) {
+        identityHandshakeEpochRef.current.invalidate();
+        setHandshakeLoading(false);
+      }
+      firebaseAuthUidRef.current = nextFirebaseUid;
       setFirebaseUser(nextUser);
       setAuthInitialized(true);
 
       if (nextUser) {
-        void nextUser.getIdToken(false).then((tok) => {
-          setActiveIdToken(tok);
-          if (routeKindRef.current === 'admin_workspace' || businessSessionRef.current) {
-            void loadOperatorNotifications(tok);
-          }
-        });
-        if (routeKindRef.current === 'admin_workspace' || businessSessionRef.current) {
-          void runServerHandshakeForUser(nextUser);
+        // A different Firebase account must never inherit the previous user's
+        // tenant profile, bridge token, or authorization result.
+        setActiveIdToken(null);
+        setHandshakeResult(null);
+        setMeSnapshot(null);
+        setHandshakeError(null);
+        setSupabaseRlsResult(null);
+        setOperatorNotifications([]);
+        setLiveSearchIndex([]);
+
+        // Do not install a pre-bridge token while a workspace route is active.
+        // The workspace effect obtains the token only after the server handshake.
+        if (routeKindRef.current !== 'admin_workspace' && !businessSessionRef.current) {
+          void nextUser.getIdToken(false).then((token) => {
+            if (routeKindRef.current !== 'admin_workspace' && !businessSessionRef.current) {
+              setActiveIdToken(token);
+            }
+          }).catch(() => setActiveIdToken(null));
         }
       } else {
         setActiveIdToken(null);
@@ -744,7 +797,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [runServerHandshakeForUser, loadOperatorNotifications]);
+  }, []);
 
   const handleGoogleSignIn = async (preferRedirect: boolean) => {
     setAuthActionBusy(true);
@@ -756,6 +809,10 @@ export default function App() {
       const useRedirect = preferRedirect || isLikelyWebKitPopupRestricted();
       const attempt = await signInWithGoogleWithRedirectFallback({ preferRedirect: useRedirect });
       setLastSignInAttempt(attempt);
+      if (attempt.status === 'AUTHENTICATED' && attempt.user) {
+        firebaseAuthUidRef.current = attempt.user.uid;
+        setFirebaseUser(attempt.user);
+      }
     } finally {
       setAuthActionBusy(false);
     }
@@ -782,6 +839,10 @@ export default function App() {
 
   const handleSignOutAll = async () => {
     setAuthActionBusy(true);
+    identityHandshakeEpochRef.current.invalidate();
+    firebaseAuthUidRef.current = null;
+    setHandshakeLoading(false);
+    setActiveIdToken(null);
     try {
       await signOutFirebaseUser();
       setBusinessSession(null);
@@ -1297,7 +1358,11 @@ export default function App() {
                 id="workspace-global-search"
                 type="search"
                 value={globalSearchQuery}
-                onFocus={() => void loadLiveSearchIndex(activeIdToken)}
+                onFocus={() => {
+                  if (handshakeResult && activeIdToken) {
+                    void loadLiveSearchIndex(activeIdToken);
+                  }
+                }}
                 onChange={(e) => setGlobalSearchQuery(e.target.value)}
                 placeholder="جستجوی سریع گفتگو، مشتری، تیکت یا سند..."
                 className="w-full rounded-xl border border-white/[0.09] bg-[#171A20] pr-8 pl-3 py-1.5 text-xs text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none transition-all"
@@ -1436,6 +1501,34 @@ export default function App() {
 
         {/* Main Workspace Viewport */}
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {!handshakeResult || !activeIdToken ? (
+            <section
+              role={handshakeError ? 'alert' : 'status'}
+              aria-live="polite"
+              className="min-h-[320px] rounded-2xl border border-white/[0.09] bg-[#171A20] p-6 flex flex-col items-center justify-center gap-4 text-center"
+            >
+              <ShieldCheck className="w-8 h-8 text-[#60A5FA]" />
+              <h2 className="text-sm font-semibold text-[#F5F6F8]">
+                {handshakeError ? 'احراز هویت محیط کاری کامل نشد' : 'در حال آماده‌سازی نشست امن'}
+              </h2>
+              <p className="max-w-xl text-xs leading-6 text-[#A2A7B2]">
+                {handshakeError?.message ??
+                  (handshakeLoading
+                    ? 'در حال تأیید نشست Firebase و دسترسی امن به داده‌های سازمان هستیم.'
+                    : 'تا پیش از تأیید کامل هویت و دسترسی، داده‌های گفتگوها، تیکت‌ها و تنظیمات بارگذاری نمی‌شوند.')}
+              </p>
+              {handshakeError && firebaseUser ? (
+                <button
+                  type="button"
+                  onClick={() => void runServerHandshakeForUser(firebaseUser)}
+                  disabled={handshakeLoading}
+                  className="rounded-xl bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  تلاش مجدد برای اتصال امن
+                </button>
+              ) : null}
+            </section>
+          ) : (
           <Suspense
             fallback={
               <div role="status" className="min-h-[320px] grid place-items-center text-sm text-[#A2A7B2]">
@@ -1610,6 +1703,7 @@ export default function App() {
             ) : null}
           </PageTransition>
           </Suspense>
+          )}
         </main>
       </div>
     </div>

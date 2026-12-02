@@ -274,6 +274,36 @@ try {
     });
     page.on('pageerror', (err) => errors.push(err.message));
 
+    let firebaseClientStubRequested = false;
+    const firebaseClientStubSource = [
+      "let currentToken = 'radmux-ui-initial-token';",
+      "const uiUser = { uid: 'ui-fb-owner-1', email: 'qa-owner@example.com', displayName: 'مدیر آزمون UI', emailVerified: true, async getIdToken(forceRefresh = false) { if (forceRefresh) currentToken = 'radmux-ui-refreshed-token'; return currentToken; } };",
+      "const uiAuth = { currentUser: uiUser };",
+      "export function resolvePublicFirebaseWebConfig() { return { apiKey: 'ui-test-api-key', authDomain: 'radmux.test', projectId: 'radmux-ui-test', appId: 'radmux-ui-app', source: 'applet-config' }; }",
+      "export function getFirebaseWebAuth() { return uiAuth; }",
+      "export function ensureFirebaseWebAuthInitialized() { return { ok: true, auth: uiAuth }; }",
+      "export async function getFirebaseAppCheckToken() { return null; }",
+      "export function isLikelyWebKitPopupRestricted() { return false; }",
+      "export async function probeFirebaseProvidersLive() { return { projectId: 'radmux-ui-test', authorizedDomains: ['127.0.0.1', 'localhost'], currentHostname: '127.0.0.1', currentHostnameAuthorized: true, googleProviderStatus: 'ACTIVE', googleProviderDetail: 'isolated UI fixture', emailPasswordStatus: 'BLOCKED', emailPasswordDetail: 'isolated UI fixture', probedAt: new Date().toISOString() }; }",
+      "export async function consumeGoogleRedirectResult() { return null; }",
+      "export async function signInWithEmailPassword() { return { status: 'BLOCKED', method: 'email-password', user: null, code: 'UI_TEST_ONLY', messageFa: '', technicalDetail: '' }; }",
+      "export async function registerWithEmailPassword() { return { ok: false, user: null, code: 'UI_TEST_ONLY', messageFa: '', technicalDetail: '' }; }",
+      "export async function sendPasswordReset() { return { ok: true, code: 'UI_TEST_ONLY' }; }",
+      "export async function sendVerificationEmailToCurrentUser() { return { ok: true, code: 'UI_TEST_ONLY' }; }",
+      "export async function signInWithGoogleWithRedirectFallback() { return { status: 'BLOCKED', method: 'google-popup', user: null, code: 'UI_TEST_ONLY', messageFa: '', technicalDetail: '' }; }",
+      "export async function signOutFirebaseUser() { uiAuth.currentUser = null; return { ok: true, code: 'SIGNED_OUT' }; }",
+      "export function subscribeToFirebaseAuthState(listener) { let active = true; queueMicrotask(() => { if (active) listener(uiAuth.currentUser); }); return () => { active = false; }; }",
+    ].join(String.fromCharCode(10));
+    await page.route('**/src/lib/firebase/client.ts*', async (route) => {
+      firebaseClientStubRequested = true;
+      return route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', headers: { 'cache-control': 'no-store' }, body: firebaseClientStubSource });
+    });
+    const identityBootstrapAuthorization = [];
+    const identityBootstrapResponses = [];
+    const identityMeAuthorization = [];
+    const identityMeResponses = [];
+    const workspaceAuthorization = [];
+
     const mockCustomers = [
       {
         id: 'cust-ui-1',
@@ -301,6 +331,26 @@ try {
       const ok = (body, status = 200) =>
         route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ ok: true, ...body }) });
 
+      if (p === '/api/v1/identity/bootstrap' && m === 'POST') {
+        const authorization = req.headers()['authorization'] ?? '';
+        identityBootstrapAuthorization.push(authorization);
+        if (authorization === 'Bearer radmux-ui-initial-token') {
+          identityBootstrapResponses.push({ authorization, status: 409, code: 'AUTH_CLAIMS_REFRESH_REQUIRED' });
+          return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ ok: false, service: 'radmux-support-os', requestId: 'req-ui-claim-refresh', error: { code: 'AUTH_CLAIMS_REFRESH_REQUIRED', message: 'Refresh the Firebase ID token and retry bootstrap.' } }) });
+        }
+        if (authorization !== 'Bearer radmux-ui-refreshed-token') {
+          identityBootstrapResponses.push({ authorization, status: 401, code: 'UI_TEST_UNEXPECTED_BOOTSTRAP_TOKEN' });
+          return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'UI_TEST_UNEXPECTED_BOOTSTRAP_TOKEN', message: 'Unexpected Firebase token in UI fixture.' } }) });
+        }
+        identityBootstrapResponses.push({ authorization, status: 200, code: 'BOOTSTRAP_OK' });
+        return ok({ service: 'radmux-support-os', requestId: 'req-ui-bootstrap-success', bootstrapped: true, created: false, memberships: [] });
+      }
+      if (p === '/api/v1/identity/me' && m === 'GET') {
+        identityMeAuthorization.push(req.headers()['authorization'] ?? '');
+        identityMeResponses.push({ authorization: req.headers()['authorization'] ?? '', status: 200 });
+        const activeTenant = { membership_id: '00000000-0000-4000-8000-000000000099', tenant_id: '00000000-0000-4000-8000-000000000001', tenant_slug: 'arasb-diesel', tenant_name: 'ارس خودرو دیزل (آراسب دیزل)', tenant_status: 'active', role_id: '00000000-0000-4000-8000-000000000098', role_slug: 'tenant_owner', role_name_fa: 'مالک سازمان', hierarchy_level: 100, is_owner: true, membership_status: 'active', permissions: ['tenant.read', 'tenant.manage', 'tenant.settings.manage', 'conversations.read', 'customers.read', 'tickets.read', 'health.read', 'users.read'] };
+        return ok({ service: 'radmux-support-os', requestId: 'req-ui-identity-me', user: { id: '00000000-0000-4000-8000-000000000097', firebaseUid: 'ui-fb-owner-1', email: 'qa-owner@example.com', emailVerified: true, displayName: 'مدیر آزمون UI', avatarPath: null, avatarUrl: null, status: 'active', lastSeenAt: '2026-12-02T00:00:00.000Z' }, activeTenant, memberships: [activeTenant], timestamp: '2026-12-02T00:00:00.000Z' });
+      }
       if (p === '/api/v1/events/stream') {
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': keepalive\\n\\n' });
       }
@@ -372,6 +422,10 @@ try {
             ],
           },
         });
+      }
+      const authorization = req.headers()['authorization'] ?? '';
+      if (authorization && p !== '/api/v1/identity/bootstrap' && p !== '/api/v1/identity/me') {
+        workspaceAuthorization.push(authorization);
       }
       if (p === '/api/v1/dashboard/metrics') {
         return ok({
@@ -529,7 +583,36 @@ try {
 
     // Product Health Center (verify 0 progress bars + default fixtures=false)
     await page.goto(${JSON.stringify(`${BASE_URL}/admin/health`)}, { waitUntil: 'networkidle' });
-    await page.waitForSelector('[data-testid="product-health-center"]', { timeout: 10000 });
+    try {
+      await page.waitForSelector('[data-testid="product-health-center"]', { timeout: 10000 });
+    } catch (healthMountError) {
+      const diagnostics = await page.evaluate(() => {
+        const readSession = (key) => {
+          try { return JSON.parse(window.sessionStorage.getItem(key) || 'null'); }
+          catch { return null; }
+        };
+        return {
+          url: window.location.href,
+          bodyText: (document.body?.innerText || '').slice(0, 5000),
+          businessWorkspaceMounted: Boolean(document.querySelector('[data-testid="business-workspace-application"]')),
+          healthCenterMounted: Boolean(document.querySelector('[data-testid="product-health-center"]')),
+          statusText: Array.from(document.querySelectorAll('[role="status"],[role="alert"]'))
+            .map((node) => (node.innerText || '').trim()).filter(Boolean).slice(0, 12),
+          businessSession: readSession('radmux.v1.business_session'),
+        };
+      });
+      throw new Error('Product Health route did not mount. Diagnostics=' + JSON.stringify({
+        diagnostics,
+        firebaseClientStubRequested,
+        identityBootstrapAuthorization,
+        identityBootstrapResponses,
+        identityMeAuthorization,
+        identityMeResponses,
+        workspaceAuthorization,
+        pageErrors: errors,
+        cause: healthMountError instanceof Error ? healthMountError.message : String(healthMountError),
+      }));
+    }
     await page.waitForTimeout(800);
     const healthMetrics = await page.evaluate(() => {
       const text = document.body.innerText || '';
@@ -552,7 +635,41 @@ try {
     await page.screenshot({ path: ${JSON.stringify(path.join(OUTPUT_DIR, 'qa_p5_dev_widget_fixture.png'))}, fullPage: false });
 
     await page.unroute('**/api/v1/**');
-    return { errors, healthMetrics };
+    // The identity bootstrap contract intentionally uses HTTP 409 once per
+    // page load to request a Firebase ID-token refresh. Chromium reports these
+    // expected conflict responses as console resource errors; suppress only
+    // the exact number backed by our recorded AUTH_CLAIMS_REFRESH_REQUIRED
+    // bootstrap responses. Any extra or unrelated console error still fails.
+    const expectedBootstrapConflictCount = identityBootstrapResponses.filter(
+      (response) => response.status === 409 && response.code === 'AUTH_CLAIMS_REFRESH_REQUIRED'
+    ).length;
+    let ignoredExpectedBootstrapConflictErrors = 0;
+    const unexpectedErrors = errors.filter((message) => {
+      if (
+        ignoredExpectedBootstrapConflictErrors < expectedBootstrapConflictCount &&
+        message.includes('Failed to load resource') &&
+        message.includes('409')
+      ) {
+        ignoredExpectedBootstrapConflictErrors += 1;
+        return false;
+      }
+      return true;
+    });
+
+    return {
+      errors: unexpectedErrors,
+      healthMetrics,
+      identityHandshake: {
+        firebaseClientStubRequested,
+        identityBootstrapAuthorization,
+        identityBootstrapResponses,
+        identityMeAuthorization,
+        identityMeResponses,
+        workspaceAuthorization,
+        expectedBootstrapConflictCount,
+        ignoredExpectedBootstrapConflictErrors,
+      },
+    };
   }`;
 
   const phase2AOut = pw(['run-code', phase2ACode]);
@@ -564,7 +681,23 @@ try {
     throw new Error(`Phase 2A console/page errors: ${JSON.stringify(p2a.errors)}`);
   }
   if (p2a.healthMetrics.hasProgressBar || !p2a.healthMetrics.fixturesDefaultFalse || p2a.healthMetrics.overflowX) {
-    throw new Error(`Phase 2A health metrics check failed: ${JSON.stringify(p2a.healthMetrics)}`);
+    throw new Error('Phase 2A health metrics check failed: ' + JSON.stringify(p2a.healthMetrics));
+  }
+  const expectedInitialToken = 'Bearer radmux-ui-initial-token';
+  const expectedRefreshedToken = 'Bearer radmux-ui-refreshed-token';
+  const identityEvidence = p2a.identityHandshake;
+  if (
+    !identityEvidence.firebaseClientStubRequested ||
+    identityEvidence.identityBootstrapAuthorization.length < 2 ||
+    !identityEvidence.identityBootstrapAuthorization.includes(expectedInitialToken) ||
+    !identityEvidence.identityBootstrapAuthorization.includes(expectedRefreshedToken) ||
+    identityEvidence.identityBootstrapAuthorization.some((header) => header !== expectedInitialToken && header !== expectedRefreshedToken) ||
+    identityEvidence.identityMeAuthorization.length === 0 ||
+    identityEvidence.identityMeAuthorization.some((header) => header !== expectedRefreshedToken) ||
+    identityEvidence.workspaceAuthorization.length === 0 ||
+    identityEvidence.workspaceAuthorization.some((header) => header !== expectedRefreshedToken)
+  ) {
+    throw new Error('Phase 2A Firebase bridge-token handoff failed: ' + JSON.stringify(identityEvidence));
   }
 
   // --------------------------------------------------------------------------

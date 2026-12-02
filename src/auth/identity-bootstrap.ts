@@ -20,6 +20,41 @@ export interface FirebaseIdTokenUserPort {
   getIdToken(forceRefresh?: boolean): Promise<string>;
 }
 
+/**
+ * Prevents a delayed identity handshake from being committed after the active
+ * Firebase account or tenant context changes.
+ */
+export interface IdentityHandshakeAttempt {
+  readonly generation: number;
+  readonly firebaseUid: string;
+  readonly tenantSlug: string;
+}
+
+export class IdentityHandshakeEpoch {
+  private generation = 0;
+
+  begin(firebaseUid: string, tenantSlug: string): IdentityHandshakeAttempt {
+    this.generation += 1;
+    return { generation: this.generation, firebaseUid, tenantSlug: tenantSlug.trim() };
+  }
+
+  invalidate(): void {
+    this.generation += 1;
+  }
+
+  isCurrent(
+    attempt: IdentityHandshakeAttempt,
+    currentFirebaseUid: string | null,
+    currentTenantSlug: string,
+  ): boolean {
+    return (
+      attempt.generation === this.generation &&
+      attempt.firebaseUid === currentFirebaseUid &&
+      attempt.tenantSlug === currentTenantSlug.trim()
+    );
+  }
+}
+
 export type FirebaseTokenProviderUser = FirebaseIdTokenUserPort;
 
 export interface IdentityTenantMembership {
@@ -114,6 +149,13 @@ export interface CompleteIdentityHandshakeOptions {
   tenantSlug?: string;
   fetcher?: typeof fetch;
   appCheckTokenProvider?: () => Promise<string | null>;
+  /**
+   * Receives the exact Firebase ID token whose role claim was accepted by
+   * the completed bootstrap + /me handshake. Called only after both requests
+   * succeed, so consumers never switch operational requests to an unverified
+   * pre-refresh token.
+   */
+  onFirebaseIdToken?: (idToken: string) => void;
 }
 
 export class IdentityBootstrapHttpError extends Error {
@@ -368,6 +410,10 @@ export async function completeIdentitySessionHandshake(
   // Step 1: Acquire initial Firebase ID token
   const initialToken = await firebaseUser.getIdToken();
   ensureNonEmptyToken(initialToken);
+  // Retain the token that actually completed the bridge handshake. If the
+  // server provisions the Supabase role claim, this must become the refreshed
+  // token rather than the initial token used for the first 409 response.
+  let effectiveIdToken = initialToken;
   steps.push({
     stepNumber: 1,
     stepKey: 'firebase_auth_token',
@@ -392,6 +438,7 @@ export async function completeIdentitySessionHandshake(
     // Step 3: Force refresh token via getIdToken(true)
     const refreshedToken = await firebaseUser.getIdToken(true);
     ensureNonEmptyToken(refreshedToken);
+    effectiveIdToken = refreshedToken;
     claimRefreshPerformed = true;
     steps.push({
       stepNumber: 3,
@@ -475,6 +522,11 @@ export async function completeIdentitySessionHandshake(
     status: 'PASS',
     detail: `Resolved user ${mePayload.user.id} (${mePayload.memberships.length} active membership(s)).`,
   });
+
+  // Hand off only after the refreshed/current token has passed bootstrap and
+  // the authenticated /me request. This keeps the operational workspace from
+  // continuing with the stale token that triggered AUTH_CLAIMS_REFRESH_REQUIRED.
+  options.onFirebaseIdToken?.(effectiveIdToken);
 
   return {
     bootstrap: bootstrapPayload,

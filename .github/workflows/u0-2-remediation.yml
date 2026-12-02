@@ -50,6 +50,20 @@ jobs:
           export PATH="$bun_bin:$PATH"
           test "$(bun --version)" = "1.4.4"
           bun --version
+      - name: Select an available local PostgreSQL host port
+        shell: bash
+        run: |
+          set -euo pipefail
+          selected_port=""
+          for candidate in 55432 55433 55434 55435 55436; do
+            if ! ss -H -ltn "sport = :$candidate" | grep -q .; then
+              selected_port="$candidate"
+              break
+            fi
+          done
+          test -n "$selected_port" || { echo "::error::No free PostgreSQL host port found."; exit 1; }
+          sed -i "/^\\[db\\]$/a port = $selected_port" supabase/config.toml
+          echo "Using isolated local PostgreSQL host port $selected_port."
       - name: Start isolated local PostgreSQL 17
         run: supabase db start
       - name: Replay every migration from a clean local database
