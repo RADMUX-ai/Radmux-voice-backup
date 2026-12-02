@@ -1018,7 +1018,7 @@ export async function generateConsistentEmbedding(options: {
   const embeddingPurpose = options.embeddingPurpose ?? 'document';
   const geminiInputText = embeddingPurpose === 'query'
     ? `task: search result | query: ${options.normalizedText}`
-    : `title: ${[options.documentTitle?.trim(), options.headingContext?.trim()].filter(Boolean).join(' > ') || 'none'} | text: ${options.normalizedText}`;
+    : `title: ${options.documentTitle?.trim() || 'none'} | text: ${[options.headingContext?.trim(), options.normalizedText].filter(Boolean).join('\\n')}`;
 
   const apiKey = hasValidGeminiApiKey();
   if (options.embedAdapter || apiKey) {
