@@ -281,6 +281,7 @@ try {
       "const uiAuth = { currentUser: uiUser };",
       "export function resolvePublicFirebaseWebConfig() { return { apiKey: 'ui-test-api-key', authDomain: 'radmux.test', projectId: 'radmux-ui-test', appId: 'radmux-ui-app', source: 'applet-config' }; }",
       "export function getFirebaseWebAuth() { return uiAuth; }",
+      "export function ensureFirebaseWebAuthInitialized() { return { ok: true, auth: uiAuth }; }",
       "export async function getFirebaseAppCheckToken() { return null; }",
       "export function isLikelyWebKitPopupRestricted() { return false; }",
       "export async function probeFirebaseProvidersLive() { return { projectId: 'radmux-ui-test', authorizedDomains: ['127.0.0.1', 'localhost'], currentHostname: '127.0.0.1', currentHostnameAuthorized: true, googleProviderStatus: 'ACTIVE', googleProviderDetail: 'isolated UI fixture', emailPasswordStatus: 'BLOCKED', emailPasswordDetail: 'isolated UI fixture', probedAt: new Date().toISOString() }; }",
