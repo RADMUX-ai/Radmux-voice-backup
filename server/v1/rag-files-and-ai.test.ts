@@ -1393,6 +1393,13 @@ test('assistant runtime model config is settings-admin-only and persists verifie
     authorization: 'Bearer test_token_tenant-arasb-001__ai_supervisor__ai-supervisor-1',
   };
 
+  const initialRead = await evaluateV1ApiRequest(
+    { method: 'GET', url: '/api/v1/assistant/config', headers: ownerHeader },
+    { repo, env },
+  );
+  assert.equal(initialRead.statusCode, 200);
+  const initialConfig = (initialRead.body as any).config;
+
   const saved = await evaluateV1ApiRequest(
     {
       method: 'PUT',
@@ -1411,7 +1418,8 @@ test('assistant runtime model config is settings-admin-only and persists verifie
   const savedConfig = (saved.body as any).config;
   assert.equal(savedConfig.textModel, 'gemini-3.5-flash-lite');
   assert.equal(savedConfig.embeddingModel, 'gemini-embedding-2');
-  assert.equal(savedConfig.voiceModel, 'gemini-3.1-flash-live-preview');
+  assert.equal(savedConfig.voiceModel, initialConfig.voiceModel);
+  assert.equal(savedConfig.priceDisclosureGuardrail, initialConfig.priceDisclosureGuardrail);
 
   const readBack = await evaluateV1ApiRequest(
     { method: 'GET', url: '/api/v1/assistant/config', headers: ownerHeader },
@@ -1421,7 +1429,8 @@ test('assistant runtime model config is settings-admin-only and persists verifie
   const verifiedConfig = (readBack.body as any).config;
   assert.equal(verifiedConfig.textModel, 'gemini-3.5-flash-lite');
   assert.equal(verifiedConfig.embeddingModel, 'gemini-embedding-2');
-  assert.equal(verifiedConfig.voiceModel, 'gemini-3.1-flash-live-preview');
+  assert.equal(verifiedConfig.voiceModel, initialConfig.voiceModel);
+  assert.equal(verifiedConfig.priceDisclosureGuardrail, initialConfig.priceDisclosureGuardrail);
 
   const forbidden = await evaluateV1ApiRequest(
     {
