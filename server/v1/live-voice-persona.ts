@@ -47,8 +47,8 @@ export interface LiveVoiceTrustedContext {
     readonly memories?: readonly {
       readonly memoryType: 'fact' | 'preference' | 'intent';
       readonly content: string;
-      readonly sourceConversationId: string;
-      readonly sourceMessageId: string;
+      readonly sourceConversationId?: string | null;
+      readonly sourceMessageId?: string | null;
       readonly sourceType: string;
       readonly verificationStatus: 'customer_confirmed' | 'staff_verified';
       readonly approvalState: 'approved';
