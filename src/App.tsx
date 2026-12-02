@@ -566,57 +566,6 @@ export default function App() {
     [],
   );
 
-  // Keep the operational Supabase bearer token synchronized with the Firebase
-  // identity handshake. This also runs when a newly authenticated user moves
-  // from the login route into an admin workspace, not only on the auth event.
-  // In particular, the initial Firebase token must never overwrite the token
-  // refreshed by AUTH_CLAIMS_REFRESH_REQUIRED.
-  useEffect(() => {
-    let cancelled = false;
-    const user = firebaseUser;
-
-    if (!user) {
-      setActiveIdToken(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const requiresWorkspaceHandshake =
-      route.kind === 'admin_workspace' || Boolean(businessSession);
-
-    const synchronizeSession = async () => {
-      if (requiresWorkspaceHandshake) {
-        const verifiedToken = await runServerHandshakeForUser(user, tenantSlugFilter);
-        if (cancelled) return;
-        setActiveIdToken(verifiedToken);
-        if (verifiedToken) {
-          await loadOperatorNotifications(verifiedToken);
-        }
-        return;
-      }
-
-      const token = await user.getIdToken(false);
-      if (cancelled) return;
-      setActiveIdToken(token);
-    };
-
-    void synchronizeSession().catch(() => {
-      if (!cancelled) setActiveIdToken(null);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    firebaseUser,
-    route.kind,
-    businessSession?.tenantId,
-    tenantSlugFilter,
-    runServerHandshakeForUser,
-    loadOperatorNotifications,
-  ]);
-
   const refreshMeSnapshotOnly = useCallback(async () => {
     const currentUser = getFirebaseWebAuth().currentUser;
     if (!currentUser) return;
@@ -722,12 +671,14 @@ export default function App() {
   useEffect(() => {
     if (route.kind === 'admin_workspace') {
       void checkHealthEndpoint();
-      if (activeIdToken || businessSession) {
+      if (handshakeResult && activeIdToken) {
         void loadOperatorNotifications(activeIdToken);
         void loadLiveSearchIndex(activeIdToken);
       }
-      if (firebaseUser && !handshakeResult && !handshakeLoading) {
-        void runServerHandshakeForUser(firebaseUser);
+      if (firebaseUser && !handshakeResult && !handshakeLoading && !handshakeError) {
+        void runServerHandshakeForUser(firebaseUser).then((verifiedToken) => {
+          setActiveIdToken(verifiedToken);
+        });
       }
     }
   }, [
@@ -738,6 +689,7 @@ export default function App() {
     firebaseUser,
     handshakeResult,
     handshakeLoading,
+    handshakeError,
     checkHealthEndpoint,
     loadOperatorNotifications,
     loadLiveSearchIndex,
@@ -781,7 +733,18 @@ export default function App() {
       setFirebaseUser(nextUser);
       setAuthInitialized(true);
 
-      if (!nextUser) {
+      if (nextUser) {
+        // Do not install a pre-bridge token while a workspace route is active.
+        // The workspace effect obtains the token only after the server handshake.
+        if (routeKindRef.current !== 'admin_workspace' && !businessSessionRef.current) {
+          void nextUser.getIdToken(false).then((token) => {
+            if (routeKindRef.current !== 'admin_workspace' && !businessSessionRef.current) {
+              setActiveIdToken(token);
+            }
+          }).catch(() => setActiveIdToken(null));
+        }
+      } else {
+        setActiveIdToken(null);
         setHandshakeResult(null);
         setMeSnapshot(null);
         setHandshakeError(null);
