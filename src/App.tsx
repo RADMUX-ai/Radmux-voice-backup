@@ -378,11 +378,9 @@ export default function App() {
         if (!result) return;
         setLastSignInAttempt(result);
         if (result.status === 'AUTHENTICATED' && result.user) {
+          // The Firebase-user synchronization effect owns token acquisition
+          // and workspace bootstrap so a stale pre-claim token cannot win a race.
           setFirebaseUser(result.user);
-          void result.user
-            .getIdToken(false)
-            .then(setActiveIdToken)
-            .catch(() => setActiveIdToken(null));
         }
       })
       .catch(() => {
@@ -523,21 +521,30 @@ export default function App() {
   }, [route.kind, runLiveProviderProbe]);
 
   const runServerHandshakeForUser = useCallback(
-    async (user: User, explicitTenantSlug?: string) => {
+    async (user: User, explicitTenantSlug?: string): Promise<string | null> => {
       setHandshakeLoading(true);
       setHandshakeError(null);
+      let verifiedFirebaseIdToken: string | null = null;
 
       try {
         const targetSlug = (explicitTenantSlug ?? tenantSlugFilterRef.current).trim();
         const result = await completeIdentitySessionHandshake(user, {
           tenantSlug: targetSlug || undefined,
           appCheckTokenProvider: getFirebaseAppCheckToken,
+          onFirebaseIdToken: (idToken) => {
+            verifiedFirebaseIdToken = idToken;
+          },
         });
+        if (!verifiedFirebaseIdToken) {
+          throw new Error('Identity handshake completed without a verified Firebase ID token.');
+        }
         setHandshakeResult(result);
         setMeSnapshot(result.me);
         setHandshakeError(null);
+        return verifiedFirebaseIdToken;
       } catch (err) {
         setHandshakeResult(null);
+        setActiveIdToken(null);
         if (err instanceof IdentityBootstrapHttpError) {
           setHandshakeError({
             httpStatus: err.httpStatus,
@@ -551,12 +558,64 @@ export default function App() {
             message: err instanceof Error ? err.message : 'خطا در نشست احراز هویت',
           });
         }
+        return null;
       } finally {
         setHandshakeLoading(false);
       }
     },
     [],
   );
+
+  // Keep the operational Supabase bearer token synchronized with the Firebase
+  // identity handshake. This also runs when a newly authenticated user moves
+  // from the login route into an admin workspace, not only on the auth event.
+  // In particular, the initial Firebase token must never overwrite the token
+  // refreshed by AUTH_CLAIMS_REFRESH_REQUIRED.
+  useEffect(() => {
+    let cancelled = false;
+    const user = firebaseUser;
+
+    if (!user) {
+      setActiveIdToken(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const requiresWorkspaceHandshake =
+      route.kind === 'admin_workspace' || Boolean(businessSession);
+
+    const synchronizeSession = async () => {
+      if (requiresWorkspaceHandshake) {
+        const verifiedToken = await runServerHandshakeForUser(user, tenantSlugFilter);
+        if (cancelled) return;
+        setActiveIdToken(verifiedToken);
+        if (verifiedToken) {
+          await loadOperatorNotifications(verifiedToken);
+        }
+        return;
+      }
+
+      const token = await user.getIdToken(false);
+      if (cancelled) return;
+      setActiveIdToken(token);
+    };
+
+    void synchronizeSession().catch(() => {
+      if (!cancelled) setActiveIdToken(null);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    firebaseUser,
+    route.kind,
+    businessSession?.tenantId,
+    tenantSlugFilter,
+    runServerHandshakeForUser,
+    loadOperatorNotifications,
+  ]);
 
   const refreshMeSnapshotOnly = useCallback(async () => {
     const currentUser = getFirebaseWebAuth().currentUser;
@@ -722,18 +781,7 @@ export default function App() {
       setFirebaseUser(nextUser);
       setAuthInitialized(true);
 
-      if (nextUser) {
-        void nextUser.getIdToken(false).then((tok) => {
-          setActiveIdToken(tok);
-          if (routeKindRef.current === 'admin_workspace' || businessSessionRef.current) {
-            void loadOperatorNotifications(tok);
-          }
-        });
-        if (routeKindRef.current === 'admin_workspace' || businessSessionRef.current) {
-          void runServerHandshakeForUser(nextUser);
-        }
-      } else {
-        setActiveIdToken(null);
+      if (!nextUser) {
         setHandshakeResult(null);
         setMeSnapshot(null);
         setHandshakeError(null);
@@ -744,7 +792,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [runServerHandshakeForUser, loadOperatorNotifications]);
+  }, []);
 
   const handleGoogleSignIn = async (preferRedirect: boolean) => {
     setAuthActionBusy(true);
