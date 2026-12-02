@@ -736,6 +736,14 @@ export default function App() {
       setAuthInitialized(true);
 
       if (nextUser) {
+        // A different Firebase account must never inherit the previous user's
+        // tenant profile, bridge token, or authorization result.
+        setActiveIdToken(null);
+        setHandshakeResult(null);
+        setMeSnapshot(null);
+        setHandshakeError(null);
+        setSupabaseRlsResult(null);
+
         // Do not install a pre-bridge token while a workspace route is active.
         // The workspace effect obtains the token only after the server handshake.
         if (routeKindRef.current !== 'admin_workspace' && !businessSessionRef.current) {
@@ -1310,7 +1318,11 @@ export default function App() {
                 id="workspace-global-search"
                 type="search"
                 value={globalSearchQuery}
-                onFocus={() => void loadLiveSearchIndex(activeIdToken)}
+                onFocus={() => {
+                  if (handshakeResult && activeIdToken) {
+                    void loadLiveSearchIndex(activeIdToken);
+                  }
+                }}
                 onChange={(e) => setGlobalSearchQuery(e.target.value)}
                 placeholder="جستجوی سریع گفتگو، مشتری، تیکت یا سند..."
                 className="w-full rounded-xl border border-white/[0.09] bg-[#171A20] pr-8 pl-3 py-1.5 text-xs text-[#F5F6F8] placeholder:text-[#737A87] focus:border-[#3B82F6] focus:outline-none transition-all"
