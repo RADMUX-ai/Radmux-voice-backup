@@ -378,6 +378,8 @@ export interface V1AssistantConfigDto {
   readonly tenantId: string;
   readonly assistantNameFa: string;
   readonly primaryModel: string;
+  readonly embeddingModel?: string;
+  readonly voiceModel?: string;
   readonly fallbackModel: string;
   readonly temperature: number;
   readonly confidenceThreshold: number;
@@ -1566,7 +1568,9 @@ function normalizeAssistantConfigDto(raw: Record<string, unknown>): V1AssistantC
     assistantNameFa: String(
       raw.assistantNameFa ?? raw.assistantName ?? 'مشاور هوشمند فروش و پشتیبانی',
     ),
-    primaryModel: String(raw.primaryModel ?? raw.textModel ?? 'gemini-3.8-flash'),
+    primaryModel: String(raw.primaryModel ?? raw.textModel ?? 'gemini-3.5-flash-lite'),
+    embeddingModel: String(raw.embeddingModel ?? 'gemini-embedding-2'),
+    voiceModel: String(raw.voiceModel ?? 'gemini-3.1-flash-live-preview'),
     fallbackModel: String(raw.fallbackModel ?? 'deterministic-policy-v1'),
     temperature: typeof raw.temperature === 'number' ? raw.temperature : 0.2,
     confidenceThreshold:
@@ -1612,11 +1616,18 @@ export async function fetchV1AssistantConfig(
 }
 
 export async function updateV1AssistantConfig(
-  patch: Partial<V1AssistantConfigDto> & { readonly versionLabelFa?: string },
+  patch: Partial<V1AssistantConfigDto> & {
+    readonly textModel?: string;
+    readonly changeNote?: string;
+    readonly versionLabelFa?: string;
+  },
   idToken?: string | null,
 ): Promise<V1AssistantConfigDto> {
   const payload = {
     ...patch,
+    textModel: patch.textModel ?? patch.primaryModel,
+    embeddingModel: patch.embeddingModel,
+    voiceModel: patch.voiceModel,
     assistantName: patch.assistantNameFa,
     personaInstructions: patch.systemInstructionFa,
     strictGroundingOnly: patch.strictGroundingMode,
