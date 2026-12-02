@@ -501,6 +501,7 @@ export function KnowledgeBaseSection(props: {
         (doc) =>
           doc.status !== 'archived' &&
           doc.approvalState !== 'archived' &&
+          doc.approvalState !== 'rejected' &&
           doc.chunksCount > 0 &&
           (!doc.semanticEmbeddingModel ||
             (doc.semanticEmbeddingCount ?? 0) < doc.chunksCount),
@@ -552,14 +553,14 @@ export function KnowledgeBaseSection(props: {
                 stateUpdating
               }
               onClick={() => void handleSemanticReindexAllDocuments()}
-              title="Embedding اسناد منتشرشده و پیش‌نویس را به‌روزرسانی می‌کند؛ وضعیت انتشار تغییر نمی‌کند."
+              title="Embedding اسناد Published و Draft مجاز را به‌روزرسانی می‌کند؛ اسناد بایگانی یا ردشده پردازش نمی‌شوند."
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-medium cursor-pointer disabled:opacity-45"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${reindexingAll ? 'animate-spin' : ''}`} />
               <span>
                 {reindexingAll
                   ? 'در حال بازسازی Embedding...'
-                  : `بازسازی همه اسناد منتشرشده (${reindexableDocuments.length})`}
+                  : `بازسازی Embedding اسناد مجاز (${reindexableDocuments.length})`}
               </span>
             </button>
             <button
@@ -596,7 +597,7 @@ export function KnowledgeBaseSection(props: {
             {reindexProgress.processed} قطعه پردازش شده · {reindexProgress.remaining} قطعه باقی‌مانده
           </div>
           <div className="mt-1 text-[11px] text-blue-700">
-            وضعیت انتشار تغییر نمی‌کند؛ اسناد Published در طول پردازش همچنان برای Retrieval در دسترس‌اند.
+            وضعیت انتشار تغییر نمی‌کند؛ فقط اسناد Published برای پاسخ مشتری قابل بازیابی‌اند.
           </div>
         </div>
       ) : null}
