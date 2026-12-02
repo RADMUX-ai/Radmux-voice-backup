@@ -25,6 +25,7 @@ import {
   completeIdentitySessionHandshake,
   fetchAuthenticatedIdentityMe,
   IdentityBootstrapHttpError,
+  IdentityHandshakeEpoch,
   type CompleteIdentityHandshakeResult,
   type IdentityHandshakeStepRecord,
   type IdentityMeSuccessPayload,
@@ -320,6 +321,8 @@ export default function App() {
   const supabasePublicResolution = useMemo(() => resolvePublicSupabaseBrowserConfig(), []);
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const firebaseAuthUidRef = useRef<string | null>(null);
+  const identityHandshakeEpochRef = useRef(new IdentityHandshakeEpoch());
   const [activeIdToken, setActiveIdToken] = useState<string | null>(null);
   const [authInitialized, setAuthInitialized] = useState<boolean>(false);
   const [authActionBusy, setAuthActionBusy] = useState<boolean>(false);
@@ -378,8 +381,8 @@ export default function App() {
         if (!result) return;
         setLastSignInAttempt(result);
         if (result.status === 'AUTHENTICATED' && result.user) {
-          // The Firebase-user synchronization effect owns token acquisition
-          // and workspace bootstrap so a stale pre-claim token cannot win a race.
+          // Keep the active identity ref synchronized before the workspace effect runs.
+          firebaseAuthUidRef.current = result.user.uid;
           setFirebaseUser(result.user);
         }
       })
@@ -427,6 +430,14 @@ export default function App() {
 
   const handleWorkspaceTenantChanged = useCallback(
     (nextTenant: { id: string; slug: string; name: string }) => {
+      identityHandshakeEpochRef.current.invalidate();
+      tenantSlugFilterRef.current = nextTenant.slug;
+      setHandshakeLoading(false);
+      setActiveIdToken(null);
+      setHandshakeResult(null);
+      setMeSnapshot(null);
+      setHandshakeError(null);
+      setSupabaseRlsResult(null);
       setTenantSlugFilter(nextTenant.slug);
       setActiveV1TenantContext({
         tenantId: nextTenant.id,
@@ -522,13 +533,21 @@ export default function App() {
 
   const runServerHandshakeForUser = useCallback(
     async (user: User, explicitTenantSlug?: string): Promise<string | null> => {
+      const targetSlug = (explicitTenantSlug ?? tenantSlugFilterRef.current).trim();
+      const attempt = identityHandshakeEpochRef.current.begin(user.uid, targetSlug);
+      const isCurrentAttempt = () =>
+        identityHandshakeEpochRef.current.isCurrent(
+          attempt,
+          firebaseAuthUidRef.current,
+          tenantSlugFilterRef.current,
+        );
+
       setHandshakeLoading(true);
       setHandshakeError(null);
       setActiveIdToken(null);
       let verifiedFirebaseIdToken: string | null = null;
 
       try {
-        const targetSlug = (explicitTenantSlug ?? tenantSlugFilterRef.current).trim();
         const result = await completeIdentitySessionHandshake(user, {
           tenantSlug: targetSlug || undefined,
           appCheckTokenProvider: getFirebaseAppCheckToken,
@@ -536,15 +555,21 @@ export default function App() {
             verifiedFirebaseIdToken = idToken;
           },
         });
+
+        // Never install a result produced for a previous Firebase account or tenant.
+        if (!isCurrentAttempt()) return null;
         if (!verifiedFirebaseIdToken) {
           throw new Error('Identity handshake completed without a verified Firebase ID token.');
         }
+
         setActiveIdToken(verifiedFirebaseIdToken);
         setHandshakeResult(result);
         setMeSnapshot(result.me);
         setHandshakeError(null);
         return verifiedFirebaseIdToken;
       } catch (err) {
+        if (!isCurrentAttempt()) return null;
+
         setHandshakeResult(null);
         setActiveIdToken(null);
         if (err instanceof IdentityBootstrapHttpError) {
@@ -562,7 +587,8 @@ export default function App() {
         }
         return null;
       } finally {
-        setHandshakeLoading(false);
+        // A stale attempt must not clear the loading state of a newer attempt.
+        if (isCurrentAttempt()) setHandshakeLoading(false);
       }
     },
     [],
@@ -678,9 +704,7 @@ export default function App() {
         void loadLiveSearchIndex(activeIdToken);
       }
       if (firebaseUser && !handshakeResult && !handshakeLoading && !handshakeError) {
-        void runServerHandshakeForUser(firebaseUser).then((verifiedToken) => {
-          setActiveIdToken(verifiedToken);
-        });
+        void runServerHandshakeForUser(firebaseUser);
       }
     }
   }, [
@@ -732,6 +756,12 @@ export default function App() {
 
   useEffect(() => {
     const unsubscribe = subscribeToFirebaseAuthState((nextUser) => {
+      const nextFirebaseUid = nextUser?.uid ?? null;
+      if (firebaseAuthUidRef.current !== nextFirebaseUid) {
+        identityHandshakeEpochRef.current.invalidate();
+        setHandshakeLoading(false);
+      }
+      firebaseAuthUidRef.current = nextFirebaseUid;
       setFirebaseUser(nextUser);
       setAuthInitialized(true);
 
@@ -779,6 +809,10 @@ export default function App() {
       const useRedirect = preferRedirect || isLikelyWebKitPopupRestricted();
       const attempt = await signInWithGoogleWithRedirectFallback({ preferRedirect: useRedirect });
       setLastSignInAttempt(attempt);
+      if (attempt.status === 'AUTHENTICATED' && attempt.user) {
+        firebaseAuthUidRef.current = attempt.user.uid;
+        setFirebaseUser(attempt.user);
+      }
     } finally {
       setAuthActionBusy(false);
     }
@@ -805,6 +839,10 @@ export default function App() {
 
   const handleSignOutAll = async () => {
     setAuthActionBusy(true);
+    identityHandshakeEpochRef.current.invalidate();
+    firebaseAuthUidRef.current = null;
+    setHandshakeLoading(false);
+    setActiveIdToken(null);
     try {
       await signOutFirebaseUser();
       setBusinessSession(null);

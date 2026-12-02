@@ -20,6 +20,41 @@ export interface FirebaseIdTokenUserPort {
   getIdToken(forceRefresh?: boolean): Promise<string>;
 }
 
+/**
+ * Prevents a delayed identity handshake from being committed after the active
+ * Firebase account or tenant context changes.
+ */
+export interface IdentityHandshakeAttempt {
+  readonly generation: number;
+  readonly firebaseUid: string;
+  readonly tenantSlug: string;
+}
+
+export class IdentityHandshakeEpoch {
+  private generation = 0;
+
+  begin(firebaseUid: string, tenantSlug: string): IdentityHandshakeAttempt {
+    this.generation += 1;
+    return { generation: this.generation, firebaseUid, tenantSlug: tenantSlug.trim() };
+  }
+
+  invalidate(): void {
+    this.generation += 1;
+  }
+
+  isCurrent(
+    attempt: IdentityHandshakeAttempt,
+    currentFirebaseUid: string | null,
+    currentTenantSlug: string,
+  ): boolean {
+    return (
+      attempt.generation === this.generation &&
+      attempt.firebaseUid === currentFirebaseUid &&
+      attempt.tenantSlug === currentTenantSlug.trim()
+    );
+  }
+}
+
 export type FirebaseTokenProviderUser = FirebaseIdTokenUserPort;
 
 export interface IdentityTenantMembership {

@@ -3,6 +3,7 @@ import {
   completeIdentitySessionHandshake,
   fetchAuthenticatedIdentityMe,
   IdentityBootstrapHttpError,
+  IdentityHandshakeEpoch,
   type FirebaseIdTokenUserPort,
 } from './identity-bootstrap.ts';
 
@@ -313,7 +314,26 @@ async function run(): Promise<void> {
     );
   }
 
-  console.log('PASS: client Firebase → identity bootstrap & /me handshake (success, exact 409 refresh, bounded retry, /me resolution, and fail-closed handling).');
+  // 8) Delayed handshakes are invalidated across logout, account, and tenant changes.
+  {
+    const guard = new IdentityHandshakeEpoch();
+    const accountA = guard.begin('firebase-user-a', 'arasb-diesel');
+    assert(guard.isCurrent(accountA, 'firebase-user-a', 'arasb-diesel'), 'new attempt is current');
+
+    guard.invalidate();
+    assert(!guard.isCurrent(accountA, null, 'arasb-diesel'), 'logout invalidates in-flight work');
+
+    const accountB = guard.begin('firebase-user-b', 'arasb-diesel');
+    assert(!guard.isCurrent(accountA, 'firebase-user-b', 'arasb-diesel'), 'previous account cannot commit into next account');
+    assert(guard.isCurrent(accountB, 'firebase-user-b', 'arasb-diesel'), 'new account attempt is current');
+    assert(!guard.isCurrent(accountB, 'firebase-user-b', 'another-tenant'), 'previous tenant scope is rejected');
+
+    const newerAttempt = guard.begin('firebase-user-b', 'another-tenant');
+    assert(!guard.isCurrent(accountB, 'firebase-user-b', 'another-tenant'), 'new attempt supersedes pending work');
+    assert(guard.isCurrent(newerAttempt, 'firebase-user-b', 'another-tenant'), 'new tenant attempt is current');
+  }
+
+  console.log('PASS: client Firebase → identity bootstrap & /me handshake (success, exact 409 refresh, bounded retry, /me resolution, fail-closed handling, and stale-attempt fencing).');
 }
 
 void run();
