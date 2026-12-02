@@ -743,6 +743,8 @@ export default function App() {
         setMeSnapshot(null);
         setHandshakeError(null);
         setSupabaseRlsResult(null);
+        setOperatorNotifications([]);
+        setLiveSearchIndex([]);
 
         // Do not install a pre-bridge token while a workspace route is active.
         // The workspace effect obtains the token only after the server handshake.
