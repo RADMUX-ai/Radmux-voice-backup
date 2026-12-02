@@ -259,10 +259,14 @@ async function run(): Promise<void> {
       ['initial-token-no-claim', 'refreshed-token-with-claim', 'refreshed-token-with-claim'],
       tokenCalls,
     );
+    let propagatedIdToken: string | null = null;
 
     const handshake = await completeIdentitySessionHandshake(user, {
       tenantSlug: 'arasb-diesel',
       appCheckTokenProvider: async () => 'app-check-test-token',
+      onFirebaseIdToken: (token) => {
+        propagatedIdToken = token;
+      },
       fetcher: async (input, init) => {
         const req = new Request(new URL(String(input), 'https://radmux.test'), init);
         const urlObj = new URL(req.url);
@@ -294,6 +298,10 @@ async function run(): Promise<void> {
     assert(handshake.claimRefreshPerformed === true, 'records that 409 claim refresh occurred');
     assert(handshake.bootstrap.ok === true, 'bootstrap payload returned');
     assert(handshake.me.user.email === 'operator@arasb.ir', 'me profile returned');
+    assert(
+      propagatedIdToken === 'refreshed-token-with-claim',
+      'only the refreshed token that completed the successful bootstrap and /me handshake is handed to the workspace',
+    );
     assert(handshake.steps.length === 5, 'all 5 handshake steps recorded');
     assert(handshake.steps.every((s) => s.status === 'PASS'), 'all 5 steps passed on first-login 409 path');
     assert(
