@@ -1597,10 +1597,12 @@ async function evaluateV1ApiRequestCore(ctx: {
             handoffTriggered: answer.handoffTriggered,
             responseText: answer.responseText.slice(0, 1800),
             citations: answer.citations.map((citation) => ({
-              documentCode: citation.documentCode,
-              documentTitle: citation.documentTitle,
-              chunkIndex: citation.chunkIndex,
-              sourceType: citation.sourceType,
+              sourceCode: citation.sourceCode,
+              sourceTitle: citation.sourceTitle,
+              excerpt: citation.excerpt.slice(0, 300),
+              documentId: citation.documentId ?? null,
+              chunkId: citation.chunkId ?? null,
+              similarityScore: citation.similarityScore ?? null,
             })),
             providerError: answer.providerError,
           };
