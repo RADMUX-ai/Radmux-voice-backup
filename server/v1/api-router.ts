@@ -1565,6 +1565,50 @@ async function evaluateV1ApiRequestCore(ctx: {
         offset,
         batchSize,
       );
+
+      // Only run a real Gemini-grounded answer probe after every owner-authorized
+      // Arasb document has a complete 1536d semantic index. This writes one
+      // auditable ai_runs record and does not create or modify a conversation.
+      let aiProbe: Record<string, unknown> | null = null;
+      if (requestUrl.searchParams.get('aiProbe') === '1' && progress.complete) {
+        const refreshedDocuments = await repository.listKnowledgeDocuments(internalCaller);
+        const corpusComplete = [...allowedDocumentCodes].every((code) => {
+          const item = refreshedDocuments.find((entry) => entry.code === code && entry.tenantId === tenantId);
+          return Boolean(
+            item &&
+            item.status === 'published' &&
+            item.approvalState === 'published' &&
+            item.semanticEmbeddingModel === 'gemini-embedding-2' &&
+            item.semanticEmbeddingDimension === 1536 &&
+            item.semanticEmbeddingCount === item.chunkCount
+          );
+        });
+        if (corpusComplete) {
+          const answer = await repository.runAiAssistantQuery(internalCaller, {
+            queryText: 'مشخصات فنی کشنده امپاور BD500 و BD560 از نظر قدرت موتور و گشتاور چه تفاوتی دارند؟',
+            conversationId: null,
+            idempotencyKey: 'arasb-corpus-semantic-release-probe-2026-12-02',
+          });
+          aiProbe = {
+            modelUsed: answer.aiRun.modelUsed,
+            providerMode: answer.providerMode,
+            groundingStatus: answer.groundingStatus,
+            abstained: answer.abstained,
+            handoffTriggered: answer.handoffTriggered,
+            responseText: answer.responseText.slice(0, 1800),
+            citations: answer.citations.map((citation) => ({
+              documentCode: citation.documentCode,
+              documentTitle: citation.documentTitle,
+              chunkIndex: citation.chunkIndex,
+              sourceType: citation.sourceType,
+            })),
+            providerError: answer.providerError,
+          };
+        } else {
+          aiProbe = { skipped: true, reason: 'CORPUS_SEMANTIC_INDEX_INCOMPLETE' };
+        }
+      }
+
       return {
         statusCode: 200,
         headers: {
@@ -1572,7 +1616,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           'Cache-Control': 'no-store, max-age=0',
           'Referrer-Policy': 'no-referrer',
         },
-        body: { ok: true, documentCode, status: document.status, approvalState: document.approvalState, progress },
+        body: { ok: true, documentCode, status: document.status, approvalState: document.approvalState, progress, aiProbe },
       };
     }
 
