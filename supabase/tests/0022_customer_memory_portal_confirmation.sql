@@ -183,10 +183,23 @@ BEGIN
     RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_RLS_MUST_REMAIN_ENABLED_AND_FORCED';
   END IF;
 
-  IF has_table_privilege('authenticated', 'public.customer_memory_reviews', 'INSERT')
+  IF NOT has_table_privilege('authenticated', 'public.customer_memory_reviews', 'INSERT')
      OR has_table_privilege('authenticated', 'public.customer_memory_reviews', 'UPDATE')
      OR has_table_privilege('authenticated', 'public.customer_memory_reviews', 'DELETE') THEN
-    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_LOG_MUST_REMAIN_APPEND_ONLY_FOR_AUTHENTICATED_ROLE';
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_LOG_MUST_ALLOW_INSERT_ONLY_FOR_AUTHENTICATED_ROLE_UNDER_RLS';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+      FROM pg_policy pol
+     WHERE pol.polrelid = 'public.customer_memory_reviews'::regclass
+       AND pol.polname = 'customer_memory_reviews_insert_policy'
+       AND pol.polcmd = 'a'
+       AND 'authenticated' = ANY (
+         ARRAY(SELECT pg_catalog.pg_get_userbyid(role_oid) FROM unnest(pol.polroles) AS role_oid)
+       )
+  ) THEN
+    RAISE EXCEPTION 'CUSTOMER_MEMORY_REVIEW_LOG_MUST_HAVE_AUTHENTICATED_INSERT_RLS_POLICY';
   END IF;
 END;
 $$;
