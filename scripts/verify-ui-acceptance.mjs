@@ -635,10 +635,40 @@ try {
     await page.screenshot({ path: ${JSON.stringify(path.join(OUTPUT_DIR, 'qa_p5_dev_widget_fixture.png'))}, fullPage: false });
 
     await page.unroute('**/api/v1/**');
+    // The identity bootstrap contract intentionally uses HTTP 409 once per
+    // page load to request a Firebase ID-token refresh. Chromium reports these
+    // expected conflict responses as console resource errors; suppress only
+    // the exact number backed by our recorded AUTH_CLAIMS_REFRESH_REQUIRED
+    // bootstrap responses. Any extra or unrelated console error still fails.
+    const expectedBootstrapConflictCount = identityBootstrapResponses.filter(
+      (response) => response.status === 409 && response.code === 'AUTH_CLAIMS_REFRESH_REQUIRED'
+    ).length;
+    let ignoredExpectedBootstrapConflictErrors = 0;
+    const unexpectedErrors = errors.filter((message) => {
+      if (
+        ignoredExpectedBootstrapConflictErrors < expectedBootstrapConflictCount &&
+        message.includes('Failed to load resource') &&
+        message.includes('409')
+      ) {
+        ignoredExpectedBootstrapConflictErrors += 1;
+        return false;
+      }
+      return true;
+    });
+
     return {
-      errors,
+      errors: unexpectedErrors,
       healthMetrics,
-      identityHandshake: { firebaseClientStubRequested, identityBootstrapAuthorization, identityBootstrapResponses, identityMeAuthorization, identityMeResponses, workspaceAuthorization },
+      identityHandshake: {
+        firebaseClientStubRequested,
+        identityBootstrapAuthorization,
+        identityBootstrapResponses,
+        identityMeAuthorization,
+        identityMeResponses,
+        workspaceAuthorization,
+        expectedBootstrapConflictCount,
+        ignoredExpectedBootstrapConflictErrors,
+      },
     };
   }`;
 
