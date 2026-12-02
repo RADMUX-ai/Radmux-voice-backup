@@ -1239,12 +1239,12 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
     calls.push({ url, method, body });
 
     if (url.includes('/rest/v1/knowledge_documents?id=eq.')) {
-      return new Response(JSON.stringify([{ id: documentId, tenant_id: tenantId }]), { status: 200 });
+      return new Response(JSON.stringify([{ id: documentId, tenant_id: tenantId, title: 'کاتالوگ فنی آراسب' }]), { status: 200 });
     }
     if (url.includes('/rest/v1/knowledge_chunks?') && url.includes('semantic_embedding=is.null') && !url.includes('select=id&limit=1000')) {
       return new Response(JSON.stringify([
-        { id: chunkIds[0], normalized_content: 'مشخصات موتور شاکمن X5000', chunk_index: 1 },
-        { id: chunkIds[1], normalized_content: 'شرایط گارانتی شاکمن X5000', chunk_index: 2 },
+        { id: chunkIds[0], normalized_content: 'مشخصات موتور شاکمن X5000', heading_context: 'موتور', chunk_index: 1 },
+        { id: chunkIds[1], normalized_content: 'شرایط گارانتی شاکمن X5000', heading_context: 'گارانتی', chunk_index: 2 },
       ]), { status: 200 });
     }
     if (
@@ -1267,6 +1267,7 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
     return new Response('[]', { status: 200 });
   };
   const dimensions: number[] = [];
+  const embeddingInputs: string[] = [];
   const repo = new SupabaseV1DomainRepository({
     overrideEnv: {
       SUPABASE_URL: 'https://mock-project.supabase.co',
@@ -1275,8 +1276,9 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
     },
     fetchImpl: mockFetch,
     embedAdapter: {
-      async embedText({ dimension }) {
+      async embedText({ text, dimension }) {
         dimensions.push(dimension);
+        embeddingInputs.push(text);
         return Array.from({ length: dimension }, (_, index) => (index % 13) + 1);
       },
     },
@@ -1288,6 +1290,14 @@ test('R4 Gemini semantic reindex is tenant/document scoped, batched, and persist
   assert.equal(progress.remaining, 0);
   assert.equal(progress.complete, true);
   assert.deepEqual(dimensions, [1536, 1536]);
+  assert.deepEqual(embeddingInputs, [
+    'title: کاتالوگ فنی آراسب | text: موتور | مشخصات موتور شاکمن X5000',
+    'title: کاتالوگ فنی آراسب | text: گارانتی | شرایط گارانتی شاکمن X5000',
+  ]);
+  const documentRead = calls.find((call) => call.url.includes('/rest/v1/knowledge_documents?id=eq.'));
+  const chunkRead = calls.find((call) => call.url.includes('/rest/v1/knowledge_chunks?') && call.url.includes('semantic_embedding=is.null') && !call.url.includes('select=id&limit=1000'));
+  assert.ok(documentRead?.url.includes('select=id,title'));
+  assert.ok(chunkRead?.url.includes('select=id,normalized_content,chunk_index,heading_context'));
 
   const patches = calls.filter((call) => call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_chunks?id=eq.'));
   assert.equal(patches.length, 2);
