@@ -298,7 +298,9 @@ try {
       return route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', headers: { 'cache-control': 'no-store' }, body: firebaseClientStubSource });
     });
     const identityBootstrapAuthorization = [];
+    const identityBootstrapResponses = [];
     const identityMeAuthorization = [];
+    const identityMeResponses = [];
     const workspaceAuthorization = [];
 
     const mockCustomers = [
@@ -332,15 +334,19 @@ try {
         const authorization = req.headers()['authorization'] ?? '';
         identityBootstrapAuthorization.push(authorization);
         if (authorization === 'Bearer radmux-ui-initial-token') {
+          identityBootstrapResponses.push({ authorization, status: 409, code: 'AUTH_CLAIMS_REFRESH_REQUIRED' });
           return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ ok: false, service: 'radmux-support-os', requestId: 'req-ui-claim-refresh', error: { code: 'AUTH_CLAIMS_REFRESH_REQUIRED', message: 'Refresh the Firebase ID token and retry bootstrap.' } }) });
         }
         if (authorization !== 'Bearer radmux-ui-refreshed-token') {
+          identityBootstrapResponses.push({ authorization, status: 401, code: 'UI_TEST_UNEXPECTED_BOOTSTRAP_TOKEN' });
           return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'UI_TEST_UNEXPECTED_BOOTSTRAP_TOKEN', message: 'Unexpected Firebase token in UI fixture.' } }) });
         }
+        identityBootstrapResponses.push({ authorization, status: 200, code: 'BOOTSTRAP_OK' });
         return ok({ service: 'radmux-support-os', requestId: 'req-ui-bootstrap-success', bootstrapped: true, created: false, memberships: [] });
       }
       if (p === '/api/v1/identity/me' && m === 'GET') {
         identityMeAuthorization.push(req.headers()['authorization'] ?? '');
+        identityMeResponses.push({ authorization: req.headers()['authorization'] ?? '', status: 200 });
         const activeTenant = { membership_id: '00000000-0000-4000-8000-000000000099', tenant_id: '00000000-0000-4000-8000-000000000001', tenant_slug: 'arasb-diesel', tenant_name: 'ارس خودرو دیزل (آراسب دیزل)', tenant_status: 'active', role_id: '00000000-0000-4000-8000-000000000098', role_slug: 'tenant_owner', role_name_fa: 'مالک سازمان', hierarchy_level: 100, is_owner: true, membership_status: 'active', permissions: ['tenant.read', 'tenant.manage', 'tenant.settings.manage', 'conversations.read', 'customers.read', 'tickets.read', 'health.read', 'users.read'] };
         return ok({ service: 'radmux-support-os', requestId: 'req-ui-identity-me', user: { id: '00000000-0000-4000-8000-000000000097', firebaseUid: 'ui-fb-owner-1', email: 'qa-owner@example.com', emailVerified: true, displayName: 'مدیر آزمون UI', avatarPath: null, avatarUrl: null, status: 'active', lastSeenAt: '2026-12-02T00:00:00.000Z' }, activeTenant, memberships: [activeTenant], timestamp: '2026-12-02T00:00:00.000Z' });
       }
@@ -576,7 +582,36 @@ try {
 
     // Product Health Center (verify 0 progress bars + default fixtures=false)
     await page.goto(${JSON.stringify(`${BASE_URL}/admin/health`)}, { waitUntil: 'networkidle' });
-    await page.waitForSelector('[data-testid="product-health-center"]', { timeout: 10000 });
+    try {
+      await page.waitForSelector('[data-testid="product-health-center"]', { timeout: 10000 });
+    } catch (healthMountError) {
+      const diagnostics = await page.evaluate(() => {
+        const readSession = (key) => {
+          try { return JSON.parse(window.sessionStorage.getItem(key) || 'null'); }
+          catch { return null; }
+        };
+        return {
+          url: window.location.href,
+          bodyText: (document.body?.innerText || '').slice(0, 5000),
+          businessWorkspaceMounted: Boolean(document.querySelector('[data-testid="business-workspace-application"]')),
+          healthCenterMounted: Boolean(document.querySelector('[data-testid="product-health-center"]')),
+          statusText: Array.from(document.querySelectorAll('[role="status"],[role="alert"]'))
+            .map((node) => (node.innerText || '').trim()).filter(Boolean).slice(0, 12),
+          businessSession: readSession('radmux.v1.business_session'),
+        };
+      });
+      throw new Error('Product Health route did not mount. Diagnostics=' + JSON.stringify({
+        diagnostics,
+        firebaseClientStubRequested,
+        identityBootstrapAuthorization,
+        identityBootstrapResponses,
+        identityMeAuthorization,
+        identityMeResponses,
+        workspaceAuthorization,
+        pageErrors: errors,
+        cause: healthMountError instanceof Error ? healthMountError.message : String(healthMountError),
+      }));
+    }
     await page.waitForTimeout(800);
     const healthMetrics = await page.evaluate(() => {
       const text = document.body.innerText || '';
@@ -602,7 +637,7 @@ try {
     return {
       errors,
       healthMetrics,
-      identityHandshake: { firebaseClientStubRequested, identityBootstrapAuthorization, identityMeAuthorization, workspaceAuthorization },
+      identityHandshake: { firebaseClientStubRequested, identityBootstrapAuthorization, identityBootstrapResponses, identityMeAuthorization, identityMeResponses, workspaceAuthorization },
     };
   }`;
 
