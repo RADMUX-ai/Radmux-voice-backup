@@ -3393,6 +3393,9 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     for (const chunk of batch) {
       const semantic = await generateConsistentEmbedding({
         normalizedText: chunk.normalizedContent,
+        embeddingPurpose: 'document',
+        documentTitle: document.title,
+        headingContext: chunk.headingContext,
         preferredProvider: 'gemini_embedding_2',
         strictProvider: true,
         dimension: GEMINI_EMBEDDING_DIMENSION,
@@ -10025,7 +10028,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const cursor = Math.max(0, Math.floor(offset));
     const limit = Math.max(1, Math.min(16, Math.floor(batchSize)));
     const documentRows = await this.restRequest<any[]>(
-      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id&limit=1`,
+      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&deleted_at=is.null&select=id,title&limit=1`,
       { caller },
     );
     if (!documentRows[0]) {
@@ -10033,7 +10036,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
 
     const chunkRows = await this.restRequest<any[]>(
-      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&chunk_index=gte.${cursor}&semantic_embedding=is.null&select=id,normalized_content,chunk_index&order=chunk_index.asc&limit=${limit}`,
+      `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&chunk_index=gte.${cursor}&semantic_embedding=is.null&select=id,normalized_content,chunk_index,heading_context&order=chunk_index.asc&limit=${limit}`,
       { caller },
     );
 
@@ -10043,6 +10046,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         group.map(async (chunk) => {
           const semantic = await generateConsistentEmbedding({
             normalizedText: String(chunk.normalized_content ?? ''),
+            embeddingPurpose: 'document',
+            documentTitle: String(documentRows[0]?.title ?? 'none'),
+            headingContext: String(chunk.heading_context ?? ''),
             preferredProvider: 'gemini_embedding_2',
             strictProvider: true,
             embedAdapter: this.embedAdapter,
