@@ -1631,7 +1631,9 @@ export async function updateV1AssistantConfig(
     assistantName: patch.assistantNameFa,
     personaInstructions: patch.systemInstructionFa,
     strictGroundingOnly: patch.strictGroundingMode,
-    priceDisclosureGuardrail: patch.priceDisclosurePolicy === 'strict_verification_first',
+    ...(patch.priceDisclosurePolicy !== undefined
+      ? { priceDisclosureGuardrail: patch.priceDisclosurePolicy === 'strict_verification_first' }
+      : {}),
     versionLabel: patch.versionLabelFa,
   };
   const res = await fetch('/api/v1/assistant/config', {
