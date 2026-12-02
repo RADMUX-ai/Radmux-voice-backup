@@ -165,7 +165,7 @@ test('internal worker reindex rejects invalid scope and batch bounds', async () 
   assert.equal(calls.length, 0);
 });
 
-test('internal worker reindex refuses published documents', async () => {
+test('internal worker reindex permits published documents without changing their publication state', async () => {
   const { repo, calls } = draftKnowledgeRepository('published');
   const response = await evaluateV1ApiRequest(
     reindexRequest(),
@@ -174,8 +174,10 @@ test('internal worker reindex refuses published documents', async () => {
       env: { NODE_ENV: 'production', RADMUX_WORKER_SECRET: WORKER_SECRET } as any,
     } as any,
   );
-  assert.equal(response.statusCode, 409);
-  assert.equal(calls.length, 0);
+  assert.equal(response.statusCode, 200);
+  assert.equal((response.body as any).publicationChanged, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.documentId, REINDEX_DOCUMENT_ID);
 });
 
 
@@ -195,8 +197,8 @@ function apiReindexRequest(): any {
 }
 
 function apiReindexRepository(
-  status: 'draft' | 'published',
-  approvalState: 'draft' | 'published' = status,
+  status: 'draft' | 'published' | 'archived',
+  approvalState: 'draft' | 'published' | 'archived' | 'rejected' = status,
   tenantId = REINDEX_TENANT_ID,
 ) {
   const calls: string[] = [];
@@ -238,13 +240,25 @@ test('authenticated knowledge reindex API permits a tenant-scoped Draft document
   assert.equal(calls.length, 1);
 });
 
-test('authenticated knowledge reindex API rejects published or non-Draft approval state before embedding', async () => {
+test('authenticated knowledge reindex API permits published documents and preserves publication state', async () => {
+  const { repo, calls } = apiReindexRepository('published', 'published');
+  const response = await evaluateV1ApiRequest(apiReindexRequest(), {
+    repo: repo as any,
+    env: API_REINDEX_SANDBOX_ENV,
+  } as any);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal((response.body as any).ok, true);
+  assert.equal(calls.length, 1);
+});
+
+test('authenticated knowledge reindex API still rejects archived and rejected documents', async () => {
   const scenarios: Array<{
-    readonly status: 'draft' | 'published';
-    readonly approvalState: 'draft' | 'published';
+    readonly status: 'draft' | 'published' | 'archived';
+    readonly approvalState: 'draft' | 'published' | 'archived' | 'rejected';
   }> = [
-    { status: 'published', approvalState: 'published' },
-    { status: 'draft', approvalState: 'published' },
+    { status: 'archived', approvalState: 'archived' },
+    { status: 'draft', approvalState: 'rejected' },
   ];
 
   for (const scenario of scenarios) {
