@@ -4238,6 +4238,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             .filter((memory) =>
               memory.tenantId === caller.tenantId &&
               memory.customerId === crmCustomer.id &&
+              Boolean(memory.sourceConversationId) &&
+              Boolean(memory.sourceMessageId) &&
               memory.isActive &&
               memory.approvalState === 'approved' &&
               ['customer_confirmed', 'staff_verified'].includes(memory.verificationStatus) &&
@@ -4251,6 +4253,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             .map((memory) => ({
               memoryType: memory.memoryType as 'fact' | 'preference' | 'intent',
               content: memory.content,
+              sourceConversationId: memory.sourceConversationId!,
+              sourceMessageId: memory.sourceMessageId!,
               sourceType: memory.sourceType,
               verificationStatus: memory.verificationStatus as 'customer_confirmed' | 'staff_verified',
               approvalState: 'approved' as const,
