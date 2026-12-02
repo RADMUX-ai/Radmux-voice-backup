@@ -1381,3 +1381,75 @@ test('Gemini Embedding 2 uses asymmetric retrieval prefixes for documents and se
   assert.equal(documentEmbedding.model, 'gemini-embedding-2');
   assert.equal(queryEmbedding.model, 'gemini-embedding-2');
 });
+
+
+test('assistant runtime model config is settings-admin-only and persists verified runtime IDs', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const env = { NODE_ENV: 'test', RADMUX_ENABLE_V1_SANDBOX: 'true' };
+  const ownerHeader = {
+    authorization: 'Bearer test_token_tenant-arasb-001__tenant_owner__owner-1',
+  };
+  const aiSupervisorHeader = {
+    authorization: 'Bearer test_token_tenant-arasb-001__ai_supervisor__ai-supervisor-1',
+  };
+
+  const saved = await evaluateV1ApiRequest(
+    {
+      method: 'PUT',
+      url: '/api/v1/assistant/config',
+      headers: ownerHeader,
+      body: {
+        textModel: 'gemini-3.5-flash-lite',
+        embeddingModel: 'gemini-embedding-2',
+        voiceModel: 'gemini-3.1-flash-live-preview',
+        changeNote: 'همسان‌سازی مدل‌های Runtime تأییدشده',
+      },
+    },
+    { repo, env },
+  );
+  assert.equal(saved.statusCode, 200);
+  const savedConfig = (saved.body as any).config;
+  assert.equal(savedConfig.textModel, 'gemini-3.5-flash-lite');
+  assert.equal(savedConfig.embeddingModel, 'gemini-embedding-2');
+  assert.equal(savedConfig.voiceModel, 'gemini-3.1-flash-live-preview');
+
+  const readBack = await evaluateV1ApiRequest(
+    { method: 'GET', url: '/api/v1/assistant/config', headers: ownerHeader },
+    { repo, env },
+  );
+  assert.equal(readBack.statusCode, 200);
+  const verifiedConfig = (readBack.body as any).config;
+  assert.equal(verifiedConfig.textModel, 'gemini-3.5-flash-lite');
+  assert.equal(verifiedConfig.embeddingModel, 'gemini-embedding-2');
+  assert.equal(verifiedConfig.voiceModel, 'gemini-3.1-flash-live-preview');
+
+  const forbidden = await evaluateV1ApiRequest(
+    {
+      method: 'PUT',
+      url: '/api/v1/assistant/config',
+      headers: aiSupervisorHeader,
+      body: { textModel: 'gemini-3.5-flash-lite' },
+    },
+    { repo, env },
+  );
+  assert.equal(forbidden.statusCode, 403);
+  assert.equal(
+    (forbidden.body as any).error?.code ?? (forbidden.body as any).code,
+    'ASSISTANT_RUNTIME_MODEL_MANAGE_FORBIDDEN',
+  );
+
+  const invalid = await evaluateV1ApiRequest(
+    {
+      method: 'PUT',
+      url: '/api/v1/assistant/config',
+      headers: ownerHeader,
+      body: { embeddingModel: 'deterministic-hybrid-64d' },
+    },
+    { repo, env },
+  );
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(
+    (invalid.body as any).error?.code ?? (invalid.body as any).code,
+    'UNSUPPORTED_ASSISTANT_RUNTIME_MODEL',
+  );
+});
