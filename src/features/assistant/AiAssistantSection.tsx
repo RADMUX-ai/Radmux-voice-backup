@@ -133,6 +133,52 @@ export function AiAssistantSection(props: {
     }
   };
 
+  const handleAlignRuntimeModels = async () => {
+    if (!config || savingConfig) return;
+    setSavingConfig(true);
+    setFeedback(null);
+    try {
+      await updateV1AssistantConfig(
+        {
+          primaryModel: 'gemini-3.5-flash-lite',
+          embeddingModel: 'gemini-embedding-2',
+          voiceModel: 'gemini-3.1-flash-live-preview',
+          changeNote:
+            'همسان‌سازی text_model، embedding_model و voice_model با مدل‌های تأییدشده Runtime پس از آزمون زنده Production',
+          versionLabelFa: 'همسان‌سازی مدل‌های Runtime و پیکربندی دستیار',
+        },
+        idToken,
+      );
+
+      const verified = await fetchV1AssistantConfig(idToken);
+      const aligned =
+        verified.primaryModel === 'gemini-3.5-flash-lite' &&
+        verified.embeddingModel === 'gemini-embedding-2' &&
+        verified.voiceModel === 'gemini-3.1-flash-live-preview';
+      if (!aligned) {
+        throw new Error(
+          'ذخیره تنظیمات پاسخ موفق داد، اما Read-after-write با مدل‌های Runtime همسان نیست. وضعیت را دوباره بررسی کنید.',
+        );
+      }
+
+      setConfig(verified);
+      const verList = await fetchV1AssistantVersions(idToken).catch(() => []);
+      setVersions(verList);
+      setFeedback({
+        tone: 'success',
+        message:
+          'هر سه مدل در API تنظیمات ذخیره و مجدداً خوانده شدند؛ مقادیر ذخیره‌شده با Runtime تأییدشده یکسان است.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : 'همسان‌سازی مدل‌های Runtime ناموفق بود.',
+      });
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
   const handleRollbackVersion = async (versionId: string, versionNumber: number) => {
     if (rollingBackId) return;
     setRollingBackId(versionId);
@@ -242,6 +288,60 @@ export function AiAssistantSection(props: {
                     />
                   </div>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      مدل معنایی Embedding
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      readOnly
+                      value={config.embeddingModel ?? 'نامشخص'}
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-slate-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      مدل مکالمه زنده (Voice)
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      readOnly
+                      value={config.voiceModel ?? 'نامشخص'}
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-slate-600"
+                    />
+                  </div>
+                </div>
+
+                {config.primaryModel !== 'gemini-3.5-flash-lite' ||
+                config.embeddingModel !== 'gemini-embedding-2' ||
+                config.voiceModel !== 'gemini-3.1-flash-live-preview' ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="font-semibold text-amber-900">اختلاف تنظیمات DB و Runtime</div>
+                      <p className="text-amber-800 leading-relaxed">
+                        مقادیر ذخیره‌شده هنوز با مدل‌های تأییدشده Runtime یکسان نیستند.
+                        همسان‌سازی فقط برای نقش دارای مجوز تنظیمات سازمان مجاز است.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleAlignRuntimeModels()}
+                      disabled={savingConfig}
+                      className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#0066CC] hover:bg-[#0052A3] text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{savingConfig ? 'در حال همسان‌سازی...' : 'همسان‌سازی با Runtime'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs text-emerald-700">
+                    پیکربندی DB و Runtime برای Text، Embedding و Voice همسان است.
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
                   <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 space-y-1">
