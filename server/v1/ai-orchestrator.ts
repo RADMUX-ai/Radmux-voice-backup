@@ -569,8 +569,7 @@ export function detectUnsupportedLiveBusinessDataIntent(
     ? isAutomotiveArasbContext(options.tenantId, options.documents)
     : false;
   const asksExplicitCurrentPrice =
-    /(قیمت|بها|نرخ)/i.test(normalized) &&
-    /(?:^|\\s)(?:قیمت|بها|نرخ)\\s*(?:روز|امروز|فعلی|جاری|لحظه(?:‌|\\s)?ای|الان)|(?:امروز|همین\\s*الان|الان|فعلی|جاری|لحظه(?:‌|\\s)?ای).{0,24}(?:قیمت|بها|نرخ)|\\b(?:current|today|now|real[- ]time)\\b/i.test(normalized);
+    /(?:قیمت|بها|نرخ)\s*(?:روز|امروز|فعلی|جاری|لحظه(?:‌|\s)?ای|الان)|(?:امروز|همین\s*الان|الان|فعلی|جاری|لحظه(?:‌|\s)?ای).{0,24}(?:قیمت|بها|نرخ)|\b(?:current|today|now|real[- ]time)\b/i.test(normalized);
 
   if (
     arasbContext &&
