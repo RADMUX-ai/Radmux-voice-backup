@@ -757,24 +757,36 @@ export function buildSandboxedKnowledgeContext(
 
   const blocks = matches.map((m, idx) => {
     const metadata = m.chunk.metadata ?? {};
-    const scope = String(metadata.publication_scope ?? 'unknown');
+    const safeAttribute = (value: unknown, maxLength = 120): string =>
+      typeof value === 'string'
+        ? value.replace(/["<>\\r\\n]/g, ' ').slice(0, maxLength)
+        : '';
+    const scope = safeAttribute(metadata.publication_scope, 40) || 'unknown';
+    const sourceKind = safeAttribute(metadata.source_kind, 80);
+    const sourceFreshness = safeAttribute(metadata.source_freshness_policy, 120);
+    const sourceValidation = safeAttribute(metadata.source_fact_validation, 120);
     const sourceDate = typeof metadata.source_captured_at === 'string'
-      ? ` source_captured_at="${metadata.source_captured_at}"`
+      ? ` source_captured_at="${safeAttribute(metadata.source_captured_at, 40)}"`
       : '';
     const sourceVersion = typeof metadata.source_version === 'string'
-      ? ` source_version="${metadata.source_version}"`
+      ? ` source_version="${safeAttribute(metadata.source_version, 40)}"`
       : '';
     const latestVersion = typeof metadata.repository_latest_version === 'string'
-      ? ` repository_latest_version="${metadata.repository_latest_version}"`
+      ? ` repository_latest_version="${safeAttribute(metadata.repository_latest_version, 40)}"`
       : '';
+    const sourceLineage = [
+      sourceKind ? `SOURCE_KIND="${sourceKind}"` : '',
+      sourceFreshness ? `SOURCE_FRESHNESS="${sourceFreshness}"` : '',
+      sourceValidation ? `SOURCE_FACT_VALIDATION="${sourceValidation}"` : '',
+    ].filter(Boolean).join(' ');
     const reingestionNote = metadata.reingestion_required === true
       ? ' SOURCE_INGESTION_STALE=true: نسخه جدیدتر منبع در مخزن وجود دارد و هنوز ingest نشده است؛ این قطعه را نسخه جدیدتر معرفی نکن.'
       : '';
     const freshness = scope === 'historical_only'
-      ? 'RAG_EVIDENCE_SCOPE=HISTORICAL_ONLY: فقط برای پرسش صریح درباره سابقه/بخشنامه؛ تاریخ منبع را ذکر کن و هرگز آن را قیمت یا شرط جاری معرفی نکن.'
-      : 'RAG_EVIDENCE_SCOPE=CUSTOMER_FACING_REFERENCE: فقط داده‌های همین قطعه و با انتساب منبع.';
+      ? 'RAG_EVIDENCE_SCOPE=DATED_COMMERCIAL_SNAPSHOT: مقدار ثبت‌شده را در پاسخ مرتبط نقل کن، اما کد و تاریخ منبع را صریح بگو؛ آن را قیمت/شرط جاری یا طرح فعال جا نزن.'
+      : 'RAG_EVIDENCE_SCOPE=CUSTOMER_FACING_REFERENCE: فقط داده‌های همین قطعه را با انتساب منبع بیان کن.';
     return [
-      `[SOURCE_${idx + 1} code="${m.document.code}" title="${m.document.title}" score="${m.similarityScore}" RAG_APPROVAL_STATUS="${String(metadata.approval_status ?? 'unknown')}" CUSTOMER_FACING_ELIGIBLE="${String(metadata.customer_facing_eligible ?? false)}" PUBLICATION_SCOPE="${scope}"${sourceDate}${sourceVersion}${latestVersion}]`,
+      `[SOURCE_${idx + 1} code="${safeAttribute(m.document.code, 80)}" title="${safeAttribute(m.document.title, 180)}" score="${m.similarityScore}" RAG_APPROVAL_STATUS="${safeAttribute(metadata.approval_status, 32) || 'unknown'}" CUSTOMER_FACING_ELIGIBLE="${String(metadata.customer_facing_eligible ?? false)}" PUBLICATION_SCOPE="${scope}"${sourceDate}${sourceVersion}${latestVersion} ${sourceLineage}]`,
       freshness + reingestionNote,
       m.chunk.content,
       `[/SOURCE_${idx + 1}]`,
