@@ -233,7 +233,13 @@ export function isCustomerFacingKnowledgeChunkEligible(
     return false;
   }
   const asksHistorical = HISTORICAL_KNOWLEDGE_QUERY_PATTERN.test(normalizePersianKnowledgeText(query));
-  if (scope === 'historical_only' && !asksHistorical) return false;
+  const publicationAuthorization = metadata.publication_authorization;
+  const explicitlyOwnerAuthorizedSourcePack =
+    publicationAuthorization !== null &&
+    typeof publicationAuthorization === 'object' &&
+    !Array.isArray(publicationAuthorization) &&
+    (publicationAuthorization as Record<string, unknown>).basis === 'explicit_owner_authorization_in_chat';
+  if (scope === 'historical_only' && !asksHistorical && !explicitlyOwnerAuthorizedSourcePack) return false;
 
   const validFrom = metadata.valid_from;
   if (validFrom !== undefined && validFrom !== null && validFrom !== '') {
@@ -244,7 +250,7 @@ export function isCustomerFacingKnowledgeChunkEligible(
   if (validUntil !== undefined && validUntil !== null && validUntil !== '') {
     const end = Date.parse(String(validUntil));
     if (!Number.isFinite(end) || end < now.getTime()) {
-      return scope === 'historical_only' && asksHistorical;
+      return scope === 'historical_only' && (asksHistorical || explicitlyOwnerAuthorizedSourcePack);
     }
   }
   return true;
