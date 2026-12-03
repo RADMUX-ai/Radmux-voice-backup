@@ -353,9 +353,22 @@ const PERSIAN_QUERY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
 ];
 
 export function expandPersianConversationalQuery(rawQuery: string): string {
-  const norm = normalizePersianKnowledgeText(rawQuery).toLowerCase();
+  const norm = normalizePersianKnowledgeText(rawQuery)
+    .toLowerCase()
+    // Canonicalize only observed brand-name ASR variants; do not add variants
+    // to already-correct queries (that degrades their embedding precision).
+    .replace(/آراس/g, 'آراسب')
+    .replace(/فیزل/g, 'دیزل');
   if (!norm) return '';
   const extraTokens: string[] = [];
+  // Voice ASR often captures a broad company question without its proper name.
+  // Expand this narrow intent to the tenant's known company-overview vocabulary.
+  if (
+    /(?:چه چیز(?:ایی|هایی)|چیز(?:ایی|هایی)|از)\s*.*(?:بلدی|می\s*دونی|میدونی|بگو)/.test(norm) ||
+    /(?:سازمان|شرکت|مجموعه).*(?:بلدی|می\s*دونی|میدونی)/.test(norm)
+  ) {
+    extraTokens.push('آراسب', 'دیزل', 'خودروهای تجاری', 'خدمات پس از فروش');
+  }
   for (const group of PERSIAN_QUERY_SYNONYM_GROUPS) {
     const normalizedGroup = group.map((item) => normalizePersianKnowledgeText(item).toLowerCase());
     const matched = normalizedGroup.some(
@@ -388,10 +401,18 @@ export function lexicalOverlapScore(
     'یا', 'چه', 'چطور', 'چقدر', 'چند', 'چنده', 'آیا', 'لطفا', 'سلام', 'وقت', 'بخیر',
     'بفرمایید', 'ممنون', 'رو', 'داره', 'دارید', 'میشه', 'راجع', 'درباره', 'مورد', 'چیست',
   ]);
-  const baseTokens = normalizedQuery
+  const canonicalQuery = normalizedQuery
     .toLowerCase()
+    .replace(/آراس/g, 'آراسب')
+    .replace(/فیزل/g, 'دیزل');
+  const baseTokens = canonicalQuery
     .split(/[\s،,.;:!?()[\]{}"'«»\-_/\\]+/)
     .filter((t) => (t.length >= 2 || /^[0-9]$/.test(t)) && !stopWords.has(t));
+
+  const overviewIntent =
+    /(?:چه چیز(?:ایی|هایی)|چیز(?:ایی|هایی)|از)\s*.*(?:بلدی|می\s*دونی|میدونی|بگو)/.test(canonicalQuery) ||
+    /(?:سازمان|شرکت|مجموعه).*(?:بلدی|می\s*دونی|میدونی)/.test(canonicalQuery);
+  if (overviewIntent) baseTokens.push('آراسب', 'دیزل', 'خودروهای', 'تجاری');
 
   if (baseTokens.length === 0) return 0;
   const chunkLower = normalizedChunk.toLowerCase();

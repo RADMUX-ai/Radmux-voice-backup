@@ -964,6 +964,64 @@ function synthesizeNaturalPersianGroundedResponse(
   return `${opening}${historicalPrefix}${cleanChunk}`;
 }
 
+function isTransientGeminiProviderError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const candidate = error as {
+      status?: unknown;
+      code?: unknown;
+      response?: { status?: unknown };
+      message?: unknown;
+    };
+    const status = Number(candidate.status ?? candidate.response?.status ?? candidate.code);
+    if (status === 429 || status === 503) return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b(?:429|503)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS/i.test(message);
+}
+
+/**
+ * Retry one transient Gemini overload/rate-limit response within the existing
+ * request deadline. Timeouts, aborts, authentication and validation failures
+ * are never retried.
+ */
+async function executeGeminiRequestWithBoundedRetry<T>(
+  request: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (signal.aborted) throw signal.reason ?? new Error('GEMINI_CALL_ABORTED');
+      const requestPromise = request();
+      let onAbort: (() => void) | null = null;
+      const abortPromise = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason ?? new Error('GEMINI_CALL_ABORTED'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      try {
+        return await Promise.race([requestPromise, abortPromise]);
+      } finally {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }
+    } catch (error) {
+      if (attempt !== 0 || signal.aborted || !isTransientGeminiProviderError(error)) {
+        throw error;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, 180);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(signal.reason ?? new Error('GEMINI_CALL_ABORTED'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+  }
+  throw new Error('GEMINI_RETRY_EXHAUSTED');
+}
+
 export async function executeAiOrchestrationTurn(
   input: OrchestrateAiTurnInput,
 ): Promise<OrchestrateAiTurnOutput> {
@@ -1492,21 +1550,15 @@ export async function executeAiOrchestrationTurn(
         .join('\n\n');
 
       if (input.modelAdapter) {
-        const adapterRes = await Promise.race([
-          input.modelAdapter.generateContent({
+        const adapterRes = await executeGeminiRequestWithBoundedRetry(
+          () => input.modelAdapter!.generateContent({
             model: targetModel,
             systemInstruction,
             contents: promptContents,
             signal: controller.signal,
           }),
-          new Promise<never>((_, reject) => {
-            controller.signal.addEventListener(
-              'abort',
-              () => reject(controller.signal.reason ?? new Error('GEMINI_CALL_ABORTED')),
-              { once: true },
-            );
-          }),
-        ]);
+          controller.signal,
+        );
         const candidateText = adapterRes.text?.trim();
         if (candidateText && candidateText.length > 5) {
           responseText = candidateText;
@@ -1526,14 +1578,17 @@ export async function executeAiOrchestrationTurn(
             },
           },
         });
-        const genResponse = await ai.models.generateContent({
-          model: targetModel,
-          contents: promptContents,
-          config: {
-            systemInstruction,
-            abortSignal: controller.signal,
-          },
-        });
+        const genResponse = await executeGeminiRequestWithBoundedRetry(
+          () => ai.models.generateContent({
+            model: targetModel,
+            contents: promptContents,
+            config: {
+              systemInstruction,
+              abortSignal: controller.signal,
+            },
+          }),
+          controller.signal,
+        );
         const candidateText = genResponse.text?.trim();
         if (candidateText && candidateText.length > 5) {
           responseText = candidateText;
