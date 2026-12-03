@@ -27,18 +27,31 @@ function logSafe(entry, isError = false) {
   else console.log(serialized);
 }
 
+const SAFE_FETCH_ERROR_NAMES = new Set(["TypeError", "AbortError", "TimeoutError", "Error"]);
+const SAFE_FETCH_CAUSE_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
 function safeFetchFailure(error) {
-  const name = error && typeof error === 'object' && typeof error.name === 'string'
+  const rawName = error && typeof error === 'object' && typeof error.name === 'string'
     ? error.name
-    : 'UnknownError';
+    : '';
   const rawCode = error && typeof error === 'object' && error.cause &&
     typeof error.cause === 'object' && typeof error.cause.code === 'string'
     ? error.cause.code
-    : undefined;
-  const code = typeof rawCode === 'string' && /^[A-Za-z0-9_.-]{2,48}$/.test(rawCode)
-    ? rawCode
-    : undefined;
-  return { name: /^[A-Za-z][A-Za-z0-9]{0,31}$/.test(name) ? name : 'UnknownError', ...(code ? { code } : {}) };
+    : '';
+  return {
+    name: SAFE_FETCH_ERROR_NAMES.has(rawName) ? rawName : 'UnknownError',
+    ...(SAFE_FETCH_CAUSE_CODES.has(rawCode) ? { code: rawCode } : {}),
+  };
 }
 
 export default {
