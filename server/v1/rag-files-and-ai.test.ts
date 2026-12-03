@@ -368,6 +368,11 @@ test('RAG enforces chunk-level approval, customer eligibility, freshness, and hi
     category: 'general',
     fileType: 'MD',
     content: 'اطلاعات آزمون برای کنترل مجوز انتشار قطعه دانش.',
+    embedAdapter: {
+      async embedText({ dimension }: { dimension: number }) {
+        return Array.from({ length: dimension }, (_, index) => (index % 13) + 1);
+      },
+    },
     publishImmediately: true,
   });
   const approved = ingested.chunks[0]!;
@@ -425,6 +430,21 @@ test('RAG enforces chunk-level approval, customer eligibility, freshness, and hi
       ...approved,
       metadata: { ...approved.metadata, valid_from: '2026-12-04T00:00:00.000Z' },
     }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      content: 'KAM-064 price 216000000000 IRR',
+      metadata: { ...approved.metadata, publication_scope: 'historical_only' },
+    }, 'در بخشنامه تاریخی KAM-064 چه مبلغی ثبت شده؟', now),
+    true,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, approval_status: 'rejected', customer_facing_eligible: false },
+    }, 'در بخشنامه تاریخی KAM-064 چه مبلغی ثبت شده؟', now),
     false,
   );
 });
