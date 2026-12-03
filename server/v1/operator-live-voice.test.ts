@@ -238,6 +238,31 @@ test('Operator Live voice retrieves owner-authorized dated price snapshots but b
   assert.equal(conflictingPrice.body.policyWarningType, 'price_conflict');
   assert.deepEqual(conflictingPrice.body.matches, []);
   assert.equal(searchCalls, 1);
+
+  const unapprovedRepo = new InMemoryV1DomainRepository(true);
+  const unapprovedSession = await createOperatorVoiceSession(unapprovedRepo, ARASB_TENANT_ID);
+  unapprovedRepo.searchVoiceKnowledge = async () => [{
+    ...ownerAuthorizedDatedPriceMatch(),
+    content: 'INTERNAL-UNAPPROVED-PRICE-DO-NOT-EXPOSE: ۹٬۹۹۹٬۹۹۹ تومان',
+    ownerAuthorizedDatedCommercialEvidence: false,
+  }];
+  const unapprovedSnapshot = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/knowledge-search',
+      headers: operatorHeaders(ARASB_TENANT_ID),
+      body: { sessionId: unapprovedSession, query: 'قیمت روز کامیونت فورس ۹ تن چنده؟' },
+    },
+    { repo: unapprovedRepo, env: ENV },
+  );
+  const unapprovedBody = unapprovedSnapshot.body as {
+    readonly policyWarningType: string;
+    readonly matches: readonly { readonly content: string }[];
+  };
+  assert.equal(unapprovedSnapshot.statusCode, 200);
+  assert.equal(unapprovedBody.policyWarningType, 'strict_handoff');
+  assert.equal(unapprovedBody.matches.length, 0);
+  assert.equal(JSON.stringify(unapprovedBody).includes('INTERNAL-UNAPPROVED-PRICE'), false);
 });
 
 test('Operator Live turn revalidates the expanded follow-up query before accepting a dated price snapshot', async () => {
