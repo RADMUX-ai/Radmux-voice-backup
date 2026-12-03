@@ -1716,15 +1716,15 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           metadata: seed.status === 'published' && seed.approvalState === 'published'
             ? approveKnowledgeChunkMetadata(
                 {
-                  source_version: seed.version,
-                  source_captured_at: seed.updatedAt,
+                  source_version: docRecord.version,
+                  source_captured_at: docRecord.updatedAt,
                   publication_authorization: {
                     basis: 'in_memory_published_fixture',
-                    recorded_at: seed.updatedAt,
+                    recorded_at: docRecord.updatedAt,
                   },
                 },
                 sec,
-                seed.updatedAt,
+                docRecord.updatedAt,
               ) ?? {}
             : {
                 approval_status: 'pending_review',
