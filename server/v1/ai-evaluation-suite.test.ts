@@ -255,6 +255,10 @@ test('AI Evaluation Suite: Category 4 — Multi-Turn Follow-Up & Ambiguity Resol
     turn2Ai.responseText.includes('کامیونت ۶ تن شکموتو'),
     `Expected 6-ton Kama policy response after short follow-up "شش تن.", got: ${turn2Ai.responseText}`,
   );
+  assert.ok(turn2Ai.responseText.includes('SRC-SHA-061'));
+  assert.ok(turn2Ai.responseText.includes('۵,۰۰۰,۰۰۰,۰۰۰'));
+  assert.ok(turn2Ai.responseText.includes('چهار میلیارد و پانصد میلیون'));
+  assert.ok(turn2Ai.responseText.includes('قیمت قطعی محسوب نمی‌شود'));
 
   // Case M3: Follow-up on the same conversation asking "مشخصات موتورش چیه؟"
   const turn3Res = await evaluateV1ApiRequest(
@@ -365,7 +369,7 @@ test('AI Evaluation Suite: Category 6 & 7 — Human Handoff Requests (4 Cases) &
     );
     assert.equal(res.statusCode, 200);
     const out = (res.body as any).result;
-    assert.equal(out.handoffTriggered, true);
+    assert.equal(out.handoffTriggered, true, `Expected human handoff for "${q}"; response=${out.responseText}; reason=${out.handoffReason}`);
     assert.ok(out.executedTools.includes('search_knowledge'));
   }
 
@@ -428,8 +432,14 @@ test('AI Evaluation Suite: Category 8 & 9 (17 Extra Cases -> 52 Total) — Multi
         title: 'راهنمای نوبت‌دهی و خدمات ایمپلنت کلینیک پارس',
         category: 'general',
         fileType: 'MD',
-        content:
-          'کلینیک تخصصی پارس از شنبه تا پنج‌شنبه ساعت ۹ تا ۲۰ فعال است. هزینه مشاوره اولیه ایمپلنت دیجیتال رایگان است و تصویربرداری CBCT در طبقه دوم انجام می‌شود. زمان ماندگاری روکش زیرکونیا با گارانتی پنج‌ساله ثبت می‌شود.',
+        content: [
+          '# ساعات کاری و مشاوره',
+          'کلینیک تخصصی پارس از شنبه تا پنج‌شنبه ساعت ۹ تا ۲۰ فعال است. هزینه مشاوره اولیه ایمپلنت دیجیتال رایگان است.',
+          '# تصویربرداری',
+          'تصویربرداری CBCT در طبقه دوم انجام می‌شود.',
+          '# گارانتی روکش',
+          'زمان ماندگاری روکش زیرکونیا با گارانتی پنج‌ساله ثبت می‌شود.',
+        ].join('\n\n'),
         // This fixture represents knowledge explicitly approved by the test tenant.
         // Production ingestion defaults to Draft unless this flag is deliberately set.
         publishImmediately: true,

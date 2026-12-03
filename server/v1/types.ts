@@ -129,6 +129,18 @@ export type V1ConversationStatus =
 
 export type V1Priority = 'low' | 'medium' | 'high' | 'urgent';
 
+export interface V1CitationProvenance {
+  /** The source's own publication/capture date; null means it was not recorded. */
+  readonly sourceCapturedAt: string | null;
+  readonly sourceKind: string | null;
+  readonly sourceVersion: string | null;
+  readonly repositoryLatestVersion: string | null;
+  readonly sourceFreshnessPolicy: string | null;
+  readonly sourceFactValidation: string | null;
+  readonly publicationScope: 'customer_facing_reference' | 'historical_only';
+  readonly reingestionRequired: boolean;
+}
+
 export interface V1CitationItem {
   readonly sourceCode: string;
   readonly sourceTitle: string;
@@ -136,6 +148,8 @@ export interface V1CitationItem {
   readonly documentId?: string;
   readonly chunkId?: string;
   readonly similarityScore?: number;
+  /** Source lineage for both text and Gemini Live grounding. */
+  readonly sourceProvenance?: V1CitationProvenance;
 }
 
 export interface V1MessageRecord {
@@ -284,6 +298,8 @@ export interface V1KnowledgeChunkRecord {
   readonly embedding: readonly number[];
   readonly semanticEmbedding?: readonly number[] | null;
   readonly semanticEmbeddingModel?: string | null;
+  /** Server-authored per-chunk publication and freshness metadata. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly embeddingProvider: V1EmbeddingProviderId;
   readonly embeddingModel: string;
   readonly embeddingDimension: number;

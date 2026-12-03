@@ -46,6 +46,7 @@ import {
 } from './ai-orchestrator.ts';
 import { publishTenantRealtimeEvent } from './realtime-bus.ts';
 import {
+  approveKnowledgeChunkMetadata,
   computeDeterministicVector64,
   computeSha256Hex,
   normalizePersianKnowledgeText,
@@ -1584,12 +1585,12 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
         approvalState: 'published',
         summary:
           'مشخصات فنی کشنده‌های شاکمن X5000 (۵۲۰ اسب بخار)، کامیون باری L3000 و کامیونت ۶ تن شکموتو.',
-        authoritativeFor: ['مشخصات فنی کشنده X5000', 'کامیون باری L3000', 'کامیونت ۶ تن شکموتو'],
+        authoritativeFor: ['مشخصات فنی کشنده X5000', 'کامیون باری L3000', 'کامیونت ۶ تن شکموتو', 'کامیونت ۹ تن شکموتو'],
         content: [
           '# کشنده شاکمن X5000 (SHACMAN X5000 520HP)\nکشنده شاکمن X5000 مجهز به پیشرانه کامینز ۱۳ لیتری (Cummins ISM13) با قدرت ۵۲۰ اسب بخار و استاندارد آلایندگی یورو ۵ (EGR+SCR) است. گیربکس اتوماتیک ۱۲ سرعته Fast Gear با ریتاردر هیدرولیکی ۵ مرحله‌ای Voith، دو تخت خواب، بخاری درجا، کولر درجا و سیستم ترمز اضطراری هوشمند AEBS و رادار خط‌خوان LDWS از تجهیزات استاندارد این کشنده در ارس خودرو دیزل است.',
           '# کامیون باری شاکمن L3000 (SHACMAN L3000 19 Ton)\nکامیون باری ۱۹ تن شاکمن L3000 مناسب حمل بار بین‌شهری و پخش سراسری، مجهز به موتور کامینز ۶ سیلندر خطی با توان ۲۷۰ اسب بخار و گیربکس ۸ سرعته دستی سنکرونیزه Fast است.',
           '# کامیونت ۶ تن شکموتو (SHACMOTO 6 Ton / کامیونت کاما ۶ تن)\nکامیونت ۶ تن شکموتو (کاما) دارای موتور کامینز ۳.۸ لیتری ۱۵۴ اسب بخار، گیربکس ۶ سرعته Fast، ترمز بادی دو مداره مجهز به ABS+EBD و شاسی تقویت‌شده برای کاربری‌های مسقف، یخچال‌دار و باری فلزی است.',
-          '# کامیونت ۹ تن شکموتو (SHACMOTO 9 Ton / کامیونت کاما ۹ تن)\nکامیونت ۹ تن شکموتو (کاما ۹ تن) مجهز به موتور کامینز ۴.۵ لیتری با قدرت ۱۶۸ اسب بخار، گیربکس ۶ سرعته سنکرونیزه، کروز کنترل، سیستم مالتی‌مدیا و کابین خواب‌دار استاندارد است و در بخشنامه فروش نقدی با موعد تحویل ۳۰ روز کاری عرضه می‌شود.',
+          '# کامیونت ۹ تن شکموتو (SHACMOTO 9 Ton / کامیونت کاما ۹ تن)\nکامیونت ۹ تن شکموتو (کاما ۹ تن) مجهز به موتور کامینز ۴.۵ لیتری با قدرت ۱۶۸ اسب بخار، گیربکس ۶ سرعته سنکرونیزه، کروز کنترل، سیستم مالتی‌مدیا و کابین خواب‌دار استاندارد است.\n\nموعد تحویل این محصول در بخشنامه فروش نقدی ۳۰ روز کاری ثبت شده است.',
         ].join('\n\n'),
       },
       {
@@ -1712,6 +1713,27 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           tokenEstimate: Math.ceil(normChunk.split(/\s+/).length * 1.3),
           checksumSha256: computeSha256Hex(normChunk),
           embedding: computeDeterministicVector64(normChunk),
+          metadata: seed.status === 'published' && seed.approvalState === 'published'
+            ? approveKnowledgeChunkMetadata(
+                {
+                  source_version: docRecord.version,
+                  source_document_ingested_at: docRecord.updatedAt,
+                  source_kind: 'in_memory_published_fixture',
+                  source_freshness_policy: 'fixture_only; source date not recorded',
+                  source_fact_validation: 'in_memory_fixture_not_independently_verified',
+                  publication_authorization: {
+                    basis: 'in_memory_published_fixture',
+                    recorded_at: docRecord.updatedAt,
+                  },
+                },
+                sec,
+                docRecord.updatedAt,
+              ) ?? {}
+            : {
+                approval_status: 'pending_review',
+                customer_facing_eligible: false,
+                publication_scope: 'pending_review',
+              },
           embeddingProvider: 'deterministic_hybrid_64d',
           embeddingModel: 'deterministic-hybrid-64d',
           embeddingDimension: 64,
@@ -3367,6 +3389,14 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       updatedAt: new Date().toISOString(),
     };
     this.documents.set(documentId, updated);
+    if (updated.status === 'published' && updated.approvalState === 'published') {
+      const authorizedAt = new Date().toISOString();
+      for (const [chunkId, chunk] of this.chunks.entries()) {
+        if (chunk.documentId !== documentId || chunk.tenantId !== caller.tenantId) continue;
+        const metadata = approveKnowledgeChunkMetadata(chunk.metadata, chunk.content, authorizedAt);
+        if (metadata) this.chunks.set(chunkId, { ...chunk, metadata });
+      }
+    }
     return updated;
   }
 
@@ -8650,6 +8680,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       embeddingProvider: (row.embedding_provider as V1EmbeddingProviderId) ?? 'deterministic_hybrid_64d',
       embeddingModel: row.embedding_model ?? 'deterministic-hybrid-64d',
       embeddingDimension: Number(row.embedding_dimension ?? 64),
+      metadata: row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+        ? row.metadata
+        : {},
       createdAt: row.created_at,
     };
   }
@@ -9943,6 +9976,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       embedding_provider: c.embeddingProvider,
       embedding_model: c.embeddingModel,
       embedding_dimension: c.embeddingDimension,
+      metadata: c.metadata ?? {},
     }));
 
     const insertedChunkRows =
@@ -10002,22 +10036,115 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
     assertTenantBoundary(caller, existing.tenant_id);
 
+    const targetStatus = patch.status ?? existing.status;
+    const targetApprovalState = patch.approvalState ?? existing.approval_state;
+    const isPublishing = targetStatus === 'published' && targetApprovalState === 'published';
+
+    // Reconcile chunk metadata on every explicit publish operation, including
+    // already-Published legacy documents whose chunks may still lack eligibility.
+    // Fail closed: if any RLS-filtered PATCH returns zero rows, retrieval remains gated.
+    if (isPublishing) {
+      const expectedChunkCount = Number(existing.chunk_count ?? 0);
+      if (!Number.isSafeInteger(expectedChunkCount) || expectedChunkCount < 1) {
+        throw new V1AuthError(
+          503,
+          'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+          'سند فاقد قطعات دانش معتبر است و منتشر نشد.',
+        );
+      }
+
+      const chunkRows: any[] = [];
+      const pageSize = 250;
+      for (let offset = 0; offset < expectedChunkCount; offset += pageSize) {
+        const limit = Math.min(pageSize, expectedChunkCount - offset);
+        const page = await this.restRequest<any[]>(
+          `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&select=id,content,metadata&order=chunk_index.asc&offset=${offset}&limit=${limit}`,
+          { caller },
+        );
+        if (!Array.isArray(page)) {
+          throw new V1AuthError(
+            503,
+            'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+            'خواندن کامل قطعات دانش برای انتشار تأیید نشد.',
+          );
+        }
+        chunkRows.push(...page);
+      }
+
+      const chunkIds = chunkRows.map((chunk) => String(chunk.id ?? ''));
+      if (
+        chunkRows.length !== expectedChunkCount ||
+        chunkIds.some((id) => !id) ||
+        new Set(chunkIds).size !== expectedChunkCount
+      ) {
+        throw new V1AuthError(
+          503,
+          'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+          'تعداد یا شناسه قطعات دانش با سند تطبیق ندارد؛ انتشار انجام نشد.',
+        );
+      }
+
+      const authorizedAt = new Date().toISOString();
+      const publishableRows = chunkRows
+        .map((chunk) => ({
+          id: String(chunk.id),
+          metadata: approveKnowledgeChunkMetadata(
+            chunk.metadata && typeof chunk.metadata === 'object' && !Array.isArray(chunk.metadata)
+              ? chunk.metadata
+              : {},
+            String(chunk.content ?? ''),
+            authorizedAt,
+          ),
+        }))
+        .filter((chunk): chunk is { id: string; metadata: Readonly<Record<string, unknown>> } => chunk.metadata !== null);
+
+      // Bound concurrency and require one returned row per chunk. A successful HTTP
+      // status with an empty PostgREST representation can mean RLS filtered the write.
+      for (let offset = 0; offset < publishableRows.length; offset += 12) {
+        const batch = publishableRows.slice(offset, offset + 12);
+        await Promise.all(batch.map(async (chunk) => {
+          const updatedRows = await this.restRequest<any[]>(
+            `knowledge_chunks?id=eq.${encodeURIComponent(chunk.id)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}`,
+            {
+              method: 'PATCH',
+              caller,
+              extraHeaders: { Prefer: 'return=representation' },
+              body: JSON.stringify({ metadata: chunk.metadata }),
+            },
+          );
+          if (updatedRows.length !== 1 || String(updatedRows[0]?.id ?? '') !== chunk.id) {
+            throw new V1AuthError(
+              503,
+              'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+              'ذخیره مجوز انتشار همه قطعات دانش تأیید نشد؛ سند منتشر نشد.',
+            );
+          }
+        }));
+      }
+    }
+
     const rows = await this.restRequest<any[]>(
-      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${caller.tenantId}`,
+      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
       {
         method: 'PATCH',
         caller,
         extraHeaders: { Prefer: 'return=representation' },
         body: JSON.stringify({
-          status: patch.status ?? existing.status,
-          approval_state: patch.approvalState ?? existing.approval_state,
+          status: targetStatus,
+          approval_state: targetApprovalState,
           updated_at: new Date().toISOString(),
         }),
       },
     );
+    if (rows.length !== 1 || String(rows[0]?.id ?? '') !== documentId) {
+      throw new V1AuthError(
+        503,
+        'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+        'تغییر وضعیت سند در پایگاه داده تأیید نشد.',
+      );
+    }
     return this.mapDocumentRow(rows[0]);
   }
-
   public async reindexKnowledgeDocumentEmbeddings(
     caller: V1CallerContext,
     documentId: string,

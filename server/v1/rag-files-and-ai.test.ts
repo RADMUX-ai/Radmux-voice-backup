@@ -19,7 +19,9 @@ import { createTicketCode, extractTicketCode, getJalaliCalendarYear } from './ti
 import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-repository';
 import {
   GEMINI_EMBEDDING_DIMENSION,
+  deriveKnowledgeChunkPublicationScope,
   generateConsistentEmbedding,
+  isCustomerFacingKnowledgeChunkEligible,
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
   splitDocumentIntoChunks,
@@ -334,6 +336,9 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
   assert.equal(ingested.chunks[0]?.embedding.length, 64);
   assert.equal(ingested.chunks[0]?.semanticEmbedding?.length, GEMINI_EMBEDDING_DIMENSION);
   assert.equal(ingested.chunks[0]?.semanticEmbeddingModel, 'gemini-embedding-2');
+  assert.equal(ingested.chunks[0]?.metadata?.approval_status, 'published');
+  assert.equal(ingested.chunks[0]?.metadata?.customer_facing_eligible, true);
+  assert.equal(ingested.chunks[0]?.metadata?.publication_scope, 'customer_facing_reference');
   assert.ok(requestedDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
 
   const retrievalDimensions: number[] = [];
@@ -354,6 +359,293 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
   assert.ok(retrieved.length > 0);
   assert.ok(retrievalDimensions.length > 0);
   assert.ok(retrievalDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
+});
+
+test('Arasb publication migration records and verifies the same owner-approval audit key', () => {
+  const migration = readFileSync(
+    new URL('../../supabase/migrations/20261203120000_rag_chunk_publication_scope_guardrails.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(migration, /'owner_approval_basis'\s*,\s*'explicit_owner_authorization_in_chat'/);
+  assert.match(
+    migration,
+    /metadata_redacted->>'owner_approval_basis'\s*=\s*'explicit_owner_authorization_in_chat'/,
+  );
+  assert.doesNotMatch(migration, /metadata_redacted->>'authorization_basis'/);
+  assert.match(migration, /v_total <> 482 OR v_public <> 482 OR v_authorized <> 482/);
+});
+
+test('RAG citations carry source lineage and never invent an unrecorded source date', async () => {
+  const adapter = {
+    async embedText({ dimension }: { dimension: number }) {
+      return Array.from({ length: dimension }, (_, index) => (index % 17) + 1);
+    },
+  };
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-rag-provenance-test',
+    code: 'RAG-PROVENANCE-001',
+    title: 'آزمون منشأ منبع',
+    category: 'general',
+    fileType: 'MD',
+    content: 'مشخصات فنی کشنده X5000 در سند ثبت شده است.',
+    embedAdapter: adapter,
+    publishImmediately: true,
+  });
+  const baseChunk = ingested.chunks[0]!;
+  const datedChunk = {
+    ...baseChunk,
+    metadata: {
+      ...baseChunk.metadata,
+      source_kind: 'owner_authorized_website_snapshot',
+      source_captured_at: '2026-11-01T00:00:00Z',
+      source_version: '1.0.0',
+      repository_latest_version: '1.0.0',
+      source_freshness_policy: 'dated_snapshot_not_live_current',
+      source_fact_validation: 'owner_authorized_not_independently_fact_verified',
+      reingestion_required: false,
+    },
+  };
+  const dated = await retrieveTenantGroundedChunks(
+    {
+      tenantId: ingested.document.tenantId,
+      query: 'مشخصات فنی کشنده X5000',
+      embedAdapter: adapter,
+    },
+    [ingested.document],
+    [datedChunk],
+  );
+  assert.ok(dated.length > 0);
+  assert.deepEqual(dated[0]?.citation.sourceProvenance, {
+    sourceCapturedAt: '2026-11-01T00:00:00Z',
+    sourceKind: 'owner_authorized_website_snapshot',
+    sourceVersion: '1.0.0',
+    repositoryLatestVersion: '1.0.0',
+    sourceFreshnessPolicy: 'dated_snapshot_not_live_current',
+    sourceFactValidation: 'owner_authorized_not_independently_fact_verified',
+    publicationScope: 'customer_facing_reference',
+    reingestionRequired: false,
+  });
+
+  const undatedChunk = {
+    ...datedChunk,
+    metadata: { ...datedChunk.metadata, source_captured_at: undefined },
+  };
+  const undated = await retrieveTenantGroundedChunks(
+    {
+      tenantId: ingested.document.tenantId,
+      query: 'مشخصات فنی کشنده X5000',
+      embedAdapter: adapter,
+    },
+    [ingested.document],
+    [undatedChunk],
+  );
+  assert.equal(undated[0]?.citation.sourceProvenance?.sourceCapturedAt, null);
+});
+
+test('RAG classifies dated commercial snapshots as historical and published warranty/spec facts as customer-facing references', () => {
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('طرح فروش P7 مورخ 20 آبان 1405؛ گارانتی 24 ماه یا 200,000 کیلومتر، هرکدام زودتر.'),
+    'historical_only',
+  );
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('گارانتی پنج‌ساله روکش زیرکونیا در سند منتشرشده ثبت شده است.'),
+    'customer_facing_reference',
+  );
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('موتور Cummins با توان 560 اسب بخار و گشتاور 2600 نیوتن‌متر.'),
+    'customer_facing_reference',
+  );
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('طرح فروش فوری X5000؛ موعد تحویل 30 روز کاری پس از تکمیل پرونده.'),
+    'historical_only',
+  );
+});
+
+test('RAG enforces chunk-level approval, customer eligibility, freshness, and historical-only commercial scope', async () => {
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-publication-gate-test',
+    code: 'PUBLICATION-GATE-TEST',
+    title: 'سند کنترل مجوز انتشار',
+    category: 'general',
+    fileType: 'MD',
+    content: 'اطلاعات آزمون برای کنترل مجوز انتشار قطعه دانش.',
+    embedAdapter: {
+      async embedText({ dimension }: { dimension: number }) {
+        return Array.from({ length: dimension }, (_, index) => (index % 13) + 1);
+      },
+    },
+    publishImmediately: true,
+  });
+  const approved = ingested.chunks[0]!;
+  const now = new Date('2026-12-03T12:00:00.000Z');
+
+  assert.equal(isCustomerFacingKnowledgeChunkEligible(approved, 'مشخصات فنی چیست؟', now), true);
+  assert.equal(isCustomerFacingKnowledgeChunkEligible({ ...approved, metadata: undefined }, 'مشخصات فنی چیست؟', now), false);
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, approval_status: 'pending_review' },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, customer_facing_eligible: false },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, publication_scope: 'internal_only' },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+
+  const historical = {
+    ...approved,
+    metadata: {
+      ...approved.metadata,
+      publication_scope: 'historical_only',
+      valid_until: '2026-11-30T23:59:59.000Z',
+    },
+  };
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(historical, 'قیمت روز KX520 چقدر است؟', now),
+    false,
+  );
+  const ownerAuthorizedHistorical = {
+    ...historical,
+    metadata: {
+      ...historical.metadata,
+      publication_authorization: {
+        basis: 'explicit_owner_authorization_in_chat',
+        authorized_at: now.toISOString(),
+      },
+    },
+  };
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(ownerAuthorizedHistorical, 'قیمت روز KX520 چقدر است؟', now),
+    true,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...ownerAuthorizedHistorical,
+      metadata: { ...ownerAuthorizedHistorical.metadata, valid_until: '2026-11-30T23:59:59.000Z' },
+    }, 'قیمت روز KX520 چقدر است؟', now),
+    true,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(historical, 'در بخشنامه تاریخی SAI-081 چه قیمتی ثبت شده؟', now),
+    true,
+  );
+  const expiredReference = {
+    ...approved,
+    metadata: { ...approved.metadata, valid_until: '2026-11-30T23:59:59.000Z' },
+  };
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(expiredReference, 'قیمت امروز چقدر است؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(expiredReference, 'تاریخچه قیمت قبلی چیست؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, valid_from: '2026-12-04T00:00:00.000Z' },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      content: 'KAM-064 price 216000000000 IRR',
+      metadata: { ...approved.metadata, publication_scope: 'historical_only' },
+    }, 'در بخشنامه تاریخی KAM-064 چه مبلغی ثبت شده؟', now),
+    true,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, approval_status: 'rejected', customer_facing_eligible: false },
+    }, 'در بخشنامه تاریخی KAM-064 چه مبلغی ثبت شده؟', now),
+    false,
+  );
+});
+
+test('owner-authorized dated commercial evidence can answer current-price requests without claiming live validity', async () => {
+  const tenantId = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  try {
+    const embedAdapter = {
+      async embedText({ dimension }: { dimension: number }) {
+        return Array.from({ length: dimension }, (_, index) => index === 0 ? 1 : 0);
+      },
+    };
+    const ingested = await runDocumentIngestionPipeline({
+      tenantId,
+      code: 'ARASB-OWNER-AUTHORIZED-PRICE-EVAL',
+      title: 'بخشنامه قیمت کشنده امپاور BD500',
+      category: 'sales_campaign',
+      fileType: 'MD',
+      content: '## قیمت کشنده امپاور BD500\nقیمت ثبت‌شده در بخشنامه مورخ ۱۴۰۵/۰۸/۲۰ برابر ۱۲,۰۰۰,۰۰۰,۰۰۰ تومان است.',
+      embedAdapter,
+      publishImmediately: true,
+    });
+    const document = { ...ingested.document, status: 'published' as const, approvalState: 'published' as const };
+    const chunks = ingested.chunks.map((chunk) => ({
+      ...chunk,
+      metadata: {
+        ...chunk.metadata,
+        approval_status: 'published',
+        customer_facing_eligible: true,
+        publication_scope: 'historical_only',
+        source_kind: 'owner_authorized_commercial_bulletin',
+        source_captured_at: '2026-11-20T00:00:00.000Z',
+        source_version: '1.0.0',
+        source_freshness_policy: 'dated_snapshot_not_live_current; cite source date and disclose conflicts',
+        publication_authorization: {
+          basis: 'explicit_owner_authorization_in_chat',
+          authorized_at: '2026-12-03T10:00:00.000Z',
+        },
+      },
+    }));
+
+    let capturedPrompt = '';
+    const turn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: null,
+      queryText: 'قیمت امروز کشنده امپاور BD500 چقدر است؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [document],
+      chunks,
+      embedAdapter,
+      modelAdapter: {
+        async generateContent({ contents }) {
+          capturedPrompt = contents;
+          return {
+            text: 'طبق بخشنامه مورخ ۱۴۰۵/۰۸/۲۰، قیمت ثبت‌شده ۱۲,۰۰۰,۰۰۰,۰۰۰ تومان است؛ این مبلغ قیمت روزِ تأییدشده نیست و فقط آخرین مقدار موجود در سند بازیابی‌شده است.',
+            inputTokens: 100,
+            outputTokens: 40,
+          };
+        },
+      },
+    });
+
+    assert.equal(turn.abstained, false);
+    assert.equal(turn.handoffTriggered, false);
+    assert.ok(turn.citations.some((citation) => citation.sourceCode === 'ARASB-OWNER-AUTHORIZED-PRICE-EVAL'));
+    assert.match(capturedPrompt, /RAG_EVIDENCE_SCOPE=DATED_COMMERCIAL_SNAPSHOT/);
+    assert.match(capturedPrompt, /source_captured_at="2026-11-20T00:00:00.000Z"/);
+    assert.match(turn.responseText, /قیمت روزِ تأییدشده نیست/);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
 });
 
 test('RAG chunking keeps Markdown table rows atomic and repeats table headers across chunks', () => {

@@ -216,6 +216,9 @@ test('RAG & AI Engine Suite: Grounded answer with citations, Price Ambiguity Gua
   assert.equal(turn2.abstained, true);
   assert.equal(turn2.handoffTriggered, true);
   assert.match(turn2.handoffReason, /SRC-SHA-061/);
+  assert.match(turn2.responseText, /۵,۰۰۰,۰۰۰,۰۰۰ تومان/);
+  assert.match(turn2.responseText, /چهار میلیارد و پانصد میلیون تومان/);
+  assert.match(turn2.responseText, /هیچ‌یک از این دو مقدار قیمت قطعی/);
   assert.equal(turn2.confidence, null);
 
   // 3. Prompt injection attempt is blocked by Prompt Injection Shield
@@ -256,6 +259,18 @@ test('RADMUX text orchestration defaults to Gemini 3.8 Flash and honors explicit
 test('static RAG never substitutes for current price, inventory or order systems', () => {
   const tenantId = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
   assert.ok(detectUnsupportedLiveBusinessDataIntent('قیمت روز کشنده امپاور BD500 چقدر است؟', { tenantId }));
+  assert.ok(detectUnsupportedLiveBusinessDataIntent('قیمت امروز کامیونت Q1 چند است؟', { tenantId }));
+  assert.ok(detectUnsupportedLiveBusinessDataIntent('قیمت فعلی کشنده X5000 چیست؟', { tenantId }));
+  assert.equal(
+    detectUnsupportedLiveBusinessDataIntent('قیمت ثبت‌شده برای کشنده امپاور BD500 چقدر است؟', { tenantId }),
+    null,
+    'ordinary price questions must use the owner-authorized dated source pack',
+  );
+  assert.equal(
+    detectUnsupportedLiveBusinessDataIntent('قیمت کشنده امپاور BD500 چقدر است؟', { tenantId }),
+    null,
+    'a general product-price question must retrieve the latest recorded source value and disclose its date',
+  );
   assert.ok(detectUnsupportedLiveBusinessDataIntent('آیا فیلتر اصلی کامینز موجود است؟', { tenantId }));
   assert.ok(detectUnsupportedLiveBusinessDataIntent('وضعیت سفارش شماره ۱۲۳۴۵۶ چیست؟', { tenantId }));
   assert.equal(detectUnsupportedLiveBusinessDataIntent('حجم موتور کشنده امپاور BD500 چقدر است؟', { tenantId }), null);
