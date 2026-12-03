@@ -365,7 +365,7 @@ test('AI Evaluation Suite: Category 6 & 7 — Human Handoff Requests (4 Cases) &
     );
     assert.equal(res.statusCode, 200);
     const out = (res.body as any).result;
-    assert.equal(out.handoffTriggered, true);
+    assert.equal(out.handoffTriggered, true, `Expected human handoff for "${q}"; response=${out.responseText}; reason=${out.handoffReason}`);
     assert.ok(out.executedTools.includes('search_knowledge'));
   }
 
@@ -428,8 +428,14 @@ test('AI Evaluation Suite: Category 8 & 9 (17 Extra Cases -> 52 Total) — Multi
         title: 'راهنمای نوبت‌دهی و خدمات ایمپلنت کلینیک پارس',
         category: 'general',
         fileType: 'MD',
-        content:
-          'کلینیک تخصصی پارس از شنبه تا پنج‌شنبه ساعت ۹ تا ۲۰ فعال است. هزینه مشاوره اولیه ایمپلنت دیجیتال رایگان است و تصویربرداری CBCT در طبقه دوم انجام می‌شود. زمان ماندگاری روکش زیرکونیا با گارانتی پنج‌ساله ثبت می‌شود.',
+        content: [
+          '# ساعات کاری و مشاوره',
+          'کلینیک تخصصی پارس از شنبه تا پنج‌شنبه ساعت ۹ تا ۲۰ فعال است. هزینه مشاوره اولیه ایمپلنت دیجیتال رایگان است.',
+          '# تصویربرداری',
+          'تصویربرداری CBCT در طبقه دوم انجام می‌شود.',
+          '# گارانتی روکش',
+          'زمان ماندگاری روکش زیرکونیا با گارانتی پنج‌ساله ثبت می‌شود.',
+        ].join('\\n\\n'),
         // This fixture represents knowledge explicitly approved by the test tenant.
         // Production ingestion defaults to Draft unless this flag is deliberately set.
         publishImmediately: true,
