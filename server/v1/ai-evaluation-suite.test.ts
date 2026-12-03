@@ -435,7 +435,7 @@ test('AI Evaluation Suite: Category 8 & 9 (17 Extra Cases -> 52 Total) — Multi
           'تصویربرداری CBCT در طبقه دوم انجام می‌شود.',
           '# گارانتی روکش',
           'زمان ماندگاری روکش زیرکونیا با گارانتی پنج‌ساله ثبت می‌شود.',
-        ].join('\\n\\n'),
+        ].join('\n\n'),
         // This fixture represents knowledge explicitly approved by the test tenant.
         // Production ingestion defaults to Draft unless this flag is deliberately set.
         publishImmediately: true,
