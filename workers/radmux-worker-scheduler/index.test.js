@@ -27,7 +27,7 @@ test("webhook cron posts the bounded batch and logs only safe counters", async (
     fetchImpl: async (url, init) => {
       assert.equal(url, "https://radmux-voice-backup.vercel.app/api/v1/internal/workers/webhooks");
       assert.equal(init.method, "POST");
-      assert.equal(init.redirect, "error");
+      assert.equal(init.redirect, "manual");
       assert.equal(init.cache, "no-store");
       assert.equal(init.headers["x-radmux-worker-secret"], secret);
       assert.deepEqual(JSON.parse(init.body), {
@@ -129,6 +129,58 @@ test("unknown cron expression does not make an upstream request", async () => {
       await worker.scheduled({ cron: "0 0 * * *" }, { RADMUX_WORKER_SECRET: secret }, {});
       assert.equal(logs.length, 1);
       assert.match(logs[0], /"event":"unknown_schedule"/);
+    },
+  });
+});
+
+test("fetch failures expose only a safe error name and allow-listed cause code", async () => {
+  const privateMessage = "SENSITIVE_URL_AND_SECRET_MUST_NOT_LEAK";
+  await withWorkerMocks({
+    fetchImpl: async () => {
+      const error = new TypeError(privateMessage);
+      error.cause = { code: "ENOTFOUND", secret: "PRIVATE_SECRET_MARKER" };
+      throw error;
+    },
+    run: async (logs) => {
+      await assert.rejects(
+        worker.scheduled({ cron: "* * * * *" }, { RADMUX_WORKER_SECRET: secret }, {}),
+        /upstream request failed/,
+      );
+      assert.equal(logs.length, 1);
+      assert.match(logs[0], /"reason":"upstream_request_failed"/);
+      assert.match(logs[0], /"name":"TypeError"/);
+      assert.match(logs[0], /"code":"ENOTFOUND"/);
+      assert.doesNotMatch(logs[0], /SENSITIVE_URL_AND_SECRET|PRIVATE_SECRET_MARKER|PRIVATE_SECRET/);
+      assert.doesNotMatch(logs[0], new RegExp(secret));
+    },
+  });
+});
+
+test("upstream redirects are diagnosed without following or forwarding the worker secret", async () => {
+  let called = 0;
+  await withWorkerMocks({
+    fetchImpl: async (url, init) => {
+      called += 1;
+      assert.equal(url, "https://radmux-voice-backup.vercel.app/api/v1/internal/workers/webhooks");
+      assert.equal(init.redirect, "manual");
+      assert.equal(init.headers["x-radmux-worker-secret"], secret);
+      return new Response(null, {
+        status: 308,
+        headers: { location: "https://radmux-voice-backup-canonical.example/api/v1/internal/workers/webhooks" },
+      });
+    },
+    run: async (logs) => {
+      await assert.rejects(
+        worker.scheduled({ cron: "* * * * *" }, { RADMUX_WORKER_SECRET: secret }, {}),
+        /unexpected redirect/,
+      );
+      assert.equal(called, 1, "redirect must never be followed");
+      assert.equal(logs.length, 1);
+      assert.match(logs[0], /"reason":"unexpected_upstream_redirect"/);
+      assert.match(logs[0], /"status":308/);
+      assert.match(logs[0], /"redirectHost":"radmux-voice-backup-canonical[.]example"/);
+      assert.doesNotMatch(logs[0], /api\/v1|SENSITIVE|secret/);
+      assert.doesNotMatch(logs[0], new RegExp(secret));
     },
   });
 });
