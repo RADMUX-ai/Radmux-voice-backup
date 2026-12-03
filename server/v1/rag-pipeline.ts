@@ -1576,7 +1576,7 @@ export async function retrieveTenantGroundedChunks(
       const readSafeMetadataString = (key: string, maxLength = 120): string | null => {
         const value = sourceMetadata[key];
         if (typeof value !== 'string') return null;
-        const safe = value.replace(/[<>"\\r\\n]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, maxLength);
+        const safe = value.replace(/[<>"\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLength);
         return safe || null;
       };
       const capturedAt = sourceMetadata.source_captured_at;
