@@ -98,9 +98,9 @@ SELECT
   'knowledge_document',
   d.id::text,
   jsonb_build_object(
-    'authorization_basis', 'explicit_owner_authorization_in_chat',
-    'authorization_scope', 'entire_arasb_source_pack_all_482_chunks',
-    'authorized_content', 'product_specs_prices_sales_terms_warranty_uploaded_docs_and_ocr',
+    'owner_approval_basis', 'explicit_owner_authorization_in_chat',
+    'owner_approval_scope', 'entire_arasb_source_pack_all_482_chunks',
+    'owner_approved_content', 'product_specs_prices_sales_terms_warranty_uploaded_docs_and_ocr',
     'source_document_code', d.code,
     'document_record_version', d.version,
     'indexed_source_version',
@@ -131,7 +131,7 @@ WHERE d.tenant_id = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53'
       AND a.action = 'knowledge.publication.owner_authorized_chat'
       AND a.resource_type = 'knowledge_document'
       AND a.resource_id = d.id::text
-      AND a.metadata_redacted->>'authorization_basis' = 'explicit_owner_authorization_in_chat'
+      AND a.metadata_redacted->>'owner_approval_basis' = 'explicit_owner_authorization_in_chat'
   );
 
 -- All chunks from the explicitly authorized source pack are customer-retrievable.
