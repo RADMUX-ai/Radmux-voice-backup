@@ -1717,7 +1717,10 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             ? approveKnowledgeChunkMetadata(
                 {
                   source_version: docRecord.version,
-                  source_captured_at: docRecord.updatedAt,
+                  source_document_ingested_at: docRecord.updatedAt,
+                  source_kind: 'in_memory_published_fixture',
+                  source_freshness_policy: 'fixture_only; source date not recorded',
+                  source_fact_validation: 'in_memory_fixture_not_independently_verified',
                   publication_authorization: {
                     basis: 'in_memory_published_fixture',
                     recorded_at: docRecord.updatedAt,
@@ -10033,26 +10036,55 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     }
     assertTenantBoundary(caller, existing.tenant_id);
 
-    const rows = await this.restRequest<any[]>(
-      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${caller.tenantId}`,
-      {
-        method: 'PATCH',
-        caller,
-        extraHeaders: { Prefer: 'return=representation' },
-        body: JSON.stringify({
-          status: patch.status ?? existing.status,
-          approval_state: patch.approvalState ?? existing.approval_state,
-          updated_at: new Date().toISOString(),
-        }),
-      },
-    );
-    const updatedDocument = this.mapDocumentRow(rows[0]);
-    if (updatedDocument.status === 'published' && updatedDocument.approvalState === 'published') {
+    const targetStatus = patch.status ?? existing.status;
+    const targetApprovalState = patch.approvalState ?? existing.approval_state;
+    const isPublishing = targetStatus === 'published' && targetApprovalState === 'published';
+    const wasAlreadyPublished = existing.status === 'published' && existing.approval_state === 'published';
+
+    // Fail closed: persist every eligible chunk before the parent document becomes
+    // Published. If any RLS-filtered PATCH returns zero rows, the document remains Draft.
+    if (isPublishing && !wasAlreadyPublished) {
+      const expectedChunkCount = Number(existing.chunk_count ?? 0);
+      if (!Number.isSafeInteger(expectedChunkCount) || expectedChunkCount < 1) {
+        throw new V1AuthError(
+          503,
+          'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+          'سند فاقد قطعات دانش معتبر است و منتشر نشد.',
+        );
+      }
+
+      const chunkRows: any[] = [];
+      const pageSize = 250;
+      for (let offset = 0; offset < expectedChunkCount; offset += pageSize) {
+        const limit = Math.min(pageSize, expectedChunkCount - offset);
+        const page = await this.restRequest<any[]>(
+          `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&select=id,content,metadata&order=chunk_index.asc&offset=${offset}&limit=${limit}`,
+          { caller },
+        );
+        if (!Array.isArray(page)) {
+          throw new V1AuthError(
+            503,
+            'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+            'خواندن کامل قطعات دانش برای انتشار تأیید نشد.',
+          );
+        }
+        chunkRows.push(...page);
+      }
+
+      const chunkIds = chunkRows.map((chunk) => String(chunk.id ?? ''));
+      if (
+        chunkRows.length !== expectedChunkCount ||
+        chunkIds.some((id) => !id) ||
+        new Set(chunkIds).size !== expectedChunkCount
+      ) {
+        throw new V1AuthError(
+          503,
+          'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+          'تعداد یا شناسه قطعات دانش با سند تطبیق ندارد؛ انتشار انجام نشد.',
+        );
+      }
+
       const authorizedAt = new Date().toISOString();
-      const chunkRows = await this.restRequest<any[]>(
-        `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&select=id,content,metadata`,
-        { caller },
-      );
       const publishableRows = chunkRows
         .map((chunk) => ({
           id: String(chunk.id),
@@ -10066,24 +10098,53 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         }))
         .filter((chunk): chunk is { id: string; metadata: Readonly<Record<string, unknown>> } => chunk.metadata !== null);
 
-      // Bound concurrency to avoid flooding PostgREST when publishing a large corpus.
+      // Bound concurrency and require one returned row per chunk. A successful HTTP
+      // status with an empty PostgREST representation can mean RLS filtered the write.
       for (let offset = 0; offset < publishableRows.length; offset += 12) {
         const batch = publishableRows.slice(offset, offset + 12);
-        await Promise.all(batch.map((chunk) =>
-          this.restRequest<any[]>(
-            `knowledge_chunks?id=eq.${encodeURIComponent(chunk.id)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
+        await Promise.all(batch.map(async (chunk) => {
+          const updatedRows = await this.restRequest<any[]>(
+            `knowledge_chunks?id=eq.${encodeURIComponent(chunk.id)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}`,
             {
               method: 'PATCH',
               caller,
+              extraHeaders: { Prefer: 'return=representation' },
               body: JSON.stringify({ metadata: chunk.metadata }),
             },
-          ),
-        ));
+          );
+          if (updatedRows.length !== 1 || String(updatedRows[0]?.id ?? '') !== chunk.id) {
+            throw new V1AuthError(
+              503,
+              'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+              'ذخیره مجوز انتشار همه قطعات دانش تأیید نشد؛ سند منتشر نشد.',
+            );
+          }
+        }));
       }
     }
-    return updatedDocument;
-  }
 
+    const rows = await this.restRequest<any[]>(
+      `knowledge_documents?id=eq.${encodeURIComponent(documentId)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
+      {
+        method: 'PATCH',
+        caller,
+        extraHeaders: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          status: targetStatus,
+          approval_state: targetApprovalState,
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    );
+    if (rows.length !== 1 || String(rows[0]?.id ?? '') !== documentId) {
+      throw new V1AuthError(
+        503,
+        'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED',
+        'تغییر وضعیت سند در پایگاه داده تأیید نشد.',
+      );
+    }
+    return this.mapDocumentRow(rows[0]);
+  }
   public async reindexKnowledgeDocumentEmbeddings(
     caller: V1CallerContext,
     documentId: string,
