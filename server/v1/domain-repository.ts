@@ -1713,6 +1713,24 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           tokenEstimate: Math.ceil(normChunk.split(/\s+/).length * 1.3),
           checksumSha256: computeSha256Hex(normChunk),
           embedding: computeDeterministicVector64(normChunk),
+          metadata: seed.status === 'published' && seed.approvalState === 'published'
+            ? approveKnowledgeChunkMetadata(
+                {
+                  source_version: seed.version,
+                  source_captured_at: seed.updatedAt,
+                  publication_authorization: {
+                    basis: 'in_memory_published_fixture',
+                    recorded_at: seed.updatedAt,
+                  },
+                },
+                sec,
+                seed.updatedAt,
+              ) ?? {}
+            : {
+                approval_status: 'pending_review',
+                customer_facing_eligible: false,
+                publication_scope: 'pending_review',
+              },
           embeddingProvider: 'deterministic_hybrid_64d',
           embeddingModel: 'deterministic-hybrid-64d',
           embeddingDimension: 64,
