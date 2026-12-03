@@ -179,7 +179,12 @@ export function deriveKnowledgeChunkPublicationScope(content: string): Knowledge
   const hasMoneyValue = /[0-9۰-۹][0-9۰-۹,٬.٫\s]{1,30}(?:ریال|تومان)/i.test(normalized);
   const hasCommercialTerm = /(قیمت|مبلغ|پیش\s*پرداخت|اقساط|چک|تسهیلات|فروش|گارانتی|ضمانت|موجودی|تحویل|اعتبار\s*طرح)/i.test(normalized);
   const hasWarrantyDuration = /(گارانتی|ضمانت)/i.test(normalized) && /[0-9۰-۹]+\s*(روز|ماه|سال|کیلومتر)/i.test(normalized);
-  return hasCampaignReference || (hasMoneyValue && hasCommercialTerm) || hasWarrantyDuration
+  // Keep ingestion classification aligned with the Production migration: numeric sales,
+  // delivery, installment, stock, and dated campaign terms are never current by default.
+  const hasDatedCommercialFact = hasCommercialTerm
+    && /[0-9۰-۹]/.test(normalized)
+    && /(ریال|تومان|ماه|سال|روز|کیلومتر|بخشنامه|طرح)/i.test(normalized);
+  return hasCampaignReference || (hasMoneyValue && hasCommercialTerm) || hasWarrantyDuration || hasDatedCommercialFact
     ? 'historical_only'
     : 'customer_facing_reference';
 }
