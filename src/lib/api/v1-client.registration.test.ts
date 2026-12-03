@@ -135,8 +135,12 @@ test('Vercel rewrites preserve API route captures under reserved query keys with
   const businessAliasRule = apiRouterRules.find((rule) =>
     (rule.source ?? '').includes('business'),
   );
-  const publicTenantRule = apiRouterRules.find((rule) =>
-    (rule.source ?? '').includes('public'),
+  const publicTenantRuleIndex = apiRouterRules.findIndex((rule) =>
+    rule.source === '/api/v1/public/:path*',
+  );
+  const publicTenantRule = apiRouterRules[publicTenantRuleIndex];
+  const genericDomainRuleIndex = apiRouterRules.findIndex((rule) =>
+    (rule.source ?? '').includes(':domain('),
   );
   const exactNamespaceRule = apiRouterRules.find((rule) =>
     (rule.source ?? '').includes('(customers|conversations|tickets|notifications)'),
@@ -144,10 +148,16 @@ test('Vercel rewrites preserve API route captures under reserved query keys with
 
   assert.ok(onboardingRule, 'onboarding route must be included in the Vercel API rewrite allowlist');
   assert.ok(businessAliasRule, 'business compatibility route must be included in the Vercel API rewrite allowlist');
-  assert.ok(publicTenantRule, 'public routes must be included in the Vercel API rewrite allowlist');
+  assert.ok(publicTenantRule, 'public routes must have a dedicated rewrite with no tenant-domain capture');
   assert.ok(exactNamespaceRule, 'exact namespace aliases must be included in the Vercel API rewrite allowlist');
+  assert.ok(publicTenantRuleIndex < genericDomainRuleIndex, 'the public-specific route must run before generic :domain capture');
 
-  for (const rule of [onboardingRule, businessAliasRule, publicTenantRule]) {
+  assert.match(publicTenantRule.source ?? '', /:path\*/);
+  assert.doesNotMatch(publicTenantRule.source ?? '', /:domain/);
+  assert.match(publicTenantRule.destination ?? '', /[?&]__radmuxRoutePath=:path\*/);
+  assert.doesNotMatch(publicTenantRule.destination ?? '', /__radmuxRouteDomain|[?&]domain=/);
+
+  for (const rule of [onboardingRule, businessAliasRule]) {
     assert.match(rule.source ?? '', /:path\*/);
     assert.match(rule.destination ?? '', /[?&]__radmuxRouteDomain=:domain/);
     assert.match(rule.destination ?? '', /[?&]__radmuxRoutePath=:path\*/);
