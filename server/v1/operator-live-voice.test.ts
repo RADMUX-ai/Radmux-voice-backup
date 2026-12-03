@@ -165,3 +165,118 @@ test('Operator voice knowledge search validates session and query input before r
   );
   assert.equal(oversizedQuery.statusCode, 400);
 });
+
+const ARASB_TENANT_ID = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+
+function ownerAuthorizedDatedPriceMatch() {
+  return {
+    citation: {
+      sourceCode: 'SRC-PRICE-SNAPSHOT-TEST',
+      sourceTitle: 'بخشنامه قیمت آزمون',
+      excerpt: 'قیمت ثبت‌شده ۴۵۰۰۰۰۰۰۰۰ تومان',
+      sourceProvenance: {
+        sourceCapturedAt: '2026-11-20',
+        sourceKind: 'owner_approved_source_pack',
+        sourceVersion: '0.2.0',
+        repositoryLatestVersion: '0.2.0',
+        sourceFreshnessPolicy: 'dated_commercial_snapshot',
+        sourceFactValidation: 'owner_authorized_not_independently_fact_verified',
+        publicationScope: 'historical_only' as const,
+        publicationAuthorizationBasis: 'explicit_owner_authorization_in_chat',
+        reingestionRequired: false,
+      },
+    },
+    content: 'آخرین مبلغ ثبت‌شده در منبع: ۴٬۵۰۰٬۰۰۰٬۰۰۰ تومان. این مقدار قیمت روز نیست.',
+  };
+}
+
+test('Operator Live voice retrieves owner-authorized dated price snapshots but blocks known conflicts', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const sessionId = await createOperatorVoiceSession(repo, ARASB_TENANT_ID);
+  let searchCalls = 0;
+  repo.searchVoiceKnowledge = async () => {
+    searchCalls += 1;
+    return [ownerAuthorizedDatedPriceMatch()];
+  };
+
+  const datedSnapshot = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/knowledge-search',
+      headers: operatorHeaders(ARASB_TENANT_ID),
+      body: { sessionId, query: 'قیمت روز کامیونت فورس ۹ تن چنده؟' },
+    },
+    { repo, env: ENV },
+  );
+  assert.equal(datedSnapshot.statusCode, 200);
+  assert.equal(datedSnapshot.body.policyWarningType, 'dated_snapshot');
+  assert.equal(datedSnapshot.body.matches.length, 1);
+  assert.equal(searchCalls, 1);
+
+  const conflictingPrice = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/knowledge-search',
+      headers: operatorHeaders(ARASB_TENANT_ID),
+      body: { sessionId, query: 'قیمت کامیونت ۶ تن شکموتو چنده؟' },
+    },
+    { repo, env: ENV },
+  );
+  assert.equal(conflictingPrice.statusCode, 200);
+  assert.equal(conflictingPrice.body.policyWarningType, 'price_conflict');
+  assert.deepEqual(conflictingPrice.body.matches, []);
+  assert.equal(searchCalls, 1);
+});
+
+test('Operator Live turn revalidates the expanded follow-up query before accepting a dated price snapshot', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const sessionId = await createOperatorVoiceSession(repo, ARASB_TENANT_ID);
+  repo.searchVoiceKnowledge = async () => [ownerAuthorizedDatedPriceMatch()];
+  const liveResponseText = 'آخرین مبلغ ثبت‌شده در منبع SRC-PRICE-SNAPSHOT-TEST در تاریخ ۲۰۲۶-۱۱-۲۰ برابر ۴٬۵۰۰٬۰۰۰٬۰۰۰ تومان است؛ این قیمت روز یا اعتبار فعلی تأییدشده نیست.';
+
+  const response = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/turns',
+      headers: operatorHeaders(ARASB_TENANT_ID),
+      body: {
+        sessionId,
+        spokenText: 'قیمتش چنده؟',
+        liveKnowledgeQuery: 'قیمت روز کامیونت فورس ۹ تن چنده؟',
+        liveResponseText,
+      },
+    },
+    { repo, env: ENV },
+  );
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.aiTurn.abstained, false);
+  assert.equal(response.body.aiTurn.handoffTriggered, false);
+  assert.equal(response.body.aiTurn.responseText, liveResponseText);
+  assert.equal(response.body.aiTurn.citations[0].sourceProvenance?.publicationAuthorizationBasis, 'explicit_owner_authorization_in_chat');
+});
+
+test('Operator Live turn overrides a model answer when the expanded query hits the known price-conflict guardrail', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const sessionId = await createOperatorVoiceSession(repo, ARASB_TENANT_ID);
+  repo.searchVoiceKnowledge = async () => [ownerAuthorizedDatedPriceMatch()];
+
+  const response = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/turns',
+      headers: operatorHeaders(ARASB_TENANT_ID),
+      body: {
+        sessionId,
+        spokenText: 'قیمتش چنده؟',
+        liveKnowledgeQuery: 'قیمت کامیونت ۶ تن شکموتو چنده؟',
+        liveResponseText: 'قیمت قطعی ۵ میلیارد تومان است.',
+      },
+    },
+    { repo, env: ENV },
+  );
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.aiTurn.abstained, true);
+  assert.equal(response.body.aiTurn.handoffTriggered, true);
+  assert.equal(response.body.aiTurn.providerError, 'PRICE_DISCLOSURE_GUARDRAIL');
+  assert.match(response.body.aiTurn.responseText, /۵,۰۰۰,۰۰۰,۰۰۰/);
+});
