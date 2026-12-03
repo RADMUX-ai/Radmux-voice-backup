@@ -34,6 +34,9 @@ test('Live voice persona keeps transparency, grounding, privacy and tool boundar
   assert.match(prompt, /search_tenant_knowledge/);
   assert.match(prompt, /منبع را در گفتار به‌شکل کوتاه و طبیعی معرفی کن/);
   assert.match(prompt, /sourceTitle یا sourceCode واقعی ابزار/);
+  assert.match(prompt, /sourceProvenance/);
+  assert.match(prompt, /sourceCapturedAt فقط تاریخ ثبت‌شدهٔ خود منبع است/);
+  assert.match(prompt, /reingestionRequired=true/);
   assert.match(prompt, /chunkId و جزئیات فنی بازیابی را با صدای بلند نخوان/);
   assert.match(prompt, /اگر چند منبع درباره یک واقعیت اختلاف دارند/);
 });
