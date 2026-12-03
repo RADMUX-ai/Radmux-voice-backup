@@ -568,12 +568,16 @@ export function detectUnsupportedLiveBusinessDataIntent(
   const arasbContext = options
     ? isAutomotiveArasbContext(options.tenantId, options.documents)
     : false;
+  const asksExplicitCurrentPrice =
+    /(قیمت|بها|نرخ)/i.test(normalized) &&
+    /(?:^|\\s)(?:قیمت|بها|نرخ)\\s*(?:روز|امروز|فعلی|جاری|لحظه(?:‌|\\s)?ای|الان)|(?:امروز|همین\\s*الان|الان|فعلی|جاری|لحظه(?:‌|\\s)?ای).{0,24}(?:قیمت|بها|نرخ)|\\b(?:current|today|now|real[- ]time)\\b/i.test(normalized);
+
   if (
     arasbContext &&
-    /(قیمت|بها|نرخ)/i.test(normalized) &&
+    asksExplicitCurrentPrice &&
     /(کامیون|کشنده|کامیونت|خودرو|قطعه|فیلتر|امپاور|فورس|کامل|شایان|سایپا|آترا|کاما|شکموتو|شاکمن|bd[0-9]+)/i.test(normalized)
   ) {
-    return 'قیمت جاری خودرو یا قطعه باید از منبع عملیاتی به‌روز و تأییدشده استعلام شود؛ سند ثابت یا بخشنامه تاریخی مرجع قیمت امروز نیست.';
+    return 'قیمت ثبت‌شده در بستهٔ اسناد را می‌توان با کد و تاریخ منبع به‌عنوان آخرین مقدار موجود نقل کرد، اما قیمت روز/فعلی باید از منبع عملیاتی زنده تأیید شود؛ در پاسخ، تاریخی بودن/تأییدنشده بودن مقدار را صریح اعلام کن.';
   }
   if (
     /(موجودی|موجود\s*(?:است|هست|هستید|دارید|میباشد)|الان\s*(?:موجود|دارید)|در\s*انبار.{0,18}موجود)/i.test(normalized) &&
