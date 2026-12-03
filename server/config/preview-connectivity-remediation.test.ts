@@ -235,7 +235,7 @@ test('9. Canonical /api/v1/public/tenant returns 503 when unconfigured, 200 for 
   const rewrittenFoundRes = await evaluateV1ApiRequest(
     {
       method: 'GET',
-      url: '/api/v1/public/tenant?slug=arasb-diesel&__radmuxRouteDomain=public&__radmuxRoutePath=tenant',
+      url: '/api/v1/public/tenant?slug=arasb-diesel&__radmuxRoutePath=tenant',
       headers: {},
     },
     { repo: testRepo, env: { NODE_ENV: 'test' } },
