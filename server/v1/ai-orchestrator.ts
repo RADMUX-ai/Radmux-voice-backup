@@ -1172,6 +1172,25 @@ export async function executeAiOrchestrationTurn(
     hasRelevantKnowledgeEvidence ||
     tenantProfileEvidence.length > 0 ||
     customerOperationalEvidence.length > 0;
+  const hasOwnerAuthorizedDatedCommercialEvidence = matches.some((match) => {
+    const metadata = match.chunk.metadata ?? {};
+    const authorization = metadata.publication_authorization;
+    return (
+      metadata.approval_status === 'published' &&
+      metadata.customer_facing_eligible === true &&
+      metadata.publication_scope === 'historical_only' &&
+      authorization !== null &&
+      typeof authorization === 'object' &&
+      !Array.isArray(authorization) &&
+      (authorization as Record<string, unknown>).basis === 'explicit_owner_authorization_in_chat' &&
+      /(قیمت|بها|نرخ|مبلغ|اقساط|پیش\\s*پرداخت|گارانتی|ضمانت)/i.test(match.chunk.content) &&
+      /[0-9۰-۹]/.test(match.chunk.content)
+    );
+  });
+  const canAnswerCurrentPriceFromDatedSnapshot =
+    Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
+    hasRelevantKnowledgeEvidence &&
+    hasOwnerAuthorizedDatedCommercialEvidence;
   const hasBusinessIntent = BUSINESS_SCOPE_INTENT_PATTERN.test(normalizedEffectiveQuery);
   const simpleConversationalTurn = isSimpleConversationalTurn(
     normalizePersianKnowledgeText(input.queryText),
@@ -1250,8 +1269,24 @@ export async function executeAiOrchestrationTurn(
     };
   }
 
+  // A current-price question may use the latest owner-authorized dated value when
+  // a matching commercial chunk is actually retrieved. The model must disclose its
+  // source date and state that current validity is not live-verified. Inventory/order
+  // questions and conflicts remain strict handoffs.
+  if (canAnswerCurrentPriceFromDatedSnapshot) {
+    trace.push({
+      step: 7,
+      name: 'dated_commercial_snapshot_authorization',
+      outcome: 'USED OWNER-AUTHORIZED DATED COMMERCIAL EVIDENCE; current validity remains unverified',
+    });
+  }
+
   // Guardrail / explicit handoff exit
-  if (priceGuardrailReason || liveDataGuardrailReason || explicitHandoffReason) {
+  if (
+    priceGuardrailReason ||
+    (liveDataGuardrailReason && !canAnswerCurrentPriceFromDatedSnapshot) ||
+    explicitHandoffReason
+  ) {
     const reason = (priceGuardrailReason ?? liveDataGuardrailReason ?? explicitHandoffReason)!;
     const executedTools = resolveServerAuthorizedTools(effectiveQuery, matches, true);
     trace.push({
