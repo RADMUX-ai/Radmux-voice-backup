@@ -64,6 +64,7 @@ export interface V1CitationDto {
     readonly sourceFreshnessPolicy: string | null;
     readonly sourceFactValidation: string | null;
     readonly publicationScope: 'customer_facing_reference' | 'historical_only';
+    readonly publicationAuthorizationBasis?: string | null;
     readonly reingestionRequired: boolean;
   };
 }
@@ -1825,9 +1826,12 @@ export async function requestV1VoiceLiveToken(
   return (data.liveToken ?? data) as V1VoiceLiveTokenDto;
 }
 
+export type V1VoiceKnowledgePolicyWarningType = 'dated_snapshot' | 'price_conflict' | 'strict_handoff';
+
 export interface V1VoiceKnowledgeSearchResult {
   readonly matches: readonly { readonly citation: V1CitationDto; readonly content: string }[];
   readonly policyWarning: string | null;
+  readonly policyWarningType: V1VoiceKnowledgePolicyWarningType | null;
 }
 
 export async function requestV1VoiceKnowledgeSearch(
@@ -1846,6 +1850,12 @@ export async function requestV1VoiceKnowledgeSearch(
   return {
     matches: (data.matches ?? []) as readonly { readonly citation: V1CitationDto; readonly content: string }[],
     policyWarning: typeof data.policyWarning === 'string' ? data.policyWarning : null,
+    policyWarningType:
+      data.policyWarningType === 'dated_snapshot' ||
+      data.policyWarningType === 'price_conflict' ||
+      data.policyWarningType === 'strict_handoff'
+        ? data.policyWarningType
+        : null,
   };
 }
 
@@ -2278,6 +2288,7 @@ export interface V1PortalVoiceKnowledgeMatch {
 export interface V1PortalVoiceKnowledgeSearchResult {
   readonly matches: readonly V1PortalVoiceKnowledgeMatch[];
   readonly policyWarning: string | null;
+  readonly policyWarningType: V1VoiceKnowledgePolicyWarningType | null;
 }
 
 export async function requestV1PortalVoiceKnowledgeSearch(
@@ -2288,6 +2299,7 @@ export async function requestV1PortalVoiceKnowledgeSearch(
     readonly ok: true;
     readonly matches?: V1PortalVoiceKnowledgeMatch[];
     readonly policyWarning?: string | null;
+    readonly policyWarningType?: V1VoiceKnowledgePolicyWarningType | null;
   }>({
     url: '/api/v1/portal/voice/knowledge-search',
     method: 'POST',
@@ -2301,6 +2313,12 @@ export async function requestV1PortalVoiceKnowledgeSearch(
   return {
     matches: Array.isArray(data.matches) ? data.matches : [],
     policyWarning: typeof data.policyWarning === 'string' ? data.policyWarning : null,
+    policyWarningType:
+      data.policyWarningType === 'dated_snapshot' ||
+      data.policyWarningType === 'price_conflict' ||
+      data.policyWarningType === 'strict_handoff'
+        ? data.policyWarningType
+        : null,
   };
 }
 
