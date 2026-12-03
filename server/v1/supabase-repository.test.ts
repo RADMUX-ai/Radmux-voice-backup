@@ -1479,3 +1479,126 @@ test('R5 Supabase Customer Portal requires explicit recording consent before Liv
   );
   assert.equal(processVoiceTurnCalled, false, 'No audio turn may be processed after consent is denied');
 });
+
+test('R6 Supabase knowledge publication persists every eligible chunk before publishing the parent document', async () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001';
+  const documentId = '00000000-0000-4000-8000-000000000801';
+  const caller = makeCaller({ tenantId });
+  const timestamp = '2026-12-03T15:00:00.000Z';
+  const baseDocument = {
+    id: documentId,
+    tenant_id: tenantId,
+    code: 'DOC-PUBLISH-001',
+    title: 'سند انتشار',
+    category: 'general',
+    file_type: 'MD',
+    file_size_bytes: 100,
+    storage_path: null,
+    version: '1.0.0',
+    status: 'draft',
+    approval_state: 'pending_review',
+    checksum_sha256: 'doc-checksum',
+    normalized_content: 'محتوای آزمون انتشار',
+    summary: 'سند آزمون',
+    chunk_count: 2,
+    embedding_provider: 'deterministic_hybrid_64d',
+    embedding_model: 'deterministic-hybrid-64d',
+    embedding_dimension: 64,
+    semantic_embedding_model: null,
+    semantic_embedding_dimension: null,
+    semantic_embedding_count: 0,
+    authoritative_for: [],
+    error_message: null,
+    created_at: timestamp,
+    updated_at: timestamp,
+  };
+  const baseChunks = [
+    {
+      id: '00000000-0000-4000-8000-000000000901',
+      content: 'مشخصات موتور X5000 در سند ثبت شده است.',
+      metadata: {},
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000902',
+      content: 'شرایط گارانتی محصول در سند ثبت شده است.',
+      metadata: {},
+    },
+  ];
+
+  async function runPublication(chunkWriteMode: 'success' | 'empty') {
+    const calls: Array<{ url: string; method: string; body: any; prefer: string | null }> = [];
+    const repo = new SupabaseV1DomainRepository({
+      overrideEnv: {
+        SUPABASE_URL: 'https://mock-project.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+        SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+      },
+      fetchImpl: async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        let body: any = null;
+        if (typeof init?.body === 'string') body = JSON.parse(init.body);
+        const prefer = new Headers(init?.headers).get('Prefer');
+        calls.push({ url, method, body, prefer });
+
+        if (url.includes('/rest/v1/knowledge_documents?id=eq.') && method === 'GET') {
+          return new Response(JSON.stringify([baseDocument]), { status: 200 });
+        }
+        if (url.includes('/rest/v1/knowledge_chunks?tenant_id=eq.') && method === 'GET') {
+          return new Response(JSON.stringify(baseChunks), { status: 200 });
+        }
+        if (url.includes('/rest/v1/knowledge_chunks?id=eq.') && method === 'PATCH') {
+          if (chunkWriteMode === 'empty') return new Response('[]', { status: 200 });
+          const updatedId = new URL(url).searchParams.get('id')?.replace(/^eq\./, '') ?? '';
+          return new Response(JSON.stringify([{ id: updatedId, ...body }]), { status: 200 });
+        }
+        if (url.includes('/rest/v1/knowledge_documents?id=eq.') && method === 'PATCH') {
+          return new Response(JSON.stringify([{
+            ...baseDocument,
+            ...body,
+            status: body.status,
+            approval_state: body.approval_state,
+          }]), { status: 200 });
+        }
+        return new Response('[]', { status: 200 });
+      },
+    });
+    try {
+      const result = await repo.updateKnowledgeDocumentState(caller, documentId, {
+        status: 'published',
+        approvalState: 'published',
+      });
+      return { result, calls, error: null as unknown };
+    } catch (error) {
+      return { result: null, calls, error };
+    }
+  }
+
+  const successful = await runPublication('success');
+  assert.equal(successful.error, null);
+  const chunkPatches = successful.calls.filter((call) =>
+    call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_chunks?id=eq.'),
+  );
+  const documentPatchIndex = successful.calls.findIndex((call) =>
+    call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_documents?id=eq.'),
+  );
+  assert.equal(chunkPatches.length, 2);
+  assert.ok(chunkPatches.every((call) => call.prefer === 'return=representation'));
+  assert.ok(chunkPatches.every((call) => call.body.metadata.approval_status === 'published'));
+  assert.ok(chunkPatches.every((call) => call.body.metadata.customer_facing_eligible === true));
+  assert.ok(documentPatchIndex > Math.max(
+    ...successful.calls.map((call, index) =>
+      call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_chunks?id=eq.') ? index : -1,
+    ),
+  ));
+  assert.equal(successful.result?.status, 'published');
+  assert.equal(successful.result?.approvalState, 'published');
+
+  const failed = await runPublication('empty');
+  assert.equal((failed.error as any)?.errorCode, 'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED');
+  assert.equal(
+    failed.calls.some((call) => call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_documents?id=eq.')),
+    false,
+    'The parent document must remain Draft when a chunk write is filtered or unconfirmed',
+  );
+});
