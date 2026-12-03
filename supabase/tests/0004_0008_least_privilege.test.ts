@@ -74,6 +74,9 @@ test('RAG publication migration applies the explicit owner authorization to the 
   assert.match(migration, /ARASB-INITIAL-COMMERCIAL-FACTS[\s\S]*ARASB-UPLOADED-DOCS-REGISTER/);
   assert.match(migration, /source_fact_validation/);
   assert.match(migration, /knowledge\.publication\.owner_authorized_chat/);
+  const auditSection = migration.split('INSERT INTO public.audit_logs')[1]?.split('-- All chunks from the explicitly authorized source pack')[0] ?? '';
+  assert.match(auditSection, /'owner_approval_basis'/);
+  assert.doesNotMatch(auditSection, /'authorization_basis'|'authorization_scope'|'authorized_by'/);
   assert.match(migration, /v_public <> 482[\s\S]*v_internal <> 0[\s\S]*v_pending <> 0/);
   assert.doesNotMatch(migration, /DROP\s+(TABLE|SCHEMA|FUNCTION|POLICY)/i);
   assert.match(migration.trim(), /COMMIT;\s*$/i);
