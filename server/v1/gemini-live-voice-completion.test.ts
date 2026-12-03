@@ -236,7 +236,23 @@ test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTra
       onFunctionCall: async (_name, args) => ({
         status: 'ok',
         query: args.query,
-        matches: [],
+        matches: [{
+          citation: {
+            sourceCode: 'ARASB-WEBSITE-SOURCE-2026-11-01',
+            sourceTitle: 'نسخه ثبت‌شده وب‌سایت آراسب',
+            sourceProvenance: {
+              sourceCapturedAt: '2026-11-01T00:00:00Z',
+              sourceKind: 'owner_authorized_website_snapshot',
+              sourceVersion: '1.0.0',
+              repositoryLatestVersion: '1.0.0',
+              sourceFreshnessPolicy: 'dated_snapshot_not_live_current',
+              sourceFactValidation: 'owner_authorized_not_independently_fact_verified',
+              publicationScope: 'historical_only',
+              reingestionRequired: false,
+            },
+          },
+          content: 'شرایط ثبت‌شده در سند تاریخی.',
+        }],
       }),
     },
   });
@@ -259,6 +275,19 @@ test('GeminiLiveBrowserSession parses serverContent.inputTranscription/outputTra
     }),
   });
   await new Promise((r) => setTimeout(r, 10));
+
+  const toolResponseEnvelope = ws.sent
+    .map((payload) => JSON.parse(payload) as Record<string, any>)
+    .find((payload) => payload.toolResponse?.functionResponses?.length);
+  assert.ok(toolResponseEnvelope, 'Live browser must return the knowledge tool result to Gemini');
+  assert.equal(
+    toolResponseEnvelope.toolResponse.functionResponses[0].response.matches[0].citation.sourceProvenance.sourceCapturedAt,
+    '2026-11-01T00:00:00Z',
+  );
+  assert.equal(
+    toolResponseEnvelope.toolResponse.functionResponses[0].response.matches[0].citation.sourceProvenance.publicationScope,
+    'historical_only',
+  );
 
   // Simulate serverContent with nested inputTranscription, outputTranscription, audio chunk, and turnComplete
   // Send a complete non-silent PCM frame (20 ms at 24 kHz), not a 4-sample
