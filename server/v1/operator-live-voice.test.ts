@@ -166,6 +166,17 @@ test('Operator voice knowledge search validates session and query input before r
   assert.equal(oversizedQuery.statusCode, 400);
 });
 
+type TestVoiceTurnBody = {
+  readonly aiTurn: {
+    readonly abstained: boolean;
+    readonly handoffTriggered: boolean;
+    readonly providerError: string | null;
+    readonly responseText: string;
+    readonly citations: readonly {
+      readonly sourceProvenance?: { readonly publicationAuthorizationBasis?: string | null };
+    }[];
+  };
+};
 const ARASB_TENANT_ID = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
 
 function ownerAuthorizedDatedPriceMatch() {
@@ -211,7 +222,7 @@ test('Operator Live voice retrieves owner-authorized dated price snapshots but b
   );
   assert.equal(datedSnapshot.statusCode, 200);
   assert.equal(datedSnapshot.body.policyWarningType, 'dated_snapshot');
-  assert.equal(datedSnapshot.body.matches.length, 1);
+  assert.equal((datedSnapshot.body as { readonly matches: readonly unknown[] }).matches.length, 1);
   assert.equal(searchCalls, 1);
 
   const conflictingPrice = await evaluateV1ApiRequest(
@@ -250,10 +261,10 @@ test('Operator Live turn revalidates the expanded follow-up query before accepti
     { repo, env: ENV },
   );
   assert.equal(response.statusCode, 200);
-  assert.equal(response.body.aiTurn.abstained, false);
-  assert.equal(response.body.aiTurn.handoffTriggered, false);
-  assert.equal(response.body.aiTurn.responseText, liveResponseText);
-  assert.equal(response.body.aiTurn.citations[0].sourceProvenance?.publicationAuthorizationBasis, 'explicit_owner_authorization_in_chat');
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.abstained, false);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.handoffTriggered, false);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.responseText, liveResponseText);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.citations[0].sourceProvenance?.publicationAuthorizationBasis, 'explicit_owner_authorization_in_chat');
 });
 
 test('Operator Live turn overrides a model answer when the expanded query hits the known price-conflict guardrail', async () => {
@@ -276,10 +287,10 @@ test('Operator Live turn overrides a model answer when the expanded query hits t
     { repo, env: ENV },
   );
   assert.equal(response.statusCode, 200);
-  assert.equal(response.body.aiTurn.abstained, true);
-  assert.equal(response.body.aiTurn.handoffTriggered, true);
-  assert.equal(response.body.aiTurn.providerError, 'PRICE_DISCLOSURE_GUARDRAIL');
-  assert.match(response.body.aiTurn.responseText, /۵,۰۰۰,۰۰۰,۰۰۰/);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.abstained, true);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.handoffTriggered, true);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.providerError, 'PRICE_DISCLOSURE_GUARDRAIL');
+  assert.match((response.body as TestVoiceTurnBody).aiTurn.responseText, /۵,۰۰۰,۰۰۰,۰۰۰/);
 });
 
 test('Operator Live turn fails closed when a dated price source lacks explicit owner authorization', async () => {
@@ -306,7 +317,7 @@ test('Operator Live turn fails closed when a dated price source lacks explicit o
     { repo, env: ENV },
   );
   assert.equal(response.statusCode, 200);
-  assert.equal(response.body.aiTurn.abstained, true);
-  assert.equal(response.body.aiTurn.handoffTriggered, true);
-  assert.equal(response.body.aiTurn.providerError, 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED');
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.abstained, true);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.handoffTriggered, true);
+  assert.equal((response.body as TestVoiceTurnBody).aiTurn.providerError, 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED');
 });
