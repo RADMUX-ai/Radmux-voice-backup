@@ -1590,6 +1590,25 @@ export async function retrieveTenantGroundedChunks(
           documentId: parentDoc.id,
           chunkId: chunk.id,
           similarityScore: combinedScore,
+          sourceProvenance: {
+            sourceCapturedAt: typeof chunk.metadata?.source_captured_at === 'string' &&
+              Number.isFinite(Date.parse(chunk.metadata.source_captured_at))
+              ? chunk.metadata.source_captured_at
+              : null,
+            sourceKind: typeof chunk.metadata?.source_kind === 'string' ? chunk.metadata.source_kind : null,
+            sourceVersion: typeof chunk.metadata?.source_version === 'string' ? chunk.metadata.source_version : null,
+            repositoryLatestVersion: typeof chunk.metadata?.repository_latest_version === 'string'
+              ? chunk.metadata.repository_latest_version
+              : null,
+            sourceFreshnessPolicy: typeof chunk.metadata?.source_freshness_policy === 'string'
+              ? chunk.metadata.source_freshness_policy
+              : null,
+            sourceFactValidation: typeof chunk.metadata?.source_fact_validation === 'string'
+              ? chunk.metadata.source_fact_validation
+              : null,
+            publicationScope: chunk.metadata?.publication_scope as 'customer_facing_reference' | 'historical_only',
+            reingestionRequired: chunk.metadata?.reingestion_required === true,
+          },
         },
       });
     }
