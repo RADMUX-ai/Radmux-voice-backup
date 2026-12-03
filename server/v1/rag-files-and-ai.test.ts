@@ -19,6 +19,7 @@ import { createTicketCode, extractTicketCode, getJalaliCalendarYear } from './ti
 import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-repository';
 import {
   GEMINI_EMBEDDING_DIMENSION,
+  deriveKnowledgeChunkPublicationScope,
   generateConsistentEmbedding,
   isCustomerFacingKnowledgeChunkEligible,
   retrieveTenantGroundedChunks,
@@ -358,6 +359,17 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
   assert.ok(retrieved.length > 0);
   assert.ok(retrievalDimensions.length > 0);
   assert.ok(retrievalDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
+});
+
+test('RAG derives historical-only scope for dated offer pricing and warranty terms', () => {
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('طرح فروش P7 مورخ 20 آبان 1405؛ گارانتی 24 ماه یا 200,000 کیلومتر، هرکدام زودتر.'),
+    'historical_only',
+  );
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('موتور Cummins با توان 560 اسب بخار و گشتاور 2600 نیوتن‌متر.'),
+    'customer_facing_reference',
+  );
 });
 
 test('RAG enforces chunk-level approval, customer eligibility, freshness, and historical-only commercial scope', async () => {
