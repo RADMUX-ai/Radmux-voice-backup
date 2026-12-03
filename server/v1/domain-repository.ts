@@ -12532,22 +12532,22 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                   }
                 : undefined;
               const customerOperationalEvidence = resolveCustomerOperationalEvidence(
-                queryForRetrieval,
+                liveKnowledgeQuery,
                 liveCustomerContext,
               );
               const citations = [
                 ...verifiedMatches.map((match) => match.citation),
                 ...customerOperationalEvidence.map((item) => item.citation),
               ];
-              const priceGuardrailReason = detectPriceAmbiguityGuardrail(queryForRetrieval, {
+              const priceGuardrailReason = detectPriceAmbiguityGuardrail(liveKnowledgeQuery, {
                 tenantId: caller.tenantId,
               });
-              const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(queryForRetrieval, {
+              const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(liveKnowledgeQuery, {
                 tenantId: caller.tenantId,
               });
               const canAnswerCurrentPriceFromDatedSnapshot =
                 Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
-                verifiedMatches.some((match) => isOwnerAuthorizedDatedCommercialEvidenceMatch(queryForRetrieval, match));
+                verifiedMatches.some((match) => isOwnerAuthorizedDatedCommercialEvidenceMatch(liveKnowledgeQuery, match));
               const hasVerifiedKnowledge =
                 !priceGuardrailReason &&
                 (verifiedMatches.length > 0 || customerOperationalEvidence.length > 0) &&
@@ -12570,7 +12570,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 tenantId: caller.tenantId,
                 conversationId: existing.conversationId,
                 queryText: spokenText,
-                normalizedQuery: normalizePersianKnowledgeText(queryForRetrieval),
+                normalizedQuery: normalizePersianKnowledgeText(liveKnowledgeQuery),
                 modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
                 providerMode: 'gemini_live_api',
                 confidence: null,
