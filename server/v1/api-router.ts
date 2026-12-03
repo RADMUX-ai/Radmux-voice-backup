@@ -18,7 +18,10 @@ import {
 } from '../auth/authorize-tenant.ts';
 import type { ServerEnvironmentMap } from '../auth/firebase-admin.ts';
 import { verifyFirebaseIdToken } from '../auth/verify-token.ts';
-import { detectUnsupportedLiveBusinessDataIntent } from './ai-orchestrator.ts';
+import {
+  detectPriceAmbiguityGuardrail,
+  detectUnsupportedLiveBusinessDataIntent,
+} from './ai-orchestrator.ts';
 import {
   FirstOwnerProvisioningError,
   provisionInitialTenantOwner,
@@ -2193,12 +2196,24 @@ async function evaluateV1ApiRequestCore(ctx: {
             'شناسه نشست یا عبارت جست‌وجوی دانش معتبر نیست.',
           );
         }
-        const policyWarning = detectUnsupportedLiveBusinessDataIntent(query, {
+        const priceGuardrailReason = detectPriceAmbiguityGuardrail(query, {
           tenantId: portalCaller.tenantId,
         });
-        const matches = policyWarning
-          ? []
-          : await repo.searchCustomerPortalVoiceKnowledge(portalCaller, sessionId, query, 5);
+        const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(query, {
+          tenantId: portalCaller.tenantId,
+        });
+        const policyWarning = priceGuardrailReason ?? liveDataGuardrailReason;
+        const policyWarningType = priceGuardrailReason
+          ? 'price_conflict'
+          : liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')
+            ? 'dated_snapshot'
+            : liveDataGuardrailReason
+              ? 'strict_handoff'
+              : null;
+        const matches =
+          policyWarningType === 'strict_handoff' || policyWarningType === 'price_conflict'
+            ? []
+            : await repo.searchCustomerPortalVoiceKnowledge(portalCaller, sessionId, query, 5);
         return {
           statusCode: 200,
           headers: DEFAULT_JSON_HEADERS,
@@ -2206,6 +2221,7 @@ async function evaluateV1ApiRequestCore(ctx: {
             ok: true,
             query,
             policyWarning,
+            policyWarningType,
             matches: matches.map((match) => ({
               citation: match.citation,
               content: match.content,
@@ -3098,10 +3114,24 @@ async function evaluateV1ApiRequestCore(ctx: {
       if (!sessionId || !query || query.length > 500) {
         throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_INVALID', 'شناسه نشست یا عبارت جست‌وجوی دانش معتبر نیست.');
       }
-      const policyWarning = detectUnsupportedLiveBusinessDataIntent(query, {
+      const priceGuardrailReason = detectPriceAmbiguityGuardrail(query, {
         tenantId: caller.tenantId,
       });
-      const matches = policyWarning ? [] : await repo.searchVoiceKnowledge(caller, sessionId, query, 5);
+      const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(query, {
+        tenantId: caller.tenantId,
+      });
+      const policyWarning = priceGuardrailReason ?? liveDataGuardrailReason;
+      const policyWarningType = priceGuardrailReason
+        ? 'price_conflict'
+        : liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')
+          ? 'dated_snapshot'
+          : liveDataGuardrailReason
+            ? 'strict_handoff'
+            : null;
+      const matches =
+        policyWarningType === 'strict_handoff' || policyWarningType === 'price_conflict'
+          ? []
+          : await repo.searchVoiceKnowledge(caller, sessionId, query, 5);
       return {
         statusCode: 200,
         headers: DEFAULT_JSON_HEADERS,
@@ -3109,6 +3139,7 @@ async function evaluateV1ApiRequestCore(ctx: {
           ok: true,
           query,
           policyWarning,
+          policyWarningType,
           matches: matches.map((match) => ({
             citation: match.citation,
             content: match.content,
