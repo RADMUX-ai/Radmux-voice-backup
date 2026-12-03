@@ -120,6 +120,8 @@ test('Arasb v0.2.0 provenance reconciliation corrects stale metadata without rei
   assert.match(migration, /'reingestion_required', false/);
   assert.match(migration, /knowledge\.source_provenance\.reconciled/);
   assert.match(migration, /metadata_only_no_content_or_embedding_changes/);
+  assert.match(migration, /No tenant corpus is expected in a clean schema replay/);
+  assert.match(migration, /IF NOT FOUND THEN[\s\S]*RETURN;/);
   assert.doesNotMatch(migration, /INSERT INTO public\.knowledge_chunks|DELETE FROM public\.knowledge_chunks|UPDATE public\.knowledge_chunks\s+SET\s+content|UPDATE public\.knowledge_chunks\s+SET\s+semantic_embedding/);
   assert.match(migration.trim(), /COMMIT;\s*$/i);
 });
