@@ -780,6 +780,49 @@ test('Supabase tenant resolver applies every supplied identifier and rejects mis
 });
 
 
+test('Supabase public tenant branding does not invent localhost when no primary domain is configured', async () => {
+  const tenantId = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+  const calls: string[] = [];
+  const repo = new SupabaseV1DomainRepository({
+    overrideEnv: {
+      SUPABASE_URL: 'https://mock-project.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-secret',
+      SUPABASE_PUBLISHABLE_KEY: 'mock-publishable-key',
+    },
+    fetchImpl: async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calls.push(url);
+      if (url.includes('/rest/v1/tenants?')) {
+        return new Response(JSON.stringify([{
+          id: tenantId,
+          name: 'آراسب دیزل',
+          slug: 'arasb-diesel',
+          status: 'active',
+          primary_domain: null,
+          domain_verified_at: null,
+          created_at: '2026-11-01T08:00:00.000Z',
+          updated_at: '2026-12-03T10:00:00.000Z',
+        }]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/tenant_settings?')) {
+        return new Response(JSON.stringify([{ settings_json: {} }]), { status: 200 });
+      }
+      return new Response('[]', { status: 200 });
+    },
+  });
+
+  const branding = await repo.resolvePublicTenantBranding({ slug: 'arasb-diesel' });
+
+  assert.equal(branding.tenantId, tenantId);
+  assert.equal(branding.tenantSlug, 'arasb-diesel');
+  assert.equal(branding.displayNameFa, 'آراسب دیزل');
+  assert.equal(branding.primaryDomain, '', 'An unconfigured primary domain must not be represented as localhost');
+  assert.equal(branding.domainVerifiedAt, null, 'No domain verification may be implied');
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0]?.includes('slug=eq.arasb-diesel'));
+  assert.ok(calls[1]?.includes(tenantId));
+});
+
 test('Supabase AI context loader scopes tickets and approved customer memories to the conversation customer and excludes internal messages', async () => {
   const tenantId = '00000000-0000-4000-8000-000000000001';
   const customerId = '00000000-0000-4000-8000-000000000301';

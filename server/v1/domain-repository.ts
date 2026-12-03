@@ -14322,7 +14322,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       tenantSlug: t.slug,
       displayNameFa: s.displayNameFa ?? t.name,
       legalNameFa: s.legalNameFa ?? '',
-      primaryDomain: t.primary_domain ?? s.primaryDomain ?? 'localhost',
+      // Never fabricate a tenant domain. An empty value means no primary domain
+      // is configured; domainVerifiedAt remains the separate verification signal.
+      primaryDomain: t.primary_domain ?? s.primaryDomain ?? '',
       domainVerifiedAt: t.domain_verified_at ?? null,
       supportPhone: s.supportPhone ?? '',
       supportEmail: s.supportEmail ?? '',
