@@ -255,6 +255,10 @@ test('AI Evaluation Suite: Category 4 — Multi-Turn Follow-Up & Ambiguity Resol
     turn2Ai.responseText.includes('کامیونت ۶ تن شکموتو'),
     `Expected 6-ton Kama policy response after short follow-up "شش تن.", got: ${turn2Ai.responseText}`,
   );
+  assert.ok(turn2Ai.responseText.includes('SRC-SHA-061'));
+  assert.ok(turn2Ai.responseText.includes('۵,۰۰۰,۰۰۰,۰۰۰'));
+  assert.ok(turn2Ai.responseText.includes('چهار میلیارد و پانصد میلیون'));
+  assert.ok(turn2Ai.responseText.includes('قیمت قطعی محسوب نمی‌شود'));
 
   // Case M3: Follow-up on the same conversation asking "مشخصات موتورش چیه؟"
   const turn3Res = await evaluateV1ApiRequest(

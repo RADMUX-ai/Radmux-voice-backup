@@ -184,7 +184,7 @@ UPDATE public.knowledge_chunks
                 ELSE NULL
               END,
             'reingestion_required', document_code = 'ARASB-COMPLETE-WEBSITE-KB',
-            'source_fact_validation', 'owner_authorized_source_material; preserve provenance and conflicts',
+            'source_fact_validation', 'owner_authorized_not_independently_fact_verified; preserve provenance and conflicts',
             'source_freshness_policy',
               CASE
                 WHEN content ~* '(KAM-064|SHA-061|SAI-081)'
@@ -247,7 +247,7 @@ BEGIN
    WHERE tenant_id = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53'
      AND action = 'knowledge.publication.owner_authorized_chat'
      AND resource_type = 'knowledge_document'
-     AND metadata_redacted->>'authorization_basis' = 'explicit_owner_authorization_in_chat';
+     AND metadata_redacted->>'owner_approval_basis' = 'explicit_owner_authorization_in_chat';
 
   IF v_total = 0 THEN
     RAISE NOTICE 'No Arasb chunks are present; no post-migration data assertion is required.';

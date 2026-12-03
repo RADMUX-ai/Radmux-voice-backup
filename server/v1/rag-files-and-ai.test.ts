@@ -361,6 +361,20 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
   assert.ok(retrievalDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
 });
 
+test('Arasb publication migration records and verifies the same owner-approval audit key', () => {
+  const migration = readFileSync(
+    new URL('../../supabase/migrations/20261203120000_rag_chunk_publication_scope_guardrails.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(migration, /'owner_approval_basis'\\s*,\\s*'explicit_owner_authorization_in_chat'/);
+  assert.match(
+    migration,
+    /metadata_redacted->>'owner_approval_basis'\\s*=\\s*'explicit_owner_authorization_in_chat'/,
+  );
+  assert.doesNotMatch(migration, /metadata_redacted->>'authorization_basis'/);
+  assert.match(migration, /v_total <> 482 OR v_public <> 482 OR v_authorized <> 482/);
+});
+
 test('RAG classifies dated commercial snapshots as historical and published warranty/spec facts as customer-facing references', () => {
   assert.equal(
     deriveKnowledgeChunkPublicationScope('طرح فروش P7 مورخ 20 آبان 1405؛ گارانتی 24 ماه یا 200,000 کیلومتر، هرکدام زودتر.'),

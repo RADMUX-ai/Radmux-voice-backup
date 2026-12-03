@@ -557,6 +557,14 @@ export function detectPriceAmbiguityGuardrail(
   return null;
 }
 
+function resolveArasbPriceGuardrailProductLabel(queryText: string): string | null {
+  const normalized = normalizePersianKnowledgeText(queryText).replace(/\\s+/g, ' ').trim();
+  if (!/(کامیونت|کاما|شکموتو)/i.test(normalized)) return null;
+  if (/(?:6|شش)\\s*تن/i.test(normalized)) return 'کامیونت ۶ تن شکموتو (کاما)';
+  if (/(?:9|نه)\\s*تن/i.test(normalized)) return 'کامیونت ۹ تن شکموتو (کاما)';
+  return 'کامیونت شکموتو (کاما)';
+}
+
 /**
  * Static documents must never be treated as live sources for current transactional data.
  */
@@ -1295,8 +1303,11 @@ export async function executeAiOrchestrationTurn(
       outcome: `TRIGGERED HANDOFF: ${reason}`,
     });
 
+    const priceProductLabel = priceGuardrailReason
+      ? resolveArasbPriceGuardrailProductLabel(effectiveQuery)
+      : null;
     const responseText = priceGuardrailReason
-      ? `${priceGuardrailReason} هیچ‌یک از این دو مقدار قیمت قطعی محسوب نمی‌شود؛ برای تعیین مبلغ نهایی، درخواست شما به کارشناس فروش ارجاع می‌شود.`
+      ? `${priceProductLabel ? `برای ${priceProductLabel}، ` : ''}${priceGuardrailReason} هیچ‌یک از این دو مقدار قیمت قطعی محسوب نمی‌شود؛ برای تعیین مبلغ نهایی، درخواست شما به کارشناس فروش ارجاع می‌شود.`
       : liveDataGuardrailReason
         ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
         : 'درخواست شما نیازمند بررسی کارشناس است؛ پاسخ قطعی را بدون دادهٔ تأییدشده اعلام نمی‌کنم.';
