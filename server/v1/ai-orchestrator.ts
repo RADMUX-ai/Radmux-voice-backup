@@ -1182,8 +1182,9 @@ export async function executeAiOrchestrationTurn(
       typeof authorization === 'object' &&
       !Array.isArray(authorization) &&
       (authorization as Record<string, unknown>).basis === 'explicit_owner_authorization_in_chat' &&
-      /(قیمت|بها|نرخ|مبلغ|اقساط|پیش\\s*پرداخت|گارانتی|ضمانت)/i.test(match.chunk.content) &&
-      /[0-9۰-۹]/.test(match.chunk.content)
+      /(قیمت|بها|نرخ|مبلغ|اقساط|پیش\\s*پرداخت|فروش)/i.test(match.chunk.content) &&
+      /[0-9۰-۹]/.test(match.chunk.content) &&
+      getBestBusinessEvidenceLexicalScore(normalizedEffectiveQuery, [match]) >= 0.18
     );
   });
   const canAnswerCurrentPriceFromDatedSnapshot =
