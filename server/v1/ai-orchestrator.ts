@@ -544,7 +544,7 @@ export function detectPriceAmbiguityGuardrail(
   options?: { readonly tenantId?: string; readonly documents?: readonly V1KnowledgeDocumentRecord[] },
 ): string | null {
   if (/SRC-SHA-061/i.test(queryText)) {
-    return 'سیاست افشای قیمت: وجود ابهام قیمت در منبع SRC-SHA-061. اعلام قیمت قطعی ممنوع و ارجاع به کارشناس فروش الزامی است.';
+    return 'سیاست افشای قیمت (ARASB-POL-PRICE-v1.1 / SRC-SHA-061): در منبع، یک مقدار به‌صورت عددی ۵,۰۰۰,۰۰۰,۰۰۰ تومان و مقدار دیگر به‌صورت متنی «چهار میلیارد و پانصد میلیون تومان» ثبت شده است. این دو مقدار با هم تعارض دارند؛ هیچ‌یک قیمت قطعی نیست و تعیین مبلغ نهایی باید به کارشناس فروش ارجاع شود.';
   }
   if (options && !isAutomotiveArasbContext(options.tenantId, options.documents)) {
     return null;
