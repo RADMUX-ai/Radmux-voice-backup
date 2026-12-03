@@ -48,6 +48,7 @@ const EXPECTED_MIGRATIONS = [
   '20261202140000_customer_memory_review_invoker_rls.sql',
   '20261203120000_rag_chunk_publication_scope_guardrails.sql',
   '20261203161500_arasb_owner_approved_knowledge_persona.sql',
+  '20261203183000_reconcile_arasb_v020_source_provenance.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
@@ -102,6 +103,26 @@ test('Arasb owner-approved assistant persona migration exposes authorized histor
   const persona = migration.match(/SELECT \$\$([\s\S]*?)\$\$::text AS persona_instructions/);
   assert.ok(persona, 'persona must be a dollar-quoted SQL string, not an identifier');
   assert.ok(persona[1]!.length <= 1_200, 'tenant persona must stay within the runtime prompt budget');
+  assert.match(migration.trim(), /COMMIT;\s*$/i);
+});
+
+test('Arasb v0.2.0 provenance reconciliation corrects stale metadata without reingesting content or vectors', () => {
+  const migration = fs.readFileSync(
+    path.join(MIGRATION_DIR, '20261203183000_reconcile_arasb_v020_source_provenance.sql'),
+    'utf8',
+  );
+  assert.match(migration, /document_version = '0.2.0'/);
+  assert.match(migration, /v_chunk_count <> 294[\s\S]*v_semantic_count <> 294[\s\S]*v_authorized_count <> 294/);
+  assert.match(migration, /semantic_embedding_model = 'gemini-embedding-2'/);
+  assert.match(migration, /vector_dims\(semantic_embedding\) = 1536/);
+  assert.match(migration, /'source_version', '0.2.0'/);
+  assert.match(migration, /'repository_latest_version', '0.2.0'/);
+  assert.match(migration, /'reingestion_required', false/);
+  assert.match(migration, /knowledge\.source_provenance\.reconciled/);
+  assert.match(migration, /metadata_only_no_content_or_embedding_changes/);
+  assert.match(migration, /No tenant corpus is expected in a clean schema replay/);
+  assert.match(migration, /IF NOT FOUND THEN[\s\S]*RETURN;/);
+  assert.doesNotMatch(migration, /INSERT INTO public\.knowledge_chunks|DELETE FROM public\.knowledge_chunks|UPDATE public\.knowledge_chunks\s+SET\s+content|UPDATE public\.knowledge_chunks\s+SET\s+semantic_embedding/);
   assert.match(migration.trim(), /COMMIT;\s*$/i);
 });
 

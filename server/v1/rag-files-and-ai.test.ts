@@ -743,6 +743,14 @@ test('Arasb v0.2 business corpus retrieves real company, service, product, branc
         expected: ['تأمین قطعات', 'خدمات حقوقی'],
       },
       {
+        query: 'از آراس فیزل برام بگو.',
+        expected: ['آراسب دیزل', 'خدمات پس از فروش'],
+      },
+      {
+        query: 'چه چیزایی تو بلدی از سازمان؟',
+        expected: ['خودروهای تجاری', 'تأمین قطعات'],
+      },
+      {
         query: 'آدرس و شماره تلفن شعبه تهران صادقیه آراسب دیزل چیست؟',
         expected: ['برج نگین رضا', '021-48000990'],
       },
@@ -797,6 +805,51 @@ test('Arasb v0.2 business corpus retrieves real company, service, product, branc
     if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
     else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
   }
+});
+
+test('Gemini transient 503 is retried once within the request deadline and successful retry retains grounded evidence', async () => {
+  const ing = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-r4-retry-test',
+    code: 'AI-RETRY-DOC',
+    title: 'سند آزمون بازیابی پس از خطای موقت',
+    category: 'vehicle_catalog',
+    fileType: 'MD',
+    content: 'موتور کامیونت آراسب دارای استاندارد آلایندگی یورو ۵ و قدرت ۲۱۰ اسب بخار است.',
+    publishImmediately: true,
+  });
+
+  let calls = 0;
+  const retryingModelAdapter = {
+    async generateContent() {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error('{"error":{"code":503,"status":"UNAVAILABLE"}}');
+      }
+      return {
+        text: 'طبق سند منتشرشده، موتور کامیونت آراسب دارای استاندارد آلایندگی یورو ۵ و قدرت ۲۱۰ اسب بخار است.',
+        inputTokens: 120,
+        outputTokens: 35,
+      };
+    },
+  };
+
+  const turn = await executeAiOrchestrationTurn({
+    tenantId: 'tenant-r4-retry-test',
+    conversationId: null,
+    queryText: 'قدرت موتور کامیونت آراسب و استاندارد آلایندگی چیست؟',
+    assistantConfig: DEFAULT_ASSISTANT_CONFIG,
+    documents: [ing.document],
+    chunks: [...ing.chunks],
+    timeoutMs: 2_000,
+    modelAdapter: retryingModelAdapter,
+  });
+
+  assert.equal(calls, 2);
+  assert.equal(turn.providerMode, 'gemini_live_api');
+  assert.equal(turn.providerError, null);
+  assert.equal(turn.abstained, false);
+  assert.ok(turn.citations.length >= 1);
+  assert.match(turn.responseText, /۲۱۰ اسب بخار/);
 });
 
 test('R6 AI Orchestration Timeout & Fallback Honesty: AbortController cancels slow Gemini provider and records null confidence without fake numbers', async () => {
