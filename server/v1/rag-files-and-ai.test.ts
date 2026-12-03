@@ -375,6 +375,73 @@ test('Arasb publication migration records and verifies the same owner-approval a
   assert.match(migration, /v_total <> 482 OR v_public <> 482 OR v_authorized <> 482/);
 });
 
+test('RAG citations carry source lineage and never invent an unrecorded source date', async () => {
+  const adapter = {
+    async embedText({ dimension }: { dimension: number }) {
+      return Array.from({ length: dimension }, (_, index) => (index % 17) + 1);
+    },
+  };
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-rag-provenance-test',
+    code: 'RAG-PROVENANCE-001',
+    title: 'آزمون منشأ منبع',
+    category: 'general',
+    fileType: 'MD',
+    content: 'مشخصات فنی کشنده X5000 در سند ثبت شده است.',
+    embedAdapter: adapter,
+    publishImmediately: true,
+  });
+  const baseChunk = ingested.chunks[0]!;
+  const datedChunk = {
+    ...baseChunk,
+    metadata: {
+      ...baseChunk.metadata,
+      source_kind: 'owner_authorized_website_snapshot',
+      source_captured_at: '2026-11-01T00:00:00Z',
+      source_version: '1.0.0',
+      repository_latest_version: '1.0.0',
+      source_freshness_policy: 'dated_snapshot_not_live_current',
+      source_fact_validation: 'owner_authorized_not_independently_fact_verified',
+      reingestion_required: false,
+    },
+  };
+  const dated = await retrieveTenantGroundedChunks(
+    {
+      tenantId: ingested.document.tenantId,
+      query: 'مشخصات فنی کشنده X5000',
+      embedAdapter: adapter,
+    },
+    [ingested.document],
+    [datedChunk],
+  );
+  assert.ok(dated.length > 0);
+  assert.deepEqual(dated[0]?.citation.sourceProvenance, {
+    sourceCapturedAt: '2026-11-01T00:00:00Z',
+    sourceKind: 'owner_authorized_website_snapshot',
+    sourceVersion: '1.0.0',
+    repositoryLatestVersion: '1.0.0',
+    sourceFreshnessPolicy: 'dated_snapshot_not_live_current',
+    sourceFactValidation: 'owner_authorized_not_independently_fact_verified',
+    publicationScope: 'customer_facing_reference',
+    reingestionRequired: false,
+  });
+
+  const undatedChunk = {
+    ...datedChunk,
+    metadata: { ...datedChunk.metadata, source_captured_at: undefined },
+  };
+  const undated = await retrieveTenantGroundedChunks(
+    {
+      tenantId: ingested.document.tenantId,
+      query: 'مشخصات فنی کشنده X5000',
+      embedAdapter: adapter,
+    },
+    [ingested.document],
+    [undatedChunk],
+  );
+  assert.equal(undated[0]?.citation.sourceProvenance?.sourceCapturedAt, null);
+});
+
 test('RAG classifies dated commercial snapshots as historical and published warranty/spec facts as customer-facing references', () => {
   assert.equal(
     deriveKnowledgeChunkPublicationScope('طرح فروش P7 مورخ 20 آبان 1405؛ گارانتی 24 ماه یا 200,000 کیلومتر، هرکدام زودتر.'),
