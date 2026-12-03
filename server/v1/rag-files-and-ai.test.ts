@@ -418,11 +418,16 @@ test('RAG enforces chunk-level approval, customer eligibility, freshness, and hi
     isCustomerFacingKnowledgeChunkEligible(historical, 'در بخشنامه تاریخی SAI-081 چه قیمتی ثبت شده؟', now),
     true,
   );
+  const expiredReference = {
+    ...approved,
+    metadata: { ...approved.metadata, valid_until: '2026-11-30T23:59:59.000Z' },
+  };
   assert.equal(
-    isCustomerFacingKnowledgeChunkEligible({
-      ...approved,
-      metadata: { ...approved.metadata, valid_until: '2026-11-30T23:59:59.000Z' },
-    }, 'قیمت امروز چقدر است؟', now),
+    isCustomerFacingKnowledgeChunkEligible(expiredReference, 'قیمت امروز چقدر است؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(expiredReference, 'تاریخچه قیمت قبلی چیست؟', now),
     false,
   );
   assert.equal(
