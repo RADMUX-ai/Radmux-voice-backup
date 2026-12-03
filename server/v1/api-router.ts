@@ -2915,6 +2915,41 @@ async function evaluateV1ApiRequestCore(ctx: {
       }
       if (method === 'PUT' || method === 'PATCH') {
         const body = parseJsonBody(req.body);
+        const runtimeModelFields = ['textModel', 'embeddingModel', 'voiceModel'] as const;
+        const requestedRuntimeModelFields = runtimeModelFields.filter((field) =>
+          Object.prototype.hasOwnProperty.call(body, field),
+        );
+
+        if (requestedRuntimeModelFields.length > 0) {
+          if (!caller.permissions.includes('tenant.settings.manage')) {
+            throw new V1AuthError(
+              403,
+              'ASSISTANT_RUNTIME_MODEL_MANAGE_FORBIDDEN',
+              'تغییر مدل‌های اجرایی دستیار فقط برای مالک یا مدیر دارای مجوز تنظیمات سازمان مجاز است.',
+            );
+          }
+
+          const allowedRuntimeModels = {
+            textModel: new Set<string>(['gemini-3.5-flash-lite']),
+            embeddingModel: new Set<string>(['gemini-embedding-2']),
+            voiceModel: new Set<string>(['gemini-3.1-flash-live-preview']),
+          };
+
+          for (const field of requestedRuntimeModelFields) {
+            const value = body[field];
+            if (
+              typeof value !== 'string' ||
+              !allowedRuntimeModels[field].has(value)
+            ) {
+              throw new V1AuthError(
+                400,
+                'UNSUPPORTED_ASSISTANT_RUNTIME_MODEL',
+                `مدل درخواستی برای ${field} در فهرست مدل‌های تأییدشده این نسخه وجود ندارد.`,
+              );
+            }
+          }
+        }
+
         const config = await repo.updateAssistantConfig(caller, {
           ...(body as any),
           changeNote:
