@@ -207,6 +207,11 @@ test('R2 SupabaseV1DomainRepository: uses user-scoped Firebase JWT + Publishable
             embedding_provider: 'deterministic_hybrid_64d',
             embedding_model: 'radmux-hybrid-64d-v1',
             embedding_dimension: 64,
+            metadata: {
+              approval_status: 'published',
+              customer_facing_eligible: true,
+              publication_scope: 'customer_facing_reference',
+            },
             created_at: nowIso,
           },
         ]),
