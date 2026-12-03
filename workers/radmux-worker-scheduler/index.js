@@ -27,6 +27,20 @@ function logSafe(entry, isError = false) {
   else console.log(serialized);
 }
 
+function safeFetchFailure(error) {
+  const name = error && typeof error === 'object' && typeof error.name === 'string'
+    ? error.name
+    : 'UnknownError';
+  const rawCode = error && typeof error === 'object' && error.cause &&
+    typeof error.cause === 'object' && typeof error.cause.code === 'string'
+    ? error.cause.code
+    : undefined;
+  const code = typeof rawCode === 'string' && /^[A-Za-z0-9_.-]{2,48}$/.test(rawCode)
+    ? rawCode
+    : undefined;
+  return { name: /^[A-Za-z][A-Za-z0-9]{0,31}$/.test(name) ? name : 'UnknownError', ...(code ? { code } : {}) };
+}
+
 export default {
   async scheduled(controller, env) {
     const cron = typeof controller?.cron === "string" ? controller.cron : "";
@@ -58,18 +72,38 @@ export default {
           "x-radmux-worker-secret": secret,
         },
         body: JSON.stringify(schedule.payload),
-        redirect: "error",
+        redirect: "manual",
         cache: "no-store",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-    } catch {
+    } catch (error) {
       logSafe({
         event: schedule.event,
         ok: false,
         reason: "upstream_request_failed",
+        ...safeFetchFailure(error),
         durationMs: Date.now() - startedAt,
       }, true);
       throw new Error("RADMUX scheduler upstream request failed");
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      let redirectHost;
+      try {
+        redirectHost = location ? new URL(location, UPSTREAM_ORIGIN).hostname : undefined;
+      } catch {
+        redirectHost = undefined;
+      }
+      logSafe({
+        event: schedule.event,
+        ok: false,
+        reason: "unexpected_upstream_redirect",
+        status: response.status,
+        ...(redirectHost ? { redirectHost } : {}),
+        durationMs: Date.now() - startedAt,
+      }, true);
+      throw new Error("RADMUX scheduler upstream returned an unexpected redirect");
     }
 
     let responseData;
