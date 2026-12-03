@@ -56,6 +56,16 @@ export interface V1CitationDto {
   readonly documentId?: string;
   readonly chunkId?: string;
   readonly similarityScore?: number;
+  readonly sourceProvenance?: {
+    readonly sourceCapturedAt: string | null;
+    readonly sourceKind: string | null;
+    readonly sourceVersion: string | null;
+    readonly repositoryLatestVersion: string | null;
+    readonly sourceFreshnessPolicy: string | null;
+    readonly sourceFactValidation: string | null;
+    readonly publicationScope: 'customer_facing_reference' | 'historical_only';
+    readonly reingestionRequired: boolean;
+  };
 }
 
 export interface V1WidgetMessageDto {
