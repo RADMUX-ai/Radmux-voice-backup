@@ -12532,22 +12532,22 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                   }
                 : undefined;
               const customerOperationalEvidence = resolveCustomerOperationalEvidence(
-                effectiveQuery,
+                queryForRetrieval,
                 liveCustomerContext,
               );
               const citations = [
                 ...verifiedMatches.map((match) => match.citation),
                 ...customerOperationalEvidence.map((item) => item.citation),
               ];
-              const priceGuardrailReason = detectPriceAmbiguityGuardrail(effectiveQuery, {
+              const priceGuardrailReason = detectPriceAmbiguityGuardrail(queryForRetrieval, {
                 tenantId: caller.tenantId,
               });
-              const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(effectiveQuery, {
+              const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(queryForRetrieval, {
                 tenantId: caller.tenantId,
               });
               const canAnswerCurrentPriceFromDatedSnapshot =
                 Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
-                verifiedMatches.some((match) => match.ownerAuthorizedDatedCommercialEvidence);
+                verifiedMatches.some((match) => isOwnerAuthorizedDatedCommercialEvidenceMatch(queryForRetrieval, match));
               const hasVerifiedKnowledge =
                 !priceGuardrailReason &&
                 (verifiedMatches.length > 0 || customerOperationalEvidence.length > 0) &&
@@ -12570,7 +12570,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 tenantId: caller.tenantId,
                 conversationId: existing.conversationId,
                 queryText: spokenText,
-                normalizedQuery: normalizePersianKnowledgeText(effectiveQuery),
+                normalizedQuery: normalizePersianKnowledgeText(queryForRetrieval),
                 modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
                 providerMode: 'gemini_live_api',
                 confidence: null,
