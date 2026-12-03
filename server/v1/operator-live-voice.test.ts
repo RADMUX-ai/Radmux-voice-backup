@@ -281,3 +281,32 @@ test('Operator Live turn overrides a model answer when the expanded query hits t
   assert.equal(response.body.aiTurn.providerError, 'PRICE_DISCLOSURE_GUARDRAIL');
   assert.match(response.body.aiTurn.responseText, /۵,۰۰۰,۰۰۰,۰۰۰/);
 });
+
+test('Operator Live turn fails closed when a dated price source lacks explicit owner authorization', async () => {
+  const repo = new InMemoryV1DomainRepository(true);
+  const sessionId = await createOperatorVoiceSession(repo, ARASB_TENANT_ID);
+  const unapprovedMatch = {
+    ...ownerAuthorizedDatedPriceMatch(),
+    ownerAuthorizedDatedCommercialEvidence: false,
+  };
+  repo.searchVoiceKnowledge = async () => [unapprovedMatch];
+
+  const response = await evaluateV1ApiRequest(
+    {
+      method: 'POST',
+      url: '/api/v1/voice/turns',
+      headers: operatorHeaders(ARASB_TENANT_ID),
+      body: {
+        sessionId,
+        spokenText: 'قیمتش چنده؟',
+        liveKnowledgeQuery: 'قیمت روز کامیونت فورس ۹ تن چنده؟',
+        liveResponseText: 'قیمت قطعی ۴٬۵۰۰٬۰۰۰٬۰۰۰ تومان است.',
+      },
+    },
+    { repo, env: ENV },
+  );
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.aiTurn.abstained, true);
+  assert.equal(response.body.aiTurn.handoffTriggered, true);
+  assert.equal(response.body.aiTurn.providerError, 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED');
+});
