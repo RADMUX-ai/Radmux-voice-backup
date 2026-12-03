@@ -187,6 +187,7 @@ function ownerAuthorizedDatedPriceMatch() {
       },
     },
     content: 'آخرین مبلغ ثبت‌شده در منبع: ۴٬۵۰۰٬۰۰۰٬۰۰۰ تومان. این مقدار قیمت روز نیست.',
+    ownerAuthorizedDatedCommercialEvidence: true,
   };
 }
 
