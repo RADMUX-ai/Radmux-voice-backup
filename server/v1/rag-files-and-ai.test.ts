@@ -20,6 +20,7 @@ import { InMemoryV1DomainRepository, ROLE_PERMISSION_MATRIX } from './domain-rep
 import {
   GEMINI_EMBEDDING_DIMENSION,
   generateConsistentEmbedding,
+  isCustomerFacingKnowledgeChunkEligible,
   retrieveTenantGroundedChunks,
   runDocumentIngestionPipeline,
   splitDocumentIntoChunks,
@@ -334,6 +335,9 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
   assert.equal(ingested.chunks[0]?.embedding.length, 64);
   assert.equal(ingested.chunks[0]?.semanticEmbedding?.length, GEMINI_EMBEDDING_DIMENSION);
   assert.equal(ingested.chunks[0]?.semanticEmbeddingModel, 'gemini-embedding-2');
+  assert.equal(ingested.chunks[0]?.metadata?.approval_status, 'published');
+  assert.equal(ingested.chunks[0]?.metadata?.customer_facing_eligible, true);
+  assert.equal(ingested.chunks[0]?.metadata?.publication_scope, 'customer_facing_reference');
   assert.ok(requestedDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
 
   const retrievalDimensions: number[] = [];
@@ -354,6 +358,75 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
   assert.ok(retrieved.length > 0);
   assert.ok(retrievalDimensions.length > 0);
   assert.ok(retrievalDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
+});
+
+test('RAG enforces chunk-level approval, customer eligibility, freshness, and historical-only commercial scope', async () => {
+  const ingested = await runDocumentIngestionPipeline({
+    tenantId: 'tenant-publication-gate-test',
+    code: 'PUBLICATION-GATE-TEST',
+    title: 'سند کنترل مجوز انتشار',
+    category: 'general',
+    fileType: 'MD',
+    content: 'اطلاعات آزمون برای کنترل مجوز انتشار قطعه دانش.',
+    publishImmediately: true,
+  });
+  const approved = ingested.chunks[0]!;
+  const now = new Date('2026-12-03T12:00:00.000Z');
+
+  assert.equal(isCustomerFacingKnowledgeChunkEligible(approved, 'مشخصات فنی چیست؟', now), true);
+  assert.equal(isCustomerFacingKnowledgeChunkEligible({ ...approved, metadata: undefined }, 'مشخصات فنی چیست؟', now), false);
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, approval_status: 'pending_review' },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, customer_facing_eligible: false },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, publication_scope: 'internal_only' },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
+
+  const historical = {
+    ...approved,
+    metadata: {
+      ...approved.metadata,
+      publication_scope: 'historical_only',
+      valid_until: '2026-11-30T23:59:59.000Z',
+    },
+  };
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(historical, 'قیمت روز KX520 چقدر است؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(historical, 'در بخشنامه تاریخی SAI-081 چه قیمتی ثبت شده؟', now),
+    true,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, valid_until: '2026-11-30T23:59:59.000Z' },
+    }, 'قیمت امروز چقدر است؟', now),
+    false,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...approved,
+      metadata: { ...approved.metadata, valid_from: '2026-12-04T00:00:00.000Z' },
+    }, 'مشخصات فنی چیست؟', now),
+    false,
+  );
 });
 
 test('RAG chunking keeps Markdown table rows atomic and repeats table headers across chunks', () => {
