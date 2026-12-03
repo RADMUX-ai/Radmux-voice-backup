@@ -284,6 +284,8 @@ export interface V1KnowledgeChunkRecord {
   readonly embedding: readonly number[];
   readonly semanticEmbedding?: readonly number[] | null;
   readonly semanticEmbeddingModel?: string | null;
+  /** Server-authored per-chunk publication and freshness metadata. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly embeddingProvider: V1EmbeddingProviderId;
   readonly embeddingModel: string;
   readonly embeddingDimension: number;
