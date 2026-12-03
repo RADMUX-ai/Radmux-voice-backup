@@ -10039,11 +10039,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     const targetStatus = patch.status ?? existing.status;
     const targetApprovalState = patch.approvalState ?? existing.approval_state;
     const isPublishing = targetStatus === 'published' && targetApprovalState === 'published';
-    const wasAlreadyPublished = existing.status === 'published' && existing.approval_state === 'published';
 
-    // Fail closed: persist every eligible chunk before the parent document becomes
-    // Published. If any RLS-filtered PATCH returns zero rows, the document remains Draft.
-    if (isPublishing && !wasAlreadyPublished) {
+    // Reconcile chunk metadata on every explicit publish operation, including
+    // already-Published legacy documents whose chunks may still lack eligibility.
+    // Fail closed: if any RLS-filtered PATCH returns zero rows, retrieval remains gated.
+    if (isPublishing) {
       const expectedChunkCount = Number(existing.chunk_count ?? 0);
       if (!Number.isSafeInteger(expectedChunkCount) || expectedChunkCount < 1) {
         throw new V1AuthError(
