@@ -37,6 +37,7 @@ import {
   detectPriceAmbiguityGuardrail,
   detectUnsupportedLiveBusinessDataIntent,
   executeAiOrchestrationTurn,
+  isOwnerAuthorizedDatedCommercialEvidenceMatch,
   formatCustomerOperationalEvidenceResponse,
   resolveCustomerOperationalEvidence,
   HONEST_PERSIAN_ABSTENTION_MESSAGE,
@@ -126,20 +127,6 @@ import type {
   V1WorkspaceSettingsRecord,
 } from './types.ts';
 
-function hasOwnerAuthorizedDatedCommercialEvidence(
-  matches: readonly { readonly citation: V1CitationItem; readonly content: string }[],
-): boolean {
-  return matches.some((match) => {
-    const provenance = match.citation.sourceProvenance;
-    const evidenceText = match.citation.excerpt + ' ' + match.content;
-    return (
-      provenance?.publicationScope === 'historical_only' &&
-      provenance.publicationAuthorizationBasis === 'explicit_owner_authorization_in_chat' &&
-      /(قیمت|بها|نرخ|مبلغ|اقساط|پیش.{0,2}پرداخت|فروش)/i.test(evidenceText) &&
-      /[0-9۰-۹]/.test(evidenceText)
-    );
-  });
-}
 
 function isUuidString(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim());
@@ -1024,7 +1011,7 @@ export interface V1DomainRepository {
     sessionId: string,
     query: string,
     topK?: number,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]>;
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]>;
   createVoiceLiveToken(
     caller: V1CallerContext,
     options: { readonly sessionId: string },
@@ -1183,7 +1170,7 @@ export interface V1DomainRepository {
     sessionId: string,
     query: string,
     topK?: number,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]>;
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]>;
   listCustomerPortalVoiceSessions(
     portalCaller: V1CustomerPortalCallerContext,
   ): Promise<V1VoiceSessionRecord[]>;
@@ -4224,7 +4211,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_INVALID', 'عبارت جست‌وجوی پایگاه دانش معتبر نیست.');
@@ -4244,6 +4231,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 
@@ -4841,7 +4829,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           });
           const canAnswerCurrentPriceFromDatedSnapshot =
             Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
-            hasOwnerAuthorizedDatedCommercialEvidence(verifiedMatches);
+            verifiedMatches.some((match) => match.ownerAuthorizedDatedCommercialEvidence);
           const hasVerifiedKnowledge =
             citations.length > 0 &&
             !priceGuardrailReason &&
@@ -6206,7 +6194,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
@@ -6238,6 +6226,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 
@@ -11503,7 +11492,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_INVALID', 'عبارت جست‌وجوی پایگاه دانش معتبر نیست.');
@@ -11523,6 +11512,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 
@@ -12557,7 +12547,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
               });
               const canAnswerCurrentPriceFromDatedSnapshot =
                 Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
-                hasOwnerAuthorizedDatedCommercialEvidence(verifiedMatches);
+                verifiedMatches.some((match) => match.ownerAuthorizedDatedCommercialEvidence);
               const hasVerifiedKnowledge =
                 !priceGuardrailReason &&
                 (verifiedMatches.length > 0 || customerOperationalEvidence.length > 0) &&
@@ -13989,7 +13979,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
@@ -14017,6 +14007,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 
