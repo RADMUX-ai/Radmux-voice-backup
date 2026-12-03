@@ -10,6 +10,7 @@ DECLARE
   v_facts_count integer;
   v_register_count integer;
   v_total_count integer;
+  v_published_document_count integer;
 BEGIN
   SELECT count(*) FILTER (WHERE document_code = 'ARASB-COMPLETE-WEBSITE-KB'),
          count(*) FILTER (WHERE document_code = 'ARASB-WEBSITE-SOURCE-2026-11-01'),
@@ -28,6 +29,28 @@ BEGIN
 
   IF NOT EXISTS (SELECT 1 FROM public.tenants WHERE id = v_tenant_id AND slug = 'arasb-diesel') THEN
     RAISE EXCEPTION 'RAG publication guardrail aborted: Arasb tenant identity mismatch';
+  END IF;
+
+  -- Propagate only an existing, explicitly published parent-document state; do not fabricate
+  -- an owner-review event or convert an unapproved source into customer-facing evidence.
+  SELECT count(*)
+    INTO v_published_document_count
+    FROM public.knowledge_documents
+   WHERE tenant_id = v_tenant_id
+     AND deleted_at IS NULL
+     AND code IN (
+       'ARASB-COMPLETE-WEBSITE-KB',
+       'ARASB-WEBSITE-SOURCE-2026-11-01',
+       'ARASB-INITIAL-COMMERCIAL-FACTS',
+       'ARASB-UPLOADED-DOCS-REGISTER'
+     )
+     AND status = 'published'
+     AND approval_state = 'published';
+
+  IF v_published_document_count <> 4 THEN
+    RAISE EXCEPTION
+      'RAG publication guardrail aborted: expected four existing published/approved source documents, found %',
+      v_published_document_count;
   END IF;
 
   IF v_kb_count <> 294 OR v_website_count <> 32 OR v_facts_count <> 139
@@ -87,15 +110,16 @@ UPDATE public.knowledge_chunks
                   THEN 'historical_snapshot_not_current'
                 ELSE 'dated_reference_dynamic_facts_require_live_confirmation'
               END,
-            'owner_reviewed_at', now()
+            'publication_metadata_reconciled_at', now()
           )
        || jsonb_build_object(
             'publication_authorization',
             coalesce(
               metadata -> 'publication_authorization',
               jsonb_build_object(
-                'basis', 'explicit_owner_authorization_in_chat',
-                'authorized_at', now()
+                'basis', 'existing_published_document_approval_state',
+                'document_code', document_code,
+                'recorded_at', now()
               )
             )
           )
