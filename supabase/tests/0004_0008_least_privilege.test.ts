@@ -67,6 +67,9 @@ test('RAG publication guardrail migration is tenant-scoped, count-guarded, and k
   );
   assert.match(migration, /tenant_id = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53'/);
   assert.match(migration, /v_kb_count <> 294[\s\S]*v_website_count <> 32[\s\S]*v_facts_count <> 139[\s\S]*v_register_count <> 17[\s\S]*v_total_count <> 482/);
+  assert.match(migration, /v_published_document_count <> 4/);
+  assert.match(migration, /existing_published_document_approval_state/);
+  assert.doesNotMatch(migration, /explicit_owner_authorization_in_chat|owner_reviewed_at/);
   assert.match(migration, /'customer_facing_eligible', true/);
   assert.match(migration, /'publication_scope'[\s\S]*'historical_only'/);
   assert.match(migration, /ARASB-INITIAL-COMMERCIAL-FACTS[\s\S]*ARASB-UPLOADED-DOCS-REGISTER/);
