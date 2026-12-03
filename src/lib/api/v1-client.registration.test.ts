@@ -148,9 +148,9 @@ test('Vercel rewrites preserve API route captures under reserved query keys with
   assert.ok(exactNamespaceRule, 'exact namespace aliases must be included in the Vercel API rewrite allowlist');
 
   for (const rule of [onboardingRule, businessAliasRule, publicTenantRule]) {
-    assert.match(rule.source ?? '', /:path\\*/);
+    assert.match(rule.source ?? '', /:path\*/);
     assert.match(rule.destination ?? '', /[?&]__radmuxRouteDomain=:domain/);
-    assert.match(rule.destination ?? '', /[?&]__radmuxRoutePath=:path\\*/);
+    assert.match(rule.destination ?? '', /[?&]__radmuxRoutePath=:path\*/);
     assert.doesNotMatch(rule.destination ?? '', /[?&]domain=:domain/);
   }
   assert.match(exactNamespaceRule.destination ?? '', /[?&]__radmuxRouteDomain=:domain/);
