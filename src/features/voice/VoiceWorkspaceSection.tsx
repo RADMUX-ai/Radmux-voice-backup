@@ -499,7 +499,7 @@ export function VoiceWorkspaceSection(props: {
             query,
             policyWarning: result.policyWarning,
             instruction: datedSnapshotAvailable
-              ? 'DATED COMMERCIAL SNAPSHOT ONLY: Quote only the matched owner-authorized historical value. State source code/title and sourceCapturedAt date (if absent, say the source date is not recorded). Explicitly say current validity is NOT live-verified. Never present it as today’s/current price. If sources conflict, do not choose a value; explain the conflict and offer a human handoff.'
+              ? 'DATED COMMERCIAL SNAPSHOT ONLY: Quote only the matched owner-authorized historical value. Include source code/title, circular ID and circular date when present, sourceCapturedAt date, currency exactly as recorded, and value type. If any field is absent, explicitly say it is not recorded; never infer or convert it. Explicitly state this is a non-binding historical value, not a live quote, and inventory/current validity are NOT live-verified. Never present it as today’s/current price. If sources conflict, do not choose a value; explain the conflict and offer a human handoff.'
               : result.policyWarning
                 ? 'DO NOT answer with historical or inferred values. Tell the caller: ' + result.policyWarning
                 : result.matches.length
