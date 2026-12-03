@@ -423,6 +423,7 @@ test('RAG citations carry source lineage and never invent an unrecorded source d
     sourceFreshnessPolicy: 'dated_snapshot_not_live_current',
     sourceFactValidation: 'owner_authorized_not_independently_fact_verified',
     publicationScope: 'customer_facing_reference',
+    publicationAuthorizationBasis: 'authenticated_knowledge_manage_publication',
     reingestionRequired: false,
   });
 

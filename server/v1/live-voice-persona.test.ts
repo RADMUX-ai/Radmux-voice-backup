@@ -36,6 +36,11 @@ test('Live voice persona keeps transparency, grounding, privacy and tool boundar
   assert.match(prompt, /sourceTitle، sourceCode و excerpt واقعی ابزار/);
   assert.match(prompt, /sourceProvenance/);
   assert.match(prompt, /sourceCapturedAt فقط تاریخ ثبت‌شدهٔ خود منبع است/);
+  assert.match(prompt, /شناسه و تاریخ بخشنامه/);
+  assert.match(prompt, /واحد پول دقیقاً مطابق سند/);
+  assert.match(prompt, /نوع ارزش/);
+  assert.match(prompt, /تاریخی و غیرالزام‌آور است/);
+  assert.match(prompt, /موجودی، اعتبار کمپین و اعتبار فعلی از منبع زنده تأیید نشده/);
   assert.match(prompt, /reingestionRequired=true/);
   assert.match(prompt, /شناسه‌های داخلی مانند documentId، chunkId، similarityScore/);
   assert.match(prompt, /اگر چند منبع درباره یک واقعیت اختلاف دارند/);

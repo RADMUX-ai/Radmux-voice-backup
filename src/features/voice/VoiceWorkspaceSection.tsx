@@ -493,15 +493,18 @@ export function VoiceWorkspaceSection(props: {
           const query = typeof args.query === 'string' ? args.query.trim().slice(0, 500) : '';
           if (!query) return { status: 'error', retryable: false, message: 'عبارت جست‌وجو خالی است.', matches: [] };
           const result = await requestV1VoiceKnowledgeSearch({ sessionId, query }, idToken);
+          const datedSnapshotAvailable = result.policyWarningType === 'dated_snapshot' && result.matches.length > 0;
           return {
-            status: result.policyWarning ? 'policy_guardrail' : result.matches.length ? 'ok' : 'no_results',
+            status: datedSnapshotAvailable ? 'dated_snapshot' : result.policyWarning ? 'policy_guardrail' : result.matches.length ? 'ok' : 'no_results',
             query,
             policyWarning: result.policyWarning,
-            instruction: result.policyWarning
-              ? `DO NOT answer with historical or inferred values. Tell the caller: ${result.policyWarning}`
-              : result.matches.length
-                ? 'Answer only from the supplied published business sources.'
-                : 'No published business source matched. Do not guess; state that the answer cannot be verified and offer a human handoff.',
+            instruction: datedSnapshotAvailable
+              ? 'DATED COMMERCIAL SNAPSHOT ONLY: Quote only the matched owner-authorized historical value. Include source code/title, circular ID and circular date when present, sourceCapturedAt date, currency exactly as recorded, and value type. If any field is absent, explicitly say it is not recorded; never infer or convert it. Explicitly state this is a non-binding historical value, not a live quote, and inventory/current validity are NOT live-verified. Never present it as today’s/current price. If sources conflict, do not choose a value; explain the conflict and offer a human handoff.'
+              : result.policyWarning
+                ? 'DO NOT answer with historical or inferred values. Tell the caller: ' + result.policyWarning
+                : result.matches.length
+                  ? 'Answer only from the supplied published business sources.'
+                  : 'No published business source matched. Do not guess; state that the answer cannot be verified and offer a human handoff.',
             matches: result.matches.map((match) => ({ citation: match.citation, content: match.content })),
           };
         },

@@ -138,6 +138,8 @@ export interface V1CitationProvenance {
   readonly sourceFreshnessPolicy: string | null;
   readonly sourceFactValidation: string | null;
   readonly publicationScope: 'customer_facing_reference' | 'historical_only';
+  /** Safe authorization basis used by server-side dated-commercial disclosure checks. */
+  readonly publicationAuthorizationBasis?: string | null;
   readonly reingestionRequired: boolean;
 }
 

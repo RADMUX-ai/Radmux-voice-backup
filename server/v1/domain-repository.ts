@@ -34,8 +34,10 @@ import {
   validateBusinessRegistrationPayload,
 } from './business-registration-rules.ts';
 import {
+  detectPriceAmbiguityGuardrail,
   detectUnsupportedLiveBusinessDataIntent,
   executeAiOrchestrationTurn,
+  isOwnerAuthorizedDatedCommercialEvidenceMatch,
   formatCustomerOperationalEvidenceResponse,
   resolveCustomerOperationalEvidence,
   HONEST_PERSIAN_ABSTENTION_MESSAGE,
@@ -124,6 +126,7 @@ import type {
   V1WidgetSessionRecord,
   V1WorkspaceSettingsRecord,
 } from './types.ts';
+
 
 function isUuidString(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim());
@@ -1008,7 +1011,7 @@ export interface V1DomainRepository {
     sessionId: string,
     query: string,
     topK?: number,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]>;
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]>;
   createVoiceLiveToken(
     caller: V1CallerContext,
     options: { readonly sessionId: string },
@@ -1167,7 +1170,7 @@ export interface V1DomainRepository {
     sessionId: string,
     query: string,
     topK?: number,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]>;
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]>;
   listCustomerPortalVoiceSessions(
     portalCaller: V1CustomerPortalCallerContext,
   ): Promise<V1VoiceSessionRecord[]>;
@@ -4208,7 +4211,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_INVALID', 'عبارت جست‌وجوی پایگاه دانش معتبر نیست.');
@@ -4228,6 +4231,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 
@@ -4817,21 +4821,32 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
           const effectiveQuery = explicitLiveKnowledgeQuery || spokenText.slice(0, 500);
           const verifiedMatches = await this.searchVoiceKnowledge(caller, sessionId, effectiveQuery, 5);
           const citations = verifiedMatches.map((m) => m.citation);
-          const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(spokenText, {
+          const priceGuardrailReason = detectPriceAmbiguityGuardrail(effectiveQuery, {
             tenantId: caller.tenantId,
           });
-          const hasVerifiedKnowledge = citations.length > 0 && !liveDataGuardrailReason;
-          const groundedResponseText = liveDataGuardrailReason
-            ? 'برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.'
-            : hasVerifiedKnowledge
-              ? liveResponseText
-              : HONEST_PERSIAN_ABSTENTION_MESSAGE;
+          const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(effectiveQuery, {
+            tenantId: caller.tenantId,
+          });
+          const canAnswerCurrentPriceFromDatedSnapshot =
+            Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
+            verifiedMatches.some((match) => match.ownerAuthorizedDatedCommercialEvidence);
+          const hasVerifiedKnowledge =
+            citations.length > 0 &&
+            !priceGuardrailReason &&
+            (!liveDataGuardrailReason || canAnswerCurrentPriceFromDatedSnapshot);
+          const groundedResponseText = priceGuardrailReason
+            ? priceGuardrailReason + ' هیچ‌یک از مقادیر ثبت‌شده قیمت قطعی محسوب نمی‌شود؛ تعیین مبلغ نهایی باید به کارشناس فروش ارجاع شود.'
+            : liveDataGuardrailReason && !canAnswerCurrentPriceFromDatedSnapshot
+              ? 'برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.'
+              : hasVerifiedKnowledge
+                ? liveResponseText
+                : HONEST_PERSIAN_ABSTENTION_MESSAGE;
           const aiRun: V1AiRunRecord = {
             id: aiRunId,
             tenantId: caller.tenantId,
             conversationId: existing.conversationId,
             queryText: spokenText,
-            normalizedQuery: normalizePersianKnowledgeText(spokenText),
+            normalizedQuery: normalizePersianKnowledgeText(effectiveQuery),
             modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
             providerMode: 'gemini_live_api',
             confidence: null,
@@ -4842,7 +4857,8 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             handoffTriggered: !hasVerifiedKnowledge,
             handoffReason: hasVerifiedKnowledge
               ? null
-              : liveDataGuardrailReason ??
+              : priceGuardrailReason ??
+                liveDataGuardrailReason ??
                 'در پایگاه دانش منتشرشده‌ی این کسب‌وکار مدرک معتبر برای پاسخ یافت نشد.',
             promptInjectionDetected: false,
             responseText: groundedResponseText,
@@ -4853,9 +4869,11 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
             outputTokens: 0,
             providerError: hasVerifiedKnowledge
               ? null
-              : liveDataGuardrailReason
-                ? 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED'
-                : 'LIVE_KNOWLEDGE_NO_MATCH',
+              : priceGuardrailReason
+                ? 'PRICE_DISCLOSURE_GUARDRAIL'
+                : liveDataGuardrailReason
+                  ? 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED'
+                  : 'LIVE_KNOWLEDGE_NO_MATCH',
             createdAt,
           };
           this.aiRuns.set(aiRunId, aiRun);
@@ -6176,7 +6194,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
@@ -6208,6 +6226,7 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 
@@ -11473,7 +11492,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_INVALID', 'عبارت جست‌وجوی پایگاه دانش معتبر نیست.');
@@ -11493,6 +11512,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 
@@ -12512,26 +12532,35 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                   }
                 : undefined;
               const customerOperationalEvidence = resolveCustomerOperationalEvidence(
-                spokenText,
+                liveKnowledgeQuery,
                 liveCustomerContext,
               );
               const citations = [
                 ...verifiedMatches.map((match) => match.citation),
                 ...customerOperationalEvidence.map((item) => item.citation),
               ];
-              const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(spokenText, {
+              const priceGuardrailReason = detectPriceAmbiguityGuardrail(liveKnowledgeQuery, {
                 tenantId: caller.tenantId,
               });
+              const liveDataGuardrailReason = detectUnsupportedLiveBusinessDataIntent(liveKnowledgeQuery, {
+                tenantId: caller.tenantId,
+              });
+              const canAnswerCurrentPriceFromDatedSnapshot =
+                Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
+                verifiedMatches.some((match) => isOwnerAuthorizedDatedCommercialEvidenceMatch(liveKnowledgeQuery, match));
               const hasVerifiedKnowledge =
+                !priceGuardrailReason &&
                 (verifiedMatches.length > 0 || customerOperationalEvidence.length > 0) &&
-                !liveDataGuardrailReason;
-              const groundedResponseText = liveDataGuardrailReason
-                ? `برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.`
-                : customerOperationalEvidence.length > 0
-                  ? formatCustomerOperationalEvidenceResponse(customerOperationalEvidence)
-                  : verifiedMatches.length > 0
-                    ? liveResponseText
-                    : HONEST_PERSIAN_ABSTENTION_MESSAGE;
+                (!liveDataGuardrailReason || canAnswerCurrentPriceFromDatedSnapshot);
+              const groundedResponseText = priceGuardrailReason
+                ? priceGuardrailReason + ' هیچ‌یک از مقادیر ثبت‌شده قیمت قطعی محسوب نمی‌شود؛ تعیین مبلغ نهایی باید به کارشناس فروش ارجاع شود.'
+                : liveDataGuardrailReason && !canAnswerCurrentPriceFromDatedSnapshot
+                  ? 'برای پاسخ قطعی باید اطلاعات جاری سامانه عملیاتی بررسی شود. من به منبع زندهٔ قیمت، موجودی یا وضعیت سفارش متصل نیستم و از روی سند ثابت عدد یا وضعیت اعلام نمی‌کنم؛ پاسخ نهایی باید توسط کارشناس تأیید شود.'
+                  : customerOperationalEvidence.length > 0
+                    ? formatCustomerOperationalEvidenceResponse(customerOperationalEvidence)
+                    : verifiedMatches.length > 0
+                      ? liveResponseText
+                      : HONEST_PERSIAN_ABSTENTION_MESSAGE;
               const bestSimilarity =
                 verifiedMatches[0]?.similarityScore ??
                 customerOperationalEvidence[0]?.citation.similarityScore ??
@@ -12541,7 +12570,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 tenantId: caller.tenantId,
                 conversationId: existing.conversationId,
                 queryText: spokenText,
-                normalizedQuery: normalizePersianKnowledgeText(spokenText),
+                normalizedQuery: normalizePersianKnowledgeText(liveKnowledgeQuery),
                 modelUsed: existing.modelUsed || 'gemini-3.1-flash-live-preview',
                 providerMode: 'gemini_live_api',
                 confidence: null,
@@ -12555,7 +12584,8 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 handoffTriggered: !hasVerifiedKnowledge,
                 handoffReason: hasVerifiedKnowledge
                   ? null
-                  : liveDataGuardrailReason ??
+                  : priceGuardrailReason ??
+                    liveDataGuardrailReason ??
                     'در پایگاه دانش منتشرشده‌ی این کسب‌وکار مدرک معتبر برای پاسخ یافت نشد.',
                 promptInjectionDetected: false,
                 responseText: groundedResponseText,
@@ -12566,9 +12596,11 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
                 outputTokens: 0,
                 providerError: hasVerifiedKnowledge
                   ? null
-                  : liveDataGuardrailReason
-                    ? 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED'
-                    : 'LIVE_KNOWLEDGE_NO_MATCH',
+                  : priceGuardrailReason
+                    ? 'PRICE_DISCLOSURE_GUARDRAIL'
+                    : liveDataGuardrailReason
+                      ? 'LIVE_OPERATIONAL_DATA_SOURCE_REQUIRED'
+                      : 'LIVE_KNOWLEDGE_NO_MATCH',
                 createdAt,
               };
               const liveAiTurn: OrchestrateAiTurnOutput = {
@@ -13947,7 +13979,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     sessionId: string,
     query: string,
     topK = 5,
-  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string }[]> {
+  ): Promise<readonly { readonly citation: V1CitationItem; readonly content: string; readonly ownerAuthorizedDatedCommercialEvidence: boolean }[]> {
     const cleanQuery = query.trim().slice(0, 500);
     if (!cleanQuery) {
       throw new V1AuthError(400, 'VOICE_KNOWLEDGE_QUERY_REQUIRED', 'عبارت جست‌وجوی پایگاه دانش خالی است.');
@@ -13975,6 +14007,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
     return matches.map((match) => ({
       citation: match.citation,
       content: match.chunk.content.slice(0, 1800),
+      ownerAuthorizedDatedCommercialEvidence: isOwnerAuthorizedDatedCommercialEvidenceMatch(cleanQuery, match),
     }));
   }
 

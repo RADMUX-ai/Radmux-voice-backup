@@ -1630,6 +1630,12 @@ export async function retrieveTenantGroundedChunks(
             sourceFreshnessPolicy: readSafeMetadataString('source_freshness_policy', 120),
             sourceFactValidation: readSafeMetadataString('source_fact_validation', 120),
             publicationScope: sourceMetadata.publication_scope as 'customer_facing_reference' | 'historical_only',
+            publicationAuthorizationBasis: (() => {
+              const authorization = sourceMetadata.publication_authorization;
+              if (authorization === null || typeof authorization !== 'object' || Array.isArray(authorization)) return null;
+              const basis = (authorization as Record<string, unknown>).basis;
+              return typeof basis === 'string' ? basis.slice(0, 80) : null;
+            })(),
             reingestionRequired: sourceMetadata.reingestion_required === true,
           },
         },

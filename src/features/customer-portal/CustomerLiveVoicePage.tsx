@@ -592,15 +592,18 @@ export function CustomerLiveVoicePage(props: {
             if (!query) return { status: 'error', retryable: false, message: 'عبارت جست‌وجو خالی است.', matches: [] };
             lastLiveKnowledgeQueryRef.current = query;
             const result = await requestV1PortalVoiceKnowledgeSearch({ sessionId, query }, callerOptions);
+            const datedSnapshotAvailable = result.policyWarningType === 'dated_snapshot' && result.matches.length > 0;
             return {
-              status: result.policyWarning ? 'policy_guardrail' : result.matches.length > 0 ? 'ok' : 'no_results',
+              status: datedSnapshotAvailable ? 'dated_snapshot' : result.policyWarning ? 'policy_guardrail' : result.matches.length > 0 ? 'ok' : 'no_results',
               query,
               policyWarning: result.policyWarning,
-              instruction: result.policyWarning
-                ? `DO NOT answer with historical or inferred values. Tell the caller: ${result.policyWarning}`
-                : result.matches.length > 0
-                  ? 'Answer only from the supplied published business sources.'
-                  : 'No approved source was found. Do not guess; state that you cannot verify the answer and offer a human agent.',
+              instruction: datedSnapshotAvailable
+                ? 'DATED COMMERCIAL SNAPSHOT ONLY: Quote only the matched owner-authorized historical value. Include source code/title, circular ID and circular date when present, sourceCapturedAt date, currency exactly as recorded, and value type. If any field is absent, explicitly say it is not recorded; never infer or convert it. Explicitly state this is a non-binding historical value, not a live quote, and inventory/current validity are NOT live-verified. Never present it as today’s/current price. If sources conflict, do not choose a value; explain the conflict and offer a human handoff.'
+                : result.policyWarning
+                  ? 'DO NOT answer with historical or inferred values. Tell the caller: ' + result.policyWarning
+                  : result.matches.length > 0
+                    ? 'Answer only from the supplied published business sources.'
+                    : 'No approved source was found. Do not guess; state that you cannot verify the answer and offer a human agent.',
               matches: result.matches.map((match) => ({
                 sourceCode: match.citation.sourceCode,
                 sourceTitle: match.citation.sourceTitle,
@@ -608,6 +611,7 @@ export function CustomerLiveVoicePage(props: {
                 chunkId: match.citation.chunkId,
                 similarityScore: match.citation.similarityScore,
                 excerpt: match.citation.excerpt,
+                sourceProvenance: match.citation.sourceProvenance,
                 content: match.content,
               })),
             };
