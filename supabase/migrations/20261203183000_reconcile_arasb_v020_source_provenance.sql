@@ -19,7 +19,13 @@ BEGIN
      AND code = 'ARASB-COMPLETE-WEBSITE-KB'
      AND deleted_at IS NULL;
 
-  IF NOT FOUND OR v_doc_version <> '0.2.0'
+  -- Clean local CI databases do not contain production tenant content. Keep replay
+  -- idempotent there; when the production document exists, validate it strictly.
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  IF v_doc_version <> '0.2.0'
      OR v_doc_status <> 'published' OR v_approval_state <> 'published' THEN
     RAISE EXCEPTION 'Arasb v0.2.0 source reconciliation aborted: published document identity/version mismatch';
   END IF;
@@ -106,6 +112,18 @@ DECLARE
   v_correct integer;
   v_authorized integer;
 BEGIN
+  -- No tenant corpus is expected in a clean schema replay.
+  IF NOT EXISTS (
+    SELECT 1
+      FROM public.knowledge_documents
+     WHERE tenant_id = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53'::uuid
+       AND code = 'ARASB-COMPLETE-WEBSITE-KB'
+       AND version = '0.2.0'
+       AND deleted_at IS NULL
+  ) THEN
+    RETURN;
+  END IF;
+
   SELECT
     count(*)::integer,
     count(*) FILTER (
