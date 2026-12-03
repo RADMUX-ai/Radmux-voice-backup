@@ -815,7 +815,7 @@ export function buildSandboxedKnowledgeContext(
       ? ' SOURCE_INGESTION_STALE=true: نسخه جدیدتر منبع در مخزن وجود دارد و هنوز ingest نشده است؛ این قطعه را نسخه جدیدتر معرفی نکن.'
       : '';
     const freshness = scope === 'historical_only'
-      ? 'RAG_EVIDENCE_SCOPE=DATED_COMMERCIAL_SNAPSHOT: مقدار ثبت‌شده را در پاسخ مرتبط نقل کن، اما کد و تاریخ منبع را صریح بگو؛ آن را قیمت/شرط جاری یا طرح فعال جا نزن.'
+      ? 'RAG_EVIDENCE_SCOPE=DATED_COMMERCIAL_SNAPSHOT: مقدار ثبت‌شده را فقط با انتساب منبع نقل کن. کد سند، شناسه و تاریخ بخشنامه/منبع، واحد پول دقیقاً مطابق سند (برای بخشنامه‌های مصوب، ریال را حفظ کن و تبدیل نکن) و نوع ارزش را صریح بیان کن؛ اگر هر فیلد در منبع نیست، بگو ثبت نشده و حدس نزن. حتماً توضیح بده این مقدار تاریخی و غیرالزام‌آور است و موجودی/اعتبار فعلی از منبع زنده تأیید نشده؛ هرگز آن را قیمت یا شرط جاری/طرح فعال معرفی نکن.'
       : 'RAG_EVIDENCE_SCOPE=CUSTOMER_FACING_REFERENCE: فقط داده‌های همین قطعه را با انتساب منبع بیان کن.';
     return [
       `[SOURCE_${idx + 1} code="${safeAttribute(m.document.code, 80)}" title="${safeAttribute(m.document.title, 180)}" score="${m.similarityScore}" RAG_APPROVAL_STATUS="${safeAttribute(metadata.approval_status, 32) || 'unknown'}" CUSTOMER_FACING_ELIGIBLE="${String(metadata.customer_facing_eligible ?? false)}" PUBLICATION_SCOPE="${scope}"${sourceDate}${sourceVersion}${latestVersion} ${sourceLineage}]`,
