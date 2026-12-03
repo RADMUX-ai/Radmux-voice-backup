@@ -361,10 +361,14 @@ test('Gemini Embedding 2 ingestion and retrieval use 1536d semantic vectors with
   assert.ok(retrievalDimensions.every((dimension) => dimension === GEMINI_EMBEDDING_DIMENSION));
 });
 
-test('RAG derives historical-only scope for dated offer pricing and warranty terms', () => {
+test('RAG classifies dated commercial snapshots as historical and published warranty/spec facts as customer-facing references', () => {
   assert.equal(
     deriveKnowledgeChunkPublicationScope('طرح فروش P7 مورخ 20 آبان 1405؛ گارانتی 24 ماه یا 200,000 کیلومتر، هرکدام زودتر.'),
     'historical_only',
+  );
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('گارانتی پنج‌ساله روکش زیرکونیا در سند منتشرشده ثبت شده است.'),
+    'customer_facing_reference',
   );
   assert.equal(
     deriveKnowledgeChunkPublicationScope('موتور Cummins با توان 560 اسب بخار و گشتاور 2600 نیوتن‌متر.'),
