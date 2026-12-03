@@ -370,6 +370,10 @@ test('RAG derives historical-only scope for dated offer pricing and warranty ter
     deriveKnowledgeChunkPublicationScope('موتور Cummins با توان 560 اسب بخار و گشتاور 2600 نیوتن‌متر.'),
     'customer_facing_reference',
   );
+  assert.equal(
+    deriveKnowledgeChunkPublicationScope('طرح فروش فوری X5000؛ موعد تحویل 30 روز کاری پس از تکمیل پرونده.'),
+    'historical_only',
+  );
 });
 
 test('RAG enforces chunk-level approval, customer eligibility, freshness, and historical-only commercial scope', async () => {
