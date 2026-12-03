@@ -399,6 +399,27 @@ export function getBestBusinessEvidenceLexicalScore(
   }, 0);
 }
 
+export function isOwnerAuthorizedDatedCommercialEvidenceMatch(
+  query: string,
+  match: RetrievedChunkMatch,
+): boolean {
+  const metadata = match.chunk.metadata ?? {};
+  const authorization = metadata.publication_authorization;
+  const normalizedQuery = normalizePersianKnowledgeText(query);
+  return (
+    metadata.approval_status === 'published' &&
+    metadata.customer_facing_eligible === true &&
+    metadata.publication_scope === 'historical_only' &&
+    authorization !== null &&
+    typeof authorization === 'object' &&
+    !Array.isArray(authorization) &&
+    (authorization as Record<string, unknown>).basis === 'explicit_owner_authorization_in_chat' &&
+    /(قیمت|بها|نرخ|مبلغ|اقساط|پیش\\s*پرداخت|فروش)/i.test(match.chunk.content) &&
+    /[0-9۰-۹]/.test(match.chunk.content) &&
+    getBestBusinessEvidenceLexicalScore(normalizedQuery, [match]) >= 0.18
+  );
+}
+
 export const DEFAULT_GEMINI_TEXT_MODEL = 'gemini-3.8-flash';
 
 /**
@@ -1237,22 +1258,9 @@ export async function executeAiOrchestrationTurn(
     hasRelevantKnowledgeEvidence ||
     tenantProfileEvidence.length > 0 ||
     customerOperationalEvidence.length > 0;
-  const hasOwnerAuthorizedDatedCommercialEvidence = matches.some((match) => {
-    const metadata = match.chunk.metadata ?? {};
-    const authorization = metadata.publication_authorization;
-    return (
-      metadata.approval_status === 'published' &&
-      metadata.customer_facing_eligible === true &&
-      metadata.publication_scope === 'historical_only' &&
-      authorization !== null &&
-      typeof authorization === 'object' &&
-      !Array.isArray(authorization) &&
-      (authorization as Record<string, unknown>).basis === 'explicit_owner_authorization_in_chat' &&
-      /(قیمت|بها|نرخ|مبلغ|اقساط|پیش\\s*پرداخت|فروش)/i.test(match.chunk.content) &&
-      /[0-9۰-۹]/.test(match.chunk.content) &&
-      getBestBusinessEvidenceLexicalScore(normalizedEffectiveQuery, [match]) >= 0.18
-    );
-  });
+  const hasOwnerAuthorizedDatedCommercialEvidence = matches.some((match) =>
+    isOwnerAuthorizedDatedCommercialEvidenceMatch(normalizedEffectiveQuery, match),
+  );
   const canAnswerCurrentPriceFromDatedSnapshot =
     Boolean(liveDataGuardrailReason?.startsWith('قیمت ثبت‌شده در بستهٔ اسناد')) &&
     hasRelevantKnowledgeEvidence &&
