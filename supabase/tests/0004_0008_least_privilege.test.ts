@@ -47,6 +47,7 @@ const EXPECTED_MIGRATIONS = [
   '20261201183000_customer_memory_source_provenance_enforcement.sql',
   '20261202140000_customer_memory_review_invoker_rls.sql',
   '20261203120000_rag_chunk_publication_scope_guardrails.sql',
+  '20261203161500_arasb_owner_approved_knowledge_persona.sql',
 ];
 
 test('1. Local Supabase migration inventory matches the complete ordered schema history', () => {
@@ -79,6 +80,28 @@ test('RAG publication migration applies the explicit owner authorization to the 
   assert.doesNotMatch(auditSection, /'authorization_basis'|'authorization_scope'|'authorized_by'/);
   assert.match(migration, /v_public <> 482[\s\S]*v_internal <> 0[\s\S]*v_pending <> 0/);
   assert.doesNotMatch(migration, /DROP\s+(TABLE|SCHEMA|FUNCTION|POLICY)/i);
+  assert.match(migration.trim(), /COMMIT;\s*$/i);
+});
+
+test('Arasb owner-approved assistant persona migration exposes authorized historical facts without weakening safety guardrails', () => {
+  const migration = fs.readFileSync(
+    path.join(MIGRATION_DIR, '20261203161500_arasb_owner_approved_knowledge_persona.sql'),
+    'utf8',
+  );
+  assert.match(migration, /assistant_configurations/);
+  assert.match(migration, /tone = 'consultative_sales'/);
+  assert.match(migration, /assistant_prompt_versions/);
+  assert.match(migration, /ON CONFLICT \(tenant_id, version_number\) DO NOTHING/);
+  assert.match(migration, /strict_grounding_only/);
+  assert.match(migration, /price_disclosure_guardrail/);
+  assert.match(migration, /prompt_injection_shield/);
+  assert.match(migration, /customer_facing_eligible=true/);
+  assert.match(migration, /historical_only/);
+  assert.match(migration, /وضعیت زنده/);
+  assert.doesNotMatch(migration, /اسناد تاریخی و پیش‌نویس‌ها را مبنای پاسخ عددی قرار نده/);
+  const persona = migration.match(/SELECT \$\$([\s\S]*?)\$\$::text AS persona_instructions/);
+  assert.ok(persona, 'persona must be a dollar-quoted SQL string, not an identifier');
+  assert.ok(persona[1]!.length <= 1_200, 'tenant persona must stay within the runtime prompt budget');
   assert.match(migration.trim(), /COMMIT;\s*$/i);
 });
 
