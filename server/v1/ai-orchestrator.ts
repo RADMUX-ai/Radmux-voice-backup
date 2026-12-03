@@ -558,10 +558,10 @@ export function detectPriceAmbiguityGuardrail(
 }
 
 function resolveArasbPriceGuardrailProductLabel(queryText: string): string | null {
-  const normalized = normalizePersianKnowledgeText(queryText).replace(/\\s+/g, ' ').trim();
+  const normalized = normalizePersianKnowledgeText(queryText).replace(/\s+/g, ' ').trim();
   if (!/(کامیونت|کاما|شکموتو)/i.test(normalized)) return null;
-  if (/(?:6|شش)\\s*تن/i.test(normalized)) return 'کامیونت ۶ تن شکموتو (کاما)';
-  if (/(?:9|نه)\\s*تن/i.test(normalized)) return 'کامیونت ۹ تن شکموتو (کاما)';
+  if (/(?:6|شش)\s*تن/i.test(normalized)) return 'کامیونت ۶ تن شکموتو (کاما)';
+  if (/(?:9|نه)\s*تن/i.test(normalized)) return 'کامیونت ۹ تن شکموتو (کاما)';
   return 'کامیونت شکموتو (کاما)';
 }
 

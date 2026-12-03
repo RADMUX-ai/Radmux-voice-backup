@@ -366,10 +366,10 @@ test('Arasb publication migration records and verifies the same owner-approval a
     new URL('../../supabase/migrations/20261203120000_rag_chunk_publication_scope_guardrails.sql', import.meta.url),
     'utf8',
   );
-  assert.match(migration, /'owner_approval_basis'\\s*,\\s*'explicit_owner_authorization_in_chat'/);
+  assert.match(migration, /'owner_approval_basis'\s*,\s*'explicit_owner_authorization_in_chat'/);
   assert.match(
     migration,
-    /metadata_redacted->>'owner_approval_basis'\\s*=\\s*'explicit_owner_authorization_in_chat'/,
+    /metadata_redacted->>'owner_approval_basis'\s*=\s*'explicit_owner_authorization_in_chat'/,
   );
   assert.doesNotMatch(migration, /metadata_redacted->>'authorization_basis'/);
   assert.match(migration, /v_total <> 482 OR v_public <> 482 OR v_authorized <> 482/);
