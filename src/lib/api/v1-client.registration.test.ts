@@ -121,13 +121,13 @@ test('business owner claim preserves structured server error codes and HTTP stat
   });
 });
 
-test('Vercel rewrites route both pre-seeded owner onboarding API namespaces to the V1 serverless router', () => {
+test('Vercel rewrites preserve API route captures under reserved query keys without shadowing business tenant identifiers', () => {
   const configPath = path.resolve(process.cwd(), 'vercel.json');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
     rewrites?: Array<{ source?: string; destination?: string }>;
   };
   const apiRouterRules = (config.rewrites ?? []).filter(
-    (rule) => rule.destination === '/api/v1/router',
+    (rule) => (rule.destination ?? '').startsWith('/api/v1/router?'),
   );
   const onboardingRule = apiRouterRules.find((rule) =>
     (rule.source ?? '').includes('onboarding'),
@@ -135,9 +135,24 @@ test('Vercel rewrites route both pre-seeded owner onboarding API namespaces to t
   const businessAliasRule = apiRouterRules.find((rule) =>
     (rule.source ?? '').includes('business'),
   );
+  const publicTenantRule = apiRouterRules.find((rule) =>
+    (rule.source ?? '').includes('public'),
+  );
+  const exactNamespaceRule = apiRouterRules.find((rule) =>
+    (rule.source ?? '').includes('(customers|conversations|tickets|notifications)'),
+  );
 
   assert.ok(onboardingRule, 'onboarding route must be included in the Vercel API rewrite allowlist');
   assert.ok(businessAliasRule, 'business compatibility route must be included in the Vercel API rewrite allowlist');
-  assert.match(onboardingRule.source ?? '', /:path\*/);
-  assert.match(businessAliasRule.source ?? '', /:path\*/);
+  assert.ok(publicTenantRule, 'public routes must be included in the Vercel API rewrite allowlist');
+  assert.ok(exactNamespaceRule, 'exact namespace aliases must be included in the Vercel API rewrite allowlist');
+
+  for (const rule of [onboardingRule, businessAliasRule, publicTenantRule]) {
+    assert.match(rule.source ?? '', /:path\\*/);
+    assert.match(rule.destination ?? '', /[?&]__radmuxRouteDomain=:domain/);
+    assert.match(rule.destination ?? '', /[?&]__radmuxRoutePath=:path\\*/);
+    assert.doesNotMatch(rule.destination ?? '', /[?&]domain=:domain/);
+  }
+  assert.match(exactNamespaceRule.destination ?? '', /[?&]__radmuxRouteDomain=:domain/);
+  assert.doesNotMatch(exactNamespaceRule.destination ?? '', /[?&]domain=:domain/);
 });
