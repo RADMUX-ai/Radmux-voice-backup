@@ -10035,23 +10035,32 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&select=id,content,metadata`,
         { caller },
       );
-      for (const chunk of chunkRows) {
-        const metadata = approveKnowledgeChunkMetadata(
-          chunk.metadata && typeof chunk.metadata === 'object' && !Array.isArray(chunk.metadata)
-            ? chunk.metadata
-            : {},
-          String(chunk.content ?? ''),
-          authorizedAt,
-        );
-        if (!metadata) continue;
-        await this.restRequest<any[]>(
-          `knowledge_chunks?id=eq.${encodeURIComponent(chunk.id)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
-          {
-            method: 'PATCH',
-            caller,
-            body: JSON.stringify({ metadata }),
-          },
-        );
+      const publishableRows = chunkRows
+        .map((chunk) => ({
+          id: String(chunk.id),
+          metadata: approveKnowledgeChunkMetadata(
+            chunk.metadata && typeof chunk.metadata === 'object' && !Array.isArray(chunk.metadata)
+              ? chunk.metadata
+              : {},
+            String(chunk.content ?? ''),
+            authorizedAt,
+          ),
+        }))
+        .filter((chunk): chunk is { id: string; metadata: Readonly<Record<string, unknown>> } => chunk.metadata !== null);
+
+      // Bound concurrency to avoid flooding PostgREST when publishing a large corpus.
+      for (let offset = 0; offset < publishableRows.length; offset += 12) {
+        const batch = publishableRows.slice(offset, offset + 12);
+        await Promise.all(batch.map((chunk) =>
+          this.restRequest<any[]>(
+            `knowledge_chunks?id=eq.${encodeURIComponent(chunk.id)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
+            {
+              method: 'PATCH',
+              caller,
+              body: JSON.stringify({ metadata: chunk.metadata }),
+            },
+          ),
+        ));
       }
     }
     return updatedDocument;
