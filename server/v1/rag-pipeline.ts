@@ -238,7 +238,9 @@ export function isCustomerFacingKnowledgeChunkEligible(
   const validUntil = metadata.valid_until;
   if (validUntil !== undefined && validUntil !== null && validUntil !== '') {
     const end = Date.parse(String(validUntil));
-    if (!Number.isFinite(end) || (end < now.getTime() && !asksHistorical)) return false;
+    if (!Number.isFinite(end) || end < now.getTime()) {
+      return scope === 'historical_only' && asksHistorical;
+    }
   }
   return true;
 }
