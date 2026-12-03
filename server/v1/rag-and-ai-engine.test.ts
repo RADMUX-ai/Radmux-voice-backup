@@ -216,6 +216,9 @@ test('RAG & AI Engine Suite: Grounded answer with citations, Price Ambiguity Gua
   assert.equal(turn2.abstained, true);
   assert.equal(turn2.handoffTriggered, true);
   assert.match(turn2.handoffReason, /SRC-SHA-061/);
+  assert.match(turn2.responseText, /۵ میلیارد/);
+  assert.match(turn2.responseText, /چهار میلیارد و پانصد میلیون تومان/);
+  assert.match(turn2.responseText, /هیچ‌یک از این دو مقدار قیمت قطعی/);
   assert.equal(turn2.confidence, null);
 
   // 3. Prompt injection attempt is blocked by Prompt Injection Shield
