@@ -230,6 +230,22 @@ test('9. Canonical /api/v1/public/tenant returns 503 when unconfigured, 200 for 
   assert.equal(foundRes.statusCode, 200);
   assert.equal((foundRes.body as { ok?: boolean; tenant?: { tenantSlug?: string } }).tenant?.tenantSlug, 'arasb-diesel');
 
+  // Vercel route captures must be forwarded under reserved names. They are not
+  // business identifiers such as the actual domain query field.
+  const rewrittenFoundRes = await evaluateV1ApiRequest(
+    {
+      method: 'GET',
+      url: '/api/v1/public/tenant?slug=arasb-diesel&__radmuxRouteDomain=public&__radmuxRoutePath=tenant',
+      headers: {},
+    },
+    { repo: testRepo, env: { NODE_ENV: 'test' } },
+  );
+  assert.equal(rewrittenFoundRes.statusCode, 200);
+  assert.equal(
+    (rewrittenFoundRes.body as { ok?: boolean; tenant?: { tenantSlug?: string } }).tenant?.tenantSlug,
+    'arasb-diesel',
+  );
+
   const notFoundRes = await evaluateV1ApiRequest(
     { method: 'GET', url: '/api/v1/public/tenant?slug=unknown-org-xyz', headers: {} },
     { repo: testRepo, env: { NODE_ENV: 'test' } },
