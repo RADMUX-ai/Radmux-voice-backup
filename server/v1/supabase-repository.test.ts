@@ -1525,7 +1525,15 @@ test('R6 Supabase knowledge publication persists every eligible chunk before pub
     },
   ];
 
-  async function runPublication(chunkWriteMode: 'success' | 'empty') {
+  async function runPublication(
+    chunkWriteMode: 'success' | 'empty',
+    initiallyPublished = false,
+  ) {
+    const sourceDocument = {
+      ...baseDocument,
+      status: initiallyPublished ? 'published' : 'draft',
+      approval_state: initiallyPublished ? 'published' : 'pending_review',
+    };
     const calls: Array<{ url: string; method: string; body: any; prefer: string | null }> = [];
     const repo = new SupabaseV1DomainRepository({
       overrideEnv: {
@@ -1542,7 +1550,7 @@ test('R6 Supabase knowledge publication persists every eligible chunk before pub
         calls.push({ url, method, body, prefer });
 
         if (url.includes('/rest/v1/knowledge_documents?id=eq.') && method === 'GET') {
-          return new Response(JSON.stringify([baseDocument]), { status: 200 });
+          return new Response(JSON.stringify([sourceDocument]), { status: 200 });
         }
         if (url.includes('/rest/v1/knowledge_chunks?tenant_id=eq.') && method === 'GET') {
           return new Response(JSON.stringify(baseChunks), { status: 200 });
@@ -1554,7 +1562,7 @@ test('R6 Supabase knowledge publication persists every eligible chunk before pub
         }
         if (url.includes('/rest/v1/knowledge_documents?id=eq.') && method === 'PATCH') {
           return new Response(JSON.stringify([{
-            ...baseDocument,
+            ...sourceDocument,
             ...body,
             status: body.status,
             approval_state: body.approval_state,
@@ -1593,6 +1601,22 @@ test('R6 Supabase knowledge publication persists every eligible chunk before pub
   ));
   assert.equal(successful.result?.status, 'published');
   assert.equal(successful.result?.approvalState, 'published');
+
+  // Legacy Published documents must also reconcile missing/incomplete chunk metadata.
+  const legacyPublished = await runPublication('success', true);
+  assert.equal(legacyPublished.error, null);
+  assert.equal(
+    legacyPublished.calls.filter((call) =>
+      call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_chunks?id=eq.'),
+    ).length,
+    2,
+  );
+  assert.equal(
+    legacyPublished.calls.some((call) =>
+      call.method === 'PATCH' && call.url.includes('/rest/v1/knowledge_documents?id=eq.'),
+    ),
+    true,
+  );
 
   const failed = await runPublication('empty');
   assert.equal((failed.error as any)?.errorCode, 'KNOWLEDGE_PUBLICATION_PERSISTENCE_FAILED');
