@@ -761,12 +761,21 @@ export function buildSandboxedKnowledgeContext(
     const sourceDate = typeof metadata.source_captured_at === 'string'
       ? ` source_captured_at="${metadata.source_captured_at}"`
       : '';
+    const sourceVersion = typeof metadata.source_version === 'string'
+      ? ` source_version="${metadata.source_version}"`
+      : '';
+    const latestVersion = typeof metadata.repository_latest_version === 'string'
+      ? ` repository_latest_version="${metadata.repository_latest_version}"`
+      : '';
+    const reingestionNote = metadata.reingestion_required === true
+      ? ' SOURCE_INGESTION_STALE=true: نسخه جدیدتر منبع در مخزن وجود دارد و هنوز ingest نشده است؛ این قطعه را نسخه جدیدتر معرفی نکن.'
+      : '';
     const freshness = scope === 'historical_only'
       ? 'RAG_EVIDENCE_SCOPE=HISTORICAL_ONLY: فقط برای پرسش صریح درباره سابقه/بخشنامه؛ تاریخ منبع را ذکر کن و هرگز آن را قیمت یا شرط جاری معرفی نکن.'
       : 'RAG_EVIDENCE_SCOPE=CUSTOMER_FACING_REFERENCE: فقط داده‌های همین قطعه و با انتساب منبع.';
     return [
-      `[SOURCE_${idx + 1} code="${m.document.code}" title="${m.document.title}" score="${m.similarityScore}" RAG_APPROVAL_STATUS="${String(metadata.approval_status ?? 'unknown')}" CUSTOMER_FACING_ELIGIBLE="${String(metadata.customer_facing_eligible ?? false)}" PUBLICATION_SCOPE="${scope}"${sourceDate}]`,
-      freshness,
+      `[SOURCE_${idx + 1} code="${m.document.code}" title="${m.document.title}" score="${m.similarityScore}" RAG_APPROVAL_STATUS="${String(metadata.approval_status ?? 'unknown')}" CUSTOMER_FACING_ELIGIBLE="${String(metadata.customer_facing_eligible ?? false)}" PUBLICATION_SCOPE="${scope}"${sourceDate}${sourceVersion}${latestVersion}]`,
+      freshness + reingestionNote,
       m.chunk.content,
       `[/SOURCE_${idx + 1}]`,
     ].join('\\n');
