@@ -130,6 +130,7 @@ DECLARE
   v_internal integer;
   v_historical integer;
   v_pending integer;
+  v_total integer;
 BEGIN
   SELECT
     count(*) FILTER (WHERE metadata->>'approval_status' = 'published'
@@ -139,12 +140,13 @@ BEGIN
     count(*) FILTER (WHERE metadata->>'publication_scope' = 'historical_only'
                       AND metadata->>'approval_status' = 'published'
                       AND metadata->>'customer_facing_eligible' = 'true'),
-    count(*) FILTER (WHERE metadata->>'approval_status' = 'pending_review')
-  INTO v_public, v_internal, v_historical, v_pending
+    count(*) FILTER (WHERE metadata->>'approval_status' = 'pending_review'),
+    count(*)
+  INTO v_public, v_internal, v_historical, v_pending, v_total
   FROM public.knowledge_chunks
   WHERE tenant_id = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
 
-  IF v_public + v_internal + v_historical + v_pending = 0 THEN
+  IF v_total = 0 THEN
     RAISE NOTICE 'No Arasb chunks are present; no post-migration data assertion is required.';
     RETURN;
   END IF;
