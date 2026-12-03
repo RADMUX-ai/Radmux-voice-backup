@@ -165,6 +165,84 @@ export function normalizePersianKnowledgeText(raw: string): string {
   return text.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
 }
 
+export type KnowledgeChunkPublicationScope =
+  | 'customer_facing_reference'
+  | 'historical_only'
+  | 'internal_only'
+  | 'pending_review'
+  | 'requires_live_confirmation';
+
+/** Dated commercial values are historical unless a bounded validity window is explicitly recorded. */
+export function deriveKnowledgeChunkPublicationScope(content: string): KnowledgeChunkPublicationScope {
+  const normalized = normalizePersianKnowledgeText(content);
+  const hasCampaignReference = /\b(?:KAM-064|SHA-061|SAI-081)\b/i.test(normalized);
+  const hasMoneyValue = /[0-9۰-۹][0-9۰-۹,٬.٫\s]{1,30}(?:ریال|تومان)/i.test(normalized);
+  const hasCommercialTerm = /(قیمت|مبلغ|پیش\s*پرداخت|اقساط|چک|تسهیلات|فروش|گارانتی|ضمانت|موجودی|تحویل|اعتبار\s*طرح)/i.test(normalized);
+  const hasWarrantyDuration = /(گارانتی|ضمانت)/i.test(normalized) && /[0-9۰-۹]+\s*(روز|ماه|سال|کیلومتر)/i.test(normalized);
+  return hasCampaignReference || (hasMoneyValue && hasCommercialTerm) || hasWarrantyDuration
+    ? 'historical_only'
+    : 'customer_facing_reference';
+}
+
+/** Promote a chunk only after an authenticated knowledge.manage publication action. */
+export function approveKnowledgeChunkMetadata(
+  current: Readonly<Record<string, unknown>> | undefined,
+  content: string,
+  authorizedAt: string,
+): Readonly<Record<string, unknown>> | null {
+  const existing = current ?? {};
+  if (existing.publication_scope === 'internal_only' || existing.approval_status === 'rejected') {
+    return null;
+  }
+  return {
+    ...existing,
+    approval_status: 'published',
+    customer_facing_eligible: true,
+    publication_scope: deriveKnowledgeChunkPublicationScope(content),
+    publication_authorization: existing.publication_authorization ?? {
+      basis: 'authenticated_knowledge_manage_publication',
+      authorized_at: authorizedAt,
+    },
+  };
+}
+
+const HISTORICAL_KNOWLEDGE_QUERY_PATTERN =
+  /(تاریخچه|تاریخی|سابقه|قدیمی|قبلی|پیشین|بخشنامه|آرشیو|snapshot|historical|history|previous|archive)/i;
+
+/**
+ * Enforce chunk-level approval, eligibility and freshness in the retrieval path.
+ * Missing/invalid metadata fails closed. Historical commercial facts are only
+ * returned for explicit historical/bulletin queries, never for a current quote.
+ */
+export function isCustomerFacingKnowledgeChunkEligible(
+  chunk: V1KnowledgeChunkRecord,
+  query: string,
+  now: Date = new Date(),
+): boolean {
+  const metadata = chunk.metadata;
+  if (!metadata || metadata.approval_status !== 'published' || metadata.customer_facing_eligible !== true) {
+    return false;
+  }
+  const scope = metadata.publication_scope;
+  if (scope !== 'customer_facing_reference' && scope !== 'historical_only') {
+    return false;
+  }
+  const asksHistorical = HISTORICAL_KNOWLEDGE_QUERY_PATTERN.test(normalizePersianKnowledgeText(query));
+  if (scope === 'historical_only' && !asksHistorical) return false;
+
+  const validFrom = metadata.valid_from;
+  if (validFrom !== undefined && validFrom !== null && validFrom !== '') {
+    const start = Date.parse(String(validFrom));
+    if (!Number.isFinite(start) || start > now.getTime()) return false;
+  }
+  const validUntil = metadata.valid_until;
+  if (validUntil !== undefined && validUntil !== null && validUntil !== '') {
+    const end = Date.parse(String(validUntil));
+    if (!Number.isFinite(end) || (end < now.getTime() && !asksHistorical)) return false;
+  }
+  return true;
+}
+
 export function computeSha256Hex(input: string | Buffer | Uint8Array): string {
   return createHash('sha256').update(input).digest('hex');
 }
@@ -1290,6 +1368,9 @@ export async function runDocumentIngestionPipeline(
       embeddingDimension: EMBEDDING_DIMENSION,
       semanticEmbedding,
       semanticEmbeddingModel: semanticEmbedding ? 'gemini-embedding-2' : null,
+      metadata: input.publishImmediately === true
+        ? approveKnowledgeChunkMetadata(undefined, rawChunk.content, nowIso) ?? {}
+        : { approval_status: 'pending_review', customer_facing_eligible: false, publication_scope: 'pending_review' },
       createdAt: nowIso,
     });
   }
@@ -1411,7 +1492,10 @@ export async function retrieveTenantGroundedChunks(
   }
 
   const candidateChunks = allChunks.filter(
-    (c) => c.tenantId === input.tenantId && publishedDocsById.has(c.documentId),
+    (c) =>
+      c.tenantId === input.tenantId &&
+      publishedDocsById.has(c.documentId) &&
+      isCustomerFacingKnowledgeChunkEligible(c, normalizedQuery),
   );
   if (candidateChunks.length === 0) {
     return [];
