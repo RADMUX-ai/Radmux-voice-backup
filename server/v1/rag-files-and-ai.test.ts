@@ -491,6 +491,78 @@ test('RAG enforces chunk-level approval, customer eligibility, freshness, and hi
   );
 });
 
+test('owner-authorized dated commercial evidence can answer current-price requests without claiming live validity', async () => {
+  const tenantId = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+  const previousForce = process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+  try {
+    const embedAdapter = {
+      async embedText({ dimension }: { dimension: number }) {
+        return Array.from({ length: dimension }, (_, index) => index === 0 ? 1 : 0);
+      },
+    };
+    const ingested = await runDocumentIngestionPipeline({
+      tenantId,
+      code: 'ARASB-OWNER-AUTHORIZED-PRICE-EVAL',
+      title: 'بخشنامه قیمت کشنده امپاور BD500',
+      category: 'sales_campaign',
+      fileType: 'MD',
+      content: '## قیمت کشنده امپاور BD500\nقیمت ثبت‌شده در بخشنامه مورخ ۱۴۰۵/۰۸/۲۰ برابر ۱۲,۰۰۰,۰۰۰,۰۰۰ تومان است.',
+      embedAdapter,
+      publishImmediately: true,
+    });
+    const document = { ...ingested.document, status: 'published' as const, approvalState: 'published' as const };
+    const chunks = ingested.chunks.map((chunk) => ({
+      ...chunk,
+      metadata: {
+        ...chunk.metadata,
+        approval_status: 'published',
+        customer_facing_eligible: true,
+        publication_scope: 'historical_only',
+        source_kind: 'owner_authorized_commercial_bulletin',
+        source_captured_at: '2026-11-20T00:00:00.000Z',
+        source_version: '1.0.0',
+        source_freshness_policy: 'dated_snapshot_not_live_current; cite source date and disclose conflicts',
+        publication_authorization: {
+          basis: 'explicit_owner_authorization_in_chat',
+          authorized_at: '2026-12-03T10:00:00.000Z',
+        },
+      },
+    }));
+
+    let capturedPrompt = '';
+    const turn = await executeAiOrchestrationTurn({
+      tenantId,
+      conversationId: null,
+      queryText: 'قیمت امروز کشنده امپاور BD500 چقدر است؟',
+      assistantConfig: { ...DEFAULT_ASSISTANT_CONFIG, tenantId },
+      documents: [document],
+      chunks,
+      embedAdapter,
+      modelAdapter: {
+        async generateContent({ contents }) {
+          capturedPrompt = contents;
+          return {
+            text: 'طبق بخشنامه مورخ ۱۴۰۵/۰۸/۲۰، قیمت ثبت‌شده ۱۲,۰۰۰,۰۰۰,۰۰۰ تومان است؛ این مبلغ قیمت روزِ تأییدشده نیست و فقط آخرین مقدار موجود در سند بازیابی‌شده است.',
+            inputTokens: 100,
+            outputTokens: 40,
+          };
+        },
+      },
+    });
+
+    assert.equal(turn.abstained, false);
+    assert.equal(turn.handoffTriggered, false);
+    assert.ok(turn.citations.some((citation) => citation.sourceCode === 'ARASB-OWNER-AUTHORIZED-PRICE-EVAL'));
+    assert.match(capturedPrompt, /RAG_EVIDENCE_SCOPE=DATED_COMMERCIAL_SNAPSHOT/);
+    assert.match(capturedPrompt, /source_captured_at="2026-11-20T00:00:00.000Z"/);
+    assert.match(turn.responseText, /قیمت روزِ تأییدشده نیست/);
+  } finally {
+    if (previousForce === undefined) delete process.env.RADMUX_FORCE_DETERMINISTIC_AI;
+    else process.env.RADMUX_FORCE_DETERMINISTIC_AI = previousForce;
+  }
+});
+
 test('RAG chunking keeps Markdown table rows atomic and repeats table headers across chunks', () => {
   const chunks = splitDocumentIntoChunks([
     '# مشخصات کشنده',
