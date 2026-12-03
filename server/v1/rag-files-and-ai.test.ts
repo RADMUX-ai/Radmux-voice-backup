@@ -430,6 +430,27 @@ test('RAG enforces chunk-level approval, customer eligibility, freshness, and hi
     isCustomerFacingKnowledgeChunkEligible(historical, 'قیمت روز KX520 چقدر است؟', now),
     false,
   );
+  const ownerAuthorizedHistorical = {
+    ...historical,
+    metadata: {
+      ...historical.metadata,
+      publication_authorization: {
+        basis: 'explicit_owner_authorization_in_chat',
+        authorized_at: now.toISOString(),
+      },
+    },
+  };
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible(ownerAuthorizedHistorical, 'قیمت روز KX520 چقدر است؟', now),
+    true,
+  );
+  assert.equal(
+    isCustomerFacingKnowledgeChunkEligible({
+      ...ownerAuthorizedHistorical,
+      metadata: { ...ownerAuthorizedHistorical.metadata, valid_until: '2026-11-30T23:59:59.000Z' },
+    }, 'قیمت روز KX520 چقدر است؟', now),
+    true,
+  );
   assert.equal(
     isCustomerFacingKnowledgeChunkEligible(historical, 'در بخشنامه تاریخی SAI-081 چه قیمتی ثبت شده؟', now),
     true,
