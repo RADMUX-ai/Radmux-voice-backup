@@ -46,6 +46,7 @@ import {
 } from './ai-orchestrator.ts';
 import { publishTenantRealtimeEvent } from './realtime-bus.ts';
 import {
+  approveKnowledgeChunkMetadata,
   computeDeterministicVector64,
   computeSha256Hex,
   normalizePersianKnowledgeText,
@@ -3367,6 +3368,14 @@ export class InMemoryV1DomainRepository implements V1DomainRepository {
       updatedAt: new Date().toISOString(),
     };
     this.documents.set(documentId, updated);
+    if (updated.status === 'published' && updated.approvalState === 'published') {
+      const authorizedAt = new Date().toISOString();
+      for (const [chunkId, chunk] of this.chunks.entries()) {
+        if (chunk.documentId !== documentId || chunk.tenantId !== caller.tenantId) continue;
+        const metadata = approveKnowledgeChunkMetadata(chunk.metadata, chunk.content, authorizedAt);
+        if (metadata) this.chunks.set(chunkId, { ...chunk, metadata });
+      }
+    }
     return updated;
   }
 
@@ -8650,6 +8659,9 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       embeddingProvider: (row.embedding_provider as V1EmbeddingProviderId) ?? 'deterministic_hybrid_64d',
       embeddingModel: row.embedding_model ?? 'deterministic-hybrid-64d',
       embeddingDimension: Number(row.embedding_dimension ?? 64),
+      metadata: row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+        ? row.metadata
+        : {},
       createdAt: row.created_at,
     };
   }
@@ -9943,6 +9955,7 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
       embedding_provider: c.embeddingProvider,
       embedding_model: c.embeddingModel,
       embedding_dimension: c.embeddingDimension,
+      metadata: c.metadata ?? {},
     }));
 
     const insertedChunkRows =
@@ -10015,7 +10028,33 @@ export class SupabaseV1DomainRepository implements V1DomainRepository {
         }),
       },
     );
-    return this.mapDocumentRow(rows[0]);
+    const updatedDocument = this.mapDocumentRow(rows[0]);
+    if (updatedDocument.status === 'published' && updatedDocument.approvalState === 'published') {
+      const authorizedAt = new Date().toISOString();
+      const chunkRows = await this.restRequest<any[]>(
+        `knowledge_chunks?tenant_id=eq.${encodeURIComponent(caller.tenantId)}&document_id=eq.${encodeURIComponent(documentId)}&select=id,content,metadata`,
+        { caller },
+      );
+      for (const chunk of chunkRows) {
+        const metadata = approveKnowledgeChunkMetadata(
+          chunk.metadata && typeof chunk.metadata === 'object' && !Array.isArray(chunk.metadata)
+            ? chunk.metadata
+            : {},
+          String(chunk.content ?? ''),
+          authorizedAt,
+        );
+        if (!metadata) continue;
+        await this.restRequest<any[]>(
+          `knowledge_chunks?id=eq.${encodeURIComponent(chunk.id)}&tenant_id=eq.${encodeURIComponent(caller.tenantId)}`,
+          {
+            method: 'PATCH',
+            caller,
+            body: JSON.stringify({ metadata }),
+          },
+        );
+      }
+    }
+    return updatedDocument;
   }
 
   public async reindexKnowledgeDocumentEmbeddings(
