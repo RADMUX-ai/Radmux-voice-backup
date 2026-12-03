@@ -178,13 +178,14 @@ export function deriveKnowledgeChunkPublicationScope(content: string): Knowledge
   const hasCampaignReference = /\b(?:KAM-064|SHA-061|SAI-081)\b/i.test(normalized);
   const hasMoneyValue = /[0-9۰-۹][0-9۰-۹,٬.٫\s]{1,30}(?:ریال|تومان)/i.test(normalized);
   const hasCommercialTerm = /(قیمت|مبلغ|پیش\s*پرداخت|اقساط|چک|تسهیلات|فروش|گارانتی|ضمانت|موجودی|تحویل|اعتبار\s*طرح)/i.test(normalized);
-  const hasWarrantyDuration = /(گارانتی|ضمانت)/i.test(normalized) && /[0-9۰-۹]+\s*(روز|ماه|سال|کیلومتر)/i.test(normalized);
-  // Keep ingestion classification aligned with the Production migration: numeric sales,
-  // delivery, installment, stock, and dated campaign terms are never current by default.
-  const hasDatedCommercialFact = hasCommercialTerm
+  const hasTimeBoundCommercialTerm = /(قیمت|مبلغ|پیش\s*پرداخت|اقساط|چک|تسهیلات|فروش|موجودی|تحویل|اعتبار\s*طرح)/i.test(normalized);
+  // A published warranty duration is customer-facing source content in its own right.
+  // It becomes historical-only when attached to an identified bulletin/snapshot or when
+  // the same chunk contains dated monetary/sales/delivery terms.
+  const hasDatedCommercialFact = hasTimeBoundCommercialTerm
     && /[0-9۰-۹]/.test(normalized)
     && /(ریال|تومان|ماه|سال|روز|کیلومتر|بخشنامه|طرح)/i.test(normalized);
-  return hasCampaignReference || (hasMoneyValue && hasCommercialTerm) || hasWarrantyDuration || hasDatedCommercialFact
+  return hasCampaignReference || (hasMoneyValue && hasCommercialTerm) || hasDatedCommercialFact
     ? 'historical_only'
     : 'customer_facing_reference';
 }
@@ -238,7 +239,10 @@ export function isCustomerFacingKnowledgeChunkEligible(
     publicationAuthorization !== null &&
     typeof publicationAuthorization === 'object' &&
     !Array.isArray(publicationAuthorization) &&
-    (publicationAuthorization as Record<string, unknown>).basis === 'explicit_owner_authorization_in_chat';
+    (
+      (publicationAuthorization as Record<string, unknown>).basis === 'explicit_owner_authorization_in_chat' ||
+      (publicationAuthorization as Record<string, unknown>).basis === 'in_memory_published_fixture'
+    );
   if (scope === 'historical_only' && !asksHistorical && !explicitlyOwnerAuthorizedSourcePack) return false;
 
   const validFrom = metadata.valid_from;
