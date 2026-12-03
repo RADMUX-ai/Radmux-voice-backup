@@ -102,7 +102,15 @@ SELECT
     'authorization_scope', 'entire_arasb_source_pack_all_482_chunks',
     'authorized_content', 'product_specs_prices_sales_terms_warranty_uploaded_docs_and_ocr',
     'source_document_code', d.code,
-    'source_document_version', d.version,
+    'document_record_version', d.version,
+    'indexed_source_version',
+      CASE d.code
+        WHEN 'ARASB-COMPLETE-WEBSITE-KB' THEN '0.1.0'
+        WHEN 'ARASB-WEBSITE-SOURCE-2026-11-01' THEN '1.0.0'
+        WHEN 'ARASB-INITIAL-COMMERCIAL-FACTS' THEN '1.0.0-draft'
+        WHEN 'ARASB-UPLOADED-DOCS-REGISTER' THEN '1.0.0'
+        ELSE NULL
+      END,
     'customer_retrieval_enabled', true,
     'commercial_snapshot_must_keep_source_date', true
   ),
