@@ -11,10 +11,6 @@ DECLARE
   v_register_count integer;
   v_total_count integer;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.tenants WHERE id = v_tenant_id AND slug = 'arasb-diesel') THEN
-    RAISE EXCEPTION 'RAG publication guardrail aborted: Arasb tenant identity mismatch';
-  END IF;
-
   SELECT count(*) FILTER (WHERE document_code = 'ARASB-COMPLETE-WEBSITE-KB'),
          count(*) FILTER (WHERE document_code = 'ARASB-WEBSITE-SOURCE-2026-11-01'),
          count(*) FILTER (WHERE document_code = 'ARASB-INITIAL-COMMERCIAL-FACTS'),
@@ -23,6 +19,16 @@ BEGIN
     INTO v_kb_count, v_website_count, v_facts_count, v_register_count, v_total_count
     FROM public.knowledge_chunks
    WHERE tenant_id = v_tenant_id;
+
+  -- Fresh CI/test databases do not contain the production tenant corpus; this data migration is a no-op there.
+  IF v_total_count = 0 THEN
+    RAISE NOTICE 'No Arasb corpus is present; skipping tenant-specific publication metadata.';
+    RETURN;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.tenants WHERE id = v_tenant_id AND slug = 'arasb-diesel') THEN
+    RAISE EXCEPTION 'RAG publication guardrail aborted: Arasb tenant identity mismatch';
+  END IF;
 
   IF v_kb_count <> 294 OR v_website_count <> 32 OR v_facts_count <> 139
      OR v_register_count <> 17 OR v_total_count <> 482 THEN
@@ -59,6 +65,17 @@ UPDATE public.knowledge_chunks
                 WHEN 'ARASB-COMPLETE-WEBSITE-KB' THEN '2026-11-03T00:00:00Z'
                 WHEN 'ARASB-WEBSITE-SOURCE-2026-11-01' THEN '2026-11-01T00:00:00Z'
               END,
+            'source_version',
+              CASE document_code
+                WHEN 'ARASB-COMPLETE-WEBSITE-KB' THEN '0.1.0'
+                WHEN 'ARASB-WEBSITE-SOURCE-2026-11-01' THEN '1.0.0'
+              END,
+            'repository_latest_version',
+              CASE document_code
+                WHEN 'ARASB-COMPLETE-WEBSITE-KB' THEN '0.2.0'
+                WHEN 'ARASB-WEBSITE-SOURCE-2026-11-01' THEN '1.0.0'
+              END,
+            'reingestion_required', document_code = 'ARASB-COMPLETE-WEBSITE-KB',
             'source_freshness_policy',
               CASE
                 WHEN content ~* '(KAM-064|SHA-061|SAI-081)'
@@ -126,6 +143,11 @@ BEGIN
   INTO v_public, v_internal, v_historical, v_pending
   FROM public.knowledge_chunks
   WHERE tenant_id = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53';
+
+  IF v_public + v_internal + v_historical + v_pending = 0 THEN
+    RAISE NOTICE 'No Arasb chunks are present; no post-migration data assertion is required.';
+    RETURN;
+  END IF;
 
   IF v_public <> 326 OR v_internal <> 156 OR v_historical < 1 OR v_pending <> 0 THEN
     RAISE EXCEPTION
