@@ -2,39 +2,49 @@
 
 # 0.2 Live Reconciliation — 2026-12-03: Scheduler Transport Incident
 
-This section supersedes the 2026-12-01 scheduler-success snapshot for current operations. The 2026-12-01 observations remain historical and were valid for that window.
+This section records the incident and its verified resolution. The earlier 2026-12-01 successful scheduler observations remain historical and must not be used as evidence for the later 2026-12-03 transport failure.
 
-### Current application release
+### Application release
 
-- PR #64 (Text/Live dated-commercial evidence parity) was merged as `519fa08b9ccdc0778cb6543bc3e34b47e5c27ef1` on 2026-12-03.
-- At this reconciliation, Vercel Production still points to application SHA `0ba28df875e102e4c61df0b07c67fbee9af0c9cf`; deployment of the merged SHA is pending the post-merge main CI gates.
-- Vercel project Git auto-deployment is disabled. A merge does not automatically update the Production alias.
+- PR #64 (Text/Live dated-commercial evidence parity) merged as `519fa08b9ccdc0778cb6543bc3e34b47e5c27ef1` on 2026-12-03.
+- Vercel Production deployment `dpl_GALtY5iNnvUC1orjAXgpADmULQxT` is `READY` on that exact SHA. The canonical alias `radmux-voice-backup.vercel.app` is attached to this deployment.
+- Git-based Vercel auto-deployment is disabled. A merge does not automatically update the Production alias; deployment must be explicitly created and verified.
+- PR #65 (Cloudflare Worker scheduler safe diagnostics) merged as `61fa4854dfd15a232ee14ffbbf3e89950cf1153e` after Verify, UI Acceptance and WebKit/Safari CI all passed.
 
-### Scheduler incident evidence
+### Scheduler incident and resolution
 
-- Cloudflare still has both Cron Triggers: `* * * * *` (webhook dispatch) and `*/2 * * * *` (privacy deletion).
-- Direct Worker Observability queries on 2026-12-03 returned scheduled events for both triggers with `ok=false` and `reason=upstream_request_failed`.
-- The current deployed Worker catches fetch failures and replaces the original exception with a generic error. It uses `redirect: "error"`, so a redirect response and a transport/DNS/TLS failure are not distinguishable in current logs.
-- The last 30-minute Vercel Runtime Logs query returned no entries and the last-hour Runtime Errors query returned no errors. This does not prove Vercel was never reached, but it does not corroborate successful requests either.
-- The Production queues were empty at query time: zero `private.privacy_deletion_jobs` and zero `private.webhook_outbox_deliveries`. No synthetic deletion or webhook rows were created in Production.
+- Cloudflare Worker: `radmux-worker-scheduler`.
+- Cron Trigger `* * * * *` invokes bounded webhook dispatch (maximum 25 deliveries).
+- Cron Trigger `*/2 * * * *` invokes bounded privacy deletion (maximum 10 jobs).
+- Before the Worker update, both triggers repeatedly emitted `ok=false`, `reason=upstream_request_failed`.
+- PR #65 changed fetch redirects to `manual`, explicitly rejects 3xx responses without following them, and logs only allow-listed fetch error names/cause codes or redirect status/hostname. Raw errors, request URLs, response bodies, customer data and secrets are not logged.
+- The merged Worker source from commit `61fa4854dfd15a232ee14ffbbf3e89950cf1153e` was deployed to Cloudflare on 2026-12-03. The resulting deployment/version is `d8eae4ab-f4ce-445b-bc20-ce970fe305eb` / `2a2b7706-dd67-40d9-b902-b505af8a52df` at 100% traffic.
 
-**Operational classification:** Cron configuration and Worker secret binding are verified. Successful Worker-to-Vercel HTTP transport is currently NOT verified; both scheduled tasks are failing before an application-level success response is observed. Actual delivery/deletion state machines remain unverified because the queues were empty.
+### Post-deployment verification
 
-### Safe diagnostic remediation in progress
+Two actual scheduled invocations after the Worker deployment were observed:
 
-- Branch `fix/worker-scheduler-upstream-diagnostics` adds allow-listed fetch exception `name` and safe `cause.code` diagnostics without logging raw messages, response bodies, URLs, customer data or secrets.
-- Redirect handling changes to `redirect: "manual"`; 3xx responses are rejected (never followed) and only HTTP status plus parsed hostname are logged. This prevents the worker secret from being forwarded to a redirect target.
-- New tests cover network failure cause codes, secret/PII redaction and a 308 redirect that must not be followed.
-- This remediation is not deployed yet. Deploy only after review and all CI gates pass; preserve the existing Cloudflare secret binding and both Cron schedules.
+| Job | HTTP | Result | Duration | Processed | Success counter | Failed |
+|---|---:|---|---:|---:|---:|---:|
+| Webhook | 200 | `ok=true` | 423 ms | 0 | delivered 0 | 0 |
+| Privacy deletion | 200 | `ok=true` | 1,588 ms | 0 | completed 0 | 0 |
 
-### Required follow-up
+- Vercel Runtime Logs also recorded `POST /api/v1/internal/workers/privacy-deletions` against the new Production deployment.
+- Read-back confirmed the Cloudflare `RADMUX_WORKER_SECRET` binding remains a `secret_text` binding. Its value was not read or changed.
+- Read-back confirmed both Cron schedules are unchanged and remain registered.
+- Worker Observability remains enabled; logs and invocation logs persist; query-string redaction remains enabled; traces remain disabled.
+- Production queue read-back: `private.privacy_deletion_jobs` has 0 pending/processing and 0 failed; `private.webhook_outbox_deliveries` has 0 pending/processing and 0 failed.
+- No synthetic webhook or privacy deletion record was inserted into Production.
 
-- [ ] Complete main post-merge CI, including UI and WebKit acceptance, before deploying the merged application SHA.
-- [ ] Merge the scheduler diagnostic patch only after its CI checks pass.
-- [ ] Deploy the scheduler source while preserving secret bindings and current schedules; read back the Worker version, settings, secret binding names and cron triggers.
-- [ ] Inspect fresh Worker telemetry for either a safe network cause code or a redirect hostname/status. Fix the evidenced cause, not a guessed one.
-- [ ] Require confirmed HTTP 200 and `{ ok: true }` from both internal endpoints before treating scheduler transport as restored.
-- [ ] Verify outbox delivery and privacy deletion only in an isolated environment with synthetic records; never create a Production privacy-deletion job solely to produce metrics.
+**Operational classification:** The observed Cloudflare-to-Vercel transport and worker-secret authentication path is restored for both scheduled endpoints. This is not evidence of actual webhook delivery or privacy deletion, because there were no eligible jobs in either Production queue during the verification. Actual non-empty queue processing remains unverified and must be exercised in an isolated staging environment with synthetic records before claiming full end-to-end completion.
+
+### Remaining operational gates
+
+- [ ] Execute one non-empty webhook-outbox delivery test in isolated staging and verify retry/idempotency/dead-letter handling.
+- [ ] Execute one synthetic privacy deletion in isolated staging and verify Firebase deletion, Storage cleanup, PostgreSQL redaction, and audit evidence.
+- [ ] Register a Firebase App Check provider and production Web App site key before setting `FIREBASE_APP_CHECK_ENFORCED=true`; enforcement currently remains off to avoid locking out users.
+- [ ] Resolve the Arasb support backlog with an active human operator: the audited tenant has one active owner membership and no active operator/support-agent membership; 10 urgent tickets are unassigned and 10 high-urgency handoffs are unclaimed.
+- [ ] Perform a real logged-in browser/microphone acceptance for Gemini Live; automated WebKit registration acceptance is not a substitute for real microphone/provider acceptance.
 
 ---
 ## 0.1 Live Reconciliation — 2026-12-01 (supersedes stale 2026-11-25 status below)
