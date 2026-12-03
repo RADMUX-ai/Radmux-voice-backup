@@ -778,7 +778,7 @@ export function buildSandboxedKnowledgeContext(
       freshness + reingestionNote,
       m.chunk.content,
       `[/SOURCE_${idx + 1}]`,
-    ].join('\\n');
+    ].join('\n');
   });
   const profileBlock = tenantProfileEvidence.length > 0
     ? [
