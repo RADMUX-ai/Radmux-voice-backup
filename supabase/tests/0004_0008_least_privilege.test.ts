@@ -60,21 +60,21 @@ test('1. Local Supabase migration inventory matches the complete ordered schema 
   }
 });
 
-test('RAG publication guardrail migration is tenant-scoped, count-guarded, and keeps raw fact ledgers internal', () => {
+test('RAG publication migration applies the explicit owner authorization to the complete 482-chunk source pack', () => {
   const migration = fs.readFileSync(
     path.join(MIGRATION_DIR, '20261203120000_rag_chunk_publication_scope_guardrails.sql'),
     'utf8',
   );
   assert.match(migration, /tenant_id = 'ca5d4d66-318a-49b2-9270-5e2d5ac2df53'/);
   assert.match(migration, /v_kb_count <> 294[\s\S]*v_website_count <> 32[\s\S]*v_facts_count <> 139[\s\S]*v_register_count <> 17[\s\S]*v_total_count <> 482/);
-  assert.match(migration, /v_published_document_count <> 4/);
-  assert.match(migration, /existing_published_document_approval_state/);
-  assert.doesNotMatch(migration, /explicit_owner_authorization_in_chat|owner_reviewed_at/);
+  assert.match(migration, /v_source_document_count <> 4/);
+  assert.match(migration, /explicit_owner_authorization_in_chat/);
   assert.match(migration, /'customer_facing_eligible', true/);
   assert.match(migration, /'publication_scope'[\s\S]*'historical_only'/);
   assert.match(migration, /ARASB-INITIAL-COMMERCIAL-FACTS[\s\S]*ARASB-UPLOADED-DOCS-REGISTER/);
-  assert.match(migration, /'publication_scope', 'internal_only'/);
-  assert.match(migration, /v_public <> 326[\s\S]*v_internal <> 156[\s\S]*v_pending <> 0/);
+  assert.match(migration, /source_fact_validation/);
+  assert.match(migration, /knowledge\.publication\.owner_authorized_chat/);
+  assert.match(migration, /v_public <> 482[\s\S]*v_internal <> 0[\s\S]*v_pending <> 0/);
   assert.doesNotMatch(migration, /DROP\s+(TABLE|SCHEMA|FUNCTION|POLICY)/i);
   assert.match(migration.trim(), /COMMIT;\s*$/i);
 });
