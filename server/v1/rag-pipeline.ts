@@ -1572,6 +1572,17 @@ export async function retrieveTenantGroundedChunks(
     const combinedScore = Number(Math.min(0.99, lexScore * 0.68 + vecScore * 0.32).toFixed(4));
 
     if (combinedScore >= minScore) {
+      const sourceMetadata = chunk.metadata ?? {};
+      const readSafeMetadataString = (key: string, maxLength = 120): string | null => {
+        const value = sourceMetadata[key];
+        if (typeof value !== 'string') return null;
+        const safe = value.replace(/[<>"\\r\\n]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, maxLength);
+        return safe || null;
+      };
+      const capturedAt = sourceMetadata.source_captured_at;
+      const sourceCapturedAt = typeof capturedAt === 'string' && Number.isFinite(Date.parse(capturedAt))
+        ? capturedAt
+        : null;
       scored.push({
         chunk,
         document: parentDoc,
@@ -1591,23 +1602,14 @@ export async function retrieveTenantGroundedChunks(
           chunkId: chunk.id,
           similarityScore: combinedScore,
           sourceProvenance: {
-            sourceCapturedAt: typeof chunk.metadata?.source_captured_at === 'string' &&
-              Number.isFinite(Date.parse(chunk.metadata.source_captured_at))
-              ? chunk.metadata.source_captured_at
-              : null,
-            sourceKind: typeof chunk.metadata?.source_kind === 'string' ? chunk.metadata.source_kind : null,
-            sourceVersion: typeof chunk.metadata?.source_version === 'string' ? chunk.metadata.source_version : null,
-            repositoryLatestVersion: typeof chunk.metadata?.repository_latest_version === 'string'
-              ? chunk.metadata.repository_latest_version
-              : null,
-            sourceFreshnessPolicy: typeof chunk.metadata?.source_freshness_policy === 'string'
-              ? chunk.metadata.source_freshness_policy
-              : null,
-            sourceFactValidation: typeof chunk.metadata?.source_fact_validation === 'string'
-              ? chunk.metadata.source_fact_validation
-              : null,
-            publicationScope: chunk.metadata?.publication_scope as 'customer_facing_reference' | 'historical_only',
-            reingestionRequired: chunk.metadata?.reingestion_required === true,
+            sourceCapturedAt,
+            sourceKind: readSafeMetadataString('source_kind', 80),
+            sourceVersion: readSafeMetadataString('source_version', 40),
+            repositoryLatestVersion: readSafeMetadataString('repository_latest_version', 40),
+            sourceFreshnessPolicy: readSafeMetadataString('source_freshness_policy', 120),
+            sourceFactValidation: readSafeMetadataString('source_fact_validation', 120),
+            publicationScope: sourceMetadata.publication_scope as 'customer_facing_reference' | 'historical_only',
+            reingestionRequired: sourceMetadata.reingestion_required === true,
           },
         },
       });
