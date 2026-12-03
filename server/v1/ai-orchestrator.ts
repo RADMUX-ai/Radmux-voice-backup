@@ -759,7 +759,7 @@ export function buildSandboxedKnowledgeContext(
     const metadata = m.chunk.metadata ?? {};
     const safeAttribute = (value: unknown, maxLength = 120): string =>
       typeof value === 'string'
-        ? value.replace(/["<>\\r\\n]/g, ' ').slice(0, maxLength)
+        ? value.replace(/["<>\r\n]/g, ' ').slice(0, maxLength)
         : '';
     const scope = safeAttribute(metadata.publication_scope, 40) || 'unknown';
     const sourceKind = safeAttribute(metadata.source_kind, 80);
@@ -767,7 +767,7 @@ export function buildSandboxedKnowledgeContext(
     const sourceValidation = safeAttribute(metadata.source_fact_validation, 120);
     const sourceDate = typeof metadata.source_captured_at === 'string'
       ? ` source_captured_at="${safeAttribute(metadata.source_captured_at, 40)}"`
-      : '';
+      : ` source_document_created_at="${safeAttribute(m.document.createdAt, 40)}"`;
     const sourceVersion = typeof metadata.source_version === 'string'
       ? ` source_version="${safeAttribute(metadata.source_version, 40)}"`
       : '';
