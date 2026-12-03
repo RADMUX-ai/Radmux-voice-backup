@@ -27,7 +27,7 @@ test("webhook cron posts the bounded batch and logs only safe counters", async (
     fetchImpl: async (url, init) => {
       assert.equal(url, "https://radmux-voice-backup.vercel.app/api/v1/internal/workers/webhooks");
       assert.equal(init.method, "POST");
-      assert.equal(init.redirect, "error");
+      assert.equal(init.redirect, "manual");
       assert.equal(init.cache, "no-store");
       assert.equal(init.headers["x-radmux-worker-secret"], secret);
       assert.deepEqual(JSON.parse(init.body), {
